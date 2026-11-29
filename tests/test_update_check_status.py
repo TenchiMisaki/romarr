@@ -53,6 +53,7 @@ def test_failed_checks_keep_the_last_successful_channel_and_version(tmp_path, mo
     svc._record_update_check("available", "stable_release_version",
                              checked_channel="stable", latest="1.8.2")
     stamp = svc.update_status()["check_status"]["last_success_at"]
+    assert stamp
     svc._record_update_check("error", "request_failed", checked_channel="stable",
                              latest="9.9.9", error="test failure")
     status = svc.update_status()

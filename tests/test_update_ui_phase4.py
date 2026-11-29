@@ -683,6 +683,7 @@ return {reads,message:$('#up-msg').innerHTML,retry:!!$('#up-status-retry')};
 def test_plugin_failure_remains_visible_when_inventory_becomes_empty():
     result = _update_actions("""
 let updated=false;
+const document={activeElement:null};
 const j=async url=>{
   if(url==='/api/v1/command'){
     updated=true;
@@ -754,6 +755,38 @@ def test_failed_check_displays_last_successful_release_for_the_same_channel():
     assert "Last known release</span><strong>1.8.2" in html
     assert "Last successful check" in html
     assert 'id="up-apply"' not in html and "9.9.9" not in html
+
+
+@pytest.mark.parametrize("status_available", [True, False])
+def test_lost_apply_response_requires_a_verified_status_before_trying_again(status_available):
+    result = _update_actions("""
+let applies=0,reads=0;
+const j=async url=>{
+  if(url==='/api/v1/command'){applies++;throw Error('Response lost');}
+  if(++reads===1)return {...data,worker_reserved:false};
+  if(!data.status_available)throw Error('Status offline');
+  return {...data,worker_reserved:true};
+};
+""", """
+await click('#up-apply');
+await click('#up-apply');
+return {applies,reads,actions:$('#up-update-actions').innerHTML};
+""", _payload(status_available=status_available, install={"kind": "git", "can_apply": True},
+              check_status={"state": "available"}))
+    assert (result["applies"], result["reads"]) == (1, 2)
+    assert 'id="up-apply" disabled' in result["actions"] and "Refresh status" in result["actions"]
+
+
+def test_stale_nightly_comparison_cannot_override_installed_build_identity():
+    html = _update(_payload(
+        running_version="0.0.0+unknown", settings={"update_channel": "nightly"},
+        build={"type": "development", "source_ref": "refs/heads/main",
+               "source_revision": "b" * 40, "source_repository": "BlizzHacker/romarr"},
+        check_status={"state": "unknown", "reason": "nightly_build_changed",
+                      "running_revision": "a" * 40},
+    ))["html"]
+    assert "Installed version</span><strong>Nightly · bbbbbbbb" in html
+    assert "aaaaaaaa" not in html
 
 
 def test_windows_update_method_uses_the_local_launcher_marker(monkeypatch):

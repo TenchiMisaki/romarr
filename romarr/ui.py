@@ -9150,9 +9150,10 @@ RENDER.update=async()=>{
     return;
   }
   let manualCheckPending=false, channelSavePending=false, applyPending=false, previewPending=false;
-  let freshCheckRequired=false, pendingWorker=null;
+  let freshCheckRequired=false, pendingWorker=null, statusRetryRequired=false;
   const actionPending=()=>manualCheckPending||channelSavePending||applyPending||previewPending;
-  const operationBlocked=()=>actionPending()||pendingWorker!==null||d.worker_reserved===true;
+  const workerStatusBlocks=data=>data.worker_reserved===true||data.worker_reserved===null;
+  const operationBlocked=()=>actionPending()||pendingWorker!==null||statusRetryRequired||workerStatusBlocks(d);
   const inst=d.install||{};
   const channels=[['stable','Stable'],['rc','Release candidate'],['beta','Beta'],['alpha','Alpha'],['nightly','Nightly']];
   const validSha=value=>typeof value==='string'&&/^[0-9a-f]{40}$/i.test(value);
@@ -9236,10 +9237,9 @@ RENDER.update=async()=>{
     const known=hasUpdateBuildIdentity(build);
     const buildType=!known?'Unknown':build.type==='release'?'Release'
       :build.source_repository==='BlizzHacker/romarr'&&build.source_ref==='refs/heads/main'?'Nightly':'Development';
-    const nightlyRevision=nightly&&validSha(check.running_revision)?check.running_revision:'';
-    const running=known&&build.type==='release'?(data.running_version||'Unknown')
-      :nightlyRevision?'Nightly · '+nightlyRevision.slice(0,8)
-      :buildType==='Nightly'?'Nightly · '+build.source_revision.slice(0,8):(data.running_version||'Unknown');
+    const nightlyRevision=buildType==='Nightly'?build.source_revision
+      :!known&&!stale&&nightly&&validSha(check.running_revision)?check.running_revision:'';
+    const running=nightlyRevision?'Nightly · '+nightlyRevision.slice(0,8):(data.running_version||'Unknown');
     const verified=['available','current'].includes(verdict.state);
     const comparable=verified||check.last_success_channel===channel;
     const release=verified?data.latest_version:check.last_success_version;
@@ -9250,6 +9250,7 @@ RENDER.update=async()=>{
     const kind={git:'Git checkout',docker:'Docker / Docker Compose',windows:'Windows',
       android:'Android',lxc:'Proxmox LXC'}[method]||'Unknown installation';
     const note=data.worker_reserved?'An updater is running or needs recovery. See the self-update log.'
+      :data.worker_reserved===null?'ROMarr could not verify the updater status.'
       :check.in_progress?'Comparing the installed build with the selected channel.'
       :stale?'The installed build or update channel changed. A fresh check is needed.'
       :state==='never_checked'?'ROMarr hasn’t checked for updates yet.'
@@ -9261,11 +9262,16 @@ RENDER.update=async()=>{
     const detected={...install,method:method==='none'?'':method};
     const auto=automatic({...settings,update_channel:channel},detected,data.preview);
     const packageDetail=packageDetails[method];
+    const methodDetail=packageDetail?.[0]||(install.can_apply?'Select Update now above when an update is available.'
+      :method==='docker'?'Update the container image from your Docker host.'
+      :method==='lxc'?'Run the Proxmox LXC updater.':install.detail)||'ROMarr couldn’t identify the update method.';
+    const mobileMethod=packageDetail||method==='lxc'
+      ?'<span class="update-package-mobile">'+esc(methodDetail)+(packageDetail?.[1]||'')+'</span>':'';
     $('#up-update-heading').innerHTML='<h2 id="update-heading">'+labels[state]+'</h2><p class="help">'+esc(note)+'</p>';
     $('#up-update-actions').innerHTML='<button class="btn ghost" id="up-check"'+(check.in_progress||operationBlocked()?' disabled':'')+'>Check now</button>'
       +(install.can_apply&&!freshCheckRequired&&verified&&verdict.state==='available'&&!check.in_progress&&!data.preview&&displayedTarget(data)
         ?'<button class="btn" id="up-apply"'+(operationBlocked()?' disabled':'')+'>Update now</button>':'')
-      +((pendingWorker||data.worker_reserved)&&!actionPending()
+      +((pendingWorker||statusRetryRequired||workerStatusBlocks(data)||check.in_progress)&&!actionPending()
         ?'<button class="btn ghost" id="up-status-retry">Refresh status</button>':'');
     $('#up-version-comparison').innerHTML='<div class="update-comparison">'+info('Installed version',esc(running))
       +info(nightly?'Latest Nightly revision':verified?'Latest on GitHub':'Last known release',esc(latest))
@@ -9277,8 +9283,8 @@ RENDER.update=async()=>{
       +'<p class="help">Manage automatic updates in <a href="#general">Settings → General</a>.</p>'
       +'<table class="update-settings"><thead><tr><th scope="col">Setting</th>'
       +'<th scope="col">Status</th><th scope="col">Details</th></tr></thead><tbody>'
-      +'<tr><th scope="row">Update method'+(packageDetail?'<span class="update-package-mobile">'+esc(packageDetail[0])+packageDetail[1]+'</span>':'')+'</th>'
-      +cell(install.can_apply?'In-app':kind==='Unknown installation'?'Unknown':'External',packageDetail?.[0]||(install.can_apply?'Select Update now above when an update is available.':install.kind==='docker'?'Update the container image from your Docker host.':install.detail)||'ROMarr couldn’t identify the update method.',packageDetail?.[1])
+      +'<tr><th scope="row">Update method'+mobileMethod+'</th>'
+      +cell(install.can_apply?'In-app':kind==='Unknown installation'?'Unknown':'External',methodDetail,packageDetail?.[1])
       +'<tr><th scope="row">Daily update check</th>'+cell(badge(boolLabel(settings.update_check)),settings.update_check===true?'Checks in the background while ROMarr is running.'
         :settings.update_check===false?'Use Check now to check manually.':'Schedule could not be verified.')
       +'<tr><th scope="row">Install ROMarr updates automatically</th>'+cell(badge(auto),automaticDetail(auto,settings,detected,data.preview))
@@ -9324,12 +9330,12 @@ RENDER.update=async()=>{
   };
   const cmd=(name,target)=>updateRequest('/api/v1/command',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(target?{name,target}:{name})});
   const startWorker=(result,selector)=>{
-    pendingWorker={id:result.run_id,selector,observedClaim:false};
+    pendingWorker={id:result.run_id,selector};
     say(result.message||'Updater launched. This page will check its status while ROMarr restarts.',false,selector);
   };
   const observeWorker=()=>{
     if(!pendingWorker)return;
-    const {id,selector,observedClaim}=pendingWorker;
+    const {id,selector}=pendingWorker;
     const lines=String(d.update_log||'').trimEnd().split('\n');
     const start=lines.filter(line=>line.startsWith('START: ')).pop()||'';
     const terminal=lines.at(-1)||'';
@@ -9338,11 +9344,9 @@ RENDER.update=async()=>{
     if(typeof id==='string'&&start.startsWith('START: '+id+';')&&(succeeded||recovery)){
       pendingWorker=null;
       say(terminal,recovery,selector);
-    }else if(observedClaim&&d.worker_reserved===false){
+    }else if(d.worker_reserved===false){
       pendingWorker=null;
       say('The updater stopped. Check the running build and self-update log to verify the result.',false,selector);
-    }else if(d.worker_reserved){
-      pendingWorker.observedClaim=true;
     }
   };
   let request=0, polling=false, updatingPlugins=false;
@@ -9352,11 +9356,16 @@ RENDER.update=async()=>{
     if(!currentUpdate()||generation!==request||(background&&actionPending())
         ||!data||data.error||typeof data.running_version!=='string')return false;
     d=data;
+    if(typeof d.worker_reserved==='boolean')statusRetryRequired=false;
     observeWorker();
     renderSummary(d);
     bindCheck();
     renderPreview();
     return true;
+  };
+  const verifyWorkerStatus=async()=>{
+    statusRetryRequired=true;
+    await refresh();
   };
   const invalidateCheck=()=>{
     if(!currentUpdate())return;
@@ -9368,7 +9377,7 @@ RENDER.update=async()=>{
   };
   const waitingForCheck=()=>{
     const check=d.check_status||{};
-    return pendingWorker!==null||d.worker_reserved===true||check.in_progress||(d.settings?.update_check===true&&(
+    return pendingWorker!==null||statusRetryRequired||workerStatusBlocks(d)||check.in_progress||(d.settings?.update_check===true&&(
       check.state==='never_checked'||['build_or_channel_changed','nightly_build_changed'].includes(check.reason)));
   };
   const poll=async(force=false)=>{
@@ -9384,6 +9393,8 @@ RENDER.update=async()=>{
       polling=false;
       if(currentUpdate()&&pendingWorker){
         say('The updater has not reported a result yet. Use Refresh status to check again.',false,pendingWorker.selector);
+      }else if(currentUpdate()&&(statusRetryRequired||d.worker_reserved===null||d.check_status?.in_progress)){
+        say('Status is still unverified. Use Refresh status to check again.');
       }
     }
   };
@@ -9426,11 +9437,14 @@ RENDER.update=async()=>{
       }else if(result.ok&&result.state==='launched'){
         startWorker(result,selector);
         return;
+      }else if(!result.ok){
+        await verifyWorkerStatus();
       }
       const completed=name==='UpdateCheck'&&['available','current'].includes(result.state);
       say(completed?'Update check complete.':result.error||result.message||'Done.',result.ok===false&&!result.busy,selector);
     }catch(error){
       if(currentUpdate()&&manualCheck)invalidateCheck();
+      if(currentUpdate()&&!manualCheck)await verifyWorkerStatus();
       say(error.message,true,selector);
     }
     finally{
@@ -9451,7 +9465,7 @@ RENDER.update=async()=>{
           $('#up-channel-save').disabled=false;
           renderSummary(d);
           bindCheck();
-          if(pendingWorker)void poll();
+          if(pendingWorker||statusRetryRequired)void poll();
         }
       }
     }
@@ -9493,8 +9507,9 @@ RENDER.update=async()=>{
         const data=await readUpdateStatus();
         if(!currentUpdate())return;
         if(data){
+          const restoreFocus=document.activeElement===button;
           renderPlugins(data);
-          $('#up-plugins')?.focus?.({preventScroll:true});
+          if(restoreFocus)$('#up-plugins')?.focus?.({preventScroll:true});
         }
         const names=Object.keys(result.failed||{});
         const updated=Array.isArray(result.updated)?result.updated.length:0;
@@ -9635,12 +9650,12 @@ RENDER.update=async()=>{
       const result=await previewPost(path,payload);
       if(!currentUpdate())return false;
       launched=result.ok===true;
-      if(!launched)await refresh();
+      if(!launched)await verifyWorkerStatus();
       if(launched)startWorker(result,'#up-advanced-message');
       else advancedSay(result.message||result.error||'Preview action failed.',true);
       return launched;
     }catch(error){
-      if(currentUpdate())await refresh();
+      if(currentUpdate())await verifyWorkerStatus();
       advancedSay(error.message,true);
       return false;
     }
@@ -9649,7 +9664,7 @@ RENDER.update=async()=>{
       if(currentUpdate()){
         renderSummary(d);
         bindCheck();
-        if(pendingWorker)void poll();
+        if(pendingWorker||statusRetryRequired)void poll();
       }
     }
   };

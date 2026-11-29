@@ -367,13 +367,27 @@ def test_clean_fast_forward_and_verified_completion(checkout, monkeypatch):
 
 
 def test_nightly_worker_installs_the_checked_commit_after_main_advances(checkout, monkeypatch):
-    publisher, _consumer, _origin, _env = checkout
+    publisher, consumer, _origin, _env = checkout
     checked = publish(publisher, "checked Nightly\n")
+    fetch_head = consumer / ".git" / "FETCH_HEAD"
+    fetch_head.write_text("unrelated fetch marker\n")
     repo, _env, newer, lock, log, result = _run_worker(
         checkout, monkeypatch, pip="none", checked_nightly=checked)
     assert result.returncode == 0, log
     assert checked != newer and git("rev-parse", "HEAD", cwd=repo) == checked
+    assert fetch_head.read_text() == "unrelated fetch marker\n"
+    assert not git("for-each-ref", "refs/romarr/update", cwd=repo)
     assert not lock.exists()
+
+
+def test_log_tail_retains_latest_worker_identity(checkout):
+    _publisher, repo, _origin, env = checkout
+    log = repo / ".git" / safety.LOG_NAME
+    log.write_text("START: earlier; fixture\nSTART: latest; fixture\n" +
+                   "progress\n" * 55 + "STATUS: APPLIED; two health passes succeeded\n")
+    result = safety.read_log(env, 5).splitlines()
+    assert result[0] == "START: latest; fixture" and len(result) == 5
+    assert result[-1] == "STATUS: APPLIED; two health passes succeeded"
 
 
 def test_dependency_failure_rolls_back_only_clean_code(checkout, monkeypatch):

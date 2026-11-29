@@ -206,7 +206,7 @@ def read_log(env: Environment, tail_lines: int = 40) -> str:
     return update_safety.read_log(env, tail_lines=tail_lines)
 
 
-def worker_reserved(env: Environment) -> bool:
+def worker_reserved(env: Environment) -> bool | None:
     """Expose the shared updater claim to the status UI."""
     return update_safety.worker_reserved(env)
 

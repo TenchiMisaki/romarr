@@ -14,6 +14,7 @@ import shlex
 import shutil
 import subprocess
 import uuid
+from collections import deque
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -277,8 +278,11 @@ def build_script(state: dict, run_id: str, log_path: Path, lock: Path) -> str:
     elif state.get("rollback"):
         fetch = ":"
     elif expected and state["target"] == "origin/main":
-        fetch = "git fetch --no-tags origin refs/heads/main"
-        resolve = ("git merge-base --is-ancestor " + q(expected) + " FETCH_HEAD && "
+        worker_ref = "refs/romarr/update/" + run_id
+        fetch = "git fetch --no-tags --no-write-fetch-head origin " + q("refs/heads/main:" + worker_ref)
+        resolve = ("MAIN_TIP=$(git rev-parse --verify " + q(worker_ref + "^{commit}") + ") && "
+                   + "git update-ref -d " + q(worker_ref) + ' "$MAIN_TIP" && '
+                   + "git merge-base --is-ancestor " + q(expected) + ' "$MAIN_TIP" && '
                    + "POST=$(git rev-parse --verify " + q(expected + "^{commit}") + ")")
     collision_check = (
         "import os,subprocess,sys;from pathlib import Path;"
@@ -481,23 +485,40 @@ def launch(env, target: str, *, expected_revision: str = "", expected_base: str 
                 pass
 
 
-def worker_reserved(env) -> bool:
+def worker_reserved(env) -> bool | None:
     """Report the existing updater claim, including an outstanding recovery."""
     if env.kind != "git" or not env.repo:
         return False
     try:
         gitdir = _cmd("git", "rev-parse", "--absolute-git-dir", cwd=env.repo)
-        return os.path.lexists(Path(gitdir) / LOCK_NAME)
+        try:
+            (Path(gitdir) / LOCK_NAME).lstat()
+        except FileNotFoundError:
+            return False
+        return True
     except (OSError, subprocess.SubprocessError):
-        return False
+        return None
 
 
 def read_log(env, tail_lines: int = 40) -> str:
-    """Read the durable Git-metadata worker log without touching the checkout."""
+    """Read a bounded log tail and preserve the latest worker identity."""
     try:
         root = Path(env.repo).resolve(strict=True)
         gitdir = _cmd("git", "rev-parse", "--absolute-git-dir", cwd=root)
         log = Path(gitdir) / LOG_NAME
-        return "\n".join(log.read_text(encoding="utf-8", errors="replace").splitlines()[-tail_lines:])
+        if tail_lines <= 0:
+            return ""
+        lines = deque(maxlen=tail_lines)
+        start = ""
+        with log.open(encoding="utf-8", errors="replace") as stream:
+            for raw in stream:
+                line = raw.rstrip("\r\n")
+                if line.startswith("START: "):
+                    start = line
+                lines.append(line)
+        if start and tail_lines > 1 and start not in lines:
+            lines.popleft()
+            lines.appendleft(start)
+        return "\n".join(lines)
     except (OSError, subprocess.SubprocessError):
         return ""
