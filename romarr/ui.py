@@ -9144,11 +9144,15 @@ RENDER.update=async()=>{
   const currentUpdate=()=>((typeof activePage!=='string'||activePage==='update')
     &&(viewVersion===null||pageVersion===viewVersion));
   if(!currentUpdate())return;
-  if(!d||d.error||typeof d.running_version!=='string'){$('#page').innerHTML='<div class="panel-note panel-warn">Could not read update status.</div>';return;}
+  if(!d||d.error||typeof d.running_version!=='string'){
+    $('#page').innerHTML='<div class="panel-note panel-warn">Could not read update status. <button class="btn ghost" id="up-status-retry">Retry status</button></div>';
+    $('#up-status-retry').onclick=()=>{if(currentUpdate())go('update');};
+    return;
+  }
   let manualCheckPending=false, channelSavePending=false, applyPending=false, previewPending=false;
-  let freshCheckRequired=false;
+  let freshCheckRequired=false, pendingWorker=null;
   const actionPending=()=>manualCheckPending||channelSavePending||applyPending||previewPending;
-  const operationBlocked=()=>actionPending()||d.worker_reserved===true;
+  const operationBlocked=()=>actionPending()||pendingWorker!==null||d.worker_reserved===true;
   const inst=d.install||{};
   const channels=[['stable','Stable'],['rc','Release candidate'],['beta','Beta'],['alpha','Alpha'],['nightly','Nightly']];
   const validSha=value=>typeof value==='string'&&/^[0-9a-f]{40}$/i.test(value);
@@ -9213,8 +9217,7 @@ RENDER.update=async()=>{
       +'<th scope="col">Plugin</th><th scope="col">Source</th><th scope="col">Branch or tag</th><th scope="col">Installed commit</th></tr></thead><tbody>'
       +plugins.map(([name,plugin])=>'<tr><td>'+esc(name)+'</td><td>'+esc(plugin.source||'—')+'</td><td>'
         +esc(plugin.ref||'Default')+'</td><td>'+(plugin.commit?'<code>'+esc(plugin.commit.slice(0,8))+'</code>':'—')+'</td></tr>').join('')
-      +'</tbody></table></div>'
-      +'<div id="up-plugin-msg" role="status" aria-live="polite"></div></section>';
+      +'</tbody></table></div></section>';
   };
   const renderSummary=data=>{
     const settings=data.settings||{}, install=data.install||{}, check=data.check_status||{};
@@ -9239,8 +9242,9 @@ RENDER.update=async()=>{
       :buildType==='Nightly'?'Nightly · '+build.source_revision.slice(0,8):(data.running_version||'Unknown');
     const verified=['available','current'].includes(verdict.state);
     const comparable=verified||check.last_success_channel===channel;
+    const release=verified?data.latest_version:check.last_success_version;
     const latest=nightly?(verified&&validSha(check.latest_revision)?check.latest_revision.slice(0,8):'—')
-      :(!stale&&comparable&&data.latest_version?data.latest_version:'—');
+      :(!stale&&comparable&&release?release:'—');
     const packaged=install.kind==='none'&&$('#page').dataset?.romarrUpdateMethod;
     const method=install.method||(install.detail?.startsWith('Android app bundle;')?'android':packaged||install.kind);
     const kind={git:'Git checkout',docker:'Docker / Docker Compose',windows:'Windows',
@@ -9260,7 +9264,9 @@ RENDER.update=async()=>{
     $('#up-update-heading').innerHTML='<h2 id="update-heading">'+labels[state]+'</h2><p class="help">'+esc(note)+'</p>';
     $('#up-update-actions').innerHTML='<button class="btn ghost" id="up-check"'+(check.in_progress||operationBlocked()?' disabled':'')+'>Check now</button>'
       +(install.can_apply&&!freshCheckRequired&&verified&&verdict.state==='available'&&!check.in_progress&&!data.preview&&displayedTarget(data)
-        ?'<button class="btn" id="up-apply"'+(operationBlocked()?' disabled':'')+'>Update now</button>':'');
+        ?'<button class="btn" id="up-apply"'+(operationBlocked()?' disabled':'')+'>Update now</button>':'')
+      +((pendingWorker||data.worker_reserved)&&!actionPending()
+        ?'<button class="btn ghost" id="up-status-retry">Refresh status</button>':'');
     $('#up-version-comparison').innerHTML='<div class="update-comparison">'+info('Installed version',esc(running))
       +info(nightly?'Latest Nightly revision':verified?'Latest on GitHub':'Last known release',esc(latest))
       +info('Build type',esc(buildType))
@@ -9309,7 +9315,7 @@ RENDER.update=async()=>{
        +((d.docker_guidance||[]).length?'<ul>'+d.docker_guidance.map(line=>'<li>'+esc(line)+'</li>').join('')+'</ul>':'')
        +'</section>'
       :'')
-    +'<div id="up-plugin-panel">'+pluginMarkup(d)+'</div>'
+    +'<div id="up-plugin-panel">'+pluginMarkup(d)+'</div><div id="up-plugin-msg" role="status" aria-live="polite"></div>'
     +'<div id="up-update-log"></div>';
   const say=(text,bad=false,selector='#up-msg')=>{
     if(!currentUpdate())return;
@@ -9317,6 +9323,28 @@ RENDER.update=async()=>{
     if(message)message.innerHTML='<p class="'+(bad?'update-action-error':'')+'">'+esc(text)+'</p>';
   };
   const cmd=(name,target)=>updateRequest('/api/v1/command',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(target?{name,target}:{name})});
+  const startWorker=(result,selector)=>{
+    pendingWorker={id:result.run_id,selector,observedClaim:false};
+    say(result.message||'Updater launched. This page will check its status while ROMarr restarts.',false,selector);
+  };
+  const observeWorker=()=>{
+    if(!pendingWorker)return;
+    const {id,selector,observedClaim}=pendingWorker;
+    const lines=String(d.update_log||'').trimEnd().split('\n');
+    const start=lines.filter(line=>line.startsWith('START: ')).pop()||'';
+    const terminal=lines.at(-1)||'';
+    const succeeded=terminal==='STATUS: APPLIED; two health passes succeeded';
+    const recovery=/^(ERROR:.*RECOVERY REQUIRED|STATUS: CODE ROLLED BACK.*RECOVERY REQUIRED|STATUS: ROLLBACK BLOCKED)/.test(terminal);
+    if(typeof id==='string'&&start.startsWith('START: '+id+';')&&(succeeded||recovery)){
+      pendingWorker=null;
+      say(terminal,recovery,selector);
+    }else if(observedClaim&&d.worker_reserved===false){
+      pendingWorker=null;
+      say('The updater stopped. Check the running build and self-update log to verify the result.',false,selector);
+    }else if(d.worker_reserved){
+      pendingWorker.observedClaim=true;
+    }
+  };
   let request=0, polling=false, updatingPlugins=false;
   const refresh=async(background=false)=>{
     const generation=++request;
@@ -9324,6 +9352,7 @@ RENDER.update=async()=>{
     if(!currentUpdate()||generation!==request||(background&&actionPending())
         ||!data||data.error||typeof data.running_version!=='string')return false;
     d=data;
+    observeWorker();
     renderSummary(d);
     bindCheck();
     renderPreview();
@@ -9339,7 +9368,7 @@ RENDER.update=async()=>{
   };
   const waitingForCheck=()=>{
     const check=d.check_status||{};
-    return d.worker_reserved===true||check.in_progress||(d.settings?.update_check===true&&(
+    return pendingWorker!==null||d.worker_reserved===true||check.in_progress||(d.settings?.update_check===true&&(
       check.state==='never_checked'||['build_or_channel_changed','nightly_build_changed'].includes(check.reason)));
   };
   const poll=async(force=false)=>{
@@ -9351,7 +9380,12 @@ RENDER.update=async()=>{
         if(!currentUpdate())return;
         if(!actionPending()&&await refresh(true))force=false;
       }
-    }finally{polling=false;}
+    }finally{
+      polling=false;
+      if(currentUpdate()&&pendingWorker){
+        say('The updater has not reported a result yet. Use Refresh status to check again.',false,pendingWorker.selector);
+      }
+    }
   };
   const run=async(button,name,target=null)=>{
     const selector='#up-msg';
@@ -9390,23 +9424,7 @@ RENDER.update=async()=>{
         say(result.error,true,selector);
         return;
       }else if(result.ok&&result.state==='launched'){
-        say(result.message||'Update worker launched.',false,selector);
-        for(let attempt=0;attempt<10&&currentUpdate();attempt++){
-          await new Promise(resolve=>setTimeout(resolve,500));
-          if(!currentUpdate())return;
-          if(await refresh()){
-            const log=String(d.update_log||'');
-            const lines=log.trimEnd().split('\n');
-            const worker=lines.filter(line=>line.startsWith('START: ')).pop()||'';
-            const terminal=lines.at(-1)||'';
-            if(typeof result.run_id==='string'&&worker.startsWith('START: '+result.run_id+';')
-                &&/^(STATUS: APPLIED; two health passes succeeded|ERROR:.*RECOVERY REQUIRED)/.test(terminal)){
-              say(terminal,terminal.startsWith('ERROR:'),selector);
-              return;
-            }
-          }
-        }
-        if(currentUpdate())say('Update launched. Wait for ROMarr to restart, then check the running build and update log.',false,selector);
+        startWorker(result,selector);
         return;
       }
       const completed=name==='UpdateCheck'&&['available','current'].includes(result.state);
@@ -9433,6 +9451,7 @@ RENDER.update=async()=>{
           $('#up-channel-save').disabled=false;
           renderSummary(d);
           bindCheck();
+          if(pendingWorker)void poll();
         }
       }
     }
@@ -9446,6 +9465,8 @@ RENDER.update=async()=>{
   function bindCheck(){
     syncAdvancedActions();
     $('#up-check').onclick=event=>run(event.currentTarget||event.target,'UpdateCheck');
+    const retry=$('#up-status-retry');
+    if(retry)retry.onclick=()=>{if(currentUpdate()&&!actionPending())void poll(true);};
     const target=displayedTarget(d);
     if($('#up-apply'))$('#up-apply').onclick=async event=>{
       if(!currentUpdate()||operationBlocked()||!target)return;
@@ -9502,24 +9523,54 @@ RENDER.update=async()=>{
     select.disabled=true;
     renderSummary(d);
     bindCheck();
+    let confirmed=false;
     try{
       const saved=await updateRequest('/api/v1/config',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({update_channel:channel})});
       if(!currentUpdate())return;
       if(saved.error)throw Error(saved.error);
-      const result=await cmd('UpdateCheck');if(!currentUpdate())return;
+      confirmed=true;
+      freshCheckRequired=true;
+      d={...d,settings:{...d.settings,update_channel:channel},
+        check_status:{...d.check_status,channel,state:'unknown',reason:'channel_saved',latest_revision:''}};
+      renderSummary(d);
+      bindCheck();
+      let result=await cmd('UpdateCheck');
+      if(!currentUpdate())return;
+      if(result.busy){
+        advancedSay('Channel saved. Waiting for the current check to finish…');
+        for(let attempt=0;attempt<10&&currentUpdate();attempt++){
+          await new Promise(resolve=>setTimeout(resolve,1000));
+          if(!currentUpdate())return;
+          if(!await refresh())continue;
+          if(!currentUpdate())return;
+          if(d.settings?.update_channel!==channel){
+            select.value=d.settings.update_channel;
+            advancedSay('The saved channel changed before this check could start.',true);
+            return;
+          }
+          if(!d.check_status?.in_progress){
+            result=await cmd('UpdateCheck');
+            break;
+          }
+        }
+        if(!currentUpdate())return;
+        if(result.busy){
+          invalidateCheck();
+          advancedSay('Channel saved. Use Check now to check it when the current check finishes.',true);
+          return;
+        }
+      }
       if(result.error&&!result.busy)throw Error(result.error);
       const refreshed=await refresh();
       if(!currentUpdate())return;
-      if(!refreshed)d={...d,settings:{...d.settings,update_channel:channel},check_status:{state:'unknown'}};
-      if(result.busy)void poll(true);
-      else if(result.ok===false||!refreshed)invalidateCheck();
+      if(result.ok===false||!refreshed)invalidateCheck();
       else if(['available','current'].includes(result.state))freshCheckRequired=false;
-      advancedSay(result.error||result.message||'Channel saved',result.ok===false&&!result.busy);
+      advancedSay(!refreshed?'Channel saved. Could not verify its update status.':result.message||'Channel saved',result.ok===false||!refreshed);
     }catch(error){
       if(currentUpdate()){
         await refresh();
         invalidateCheck();
-        advancedSay(error.message,true);
+        advancedSay((confirmed?'Channel saved. ':'')+error.message,true);
       }
     }finally{
       channelSavePending=false;
@@ -9585,8 +9636,8 @@ RENDER.update=async()=>{
       if(!currentUpdate())return false;
       launched=result.ok===true;
       if(!launched)await refresh();
-      advancedSay(result.message||result.error||(launched?'Worker launched. Wait for ROMarr to restart.':'Preview action failed.'),!launched);
-      if(launched)setTimeout(()=>{if(currentUpdate())go('update');},3000);
+      if(launched)startWorker(result,'#up-advanced-message');
+      else advancedSay(result.message||result.error||'Preview action failed.',true);
       return launched;
     }catch(error){
       if(currentUpdate())await refresh();
@@ -9594,12 +9645,11 @@ RENDER.update=async()=>{
       return false;
     }
     finally{
-      if(!launched){
-        previewPending=false;
-        if(currentUpdate()){
-          renderSummary(d);
-          bindCheck();
-        }
+      previewPending=false;
+      if(currentUpdate()){
+        renderSummary(d);
+        bindCheck();
+        if(pendingWorker)void poll();
       }
     }
   };

@@ -47,6 +47,21 @@ def test_initial_status_is_never_checked_even_with_legacy_cached_flag(tmp_path):
     assert svc.stats()["update_available"] is False
 
 
+def test_failed_checks_keep_the_last_successful_channel_and_version(tmp_path, monkeypatch):
+    svc = _svc(tmp_path)
+    monkeypatch.setattr("romarr.app.VERSION", "1.8.1")
+    svc._record_update_check("available", "stable_release_version",
+                             checked_channel="stable", latest="1.8.2")
+    stamp = svc.update_status()["check_status"]["last_success_at"]
+    svc._record_update_check("error", "request_failed", checked_channel="stable",
+                             latest="9.9.9", error="test failure")
+    status = svc.update_status()
+    check = status["check_status"]
+    assert check["state"] == "error" and not status["update_available"]
+    assert (check["last_success_channel"], check["last_success_version"],
+            check["last_success_at"]) == ("stable", "1.8.2", stamp)
+
+
 def test_manual_command_cannot_notify_or_auto_apply(tmp_path, monkeypatch):
     """Keep an operator-triggered check from notifying or launching an update."""
     svc = _svc(tmp_path)

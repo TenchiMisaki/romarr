@@ -55,7 +55,7 @@ const setTimeout=()=>{};
 const $=selector=>{
   if(selector==='#page')return root;
   const markup=root.innerHTML+Object.values(controls).map(control=>control.innerHTML).join('');
-  if(['#up-check','#up-apply','#up-plugins','#up-pr-restore','#up-pr-apply'].includes(selector)
+  if(['#up-check','#up-apply','#up-plugins','#up-pr-restore','#up-pr-apply','#up-status-retry'].includes(selector)
       &&!markup.includes('id="'+selector.slice(1)+'"'))return null;
   return controls[selector]||(controls[selector]={
     innerHTML:'',textContent:'',onclick:null,disabled:false,value:'',
@@ -647,6 +647,113 @@ await click('#up-releases');
 return {message:$('#up-advanced-message').innerHTML};
 """, _payload(settings={"update_channel": saved}))
     assert action in result["message"]
+
+
+@pytest.mark.parametrize("terminal", [
+    "STATUS: CODE ROLLED BACK; RECOVERY REQUIRED",
+    "STATUS: ROLLBACK BLOCKED; RECOVERY REQUIRED",
+])
+def test_worker_status_survives_restart_and_reports_recovery(terminal):
+    result = _update_actions("""
+let reads=0;
+const j=async url=>{
+  if(url==='/api/v1/command')return {ok:true,state:'launched',run_id:'current'};
+  reads++;
+  if(reads===2)throw Error('Restart in progress');
+  if(reads===3)return {...data,worker_reserved:true,
+    update_log:'START: previous; test\\nSTATUS: APPLIED; two health passes succeeded'};
+  if(reads===4)return {...data,worker_reserved:true,
+    update_log:'START: current; test\\n'+data.terminal};
+  return data;
+};
+""", """
+await click('#up-apply');
+for(let i=0;i<3;i++){
+  timers.shift()();
+  while(!timers.length)await Promise.resolve();
+}
+return {reads,message:$('#up-msg').innerHTML,retry:!!$('#up-status-retry')};
+""", _payload(terminal=terminal, install={"kind": "git", "can_apply": True},
+              check_status={"state": "available"}),
+        timer="const timers=[];const setTimeout=callback=>timers.push(callback);")
+    assert result["reads"] == 4 and result["retry"]
+    assert terminal in result["message"] and "update-action-error" in result["message"]
+
+
+def test_plugin_failure_remains_visible_when_inventory_becomes_empty():
+    result = _update_actions("""
+let updated=false;
+const j=async url=>{
+  if(url==='/api/v1/command'){
+    updated=true;
+    return {ok:false,updated:[],failed:{Example:'test failure'}};
+  }
+  return updated?{...data,plugins:{}}:data;
+};
+""", """
+await click('#up-plugins');
+return {inventory:$('#up-plugin-panel').innerHTML,
+  persistentRegion:root.innerHTML.includes('id="up-plugin-msg" role="status"'),
+  message:$('#up-plugin-msg').innerHTML};
+""", _payload(plugins={"Example": {"source": "test"}}))
+    assert result["inventory"] == "" and result["persistentRegion"]
+    assert "Failed: Example" in result["message"]
+
+
+@pytest.mark.parametrize("put_ok", [True, False])
+def test_channel_summary_preserves_confirmed_save_after_failed_checks(put_ok):
+    result = _update_actions("""
+let reads=0,checks=0;
+const j=async url=>{
+  if(url==='/api/v1/config'){
+    if(!data.put_ok)throw Error('Save rejected');
+    return {};
+  }
+  if(url==='/api/v1/command'){checks++;throw Error('Check offline');}
+  if(++reads>1)throw Error('Status offline');
+  return data;
+};
+""", """
+$('#up-channel').value='beta';
+await click('#up-channel-save');
+return {checks,summary:$('#up-settings-card').innerHTML,
+  message:$('#up-advanced-message').innerHTML};
+""", _payload(put_ok=put_ok, settings={"update_channel": "stable"}))
+    assert result["checks"] == int(put_ok)
+    assert (">Beta</td>" if put_ok else ">Stable</td>") in result["summary"]
+    assert ("Channel saved. Check offline" if put_ok else "Save rejected") in result["message"]
+
+
+def test_save_and_check_retries_once_when_the_old_check_finishes():
+    result = _update_actions("""
+let saved=false,checks=0;
+const j=async url=>{
+  if(url==='/api/v1/config'){saved=true;return {};}
+  if(url==='/api/v1/command')return ++checks===1?{ok:false,busy:true}:{ok:true,state:'current',message:'Beta checked'};
+  return saved?{...data,settings:{update_channel:'beta'},check_status:{state:'current'}}:data;
+};
+""", """
+$('#up-channel').value='beta';
+const save=click('#up-channel-save');
+while(!timers.length)await Promise.resolve();
+timers.shift()();
+await save;
+return {checks,message:$('#up-advanced-message').innerHTML};
+""", _payload(settings={"update_channel": "stable"}),
+        timer="const timers=[];const setTimeout=callback=>timers.push(callback);")
+    assert result["checks"] == 2 and "Beta checked" in result["message"]
+
+
+def test_failed_check_displays_last_successful_release_for_the_same_channel():
+    html = _update(_payload(
+        install={"kind": "git", "can_apply": True}, settings={"update_channel": "stable"},
+        latest_version="9.9.9", check_status={"state": "error", "channel": "stable",
+            "last_success_channel": "stable", "last_success_version": "1.8.2",
+            "last_success_at": "2026-11-29T12:00:00Z"},
+    ))["html"]
+    assert "Last known release</span><strong>1.8.2" in html
+    assert "Last successful check" in html
+    assert 'id="up-apply"' not in html and "9.9.9" not in html
 
 
 def test_windows_update_method_uses_the_local_launcher_marker(monkeypatch):

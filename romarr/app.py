@@ -9270,6 +9270,8 @@ class ROMarr:
                 settings["_latest_version"] = latest
             if state in ("current", "available"):
                 settings["_update_last_success"] = stamp
+                settings["_update_last_success_channel"] = checked_channel
+                settings["_update_last_success_version"] = latest
             self.store.save()
 
     def _update_check_view(self, *, settings=None) -> dict:
@@ -9308,6 +9310,8 @@ class ROMarr:
             "channel": channel,
             "last_attempt_at": settings.get("_update_last_attempt") or "",
             "last_success_at": settings.get("_update_last_success") or "",
+            "last_success_channel": settings.get("_update_last_success_channel") or "",
+            "last_success_version": settings.get("_update_last_success_version") or "",
             "last_error": (settings.get("_update_error") or ""
                            if state == "error" else ""),
             "latest_version": settings.get("_latest_version") or "",
