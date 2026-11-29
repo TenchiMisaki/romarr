@@ -18,8 +18,8 @@ def _node(script: str, payload: dict) -> str:
     if not node:
         pytest.skip("Node unavailable; rendered UI regression not executed")
     result = subprocess.run(
-        [node, "-e", script, json.dumps(payload)],
-        capture_output=True, text=True, timeout=25, check=False,
+        [node, "-", json.dumps(payload)],
+        input=script, capture_output=True, encoding="utf-8", timeout=25, check=False,
     )
     assert result.returncode == 0, result.stderr[:1600]
     return result.stdout.strip()
@@ -33,7 +33,7 @@ def _helpers() -> str:
 
 
 _BASE = r"""
-const data=JSON.parse(process.argv[1]);
+const data=JSON.parse(process.argv[2]);
 const esc=s=>String(s==null?'':s).replace(/[&<>"]/g,c=>
   ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 const root={innerHTML:''}, controls={};
@@ -298,7 +298,7 @@ def test_status_overlapping_refreshes_keep_newest_result(phase):
     start = ui.JS.index("RENDER.status=async()=>")
     stop = ui.JS.index("\n};\n", start) + 4
     setup = r"""
-const data=JSON.parse(process.argv[1]);
+const data=JSON.parse(process.argv[2]);
 const root={innerHTML:''},controls={},RENDER={};
 let activePage='status',pageVersion=1;
 const $=selector=>selector==='#page'?root:(controls[selector]??={
