@@ -21,3 +21,5 @@ pyseccomp>=0.1.2; sys_platform == "linux"
 # over plain HTTP without it, and the Download Clients page says browser mode is
 # not configured rather than failing somewhere obscure. Installing it is one
 # line in the README, on whichever machine is to run the browser.
+
+# Isolated hosted validation rehearsal fixture.
