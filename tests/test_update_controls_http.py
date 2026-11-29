@@ -50,3 +50,23 @@ def test_all_channel_choices_persist_through_real_settings_api(endpoint):
         current = requests.get(endpoint + "/api/v1/update", headers=headers, timeout=5)
         assert current.status_code == 200
         assert current.json()["settings"]["update_channel"] == channel
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+def test_update_summary_reads_preferences_saved_by_general(endpoint, enabled):
+    """The existing settings route feeds the Update summary without a second store."""
+    headers = {"X-Api-Key": "test-update-owner"}
+    settings = {
+        "update_check": enabled,
+        "auto_update": enabled,
+        "auto_update_plugins": enabled,
+        "update_channel": "rc",
+    }
+    saved = requests.put(endpoint + "/api/v1/config", headers=headers,
+                         json=settings, timeout=5)
+    assert saved.status_code == 200
+    update = requests.get(endpoint + "/api/v1/update", headers=headers, timeout=5)
+    assert update.status_code == 200
+    summary = update.json()["settings"]
+    assert {key: summary[key] for key in settings} == settings
+    assert summary["auto_update_effective"] is False
