@@ -15,3 +15,5 @@ services:
     volumes:
       - /mnt/tank/apps/romarr:/config
       - /mnt/tank/games/roms:/roms
+
+# Isolated hosted validation rehearsal fixture.

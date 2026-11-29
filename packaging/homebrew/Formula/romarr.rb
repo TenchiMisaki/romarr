@@ -103,3 +103,5 @@ class Romarr < Formula
     end
   end
 end
+
+# Isolated hosted validation rehearsal fixture.
