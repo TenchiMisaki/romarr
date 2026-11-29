@@ -519,6 +519,8 @@ def test_explicit_scheduled_apply_checks_enabled_flag_under_launch_lock(
 
 @pytest.mark.parametrize("target,active_preview,expected", [
     ({"channel": "stable", "candidate": "1.8.2"}, False, True),
+    ("stable", False, False),
+    ([], False, False),
     ({"channel": "beta", "candidate": "1.8.2"}, False, False),
     ({"channel": "stable", "candidate": "1.8.3"}, False, False),
     ({"channel": "stable", "candidate": "1.8.2"}, True, False),
@@ -541,8 +543,11 @@ def test_explicit_apply_requires_the_displayed_channel_and_candidate(
     result = svc.apply_update(displayed_target=target)
     assert result["ok"] is expected
     assert launches == (["refs/tags/v1.8.2"] if expected else [])
-    if not expected:
+    if not isinstance(target, dict):
+        assert result["error"] == "Invalid update target"
+    elif not expected:
         assert result["stale"]
+        assert ("preview" in result["error"]) == active_preview
 
 def test_changing_channel_after_record_does_not_reserve_notice(
         tmp_path, monkeypatch):

@@ -9274,11 +9274,14 @@ class ROMarr:
                 settings["_update_last_success_version"] = latest
             self.store.save()
 
-    def _update_check_view(self, *, settings=None) -> dict:
+    def _update_check_view(self) -> dict:
         """Snapshot the check verdict; invalidate it after a build/channel change."""
-        if settings is None:
-            with self._lock:
-                settings = dict(self.store.settings)
+        with self._lock:
+            settings = dict(self.store.settings)
+        return self._update_check_from_settings(settings)
+
+    def _update_check_from_settings(self, settings: dict) -> dict:
+        """Read a settings snapshot, or live settings while the caller holds _lock."""
         channel = str(settings.get("update_channel") or "stable").lower()
         state = str(settings.get("_update_state") or "never_checked")
         reason = str(settings.get("_update_reason") or "not_checked")
@@ -9520,12 +9523,16 @@ class ROMarr:
             if channel not in release_controls.CHANNELS:
                 return {"ok": False, "error": f"unknown update channel {channel!r}"}
             if displayed_target is not None:
-                check = self._update_check_view(settings=self.store.settings)
+                if not isinstance(displayed_target, dict):
+                    return {"ok": False, "error": "Invalid update target"}
+                if release_controls.active_preview(env):
+                    return {"ok": False, "stale": True,
+                            "error": "A pull request preview is active. Restore your previous build before installing an update."}
+                check = self._update_check_from_settings(self.store.settings)
                 candidate = check["latest_revision"] if channel == "nightly" else check["latest_version"]
                 if (check["state"] != "available" or check["in_progress"]
                         or not candidate or displayed_target.get("channel") != channel
-                        or displayed_target.get("candidate") != candidate
-                        or release_controls.active_preview(env)):
+                        or displayed_target.get("candidate") != candidate):
                     return {"ok": False, "stale": True,
                             "error": "The available update changed. Check again before installing."}
                 if channel == "nightly":
