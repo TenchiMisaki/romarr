@@ -39,7 +39,14 @@ const esc=s=>String(s==null?'':s).replace(/[&<>"]/g,c=>
 const root={innerHTML:''}, controls={};
 const RENDER={};
 const j=async()=>data;
-const fetch=()=>j().then(result=>({ok:true,json:async()=>result}));
+let updateResponseStatus=200;
+// Simulate the Update status response without using Node's network fetch.
+const fetch=async url=>{
+  if(url!=='/api/v1/update')throw Error('Unexpected fetch: '+url);
+  const body=await j(url);
+  const status=updateResponseStatus;
+  return {ok:status>=200&&status<300,status,json:async()=>body};
+};
 const setTimeout=()=>{};
 const $=selector=>{
   if(selector==='#page')return root;
@@ -54,12 +61,13 @@ const toast=()=>{},go=()=>{},confirm=()=>false;
 """
 
 
-def _update(payload: dict) -> dict:
+def _update(payload: dict, *, status: int = 200) -> dict:
     """Execute the real Update renderer, including its conditional controls."""
     start = ui.JS.index("RENDER.update=async()=>")
     stop = ui.JS.index("RENDER.logs=async()=>", start)
     date_helpers = ui.JS[ui.JS.index("const _parseUtc="):ui.JS.index("let PLATFORMS=")]
-    script = (_BASE + date_helpers + _helpers() + ui.JS[start:stop] + """
+    script = (_BASE + date_helpers + _helpers() + ui.JS[start:stop]
+              + f"\nupdateResponseStatus={json.dumps(status)};" + """
 RENDER.update().then(()=>console.log(JSON.stringify({
   html:root.innerHTML+Object.values(controls).map(control=>control.innerHTML).join(''),
   check_bound:typeof controls['#up-check']?.onclick==='function'
@@ -112,6 +120,17 @@ def test_update_page_available_uses_positive_check_not_legacy_boolean():
                             update_available=False))["html"]
     assert 'id="update-heading">Update available</h2>' in html
     assert "<span>Latest on GitHub</span>" in html
+
+
+@pytest.mark.parametrize("status", [401, 503])
+def test_update_page_rejects_http_error_even_with_available_status_body(status):
+    result = _update(_payload(
+        check_status={"state": "available"},
+        install={"kind": "git", "can_apply": True},
+    ), status=status)
+    assert "Could not read update status." in result["html"]
+    assert 'id="up-apply"' not in result["html"]
+    assert not result["check_bound"]
 
 
 def test_update_page_docker_configured_is_not_effective():
