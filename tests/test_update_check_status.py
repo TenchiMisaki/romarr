@@ -500,6 +500,34 @@ def test_explicit_scheduled_apply_checks_enabled_flag_under_launch_lock(
     assert "scheduled update preference" in result["error"]
     assert launched == []
 
+
+@pytest.mark.parametrize("target,active_preview,expected", [
+    ({"channel": "stable", "candidate": "1.8.2"}, False, True),
+    ({"channel": "beta", "candidate": "1.8.2"}, False, False),
+    ({"channel": "stable", "candidate": "1.8.3"}, False, False),
+    ({"channel": "stable", "candidate": "1.8.2"}, True, False),
+])
+def test_explicit_apply_requires_the_displayed_channel_and_candidate(
+        tmp_path, monkeypatch, target, active_preview, expected):
+    svc = _svc(tmp_path)
+    monkeypatch.setattr("romarr.app.VERSION", "1.8.1")
+    monkeypatch.setattr("romarr.app.get_build_info", lambda _version: {"type": "release"})
+    monkeypatch.setattr("romarr.app.release_controls.active_preview",
+                        lambda _env: {"backup_id": "fixture"} if active_preview else None)
+    svc._record_update_check("available", "stable_release_version",
+                             checked_channel="stable", latest="1.8.2")
+    env = selfupdate.Environment(kind="git", repo=str(tmp_path), branch="main",
+                                 python="python3", commit="abc", service="romarr")
+    monkeypatch.setattr(selfupdate, "detect", lambda: env)
+    launches = []
+    monkeypatch.setattr(selfupdate, "launch",
+                        lambda _env, ref: launches.append(ref) or {"ok": True})
+    result = svc.apply_update(displayed_target=target)
+    assert result["ok"] is expected
+    assert launches == (["refs/tags/v1.8.2"] if expected else [])
+    if not expected:
+        assert result["stale"]
+
 def test_changing_channel_after_record_does_not_reserve_notice(
         tmp_path, monkeypatch):
     """Never mark a stable notification sent after switching to nightly."""

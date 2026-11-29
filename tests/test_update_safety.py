@@ -316,11 +316,12 @@ def test_launch_failure_preserves_ambiguous_claim(checkout, monkeypatch):
     assert (repo / ".git" / safety.LOCK_NAME).exists()
 
 
-def _run_worker(checkout, monkeypatch, *, pip="success", restart="success", dirty_on_pip=False, fail_status=False):
+def _run_worker(checkout, monkeypatch, *, pip="success", restart="success",
+                dirty_on_pip=False, fail_status=False, checked_nightly=""):
     publisher, repo, _origin, env = checkout
     req = "placeholder\n" if pip != "none" else None
     new_head = publish(publisher, requirements=req)
-    state = safety.preflight(env, "origin/main")
+    state = safety.preflight(env, "origin/main", expected_revision=checked_nightly)
     lock = state["gitdir"] / safety.LOCK_NAME
     lock.mkdir()
     (lock / "run_id").write_text("test-run")
@@ -363,6 +364,16 @@ def test_clean_fast_forward_and_verified_completion(checkout, monkeypatch):
     assert not lock.exists()
     assert "STATUS: APPLIED" in log
     assert "consecutive=2" in log
+
+
+def test_nightly_worker_installs_the_checked_commit_after_main_advances(checkout, monkeypatch):
+    publisher, _consumer, _origin, _env = checkout
+    checked = publish(publisher, "checked Nightly\n")
+    repo, _env, newer, lock, log, result = _run_worker(
+        checkout, monkeypatch, pip="none", checked_nightly=checked)
+    assert result.returncode == 0, log
+    assert checked != newer and git("rev-parse", "HEAD", cwd=repo) == checked
+    assert not lock.exists()
 
 
 def test_dependency_failure_rolls_back_only_clean_code(checkout, monkeypatch):

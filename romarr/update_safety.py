@@ -181,6 +181,8 @@ def preflight(env, target: str, *, expected_revision: str = "", expected_base: s
     pull_preview = target.startswith("refs/pull/")
     if pull_preview and (not re.fullmatch(r"[0-9a-f]{40}", expected_revision) or not re.fullmatch(r"[0-9a-f]{40}", expected_base)):
         raise ValueError("PR previews require exact head and base revisions")
+    if target == "origin/main" and expected_revision and not re.fullmatch(r"[0-9a-f]{40}", expected_revision):
+        raise ValueError("Nightly updates require an exact revision")
     if not SAFE_SERVICE.fullmatch(env.service) or env.service in (".", ".."):
         raise ValueError("invalid service unit name")
     if not env.branch or env.branch == "HEAD":
@@ -232,6 +234,8 @@ def preflight(env, target: str, *, expected_revision: str = "", expected_base: s
               "python": str(interpreter), "target": target, "health_url": health}
     if pull_preview:
         result.update(expected_revision=expected_revision, expected_base=expected_base)
+    elif target == "origin/main" and expected_revision:
+        result["expected_revision"] = expected_revision
     if target.startswith("refs/romarr/rollback/"):
         ident = target.rsplit("/", 1)[-1]
         metadata = gitdir / "romarr-preview-backups" / (ident + ".json")
@@ -262,6 +266,7 @@ def build_script(state: dict, run_id: str, log_path: Path, lock: Path) -> str:
         'headers={"Cache-Control":"no-cache"}),timeout=4); '
         'sys.exit(0 if r.status==200 and json.load(r).get("ok") is True else 1)'
     )
+    expected = state.get("expected_revision", "")
     fetch = "git fetch --tags origin"
     resolve = 'POST=$(git rev-parse --verify "$TARGET^{commit}")'
     if state.get("expected_base"):
@@ -271,7 +276,10 @@ def build_script(state: dict, run_id: str, log_path: Path, lock: Path) -> str:
         resolve = 'POST=$(git rev-parse --verify "FETCH_HEAD^{commit}")'
     elif state.get("rollback"):
         fetch = ":"
-    expected = state.get("expected_revision", "")
+    elif expected and state["target"] == "origin/main":
+        fetch = "git fetch --no-tags origin refs/heads/main"
+        resolve = ("git merge-base --is-ancestor " + q(expected) + " FETCH_HEAD && "
+                   + "POST=$(git rev-parse --verify " + q(expected + "^{commit}") + ")")
     collision_check = (
         "import os,subprocess,sys;from pathlib import Path;"
         "old=set(subprocess.check_output(['git','ls-files','-z']).split(bytes([0])));"
@@ -345,7 +353,7 @@ fi
   echo 'ERROR: target ref cannot be resolved; RECOVERY REQUIRED'; exit 1;
 }}
 if test -n {q(expected)} && test "$POST" != {q(expected)}; then
-  echo 'ERROR: pinned preview revision changed; RECOVERY REQUIRED'; exit 1
+  echo 'ERROR: pinned update revision changed; RECOVERY REQUIRED'; exit 1
 fi
 if ! valid_state || test "$(git rev-parse HEAD)" != "$PRE"; then
   echo 'ERROR: checkout changed during fetch; RECOVERY REQUIRED'
@@ -471,6 +479,17 @@ def launch(env, target: str, *, expected_revision: str = "", expected_base: str 
                 lock.rmdir()
             except OSError:
                 pass
+
+
+def worker_reserved(env) -> bool:
+    """Report the existing updater claim, including an outstanding recovery."""
+    if env.kind != "git" or not env.repo:
+        return False
+    try:
+        gitdir = _cmd("git", "rev-parse", "--absolute-git-dir", cwd=env.repo)
+        return os.path.lexists(Path(gitdir) / LOCK_NAME)
+    except (OSError, subprocess.SubprocessError):
+        return False
 
 
 def read_log(env, tail_lines: int = 40) -> str:

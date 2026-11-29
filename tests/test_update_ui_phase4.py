@@ -40,21 +40,26 @@ const root={innerHTML:''}, controls={};
 const RENDER={};
 const j=async()=>data;
 let updateResponseStatus=200;
-// Simulate the Update status response without using Node's network fetch.
-const fetch=async url=>{
-  if(url!=='/api/v1/update')throw Error('Unexpected fetch: '+url);
-  const body=await j(url);
-  const status=updateResponseStatus;
+let commandResponseStatus=200;
+// Mock only the Update page's known endpoints without using Node's network fetch.
+const fetch=async(url,options)=>{
+  if(!['/api/v1/update','/api/v1/command','/api/v1/config','/api/v1/update/pr',
+    '/api/v1/update/pr/apply','/api/v1/update/pr/restore'].includes(url)){
+    throw Error('Unexpected fetch: '+url);
+  }
+  const body=await j(url,options);
+  const status=url==='/api/v1/update'?updateResponseStatus:commandResponseStatus;
   return {ok:status>=200&&status<300,status,json:async()=>body};
 };
 const setTimeout=()=>{};
 const $=selector=>{
   if(selector==='#page')return root;
   const markup=root.innerHTML+Object.values(controls).map(control=>control.innerHTML).join('');
-  if(['#up-check','#up-apply','#up-plugins','#up-pr-restore'].includes(selector)
+  if(['#up-check','#up-apply','#up-plugins','#up-pr-restore','#up-pr-apply'].includes(selector)
       &&!markup.includes('id="'+selector.slice(1)+'"'))return null;
   return controls[selector]||(controls[selector]={
-    innerHTML:'',textContent:'',onclick:null,disabled:false
+    innerHTML:'',textContent:'',onclick:null,disabled:false,value:'',
+    replaceChildren(){this.innerHTML='';}
   });
 };
 const toast=()=>{},go=()=>{},confirm=()=>false;
@@ -405,7 +410,8 @@ def test_stats_nightly_banner_reports_revisions_not_release_versions():
     assert "1.8.1 is available" not in banner
 
 
-def test_update_check_failure_hides_stale_apply_until_fresh_check():
+@pytest.mark.parametrize("failure", ["transport", "http", "error_body"])
+def test_update_check_failure_hides_stale_apply_until_fresh_check(failure):
     """A lost check request cannot leave yesterday's install action enabled."""
     start = ui.JS.index("RENDER.update=async()=>")
     stop = ui.JS.index("RENDER.logs=async()=>", start)
@@ -414,7 +420,12 @@ let failed=true;
 const document={activeElement:null,body:{}};
 const j=async(path)=>{
   if(path==='/api/v1/command'){
-    if(failed)throw Error('Network unavailable');
+    if(failed){
+      if(data.failure==='transport')throw Error('Check request failed');
+      commandResponseStatus=data.failure==='http'?503:200;
+      return {error:'Check request failed'};
+    }
+    commandResponseStatus=200;
     return {ok:true,state:'available'};
   }
   return data;
@@ -436,11 +447,206 @@ const j=async(path)=>{
     source = setup + _helpers() + ui.JS[start:stop] + exercise
     before, after_failure, message, after_success = json.loads(_node(source, _payload(
         install={"kind": "git", "can_apply": True},
-        check_status={"state": "available"},
+        check_status={"state": "available"}, failure=failure,
     )))
     assert before and after_success
     assert not after_failure
-    assert "Network unavailable" in message
+    assert "Check request failed" in message
+
+
+def _update_actions(setup: str, exercise: str, payload: dict, *, timer=None) -> dict:
+    """Drive renderer event handlers with explicit API and timer fixtures."""
+    start = ui.JS.index("RENDER.update=async()=>")
+    stop = ui.JS.index("RENDER.logs=async()=>", start)
+    fixture = _BASE.replace("const j=async()=>data;", setup).replace(
+        "confirm=()=>false", "confirm=()=>true")
+    if timer:
+        fixture = fixture.replace("const setTimeout=()=>{};", timer)
+    script = fixture + _helpers() + ui.JS[start:stop] + """
+(async()=>{
+  const click=selector=>{
+    const button=$(selector);
+    return button.onclick({target:button,currentTarget:button});
+  };
+  await RENDER.update();
+""" + exercise + """
+})().then(result=>console.log(JSON.stringify(result)))
+  .catch(e=>{console.error(String(e));process.exitCode=1;});
+"""
+    return json.loads(_node(script, payload))
+
+
+def test_manual_update_sends_the_candidate_displayed_on_the_page():
+    result = _update_actions("""
+let submitted;
+const j=async(url,options)=>{
+  if(url==='/api/v1/command'){
+    submitted=JSON.parse(options.body);
+    return {ok:false,stale:true,error:'Target changed'};
+  }
+  return data;
+};
+""", """
+await click('#up-apply');
+return {submitted,applyVisible:!!$('#up-apply'),message:$('#up-msg').innerHTML};
+""", _payload(install={"kind": "git", "can_apply": True},
+              check_status={"state": "available"}))
+    assert result["submitted"] == {
+        "name": "ApplyUpdate", "target": {"channel": "stable", "candidate": "1.8.2"},
+    }
+    assert not result["applyVisible"] and "Target changed" in result["message"]
+
+
+def test_old_manual_check_cannot_redraw_reopened_update_page():
+    result = _update_actions("""
+let activePage='update',pageVersion=1,resume;
+const document={activeElement:null,body:{}};
+const j=async url=>{
+  if(url==='/api/v1/command')return {ok:true,state:'available'};
+  if(!resume&&document.waiting)return new Promise(resolve=>{resume=resolve;});
+  return data;
+};
+""", """
+document.waiting=true;
+const pending=click('#up-check');
+while(!resume)await Promise.resolve();
+pageVersion++;
+$('#up-update-heading').innerHTML='Reopened view';
+resume(data);
+await pending;
+return {heading:$('#up-update-heading').innerHTML};
+""", _payload(check_status={"state": "available"}))
+    assert result["heading"] == "Reopened view"
+
+
+def test_background_poll_does_not_supersede_a_manual_check():
+    result = _update_actions("""
+let resume,reads=0;
+const document={activeElement:null,body:{}};
+const j=async url=>{
+  if(url==='/api/v1/command')return {ok:true,state:'available'};
+  reads++;
+  if(reads===1)return data;
+  if(reads===2)return new Promise(resolve=>{resume=resolve;});
+  return null;
+};
+""", """
+const pending=click('#up-check');
+while(!resume)await Promise.resolve();
+timers.shift()();
+await Promise.resolve();
+resume({...data,check_status:{state:'available'}});
+await pending;
+return {reads,applyVisible:!!$('#up-apply'),message:$('#up-msg').innerHTML};
+""", _payload(install={"kind": "git", "can_apply": True}),
+        timer="const timers=[];const setTimeout=callback=>timers.push(callback);")
+    assert result["reads"] == 2 and result["applyVisible"]
+    assert "Update check complete" in result["message"]
+
+
+@pytest.mark.parametrize("replacement", [True, False])
+def test_restore_tracks_the_visible_preview_and_blocks_conflicting_actions(replacement):
+    result = _update_actions("""
+let submitted=[],resumeRestore;
+const document={activeElement:null,body:{}};
+const j=async(url,options)=>{
+  if(url==='/api/v1/command'){
+    submitted.push(JSON.parse(options.body));
+    return {ok:true,state:'current'};
+  }
+  if(url==='/api/v1/config')throw Error('Unexpected config write');
+  if(url==='/api/v1/update/pr/restore'){
+    submitted.push(JSON.parse(options.body));
+    return new Promise(resolve=>{resumeRestore=resolve;});
+  }
+  return submitted.length?{...data,preview:data.replacement?
+    {number:22,head:'b'.repeat(40),backup_id:'backup-b'}:null}:data;
+};
+""", """
+const oldHandler=$('#up-pr-restore').onclick;
+await click('#up-check');
+await oldHandler({target:{}});
+const visible=$('#up-active-preview').innerHTML;
+if(!$('#up-pr-restore'))return {visible,submitted};
+const restore=click('#up-pr-restore');
+while(!resumeRestore)await Promise.resolve();
+const paused=$('#up-channel-save').disabled;
+await click('#up-check');
+await click('#up-channel-save');
+resumeRestore({ok:true});
+await restore;
+return {visible,submitted,paused};
+""", _payload(preview={"number": 11, "head": "a" * 40, "backup_id": "backup-a"},
+              replacement=replacement, check_status={"state": "current"}))
+    assert result["submitted"][0] == {"name": "UpdateCheck"}
+    if replacement:
+        assert "Active preview: PR #22" in result["visible"]
+        assert result["paused"]
+        assert result["submitted"][1:] == [{"confirm": True, "backup_id": "backup-b"}]
+    else:
+        assert result["visible"] == "" and len(result["submitted"]) == 1
+
+
+def test_preview_apply_blocks_regular_operations_until_the_preview_worker_is_launched():
+    result = _update_actions("""
+let submitted=[],resumePreview;
+const j=async(url,options)=>{
+  if(url==='/api/v1/update/pr')return {number:22,title:'Preview',head:'a'.repeat(40),
+    base:'b'.repeat(40),checks_passed:true};
+  if(url==='/api/v1/update/pr/apply'){
+    submitted.push(JSON.parse(options.body));
+    return new Promise(resolve=>{resumePreview=resolve;});
+  }
+  if(url!=='/api/v1/update')submitted.push(url);
+  return data;
+};
+""", """
+$('#up-pr-number').value='22';
+await click('#up-pr-inspect');
+$('#up-pr-ack').value='APPLY PR #22';
+const launch=click('#up-pr-apply');
+while(!resumePreview)await Promise.resolve();
+await click('#up-apply');
+await click('#up-check');
+await click('#up-channel-save');
+resumePreview({ok:true});
+await launch;
+return {submitted,stillPaused:$('#up-channel-save').disabled};
+""", _payload(install={"kind": "git", "can_apply": True},
+              check_status={"state": "available"}))
+    assert result == {"stillPaused": True, "submitted": [{
+        "number": 22, "head": "a" * 40, "base": "b" * 40,
+        "confirm": True, "acknowledgement": "APPLY PR #22",
+    }]}
+
+
+def test_reopened_update_page_respects_an_existing_worker_claim():
+    result = _update_actions("""
+let writes=0;
+const j=async url=>{
+  if(url!=='/api/v1/update')writes++;
+  return data;
+};
+""", """
+await click('#up-check');
+await click('#up-channel-save');
+await click('#up-pr-restore');
+return {writes,restoreDisabled:$('#up-active-preview').innerHTML.includes('id="up-pr-restore" disabled'),
+  notice:$('#up-update-heading').innerHTML};
+""", _payload(worker_reserved=True,
+              preview={"number": 11, "head": "a" * 40, "backup_id": "backup-a"}))
+    assert result["writes"] == 0 and result["restoreDisabled"]
+    assert "An updater is running or needs recovery." in result["notice"]
+
+
+@pytest.mark.parametrize("saved,action", [("stable", "Save and check"), ("nightly", "Check now")])
+def test_browse_nightly_guides_the_user_based_on_the_saved_channel(saved, action):
+    result = _update_actions("const j=async()=>data;", """
+$('#up-channel').value='nightly';
+await click('#up-releases');
+return {message:$('#up-advanced-message').innerHTML};
+""", _payload(settings={"update_channel": saved}))
+    assert action in result["message"]
 
 
 def test_windows_update_method_uses_the_local_launcher_marker(monkeypatch):

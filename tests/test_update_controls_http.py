@@ -52,6 +52,23 @@ def test_all_channel_choices_persist_through_real_settings_api(endpoint):
         assert current.json()["settings"]["update_channel"] == channel
 
 
+def test_apply_command_passes_the_displayed_target_to_the_service(endpoint, monkeypatch):
+    """The browser's optional expectation reaches the actual ApplyUpdate route."""
+    captured = []
+    monkeypatch.setattr(ROMarr, "apply_update",
+                        lambda self, **kwargs: captured.append(kwargs) or {"ok": True})
+    url = endpoint + "/api/v1/command"
+    headers = {"X-Api-Key": "test-update-owner"}
+    target = {"channel": "beta", "candidate": "1.9.0-beta.1"}
+    assert requests.post(url, headers=headers, timeout=5,
+                         json={"name": "ApplyUpdate", "target": target}).json()["ok"]
+    assert requests.post(url, headers=headers, timeout=5,
+                         json={"name": "ApplyUpdate", "target": None}).status_code == 400
+    assert requests.post(url, headers=headers, timeout=5,
+                         json={"name": "ApplyUpdate"}).json()["ok"]
+    assert captured == [{"displayed_target": target}, {}]
+
+
 @pytest.mark.parametrize("enabled", [True, False])
 def test_update_summary_reads_preferences_saved_by_general(endpoint, enabled):
     """The existing settings route feeds the Update summary without a second store."""
