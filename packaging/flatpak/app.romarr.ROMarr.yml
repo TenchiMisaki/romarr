@@ -56,3 +56,5 @@ modules:
         path: app.romarr.ROMarr.metainfo.xml
       - type: file
         path: app.romarr.ROMarr.svg
+
+# Isolated hosted validation rehearsal fixture.

@@ -1,0 +1,3 @@
+services:
+  romarr:
+    image: ghcr.io/blizzhacker/romarr:1.16.0
