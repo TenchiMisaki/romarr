@@ -9362,7 +9362,7 @@ RENDER.update=async()=>{
     return;
   }
   let manualCheckPending=false, channelSavePending=false, applyPending=false, previewPending=false;
-  let freshCheckRequired=false, freshCheckAfter='', freshCheckRequest='';
+  let freshCheckRequired=false, freshCheckAfter='', freshCheckRequest='', checkRecovery=null;
   let pendingWorker=null, statusRetryRequired=false, channelEdited=false, submittedChannel=null;
   let unverifiedPreviewRequest=null, previewRetryVerified=false, legacyCheckReady=false, verifiedWorkerLog=null;
   const actionPending=()=>manualCheckPending||channelSavePending||applyPending||previewPending;
@@ -9612,6 +9612,7 @@ RENDER.update=async()=>{
   const requireFreshCheck=(requestId='')=>{
     freshCheckAfter=successId(d);
     freshCheckRequest=requestId;
+    if(checkRecovery?.id!==requestId)checkRecovery=null;
     freshCheckRequired=true;
     legacyCheckReady=false;
     request++;
@@ -9637,6 +9638,10 @@ RENDER.update=async()=>{
     if(freshCheckRequired&&check?.channel===savedChannel&&check.last_success_channel===savedChannel
         &&!check.in_progress&&['available','current'].includes(check.state)&&successId(d)&&successId(d)!==freshCheckAfter
         &&(!freshCheckRequest||check.last_success_request_id===freshCheckRequest)){
+      if(checkRecovery?.id===freshCheckRequest){
+        say(checkRecovery.text,false,checkRecovery.selector);
+        checkRecovery=null;
+      }
       freshCheckRequired=false;
       freshCheckRequest='';
     }
@@ -9745,7 +9750,7 @@ RENDER.update=async()=>{
       $('#up-check').disabled=true;
       $('#up-channel-save').disabled=true;
     }
-    const restoreFocus=manualCheck&&document.activeElement===button;
+    const restoreFocus=typeof document!=='undefined'&&document.activeElement===button;
     if(manualCheck){
       manualCheckPending=true;
       requireFreshCheck();
@@ -9800,7 +9805,10 @@ RENDER.update=async()=>{
         const recovered=refreshed&&recoveringRequest&&!freshCheckRequired
           &&d.check_status?.last_success_request_id===recoveringRequest;
         if(recovered)say('Update check complete.',false,selector);
-        else say(error.message+(!refreshed?' Use Refresh status to check again.':''),true,selector);
+        else{
+          if(recoveringRequest)checkRecovery={id:recoveringRequest,selector,text:'Update check complete.'};
+          say(error.message+(!refreshed?' Use Refresh status to check again.':''),true,selector);
+        }
       }else{
         if(![400,401,403].includes(error.responseStatus))requireFreshCheck();
         await verifyWorkerStatus();
@@ -9824,9 +9832,14 @@ RENDER.update=async()=>{
       }else{
         applyPending=false;
         if(currentUpdate()){
+          const focused=restoreFocus?document.activeElement:null;
           $('#up-channel-save').disabled=false;
           renderSummary(d);
           bindCheck();
+          if(restoreFocus&&pendingWorker&&(focused===document.body||focused===button)){
+            const retry=$('#up-status-retry');
+            if(retry&&retry!==document.activeElement)retry.focus({preventScroll:true});
+          }
           if(pendingWorker||statusRetryRequired||workerStatusBlocks(d))void poll();
         }
       }
@@ -10026,6 +10039,9 @@ RENDER.update=async()=>{
           advancedSay('Channel saved. Update check complete.');
         }else{
           invalidateCheck(refreshed&&d.check_status?.in_progress===true);
+          if(confirmed&&freshCheckRequest){
+            checkRecovery={id:freshCheckRequest,selector:'#up-advanced-message',text:'Channel saved. Update check complete.'};
+          }
           advancedSay((confirmed?'Channel saved. ':'')+error.message,true);
         }
       }

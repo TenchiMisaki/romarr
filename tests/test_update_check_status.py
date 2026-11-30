@@ -677,3 +677,18 @@ def test_git_status_distinguishes_source_checkout_from_worker_tools(tmp_path, mo
     assert status["install"]["can_apply"]
     assert status["install"]["worker_tools_available"] is available
     assert status["settings"]["auto_update_effective"] is available
+
+
+
+def test_store_settings_save_preserves_the_server_owned_consumed_update_receipt(tmp_path):
+    """An older configuration form cannot replace the server's receipt state."""
+    svc = _svc(tmp_path)
+    snapshot = svc.safe_settings()
+    snapshot["_update_consumed_check_id"] = ""
+    svc.store.settings["_update_consumed_check_id"] = "a" * 32
+    snapshot["auto_update"] = not svc.store.settings["auto_update"]
+
+    saved = svc.store.update_settings(svc.restore_masked_items(snapshot))
+
+    assert saved["auto_update"] is snapshot["auto_update"]
+    assert saved["_update_consumed_check_id"] == "a" * 32

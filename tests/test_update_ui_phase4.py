@@ -1691,8 +1691,10 @@ return {save:$('#up-advanced-message').innerHTML,catalogue:$('#up-release-messag
     assert "Catalogue unavailable" in result["catalogue"]
 
 
-def test_save_and_check_keeps_polling_after_a_lost_check_reply():
-    """Preserve a server-confirmed running check while hiding stale Apply."""
+@pytest.mark.parametrize("action", ["#up-check", "#up-channel-save"])
+@pytest.mark.parametrize("receipt_matches", [False, True])
+def test_poll_replaces_a_lost_check_error_only_for_the_same_receipt(action, receipt_matches):
+    """Polling preserves a known running check and clears only its own error."""
     result = _update_actions("""
 const document={activeElement:null,body:{}};
 let reads=0,requestId;
@@ -1703,25 +1705,32 @@ const j=async(url,options)=>{
     throw Error('Check reply lost');
   }
   if(++reads===1)return data;
-  return {...data,settings:{update_channel:'beta'},check_status:{
-    state:'available',channel:'beta',last_success_channel:'beta',
-    last_success_id:reads===2?'old':'new',last_success_request_id:reads===2?'':requestId,in_progress:reads===2}};
+  return {...data,settings:{update_channel:data.channel},check_status:{
+    state:'available',channel:data.channel,last_success_channel:data.channel,
+    last_success_id:reads===2?'old':'new',
+    last_success_request_id:reads===2?'':data.receiptMatches?requestId:'b'.repeat(32),
+    in_progress:reads===2}};
 };
 """, """
-$('#up-channel').value='beta';
-await click('#up-channel-save');
+$('#up-channel').value=data.channel;
+const message=data.action==='#up-check'?'#up-msg':'#up-advanced-message';
+await click(data.action);
 const during={heading:$('#up-update-heading').innerHTML,apply:!!$('#up-apply'),
-  checkDisabled:$('#up-update-actions').innerHTML.includes('id="up-check" disabled'),scheduled:timers.length>0};
+  checkDisabled:$('#up-update-actions').innerHTML.includes('id="up-check" disabled'),
+  scheduled:timers.length>0,message:$(message).innerHTML};
 timers.shift()?.();
 await new Promise(resolve=>setImmediate(resolve));
-return {during,applyAfterPoll:!!$('#up-apply'),reads};
-""", _payload(install={"kind": "git", "can_apply": True}, worker_reserved=False,
+return {during,applyAfterPoll:!!$('#up-apply'),reads,message:$(message).innerHTML};
+""", _payload(action=action, receiptMatches=receipt_matches,
+              channel="stable" if action == "#up-check" else "beta",
+              install={"kind": "git", "can_apply": True}, worker_reserved=False,
               check_status={"state": "available", "channel": "stable", "last_success_id": "old"}),
         timer="const timers=[];const setTimeout=callback=>timers.push(callback);")
     assert "Checking for updates" in result["during"]["heading"]
     assert result["during"]["scheduled"] and result["during"]["checkDisabled"]
-    assert not result["during"]["apply"]
-    assert result["applyAfterPoll"] and result["reads"] == 3
+    assert not result["during"]["apply"] and "Check reply lost" in result["during"]["message"]
+    assert result["applyAfterPoll"] is receipt_matches and result["reads"] == 3
+    assert ("Update check complete" if receipt_matches else "Check reply lost") in result["message"]
 
 
 def test_acknowledged_apply_keeps_same_receipt_hidden_after_worker_stops():
@@ -2278,3 +2287,36 @@ return {before,refresh,after:!!$('#up-preview-retry'),attempts};
               preview_request_pending=False),
         timer="const timers=[];const setTimeout=cb=>timers.push(cb);")
     assert result == {"before": False, "refresh": True, "after": True, "attempts": 1}
+
+
+@pytest.mark.parametrize("moved_focus", [False, True])
+def test_update_launch_preserves_keyboard_focus_on_an_available_control(moved_focus):
+    """Move focus to Refresh status only if launching displaced the focused action."""
+    result = _update_actions("""
+const document={activeElement:null,body:{}};
+let finish;
+const j=async url=>url==='/api/v1/command'?new Promise(resolve=>{finish=resolve;}):data;
+""", """
+const panel=$('#up-update-actions'), apply=$('#up-apply'), other=$('#up-channel');
+let markup=panel.innerHTML;
+Object.defineProperty(panel,'innerHTML',{get:()=>markup,set:value=>{
+  markup=value;
+  if(document.activeElement===apply)document.activeElement=document.body;
+  delete controls['#up-apply'];
+  delete controls['#up-status-retry'];
+  const retry=$('#up-status-retry');
+  if(retry)retry.focus=()=>{document.activeElement=retry;};
+}});
+apply.focus=()=>{throw Error('Focus sent to the removed Update now button');};
+document.activeElement=apply;
+const pending=click('#up-apply');
+if(data.movedFocus)document.activeElement=other;
+finish({ok:true,state:'launched',run_id:'run'});
+await pending;
+return {retryFocused:document.activeElement===$('#up-status-retry'),
+  otherFocused:document.activeElement===other,applyVisible:!!$('#up-apply')};
+""", _payload(movedFocus=moved_focus, worker_reserved=False,
+              install={"kind": "git", "can_apply": True},
+              check_status={"state": "available", "last_success_id": "checked"}))
+    assert result == {"retryFocused": not moved_focus, "otherFocused": moved_focus,
+                      "applyVisible": False}
