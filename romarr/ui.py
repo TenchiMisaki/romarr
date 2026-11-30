@@ -9287,9 +9287,11 @@ RENDER.update=async()=>{
     }
   };
   const readUpdateStatus=timeout=>updateRequest('/api/v1/update',undefined,timeout).catch(()=>null);
-  let d=await readUpdateStatus();
   const currentUpdate=()=>((typeof activePage!=='string'||activePage==='update')
     &&(viewVersion===null||pageVersion===viewVersion));
+  if(!currentUpdate())return;
+  $('#page').innerHTML='<div class="empty" role="status">Reading update status…</div>';
+  let d=await readUpdateStatus();
   if(!currentUpdate())return;
   if(!d||d.error||typeof d.running_version!=='string'){
     $('#page').innerHTML='<div class="panel-note panel-warn">Could not read update status. <button class="btn ghost" id="up-status-retry">Retry status</button></div>';
@@ -9334,7 +9336,7 @@ RENDER.update=async()=>{
   const displayedTarget=data=>{
     const channel=data.settings?.update_channel||data.check_status?.channel||'stable';
     const candidate=channel==='nightly'?data.check_status?.latest_revision:data.latest_version;
-    return candidate?{channel,candidate}:null;
+    return candidate?{channel,candidate,check_id:data.check_status?.last_success_id||''}:null;
   };
   const automatic=(settings,install,preview)=>{
     if(!install.method&&(!install.kind||install.kind==='none'))return 'Unknown';
@@ -9480,7 +9482,7 @@ RENDER.update=async()=>{
     +'<div class="update-advanced-section"><h3>Choose a release channel</h3><p class="help">Stable is the best choice for most people. Pick RC for a release that’s almost ready, Beta to try changes early, or Alpha for the earliest previews. Nightly follows the latest code on main. Prerelease channels also include stable releases. You install prerelease and Nightly updates manually.</p>'
     +'<div class="row" style="flex-wrap:wrap"><label for="up-channel">Channel</label><select id="up-channel">'+[['stable','Stable'],['rc','Release candidate'],['beta','Beta'],['alpha','Alpha'],['nightly','Nightly']].map(([value,label])=>'<option value="'+value+'"'+(value===(d.settings?.update_channel||'stable')?' selected':'')+'>'+label+'</option>').join('')+'</select><button class="btn ghost" id="up-channel-save">Save and check</button><button class="btn ghost" id="up-releases">Browse releases</button></div><div id="up-release-list" class="help"></div></div>'
     +'<div class="update-advanced-section"><h3>Try a pull request</h3><p class="help">Try a change before it’s released. Review the changes and test results before running it. ROMarr can apply some pull requests directly to a Git checkout. For Docker, packaged apps, or a checkout ROMarr can’t update, use a separate preview build.</p>'
-    +'<div class="row" style="flex-wrap:wrap"><button class="btn ghost" id="up-pr-list">Find open PRs</button><select id="up-pr-choices" aria-label="Open pull requests" style="max-width:100%"><option value="">Choose a PR</option></select><label for="up-pr-number">PR number</label><input id="up-pr-number" type="number" min="1" max="999999" style="max-width:130px"><button class="btn ghost" id="up-pr-inspect">Inspect PR</button></div><div id="up-pr-result" style="overflow-wrap:anywhere"></div>'
+    +'<div class="row" style="flex-wrap:wrap"><button class="btn ghost" id="up-pr-list">Find open PRs</button><select id="up-pr-choices" aria-label="Open pull requests" style="max-width:100%"><option value="">Choose a PR</option></select><label for="up-pr-number">PR number</label><input id="up-pr-number" type="number" min="1" max="999999" style="max-width:130px"><button class="btn ghost" id="up-pr-inspect">Inspect PR</button></div><div id="up-pr-catalogue-message" role="status" aria-live="polite"></div><div id="up-pr-result" style="overflow-wrap:anywhere"></div>'
     +'<div id="up-active-preview"></div><div id="up-advanced-message" role="status" aria-live="polite"></div></div></details>'
     +((inst.method||inst.kind)==='docker'
       ?'<section class="card update-container-guide"><h3>How to update this container</h3>'
@@ -9530,6 +9532,7 @@ RENDER.update=async()=>{
   const requireFreshCheck=()=>{
     freshCheckAfter=successId(d);
     freshCheckRequired=true;
+    request++;
   };
   const refresh=async(background=false,timeout)=>{
     const generation=++request;
@@ -9554,8 +9557,8 @@ RENDER.update=async()=>{
         say('ROMarr received the previous preview request. Check the running build and self-update log to verify the result.',false,'#up-advanced-message');
       }else if(validPreviewGuard(d.preview_request_guard)&&d.preview_request_guard!==unverifiedPreviewRequest.guard
           &&d.preview_request_pending===false&&d.worker_reserved===false){
+        if(unverifiedPreviewRequest.inspection===inspection)clearInspection();
         unverifiedPreviewRequest=null;
-        clearInspection();
         say('The previous preview outcome could not be verified. Review the running build and active preview before starting a new action.',true,'#up-advanced-message');
       }
     }
@@ -9583,7 +9586,6 @@ RENDER.update=async()=>{
   const invalidateCheck=(inProgress=false)=>{
     if(!currentUpdate())return;
     requireFreshCheck();
-    request++;
     d={...d,check_status:{...d.check_status,state:'error',reason:'request_failed',in_progress:inProgress,latest_revision:''}};
     renderSummary(d);
     bindCheck();
@@ -9630,6 +9632,7 @@ RENDER.update=async()=>{
     const restoreFocus=manualCheck&&document.activeElement===button;
     if(manualCheck){
       manualCheckPending=true;
+      requireFreshCheck();
       const apply=$('#up-apply');
       if(apply)apply.disabled=true;
     }
@@ -9641,13 +9644,11 @@ RENDER.update=async()=>{
       if(!currentUpdate())return;
       if(name==='UpdateCheck'){
         if(result.error&&!result.busy)throw Error(result.error);
-        if(result.busy)requireFreshCheck();
         const refreshed=await refresh();
         if(!currentUpdate())return;
         if(result.busy)void poll(true);
         else if(result.ok===false||!refreshed)invalidateCheck();
-        else if(['available','current'].includes(result.state))freshCheckRequired=false;
-        if(result.ok!==false&&!result.busy&&!refreshed){
+        if(result.ok!==false&&!result.busy&&(!refreshed||freshCheckRequired)){
           say('Could not verify the update check. Try Check now again.',true,selector);
           return;
         }
@@ -9659,14 +9660,20 @@ RENDER.update=async()=>{
         startWorker(result,selector);
         return;
       }else if(!result.ok){
+        if(result.check_required)requireFreshCheck();
         await verifyWorkerStatus();
       }
       const completed=name==='UpdateCheck'&&['available','current'].includes(result.state);
       say(completed?'Update check complete.':result.error||result.message||'Done.',result.ok===false&&!result.busy,selector);
     }catch(error){
       if(currentUpdate()&&manualCheck)invalidateCheck();
-      if(currentUpdate()&&!manualCheck)await verifyWorkerStatus();
-      say(error.message,true,selector);
+      if(currentUpdate()&&!manualCheck){
+        if(![400,401,403].includes(error.responseStatus))requireFreshCheck();
+        await verifyWorkerStatus();
+        say(error.message+(freshCheckRequired?' Check status and run Check now before trying again.':''),true,selector);
+      }else{
+        say(error.message,true,selector);
+      }
     }
     finally{
       if(manualCheck){
@@ -9790,6 +9797,7 @@ RENDER.update=async()=>{
     e.target.disabled=true;
     const select=$('#up-channel'),channel=select.value;
     select.disabled=true;
+    requireFreshCheck();
     renderSummary(d);
     bindCheck();
     let confirmed=false, busyDeadline=null;
@@ -9823,7 +9831,10 @@ RENDER.update=async()=>{
           }
           if(!d.check_status?.in_progress){
             const timeLeft=busyDeadline-Date.now();
-            if(timeLeft>0)result=await cmd('UpdateCheck',null,timeLeft);
+            if(timeLeft>0){
+              requireFreshCheck();
+              result=await cmd('UpdateCheck',null,timeLeft);
+            }
             break;
           }
         }
@@ -9849,8 +9860,8 @@ RENDER.update=async()=>{
         return;
       }
       if(result.ok===false||!refreshed)invalidateCheck();
-      else if(['available','current'].includes(result.state))freshCheckRequired=false;
-      advancedSay(!refreshed?'Channel saved. Could not verify its update status.':result.message||'Channel saved',result.ok===false||!refreshed);
+      const verified=refreshed&&!freshCheckRequired;
+      advancedSay(!verified&&result.ok!==false?'Channel saved. Could not verify its update status.':result.error||result.message||'Channel saved',!verified||result.ok===false);
     }catch(error){
       if(currentUpdate()){
         const remaining=busyDeadline===null?5000:Math.min(5000,busyDeadline-Date.now());
@@ -9897,13 +9908,15 @@ RENDER.update=async()=>{
     finally{if(isCurrent())releaseButton.disabled=false;}
   };
   $('#up-pr-list').onclick=async e=>{
+    const catalogueSay=(message,bad)=>say(message,bad,'#up-pr-catalogue-message');
     e.target.disabled=true;
+    catalogueSay('');
     try{
       const result=await updateRequest('/api/v1/update/prs');if(!currentUpdate())return;if(result.error)throw Error(result.error);
       const choices=$('#up-pr-choices');choices.replaceChildren(new Option('Choose a PR',''));
       for(const pr of result.items||[])choices.add(new Option('#'+pr.number+' · '+pr.title,String(pr.number)));
-      if(!(result.items||[]).length)advancedSay('There are no open PRs. You can still inspect a specific open PR number.');
-    }catch(error){if(currentUpdate())advancedSay(error.message,true);}finally{if(currentUpdate())e.target.disabled=false;}
+      if(!(result.items||[]).length)catalogueSay('There are no open PRs. You can still inspect a specific open PR number.');
+    }catch(error){if(currentUpdate())catalogueSay(error.message,true);}finally{if(currentUpdate())e.target.disabled=false;}
   };
   const prNumber=$('#up-pr-number'),prResult=$('#up-pr-result');
   let inspection=0;
@@ -9978,7 +9991,7 @@ RENDER.update=async()=>{
         +(d.install?.can_apply&&pr.checks_passed&&!pr.draft&&!d.preview?'<label for="up-pr-ack">Type APPLY PR #'+pr.number+' to confirm running this code:</label><input id="up-pr-ack" autocomplete="off" style="max-width:100%;margin:8px 0"><button class="btn" id="up-pr-apply">Back up settings and apply this revision</button>':'<p class="help">In-app application is unavailable for this install or these checks. Use an isolated build or a verified native package.</p>');
       if($('#up-pr-apply'))$('#up-pr-apply').onclick=async event=>{
         if(!currentUpdate()||inspected!==inspection||event.target.disabled||operationBlocked()||!d.install?.can_apply||d.preview)return;
-        const launched=await runPreview(event.target,{path:'/apply',
+        const launched=await runPreview(event.target,{path:'/apply',inspection:inspected,
           payload:{number:pr.number,head:pr.head,base:pr.base,confirm:true,acknowledgement:$('#up-pr-ack').value}});
         if(launched&&currentUpdate()&&inspected===inspection)clearInspection();
       };

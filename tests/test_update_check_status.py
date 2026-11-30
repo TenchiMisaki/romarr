@@ -600,3 +600,30 @@ def test_changing_channel_after_record_does_not_reserve_notice(
     assert not notified
     assert svc.store.settings.get("_update_notified") != "1.8.2"
     assert svc.update_status()["check_status"]["state"] == "unknown"
+
+
+def test_browser_apply_requires_an_unused_check_receipt(tmp_path, monkeypatch):
+    """A second submission cannot launch from the same successful check."""
+    svc = _svc(tmp_path)
+    monkeypatch.setattr("romarr.app.VERSION", "1.8.1")
+    monkeypatch.setattr("romarr.app.get_build_info", lambda _: {"type": "release"})
+    env = selfupdate.Environment(kind="git", repo=str(tmp_path), branch="main",
+                                 python="python3", commit="abc", service="romarr")
+    monkeypatch.setattr(selfupdate, "detect", lambda: env)
+    launches = []
+    monkeypatch.setattr(selfupdate, "launch",
+                        lambda _env, ref: launches.append(ref) or {"ok": True})
+
+    def checked_target():
+        svc._record_update_check("available", "stable_release_version",
+                                 checked_channel="stable", latest="1.8.2")
+        return {"channel": "stable", "candidate": "1.8.2",
+                "check_id": svc.store.settings["_update_last_success_id"]}
+
+    first = checked_target()
+    assert svc.apply_update(displayed_target=first)["ok"]
+    assert svc.apply_update(displayed_target=first)["stale"]
+    second = checked_target()
+    assert svc.apply_update(displayed_target=first)["stale"]
+    assert svc.apply_update(displayed_target=second)["ok"]
+    assert launches == ["refs/tags/v1.8.2", "refs/tags/v1.8.2"]

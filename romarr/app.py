@@ -868,6 +868,7 @@ class ROMarr:
         self._lock = threading.Lock()
         # A manual check and the daily sweep must never overlap or auto-apply twice.
         self._update_check_lock = threading.Lock()
+        self._last_apply_check_id: str | None = None
         # Preview validation can do network I/O before the detached worker claims ownership.
         self._preview_request_lock = threading.Lock()
         self._last_preview_request_id = ""
@@ -9644,6 +9645,7 @@ class ROMarr:
             channel = str(self.store.settings.get("update_channel")
                           or "stable").lower()
             revision = ""
+            check_id = None
             if channel not in release_controls.CHANNELS:
                 return {"ok": False, "error": f"unknown update channel {channel!r}"}
             if displayed_target is not None:
@@ -9660,6 +9662,11 @@ class ROMarr:
                         or displayed_target.get("candidate") != candidate):
                     return {"ok": False, "stale": True,
                             "error": "The available update changed. Check again before installing."}
+                check_id = displayed_target.get("check_id")
+                if "check_id" in displayed_target and (
+                        check_id != check["last_success_id"] or check_id == self._last_apply_check_id):
+                    return {"ok": False, "stale": True,
+                            "error": "The update check is no longer valid for installation. Check again before installing."}
                 if channel == "nightly":
                     revision = candidate
             if expected_channel and (
@@ -9692,8 +9699,14 @@ class ROMarr:
                 return {"ok": False, "error": why}
             # The same lock protects HTTP settings writes. The target remains
             # pinned to the checked release, never re-read as origin/main.
+            # Consume a browser check before handing off to the worker. A delayed
+            # duplicate must fail even after the worker releases its reservation.
+            if check_id is not None:
+                self._last_apply_check_id = check_id
             result = (selfupdate.launch(env, target, expected_revision=revision)
                       if revision else selfupdate.launch(env, target))
+            if check_id is not None and not result.get("ok"):
+                result["check_required"] = True
         if result.get("ok"):
             self.store.record(Event(kind="update", game="", platform="",
                                     release=VERSION,
@@ -13799,7 +13812,8 @@ def make_handler(service: ROMarr):
                     target = body["target"]
                     if (not isinstance(target, dict)
                             or not isinstance(target.get("channel"), str)
-                            or not isinstance(target.get("candidate"), str)):
+                            or not isinstance(target.get("candidate"), str)
+                            or ("check_id" in target and not isinstance(target["check_id"], str))):
                         return self._json(400, {"error": "Invalid update target"})
                     return self._json(200, service.apply_update(displayed_target=target))
                 return self._json(200, service.run_command(name))

@@ -180,11 +180,13 @@ return {command};
 """, _payload(
         settings={"update_channel": channel},
         check_status={"state": "available", "channel": channel,
-                      "running_revision": "a" * 40, "latest_revision": candidate},
+                      "running_revision": "a" * 40, "latest_revision": candidate,
+                      "last_success_id": "verified-check"},
         install={"kind": "git", "can_apply": True},
     ))
     assert result["command"] == {
-        "name": "ApplyUpdate", "target": {"channel": channel, "candidate": candidate},
+        "name": "ApplyUpdate",
+        "target": {"channel": channel, "candidate": candidate, "check_id": "verified-check"},
     }
 
 
@@ -473,7 +475,8 @@ const j=async(path)=>{
     commandResponseStatus=200;
     return {ok:true,state:'available'};
   }
-  return data;
+  return failed?data:{...data,check_status:{...data.check_status,channel:'stable',
+    last_success_channel:'stable',last_success_id:'new-check'}};
 };
 """)
     exercise = """
@@ -603,16 +606,21 @@ return {enabled,disabled,submissions,visible:$('#up-pr-result').innerHTML.includ
     assert result == {"enabled": True, "disabled": True, "submissions": 0, "visible": True}
 
 
-def test_preview_launch_preserves_a_newer_inspection():
+@pytest.mark.parametrize("lost", [False, True])
+def test_preview_launch_preserves_a_newer_inspection(lost):
     result = _update_actions("""
-let finishLaunch;
+let finishLaunch,rejectLaunch,guardChanged=false;
 const j=async(url,options)=>{
   if(url==='/api/v1/update/pr'){
     const {number}=JSON.parse(options.body);
     return {number,title:'Review '+number,checks_passed:true};
   }
-  if(url==='/api/v1/update/pr/apply')return new Promise(resolve=>{finishLaunch=resolve;});
-  return data;
+  if(url==='/api/v1/update/pr/apply')return new Promise((resolve,reject)=>{
+    finishLaunch=resolve;
+    rejectLaunch=reject;
+  });
+  return {...data,preview_request_guard:guardChanged?'b'.repeat(32):data.preview_request_guard,
+    preview_request_pending:false,worker_reserved:false};
 };
 """, """
 $('#up-pr-number').value='22';
@@ -621,10 +629,15 @@ const launching=click('#up-pr-apply');
 while(!finishLaunch)await Promise.resolve();
 $('#up-pr-number').value='23';
 await click('#up-pr-inspect');
-finishLaunch({ok:true,run_id:'older-preview'});
+if(data.lost){
+  guardChanged=true;
+  rejectLaunch(Error('Reply lost'));
+}else{
+  finishLaunch({ok:true,run_id:'older-preview'});
+}
 await launching;
 return {details:$('#up-pr-result').innerHTML};
-""", _payload(install={"kind": "git", "can_apply": True}))
+""", _payload(lost=lost, install={"kind": "git", "can_apply": True}))
     assert "#23 Review 23" in result["details"]
 
 
@@ -732,7 +745,7 @@ return {aborted:signal.aborted,reads,checkDisabled:$('#up-update-actions').inner
         assert not result["applyVisible"]
     else:
         assert result["reads"] == 2 and result["checkDisabled"]
-        assert result["applyDisabled"] and result["retry"]
+        assert not result["applyVisible"] and result["retry"]
 
 
 def test_prelaunch_status_cannot_clear_the_new_worker():
@@ -792,7 +805,7 @@ def test_plugin_completion_cannot_supersede_a_manual_check():
     result = _update_actions("""
 const document={activeElement:null,body:{}};
 let finishPlugin,finishCheck,reads=0;
-const verified={...data,check_status:{state:'available',channel:'stable',last_success_id:'new'}};
+const verified={...data,check_status:{state:'available',channel:'stable',last_success_channel:'stable',last_success_id:'new'}};
 const j=async(url,options)=>{
   if(url==='/api/v1/command'){
     if(JSON.parse(options.body).name==='PluginUpdate')return new Promise(resolve=>{finishPlugin=resolve;});
@@ -867,7 +880,7 @@ return {submitted,applyVisible:!!$('#up-apply'),message:$('#up-msg').innerHTML};
 """, _payload(install={"kind": "git", "can_apply": True},
               check_status={"state": "available"}))
     assert result["submitted"] == {
-        "name": "ApplyUpdate", "target": {"channel": "stable", "candidate": "1.8.2"},
+        "name": "ApplyUpdate", "target": {"channel": "stable", "candidate": "1.8.2", "check_id": ""},
     }
     assert not result["applyVisible"] and "Target changed" in result["message"]
 
@@ -910,7 +923,8 @@ const pending=click('#up-check');
 while(!resume)await Promise.resolve();
 timers.shift()();
 await Promise.resolve();
-resume({...data,check_status:{state:'available'}});
+resume({...data,check_status:{state:'available',channel:'stable',
+  last_success_channel:'stable',last_success_id:'new-check'}});
 await pending;
 return {reads,applyVisible:!!$('#up-apply'),message:$('#up-msg').innerHTML};
 """, _payload(install={"kind": "git", "can_apply": True}),
@@ -1141,7 +1155,8 @@ let saved=false,checks=0;
 const j=async url=>{
   if(url==='/api/v1/config'){saved=true;return {};}
   if(url==='/api/v1/command')return ++checks===1?{ok:false,busy:true}:{ok:true,state:'current',message:'Beta checked'};
-  return saved?{...data,settings:{update_channel:'beta'},check_status:{state:'current'}}:data;
+  return saved?{...data,settings:{update_channel:'beta'},check_status:{state:'current',
+    channel:'beta',last_success_channel:'beta',last_success_id:checks>=2?'new-check':''}}:data;
 };
 """, """
 $('#up-channel').value='beta';
@@ -1167,24 +1182,37 @@ def test_failed_check_displays_last_successful_release_for_the_same_channel():
     assert 'id="up-apply"' not in html and "9.9.9" not in html
 
 
-@pytest.mark.parametrize("status_available", [True, False])
-def test_lost_apply_response_requires_a_verified_status_before_trying_again(status_available):
+@pytest.mark.parametrize("worker_status", ["idle", "busy", "offline"])
+def test_lost_apply_response_keeps_apply_hidden_until_a_new_check(worker_status):
     result = _update_actions("""
-let applies=0,reads=0;
-const j=async url=>{
-  if(url==='/api/v1/command'){applies++;throw Error('Response lost');}
-  if(++reads===1)return {...data,worker_reserved:false};
-  if(!data.status_available)throw Error('Status offline');
-  return {...data,worker_reserved:true};
+const document={activeElement:null,body:{}};
+let applies=0,reads=0,checked=false;
+const j=async(url,options)=>{
+  if(url==='/api/v1/command'){
+    if(JSON.parse(options.body).name==='UpdateCheck'){
+      checked=true;
+      return {ok:true,state:'available'};
+    }
+    applies++;
+    throw Error('Response lost');
+  }
+  if(++reads>1&&data.worker_status==='offline')throw Error('Status offline');
+  return {...data,worker_reserved:reads>1&&data.worker_status==='busy',
+    check_status:{...data.check_status,last_success_id:checked?'fresh-check':'first-check'}};
 };
 """, """
 await click('#up-apply');
-await click('#up-apply');
-return {applies,reads,actions:$('#up-update-actions').innerHTML};
-""", _payload(status_available=status_available, install={"kind": "git", "can_apply": True},
-              check_status={"state": "available"}))
-    assert (result["applies"], result["reads"]) == (1, 2)
-    assert 'id="up-apply" disabled' in result["actions"] and "Refresh status" in result["actions"]
+const afterLoss=$('#up-update-actions').innerHTML;
+if(data.worker_status==='idle')await click('#up-check');
+return {applies,reads,afterLoss,afterCheck:!!$('#up-apply')};
+""", _payload(worker_status=worker_status, install={"kind": "git", "can_apply": True},
+              check_status={"state": "available", "channel": "stable",
+                            "last_success_channel": "stable"}))
+    assert result["applies"] == 1
+    assert result["reads"] == (3 if worker_status == "idle" else 2)
+    assert 'id="up-apply"' not in result["afterLoss"]
+    assert ("Refresh status" in result["afterLoss"]) == (worker_status != "idle")
+    assert result["afterCheck"] == (worker_status == "idle")
 
 
 def test_stale_nightly_comparison_cannot_override_installed_build_identity():
@@ -1230,7 +1258,8 @@ const j=async url=>url==='/api/v1/update'?data:{message:'Service unavailable'};
 commandResponseStatus=503;
 $('#up-channel').value='stable';
 await click(data.catalog);
-return {message:$('#up-advanced-message').innerHTML,enabled:!$(data.catalog).disabled};
+const message=data.catalog==='#up-pr-list'?'#up-pr-catalogue-message':'#up-advanced-message';
+return {message:$(message).innerHTML,enabled:!$(data.catalog).disabled};
 """, _payload(catalog=catalog))
     assert result["enabled"]
     assert "Service unavailable" in result["message"]
@@ -1389,3 +1418,77 @@ return {warning,retry,cleared:note.hidden,writes,
     assert result["warning"] == "Installed plugin revisions could not be refreshed. Use Refresh status."
     assert result["retry"] and result["cleared"] and result["writes"] == 1
     assert "Plugin updated" in result["message"] and "bbbbbbbb" in result["inventory"]
+
+
+@pytest.mark.parametrize("action", ["#up-check", "#up-channel-save"])
+@pytest.mark.parametrize("fresh", [False, True])
+def test_successful_check_reply_requires_a_new_status_receipt(action, fresh):
+    result = _update_actions("""
+const document={activeElement:null,body:{}};
+let checked=false;
+const j=async url=>{
+  if(url==='/api/v1/config')return {};
+  if(url==='/api/v1/command'){
+    checked=true;
+    return {ok:true,state:'available'};
+  }
+  if(checked&&data.fresh)return {...data,check_status:{...data.check_status,last_success_id:'new'}};
+  return data;
+};
+""", """
+$('#up-channel').value='stable';
+await click(data.action);
+return {apply:!!$('#up-apply')};
+""", _payload(action=action, fresh=fresh, install={"kind": "git", "can_apply": True},
+              check_status={"state": "available", "channel": "stable",
+                            "last_success_channel": "stable", "last_success_id": "old"}))
+    assert result["apply"] is fresh
+
+
+def test_catalogue_error_does_not_overwrite_channel_result():
+    result = _update_actions("""
+const document={activeElement:null,body:{}};
+let rejectCatalogue;
+const j=async url=>{
+  if(url==='/api/v1/update/prs')return new Promise((_,reject)=>{rejectCatalogue=reject;});
+  return data;
+};
+""", """
+$('#up-advanced-message').innerHTML='Channel saved';
+const pending=click('#up-pr-list');
+rejectCatalogue(Error('Catalogue unavailable'));
+await pending;
+return {advanced:$('#up-advanced-message').innerHTML,catalogue:$('#up-pr-catalogue-message').innerHTML};
+""", _payload())
+    assert result["advanced"] == "Channel saved"
+    assert "Catalogue unavailable" in result["catalogue"]
+
+
+def test_update_replaces_previous_page_before_waiting_for_status():
+    start = ui.JS.index("RENDER.update=async()=>")
+    stop = ui.JS.index("RENDER.logs=async()=>", start)
+    setup = _BASE.replace("const j=async()=>data;", """
+let finish;
+const j=()=>new Promise(resolve=>{finish=resolve;});
+""")
+    exercise = """
+(async()=>{
+  root.innerHTML='<button>Previous page action</button>';
+  const pending=RENDER.update();
+  const loading=root.innerHTML;
+  finish(data);
+  await pending;
+  console.log(JSON.stringify(loading));
+})().catch(e=>{console.error(String(e));process.exitCode=1;});
+"""
+    source = setup + _helpers() + ui.JS[start:stop] + exercise
+    loading = json.loads(_node(source, _payload()))
+    assert "Reading update status" in loading
+    assert "Previous page action" not in loading
+
+
+def test_apply_replacement_in_final_markup_stays_disabled_while_worker_is_reserved():
+    html = _update(_payload(install={"kind": "git", "can_apply": True},
+                            check_status={"state": "available"}, worker_reserved=True))["html"]
+    assert 'id="up-apply" disabled' in html
+    assert 'id="up-status-retry"' in html

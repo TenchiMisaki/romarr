@@ -1,4 +1,5 @@
 """Exercise update owner controls through the actual authenticated HTTP handler."""
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from http.server import ThreadingHTTPServer
 import threading
 import requests
@@ -59,11 +60,13 @@ def test_apply_command_passes_the_displayed_target_to_the_service(endpoint, monk
                         lambda self, **kwargs: captured.append(kwargs) or {"ok": True})
     url = endpoint + "/api/v1/command"
     headers = {"X-Api-Key": "test-update-owner"}
-    target = {"channel": "beta", "candidate": "1.9.0-beta.1"}
+    target = {"channel": "beta", "candidate": "1.9.0-beta.1", "check_id": "fixture"}
     assert requests.post(url, headers=headers, timeout=5,
                          json={"name": "ApplyUpdate", "target": target}).json()["ok"]
     assert requests.post(url, headers=headers, timeout=5,
                          json={"name": "ApplyUpdate", "target": None}).status_code == 400
+    assert requests.post(url, headers=headers, timeout=5,
+                         json={"name": "ApplyUpdate", "target": {**target, "check_id": None}}).status_code == 400
     assert requests.post(url, headers=headers, timeout=5,
                          json={"name": "ApplyUpdate"}).json()["ok"]
     assert captured == [{"displayed_target": target}, {}]
@@ -171,3 +174,43 @@ def test_preview_request_id_requires_a_guard(endpoint, monkeypatch):
     )
     assert response.status_code == 400
     assert "requires a valid preview request guard" in response.json()["error"]
+
+
+def test_simultaneous_preview_submissions_share_one_admission(endpoint, monkeypatch):
+    """Two browser tabs submitting the same status can validate only once."""
+    entered = threading.Event()
+    release = threading.Event()
+    start = threading.Barrier(2)
+    calls = []
+
+    def apply(_service, body):
+        calls.append(body)
+        entered.set()
+        assert release.wait(5)
+        return {"ok": True}
+
+    monkeypatch.setattr(release_controls, "apply_pr", apply)
+    auth = {"X-Api-Key": "test-update-owner"}
+    update = endpoint + "/api/v1/update"
+    guard = requests.get(update, headers=auth, timeout=5).json()["preview_request_guard"]
+
+    def submit(request_id):
+        start.wait(timeout=5)
+        headers = {**auth, "X-Romarr-Preview-Guard": guard,
+                   "X-Romarr-Preview-Request": request_id}
+        return requests.post(update + "/pr/apply", headers=headers, json={"number": 7},
+                             timeout=6).json()
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        submissions = [pool.submit(submit, request_id) for request_id in ("a" * 32, "b" * 32)]
+        try:
+            assert entered.wait(5)
+            completed, _ = wait(submissions, timeout=4, return_when=FIRST_COMPLETED)
+            assert len(completed) == 1
+            rejected = completed.pop().result()
+            assert rejected["ok"] is False
+            assert "status changed" in rejected["error"]
+        finally:
+            release.set()
+        assert sum(result.result()["ok"] for result in submissions) == 1
+    assert calls == [{"number": 7}]
