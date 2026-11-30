@@ -150,12 +150,54 @@ def test_update_page_docker_configured_is_not_effective():
 def test_update_page_git_eligible_keeps_manual_action():
     """Keep the original Update now action for capable Git installations."""
     html = _update(_payload(
-        check_status={"state": "available"},
+        check_status={"state": "available", "channel": "stable"},
         install={"kind": "git", "can_apply": True},
         settings={"auto_update": True, "auto_update_effective": True},
     ))["html"]
     assert "ROMarr can install Stable updates automatically." in html
     assert 'id="up-apply"' in html
+
+
+@pytest.mark.parametrize("channel,candidate", [("stable", "1.8.2"), ("nightly", "b" * 40)])
+def test_update_page_sends_the_displayed_target(channel, candidate):
+    """The actual Update action preserves the full verified release or revision."""
+    result = _update_actions("""
+const document={activeElement:null,body:{}};
+let command=null;
+const j=async(url,options)=>{
+  if(url==='/api/v1/command'){
+    command=JSON.parse(options.body);
+    return {ok:false,stale:true,error:'Target changed'};
+  }
+  return data;
+};
+""", """
+await click('#up-apply');
+return {command};
+""", _payload(
+        settings={"update_channel": channel},
+        check_status={"state": "available", "channel": channel,
+                      "running_revision": "a" * 40, "latest_revision": candidate},
+        install={"kind": "git", "can_apply": True},
+    ))
+    assert result["command"] == {
+        "name": "ApplyUpdate", "target": {"channel": channel, "candidate": candidate},
+    }
+
+
+@pytest.mark.parametrize("check", [
+    {"state": "error", "channel": "stable"},
+    {"state": "available", "channel": "stable", "in_progress": True},
+    {"state": "available", "channel": "nightly", "latest_revision": "b" * 8},
+])
+def test_update_page_requires_a_verified_target_for_install(check):
+    """Do not show an install action on pending, failed, or incomplete checks."""
+    result = _update(_payload(
+        settings={"update_channel": check["channel"]},
+        check_status={"running_revision": "a" * 40, **check},
+        install={"kind": "git", "can_apply": True},
+    ))
+    assert 'id="up-apply"' not in result["html"]
 
 
 def test_update_page_legacy_absence_is_honest():
