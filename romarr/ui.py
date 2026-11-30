@@ -9303,7 +9303,8 @@ RENDER.update=async()=>{
   const workerStatusBlocks=data=>data.preview_request_pending===true
     ||data.worker_reserved===true||data.worker_reserved===null;
   const operationBlocked=()=>actionPending()||pendingWorker!==null||statusRetryRequired||workerStatusBlocks(d);
-  const canRetryPreview=data=>unverifiedPreviewRequest?.guard
+  const validPreviewGuard=value=>typeof value==='string'&&/^[0-9a-f]{32}$/.test(value);
+  const canRetryPreview=data=>validPreviewGuard(unverifiedPreviewRequest?.guard)
     &&data.preview_request_guard===unverifiedPreviewRequest.guard
     &&data.preview_request_pending===false&&data.worker_reserved===false;
   const inst=d.install||{};
@@ -9372,6 +9373,7 @@ RENDER.update=async()=>{
         +esc(plugin.ref||'Default')+'</td><td>'+(plugin.commit?'<code>'+esc(plugin.commit.slice(0,8))+'</code>':'—')+'</td></tr>').join('')
       +'</tbody></table></div></section>';
   };
+  let settingsMarkup='';
   const renderSummary=data=>{
     const settings=data.settings||{}, install=data.install||{}, check=data.check_status||{};
     const channel=settings.update_channel||check.channel||'stable';
@@ -9381,7 +9383,8 @@ RENDER.update=async()=>{
     const positive=['available','current'].includes(check.state);
     const nightlyMatch=validSha(check.running_revision)&&validSha(check.latest_revision)
       &&(check.running_revision===check.latest_revision)===(check.state==='current');
-    const verdict=updateVerdict({...check,channel,state:stale||(nightly&&positive&&!nightlyMatch)?'unknown':check.state});
+    const verdict=updateVerdict({...check,channel,
+      state:stale||(positive&&(freshCheckRequired||(nightly&&!nightlyMatch)))?'unknown':check.state});
     const state=check.in_progress?'checking':verdict.state;
     const labels={available:'Update available',current:'Up to date',error:'Update check failed',
       unknown:'Update status unverified',never_checked:'Update check pending',checking:'Checking for updates'};
@@ -9442,7 +9445,7 @@ RENDER.update=async()=>{
       +info('Source revision',known?'<code title="'+esc(build.source_revision)+'">'+esc(build.source_revision.slice(0,8))+'</code>':'—')
       +'</div><p class="help update-install">'+esc(kind)+(known?' · <code>'+esc(build.source_ref)+'</code>':'')+'</p>'
       +(lastSuccess?'<p class="help update-install">Last successful check · '+lastSuccess+'</p>':'');
-    $('#up-settings-card').innerHTML='<section class="card update-installation-card"><h3>About this installation</h3>'
+    const installationMarkup='<section class="card update-installation-card"><h3>About this installation</h3>'
       +'<p class="help">Manage automatic updates in <a href="#general">Settings → General</a>.</p>'
       +'<table class="update-settings"><thead><tr><th scope="col">Setting</th>'
       +'<th scope="col">Status</th><th scope="col">Details</th></tr></thead><tbody>'
@@ -9456,6 +9459,10 @@ RENDER.update=async()=>{
         ?(settings.auto_update_plugins===true?'Updates installed plugins while ROMarr is running.'
         :settings.auto_update_plugins===false?'Use Update plugins now to update manually.':'Schedule could not be verified.'): 'No ROM Hub plugins are installed.')
       +'</tbody></table></section>';
+    if(installationMarkup!==settingsMarkup){
+      $('#up-settings-card').innerHTML=installationMarkup;
+      settingsMarkup=installationMarkup;
+    }
     $('#up-update-log').innerHTML=data.update_log
       ?'<div class="card"><h3>Last self-update log</h3>'
        +'<pre style="font:12px/1.6 ui-monospace,Menlo,monospace;color:var(--dim);white-space:pre-wrap;max-height:40vh;overflow:auto">'
@@ -9542,7 +9549,8 @@ RENDER.update=async()=>{
     if(unverifiedPreviewRequest){
       if(unverifiedPreviewRequest.id===d.last_preview_request_id){
         unverifiedPreviewRequest=null;
-      }else if(d.preview_request_guard&&d.preview_request_guard!==unverifiedPreviewRequest.guard
+        say('ROMarr received the previous preview request. Check the running build and self-update log to verify the result.',false,'#up-advanced-message');
+      }else if(validPreviewGuard(d.preview_request_guard)&&d.preview_request_guard!==unverifiedPreviewRequest.guard
           &&d.preview_request_pending===false&&d.worker_reserved===false){
         unverifiedPreviewRequest=null;
         clearInspection();
@@ -9684,8 +9692,9 @@ RENDER.update=async()=>{
   function syncAdvancedActions(){
     $('#up-channel-save').disabled=operationBlocked();
     const restore=$('#up-pr-restore'), preview=$('#up-pr-apply');
-    if(restore)restore.disabled=operationBlocked();
-    if(preview)preview.disabled=operationBlocked()||!d.install?.can_apply||!!d.preview;
+    const previewBlocked=operationBlocked()||!validPreviewGuard(d.preview_request_guard);
+    if(restore)restore.disabled=previewBlocked;
+    if(preview)preview.disabled=previewBlocked||!d.install?.can_apply||!!d.preview;
   }
   function bindCheck(){
     syncAdvancedActions();
@@ -9900,7 +9909,7 @@ RENDER.update=async()=>{
     return updateRequest('/api/v1/update/pr'+path,{method:'POST',headers,body:JSON.stringify(payload)});
   };
   const runPreview=async(button,request)=>{
-    if(!currentUpdate()||actionPending())return false;
+    if(!currentUpdate()||actionPending()||!validPreviewGuard(d.preview_request_guard))return false;
     if(request.id ? request!==unverifiedPreviewRequest||!canRetryPreview(d) : operationBlocked())return false;
     previewPending=true;
     button.disabled=true;
@@ -9976,11 +9985,12 @@ RENDER.update=async()=>{
     $('#up-active-preview').innerHTML=preview
       ?'<div class="panel-note"><b>Active preview: PR #'+esc(String(preview.number))+'</b> · '+esc(preview.head.slice(0,12))
        +'<p>Automatic ROMarr installation was turned off for this preview. After restoring, you can turn it back on in Settings → General. Restoring keeps your current settings.</p>'
-       +'<button class="btn ghost" id="up-pr-restore"'+(operationBlocked()?' disabled':'')+'>Restore previous code</button></div>'
+       +'<button class="btn ghost" id="up-pr-restore"'+(operationBlocked()||!validPreviewGuard(d.preview_request_guard)?' disabled':'')+'>Restore previous code</button></div>'
       :'';
     const restore=$('#up-pr-restore');
     if(restore)restore.onclick=async e=>{
-      if(!currentUpdate()||operationBlocked()||d.preview?.backup_id!==preview.backup_id
+      if(!currentUpdate()||e.target.disabled||operationBlocked()||!validPreviewGuard(d.preview_request_guard)
+          ||d.preview?.backup_id!==preview.backup_id
           ||!confirm('Restore the previous code for PR #'+preview.number+'? Current settings are kept.'))return;
       await runPreview(e.currentTarget||e.target,{path:'/restore',payload:{confirm:true,backup_id:preview.backup_id}});
     };

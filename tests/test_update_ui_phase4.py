@@ -96,6 +96,7 @@ def _payload(**overrides) -> dict:
     result = {
         "running_version": "1.8.1",
         "latest_version": "1.8.2",
+        "preview_request_guard": "e" * 32,
         "update_available": False,
         "check_status": {"state": "never_checked"},
         "install": {"kind": "docker", "can_apply": False},
@@ -964,11 +965,12 @@ return {visible,submitted,paused,configWrites};
 
 def test_preview_apply_blocks_regular_operations_until_the_preview_worker_is_launched():
     result = _update_actions("""
-let submitted=[],resumePreview;
+let submitted=[],resumePreview,previewGuard;
 const j=async(url,options)=>{
   if(url==='/api/v1/update/pr')return {number:22,title:'Preview',head:'a'.repeat(40),
     base:'b'.repeat(40),checks_passed:true};
   if(url==='/api/v1/update/pr/apply'){
+    previewGuard=options.headers['X-ROMarr-Preview-Guard'];
     submitted.push(JSON.parse(options.body));
     return new Promise(resolve=>{resumePreview=resolve;});
   }
@@ -986,10 +988,10 @@ await click('#up-check');
 await click('#up-channel-save');
 resumePreview({ok:true});
 await launch;
-return {submitted,stillPaused:$('#up-channel-save').disabled};
+return {submitted,previewGuard,stillPaused:$('#up-channel-save').disabled};
 """, _payload(install={"kind": "git", "can_apply": True},
               check_status={"state": "available"}))
-    assert result == {"stillPaused": True, "submitted": [{
+    assert result == {"stillPaused": True, "previewGuard": "e" * 32, "submitted": [{
         "number": 22, "head": "a" * 40, "base": "b" * 40,
         "confirm": True, "acknowledgement": "APPLY PR #22",
     }]}
@@ -1018,12 +1020,13 @@ receipt=requestId;
 await click('#up-status-retry');
 await new Promise(resolve=>setImmediate(resolve));
 return {blockedWithIdleWorker,blockedWithDifferentReceipt,
-  unlocked:!$('#up-channel-save').disabled,hasId:/^[0-9a-f]{32}$/.test(requestId)};
+  unlocked:!$('#up-channel-save').disabled,hasId:/^[0-9a-f]{32}$/.test(requestId),
+  accounted:$('#up-advanced-message').innerHTML.includes('received the previous preview request')};
 """, _payload(worker_reserved=False, preview_request_pending=False,
               preview={"number": 11, "head": "a" * 40, "backup_id": "backup-a"}),
         timer="const setTimeout=()=>{};")
     assert result == {"blockedWithIdleWorker": True, "blockedWithDifferentReceipt": True,
-                      "unlocked": True, "hasId": True}
+                      "unlocked": True, "hasId": True, "accounted": True}
 
 
 def test_reopened_update_page_respects_an_existing_worker_claim():
