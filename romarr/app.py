@@ -9307,12 +9307,18 @@ class ROMarr:
                 settings["_latest_version"] = latest
             if state in ("current", "available"):
                 settings["_update_last_success"] = stamp
+                settings["_update_last_success_channel"] = checked_channel
+                settings["_update_last_success_version"] = latest
             self.store.save()
 
     def _update_check_view(self) -> dict:
         """Snapshot the check verdict; invalidate it after a build/channel change."""
         with self._lock:
             settings = dict(self.store.settings)
+        return self._update_check_from_settings(settings)
+
+    def _update_check_from_settings(self, settings: dict) -> dict:
+        """Read a settings snapshot, or live settings while the caller holds _lock."""
         channel = str(settings.get("update_channel") or "stable").lower()
         state = str(settings.get("_update_state") or "never_checked")
         reason = str(settings.get("_update_reason") or "not_checked")
@@ -9344,6 +9350,8 @@ class ROMarr:
             "channel": channel,
             "last_attempt_at": settings.get("_update_last_attempt") or "",
             "last_success_at": settings.get("_update_last_success") or "",
+            "last_success_channel": settings.get("_update_last_success_channel") or "",
+            "last_success_version": settings.get("_update_last_success_version") or "",
             "last_error": (settings.get("_update_error") or ""
                            if state == "error" else ""),
             "latest_version": settings.get("_latest_version") or "",
@@ -9536,13 +9544,8 @@ class ROMarr:
             self._update_check_lock.release()
 
     def apply_update(self, *, expected_channel: str = "",
-                     expected_release: str = "") -> dict:
-        """Launch an explicit Git update; scheduled calls pin the checked target.
-
-        The optional expectation is only passed by a completed stable check.
-        Manual ApplyUpdate retains its original setting-driven behavior. The
-        channel, queue and target are validated under one lock through launch.
-        """
+                     expected_release: str = "", displayed_target: dict | None = None) -> dict:
+        """Launch the checked update, validating any caller's target under the launch lock."""
         from . import selfupdate
 
         env = selfupdate.detect()
@@ -9553,8 +9556,24 @@ class ROMarr:
         with self._lock:
             channel = str(self.store.settings.get("update_channel")
                           or "stable").lower()
+            revision = ""
             if channel not in release_controls.CHANNELS:
                 return {"ok": False, "error": f"unknown update channel {channel!r}"}
+            if displayed_target is not None:
+                if not isinstance(displayed_target, dict):
+                    return {"ok": False, "error": "Invalid update target"}
+                if release_controls.active_preview(env):
+                    return {"ok": False, "stale": True,
+                            "error": "A pull request preview is active. Restore your previous build before installing an update."}
+                check = self._update_check_from_settings(self.store.settings)
+                candidate = check["latest_revision"] if channel == "nightly" else check["latest_version"]
+                if (check["state"] != "available" or check["in_progress"]
+                        or not candidate or displayed_target.get("channel") != channel
+                        or displayed_target.get("candidate") != candidate):
+                    return {"ok": False, "stale": True,
+                            "error": "The available update changed. Check again before installing."}
+                if channel == "nightly":
+                    revision = candidate
             if expected_channel and (
                     channel != expected_channel
                     or not self.store.settings.get("auto_update", False)
@@ -9585,7 +9604,8 @@ class ROMarr:
                 return {"ok": False, "error": why}
             # The same lock protects HTTP settings writes. The target remains
             # pinned to the checked release, never re-read as origin/main.
-            result = selfupdate.launch(env, target)
+            result = (selfupdate.launch(env, target, expected_revision=revision)
+                      if revision else selfupdate.launch(env, target))
         if result.get("ok"):
             self.store.record(Event(kind="update", game="", platform="",
                                     release=VERSION,
@@ -9625,6 +9645,7 @@ class ROMarr:
         return {
             "running_version": VERSION,
             "preview": release_controls.active_preview(env),
+            "worker_reserved": selfupdate.worker_reserved(env),
             "channels": list(release_controls.CHANNELS),
             "build": get_build_info(VERSION),
             "latest_version": check["latest_version"],
@@ -13669,13 +13690,20 @@ def make_handler(service: ROMarr):
                     return self._json(400, {"error": "name is required"})
                 # The Decompress command takes options in the body: which
                 # directory, whether to delete originals after verification,
-                # and whether this is a dry run. Every other command keeps its
-                # no-argument shape.
+                # and whether this is a dry run. ApplyUpdate can pin the
+                # displayed candidate.
                 if name == "Decompress":
                     return self._json(200, service.decompress_batch(
                         str(body.get("directory") or ""),
                         delete_originals=bool(body.get("delete_originals")),
                         dry_run=bool(body.get("dry_run"))))
+                if name == "ApplyUpdate" and "target" in body:
+                    target = body["target"]
+                    if (not isinstance(target, dict)
+                            or not isinstance(target.get("channel"), str)
+                            or not isinstance(target.get("candidate"), str)):
+                        return self._json(400, {"error": "Invalid update target"})
+                    return self._json(200, service.apply_update(displayed_target=target))
                 return self._json(200, service.run_command(name))
             return self._json(404, {"error": "not found"})
 
