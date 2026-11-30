@@ -47,6 +47,12 @@ branch, remote and service identity must remain valid. Pending downloads and
 imports defer application. Ignored owner files are protected from merge
 replacement; source modifications and untracked files block application.
 
+Installing the checked Nightly revision from the Update page requires Git 2.29
+or newer on the machine running a Git/source installation. This lets ROMarr
+verify the selected revision against the official `main` branch without changing
+the checkout's `FETCH_HEAD`. If Git is too old, ROMarr stops before starting the
+worker. Docker and packaged applications follow the update methods above.
+
 ## Inspecting a pull request
 
 The Update page can list open PRs from `BlizzHacker/romarr`. Inspection records
