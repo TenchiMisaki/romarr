@@ -488,7 +488,7 @@ const j=async url=>{
   reads++;
   if(reads===2)throw Error('Status is unreachable');
   if(reads>2&&data.fresh)return {...data,check_status:{...data.check_status,
-    last_success_at:'2026-11-29T23:02:00+00:00'}};
+    last_success_id:'second-check'}};
   return data;
 };
 """, """
@@ -501,7 +501,8 @@ return {reads,initiallyAvailable,afterFailure,afterPoll:!!$('#up-apply')};
 """, _payload(fresh=fresh, install={"kind": "git", "can_apply": True},
               check_status={"state": "available", "channel": "stable",
                             "last_success_channel": "stable",
-                            "last_success_at": "2026-11-29T23:00:00+00:00"}),
+                            "last_success_at": "2026-11-29T23:00:00+00:00",
+                            "last_success_id": "first-check"}),
         timer="const timers=[];const setTimeout=callback=>timers.push(callback);")
     assert result == {"reads": 3, "initiallyAvailable": True,
                       "afterFailure": False, "afterPoll": fresh}
@@ -513,15 +514,24 @@ const document={activeElement:null};
 const j=async()=>data;
 """, """
 const retry=$('#up-status-retry');
-let focused=0;
-retry.focus=()=>{focused++;};
+let oldFocused=0,newFocused=0;
+retry.focus=()=>{oldFocused++;};
 document.activeElement=retry;
+const actions=$('#up-update-actions');
+let markup=actions.innerHTML;
+Object.defineProperty(actions,'innerHTML',{
+  get:()=>markup,
+  set:value=>{
+    markup=value;
+    controls['#up-status-retry']={...retry,focus(){newFocused++;}};
+  },
+});
 timers.shift()();
 await new Promise(resolve=>setImmediate(resolve));
-return {focused,retry:!!$('#up-status-retry')};
+return {oldFocused,newFocused,replaced:$('#up-status-retry')!==retry};
 """, _payload(worker_reserved=True),
         timer="const timers=[];const setTimeout=callback=>timers.push(callback);")
-    assert result == {"focused": 1, "retry": True}
+    assert result == {"oldFocused": 0, "newFocused": 1, "replaced": True}
 
 
 def test_preview_apply_uses_latest_install_capability():
@@ -750,14 +760,14 @@ return {reads,applyVisible:!!$('#up-apply'),message:$('#up-msg').innerHTML};
 @pytest.mark.parametrize("replacement", [True, False])
 def test_restore_tracks_the_visible_preview_and_blocks_conflicting_actions(replacement):
     result = _update_actions("""
-let submitted=[],resumeRestore;
+let submitted=[],configWrites=0,resumeRestore;
 const document={activeElement:null,body:{}};
 const j=async(url,options)=>{
   if(url==='/api/v1/command'){
     submitted.push(JSON.parse(options.body));
     return {ok:true,state:'current'};
   }
-  if(url==='/api/v1/config')throw Error('Unexpected config write');
+  if(url==='/api/v1/config'){configWrites++;throw Error('Unexpected config write');}
   if(url==='/api/v1/update/pr/restore'){
     submitted.push(JSON.parse(options.body));
     return new Promise(resolve=>{resumeRestore=resolve;});
@@ -770,7 +780,7 @@ const oldHandler=$('#up-pr-restore').onclick;
 await click('#up-check');
 await oldHandler({target:{}});
 const visible=$('#up-active-preview').innerHTML;
-if(!$('#up-pr-restore'))return {visible,submitted};
+if(!$('#up-pr-restore'))return {visible,submitted,configWrites};
 const restore=click('#up-pr-restore');
 while(!resumeRestore)await Promise.resolve();
 const paused=$('#up-channel-save').disabled;
@@ -778,9 +788,10 @@ await click('#up-check');
 await click('#up-channel-save');
 resumeRestore({ok:true});
 await restore;
-return {visible,submitted,paused};
+return {visible,submitted,paused,configWrites};
 """, _payload(preview={"number": 11, "head": "a" * 40, "backup_id": "backup-a"},
               replacement=replacement, check_status={"state": "current"}))
+    assert result["configWrites"] == 0
     assert result["submitted"][0] == {"name": "UpdateCheck"}
     if replacement:
         assert "Active preview: PR #22" in result["visible"]
@@ -821,6 +832,37 @@ return {submitted,stillPaused:$('#up-channel-save').disabled};
         "number": 22, "head": "a" * 40, "base": "b" * 40,
         "confirm": True, "acknowledgement": "APPLY PR #22",
     }]}
+
+
+def test_lost_preview_reply_requires_the_matching_completion_receipt():
+    """Keep update actions disabled until this preview request is accounted for."""
+    result = _update_actions("""
+const document={activeElement:null};
+let receipt='',requestId='';
+const j=async(url,options)=>{
+  if(url==='/api/v1/update/pr/restore'){
+    requestId=options.headers['X-Romarr-Preview-Request'];
+    throw Error('Connection lost');
+  }
+  return {...data,last_preview_request_id:receipt};
+};
+""", """
+await click('#up-pr-restore');
+const blockedWithIdleWorker=$('#up-channel-save').disabled;
+receipt='b'.repeat(32);
+await click('#up-status-retry');
+await new Promise(resolve=>setImmediate(resolve));
+const blockedWithDifferentReceipt=$('#up-channel-save').disabled;
+receipt=requestId;
+await click('#up-status-retry');
+await new Promise(resolve=>setImmediate(resolve));
+return {blockedWithIdleWorker,blockedWithDifferentReceipt,
+  unlocked:!$('#up-channel-save').disabled,hasId:/^[0-9a-f]{32}$/.test(requestId)};
+""", _payload(worker_reserved=False, preview_request_pending=False,
+              preview={"number": 11, "head": "a" * 40, "backup_id": "backup-a"}),
+        timer="const setTimeout=()=>{};")
+    assert result == {"blockedWithIdleWorker": True, "blockedWithDifferentReceipt": True,
+                      "unlocked": True, "hasId": True}
 
 
 def test_reopened_update_page_respects_an_existing_worker_claim():
@@ -896,11 +938,12 @@ const j=async url=>{
 };
 """, """
 await click('#up-plugins');
-return {inventory:$('#up-plugin-panel').innerHTML,
+return {inventory:$('#up-plugin-panel').innerHTML,settings:$('#up-settings-card').innerHTML,
   persistentRegion:root.innerHTML.includes('id="up-plugin-msg" role="status"'),
   message:$('#up-plugin-msg').innerHTML};
 """, _payload(plugins={"Example": {"source": "test"}}))
     assert result["inventory"] == "" and result["persistentRegion"]
+    assert "No ROM Hub plugins are installed." in result["settings"]
     assert "Failed: Example" in result["message"]
 
 
