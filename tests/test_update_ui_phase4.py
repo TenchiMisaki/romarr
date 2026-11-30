@@ -544,7 +544,7 @@ const j=async url=>{
   if(url==='/api/v1/command')return {ok:false,busy:true};
   reads++;
   if(reads===2)throw Error('Status is unreachable');
-  if(reads>2&&data.fresh)return {...data,check_status:{...data.check_status,
+  if(reads>2&&data.fresh)return {...data,worker_reserved:false,check_status:{...data.check_status,
     last_success_id:'second-check'}};
   return data;
 };
@@ -555,7 +555,8 @@ const afterFailure=!!$('#up-apply');
 const retry=!!$('#up-status-retry');
 timers.shift()();
 await new Promise(resolve=>setImmediate(resolve));
-return {reads,initiallyAvailable,afterFailure,retry,afterPoll:!!$('#up-apply')};
+const afterPoll=$('#up-update-actions').innerHTML.includes('id="up-apply">');
+return {reads,initiallyAvailable,afterFailure,retry,afterPoll};
 """, _payload(fresh=fresh, install={"kind": "git", "can_apply": True},
               check_status={"state": "available", "channel": "stable",
                             "last_success_channel": "stable",
@@ -800,7 +801,7 @@ const pending=click('#up-pr-inspect');
 if(!deadline)return {enabled:false,message:''};
 deadline();
 await pending;
-return {enabled:!$('#up-pr-inspect').disabled,message:$('#up-advanced-message').innerHTML};
+return {enabled:!$('#up-pr-inspect').disabled,message:$('#up-pr-inspection-message').innerHTML};
 """, _payload())
     assert result["enabled"]
     assert "The update request timed out." in result["message"]
@@ -1029,7 +1030,7 @@ return {reads,applyVisible:!!$('#up-apply'),message:$('#up-msg').innerHTML};
 @pytest.mark.parametrize("replacement", [True, False])
 def test_restore_tracks_the_visible_preview_and_blocks_conflicting_actions(replacement):
     result = _update_actions("""
-let submitted=[],configWrites=0,resumeRestore;
+let submitted=[],configWrites=0,resumeRestore,restoreHeaders;
 const document={activeElement:null,body:{}};
 const j=async(url,options)=>{
   if(url==='/api/v1/command'){
@@ -1038,6 +1039,7 @@ const j=async(url,options)=>{
   }
   if(url==='/api/v1/config'){configWrites++;throw Error('Unexpected config write');}
   if(url==='/api/v1/update/pr/restore'){
+    restoreHeaders=options.headers;
     submitted.push(JSON.parse(options.body));
     return new Promise(resolve=>{resumeRestore=resolve;});
   }
@@ -1057,14 +1059,16 @@ await click('#up-check');
 await click('#up-channel-save');
 resumeRestore({ok:true});
 await restore;
-return {visible,submitted,paused,configWrites};
+return {visible,submitted,paused,configWrites,
+  pairedHeaders:/^[0-9a-f]{32}$/.test(restoreHeaders['X-ROMarr-Preview-Request'])
+    &&restoreHeaders['X-ROMarr-Preview-Guard']===data.preview_request_guard};
 """, _payload(preview={"number": 11, "head": "a" * 40, "backup_id": "backup-a"},
               replacement=replacement, check_status={"state": "current"}))
     assert result["configWrites"] == 0
     assert result["submitted"][0] == {"name": "UpdateCheck"}
     if replacement:
         assert "Active preview: PR #22" in result["visible"]
-        assert result["paused"]
+        assert result["paused"] and result["pairedHeaders"]
         assert result["submitted"][1:] == [{"confirm": True, "backup_id": "backup-b"}]
     else:
         assert result["visible"] == "" and len(result["submitted"]) == 1
@@ -1072,12 +1076,13 @@ return {visible,submitted,paused,configWrites};
 
 def test_preview_apply_blocks_regular_operations_until_the_preview_worker_is_launched():
     result = _update_actions("""
-let submitted=[],resumePreview,previewGuard;
+let submitted=[],resumePreview,previewGuard,previewRequest;
 const j=async(url,options)=>{
   if(url==='/api/v1/update/pr')return {number:22,title:'Preview',head:'a'.repeat(40),
     base:'b'.repeat(40),checks_passed:true};
   if(url==='/api/v1/update/pr/apply'){
     previewGuard=options.headers['X-ROMarr-Preview-Guard'];
+    previewRequest=options.headers['X-ROMarr-Preview-Request'];
     submitted.push(JSON.parse(options.body));
     return new Promise(resolve=>{resumePreview=resolve;});
   }
@@ -1095,10 +1100,10 @@ await click('#up-check');
 await click('#up-channel-save');
 resumePreview({ok:true});
 await launch;
-return {submitted,previewGuard,stillPaused:$('#up-channel-save').disabled};
+return {submitted,previewGuard,requestPresent:/^[0-9a-f]{32}$/.test(previewRequest),stillPaused:$('#up-channel-save').disabled};
 """, _payload(install={"kind": "git", "can_apply": True},
               check_status={"state": "available", "last_success_id": "checked"}))
-    assert result == {"stillPaused": True, "previewGuard": "e" * 32, "submitted": [{
+    assert result == {"stillPaused": True, "previewGuard": "e" * 32, "requestPresent": True, "submitted": [{
         "number": 22, "head": "a" * 40, "base": "b" * 40,
         "confirm": True, "acknowledgement": "APPLY PR #22",
     }]}
@@ -1867,3 +1872,132 @@ return {release:$('#up-msg').innerHTML,plugin:$('#up-plugin-msg').innerHTML};
         timer="let now=Date.now();Date.now=()=>now;const timers=[];const setTimeout=cb=>timers.push(cb);")
     assert "Update check complete" in result["release"]
     assert "Plugin status is still unverified" in result["plugin"]
+
+
+def test_save_and_check_finishes_the_acknowledged_action_after_navigation():
+    """Keep the requested check independent of subsequent DOM writes."""
+    result = _update_actions("""
+let activePage='update',pageVersion=1,confirmSave,commands=0;
+const j=async url=>{
+  if(url==='/api/v1/config')return new Promise(resolve=>{confirmSave=resolve;});
+  if(url==='/api/v1/command'){commands++;return {ok:true,state:'current'};}
+  return data;
+};
+""", """
+$('#up-channel').value='beta';
+const pending=click('#up-channel-save');
+while(!confirmSave)await Promise.resolve();
+activePage='status';
+pageVersion++;
+$('#up-advanced-message').innerHTML='Next page';
+confirmSave({});
+await pending;
+return {commands,notice:$('#up-advanced-message').innerHTML};
+""", _payload(worker_reserved=False))
+    assert result == {"commands": 1, "notice": "Next page"}
+
+
+def test_lost_channel_save_recovers_the_persisted_channel_without_resending():
+    """Recover a lost save acknowledgement through status only."""
+    result = _update_actions("""
+let puts=0, commands=0, reads=0;
+const j=async url=>{
+  if(url==='/api/v1/config'){puts++;throw Error('Save reply lost');}
+  if(url==='/api/v1/command'){commands++;return {ok:true,state:'current'};}
+  if(++reads===1)return data;
+  if(reads===2)throw Error('Status unavailable');
+  return {...data,settings:{update_channel:'beta'}};
+};
+""", """
+$('#up-channel').value='beta';
+await click('#up-channel-save');
+const retry=!!$('#up-status-retry');
+await click('#up-status-retry');
+await new Promise(resolve=>setImmediate(resolve));
+return {puts,commands,retry,channel:$('#up-channel').value,
+    showsBeta:$('#up-settings-card').innerHTML.includes('>Beta</td>')};
+""", _payload(worker_reserved=False,settings={"update_channel":"stable"}))
+    assert result == {"puts": 1, "commands": 0, "retry": True,
+                      "channel": "beta", "showsBeta": True}
+
+
+def test_legacy_recovery_unlocks_only_check_now():
+    """Accepted legacy status permits a new check without enabling mutation."""
+    result = _update_actions("""
+const document={activeElement:null,body:{}};
+let reads=0, commands=0;
+const j=async url=>{
+  if(url==='/api/v1/command'){commands++;throw Error('Check reply lost');}
+  if(++reads===2)throw Error('Status unavailable');
+  return data;
+};
+""", """
+await click('#up-check');
+const retry=!!$('#up-status-retry');
+await click('#up-status-retry');
+await new Promise(resolve=>setImmediate(resolve));
+const markup=$('#up-update-actions').innerHTML;
+return {retry,commands,checkEnabled:markup.includes('id="up-check">'),
+  applyEnabled:markup.includes('id="up-apply">'),saveDisabled:$('#up-channel-save').disabled};
+""", _payload(install={"kind":"git","can_apply":True},
+              check_status={"state":"available","last_success_id":"old"}))
+    assert result == {"retry":True,"commands":1,"checkEnabled":True,
+                      "applyEnabled":False,"saveDisabled":True}
+
+
+def test_preview_refresh_invalidates_old_inspection_actions():
+    """An inspected PR must be refreshed when the active preview changes."""
+    result = _update_actions("""
+let restored=false;
+const j=async url=>{
+  if(url==='/api/v1/update/pr')return {number:22,title:'Inspected',head:'a'.repeat(40),
+    base:'c'.repeat(40),checks_passed:true};
+  if(url==='/api/v1/update/pr/restore'){
+    restored=true;
+    return {ok:true,run_id:'restore'};
+  }
+  return restored?{...data,preview:null}:data;
+};
+""", """
+$('#up-pr-number').value='22';
+await click('#up-pr-inspect');
+const unavailable=$('#up-pr-result').innerHTML.includes('In-app application is unavailable');
+await click('#up-pr-restore');
+await click('#up-status-retry');
+await new Promise(resolve=>setImmediate(resolve));
+const notice=$('#up-pr-inspection-message').innerHTML;
+await click('#up-pr-inspect');
+return {unavailable,notice,apply:!!$('#up-pr-apply')};
+""", _payload(install={"kind":"git","can_apply":True},worker_reserved=False,
+              preview={"number":11,"head":"b"*40,"backup_id":"backup"}))
+    assert result["unavailable"] and result["apply"]
+    assert "Inspect the PR again" in result["notice"]
+
+
+def test_pr_inspection_failure_preserves_the_channel_result():
+    """A late inspection failure belongs to the inspection status region."""
+    result = _update_actions("""
+let rejectInspection, checked=false;
+const j=async url=>{
+  if(url==='/api/v1/update/pr')return new Promise((_,reject)=>{rejectInspection=reject;});
+  if(url==='/api/v1/config')return {};
+  if(url==='/api/v1/command'){
+    checked=true;
+    return {ok:true,state:'current',message:'Beta check completed'};
+  }
+  if(!checked)return data;
+  return {...data,settings:{update_channel:'beta'},check_status:{
+    state:'current',channel:'beta',last_success_channel:'beta',last_success_id:'new'}};
+};
+""", """
+$('#up-pr-number').value='22';
+const inspecting=click('#up-pr-inspect');
+$('#up-channel').value='beta';
+await click('#up-channel-save');
+rejectInspection(Error('Inspection failed'));
+await inspecting;
+return {channel:$('#up-advanced-message').innerHTML,
+  inspection:$('#up-pr-inspection-message').innerHTML};
+""", _payload(worker_reserved=False))
+    assert "Beta check completed" in result["channel"]
+    assert "Inspection failed" in result["inspection"]

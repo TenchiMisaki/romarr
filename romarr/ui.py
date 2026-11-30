@@ -9363,11 +9363,12 @@ RENDER.update=async()=>{
   }
   let manualCheckPending=false, channelSavePending=false, applyPending=false, previewPending=false;
   let freshCheckRequired=false, freshCheckAfter='', pendingWorker=null, statusRetryRequired=false;
-  let unverifiedPreviewRequest=null;
+  let unverifiedPreviewRequest=null, legacyCheckReady=false;
   const actionPending=()=>manualCheckPending||channelSavePending||applyPending||previewPending;
   const workerStatusBlocks=data=>data.preview_request_pending===true
     ||data.worker_reserved===true||data.worker_reserved===null;
-  const operationBlocked=()=>actionPending()||pendingWorker!==null||statusRetryRequired||workerStatusBlocks(d);
+  const operationBlocked=(checkOnly=false)=>actionPending()||pendingWorker!==null||workerStatusBlocks(d)
+    ||(statusRetryRequired&&!(checkOnly&&legacyCheckReady));
   const validPreviewGuard=value=>typeof value==='string'&&/^[0-9a-f]{32}$/.test(value);
   const canRetryPreview=data=>validPreviewGuard(unverifiedPreviewRequest?.guard)
     &&data.preview_request_guard===unverifiedPreviewRequest.guard
@@ -9502,7 +9503,7 @@ RENDER.update=async()=>{
         const action=$(selector);
         return action&&action===document.activeElement;
       });
-    $('#up-update-actions').innerHTML='<button class="btn ghost" id="up-check"'+(check.in_progress||operationBlocked()?' disabled':'')+'>Check now</button>'
+    $('#up-update-actions').innerHTML='<button class="btn ghost" id="up-check"'+(check.in_progress||operationBlocked(true)?' disabled':'')+'>Check now</button>'
       +(canApply&&!freshCheckRequired&&verified&&verdict.state==='available'&&!check.in_progress&&!data.preview&&displayedTarget(data)
         ?'<button class="btn" id="up-apply"'+(operationBlocked()?' disabled':'')+'>Update now</button>':'')
       +((pendingWorker||statusRetryRequired||workerStatusBlocks(data)||data.plugin_update_pending===true||pluginStatusUnverified||pluginInventoryStale||check.in_progress)&&!actionPending()
@@ -9552,7 +9553,7 @@ RENDER.update=async()=>{
     +'<div class="update-advanced-section"><h3>Choose a release channel</h3><p class="help">Stable is the best choice for most people. Pick RC for a release that’s almost ready, Beta to try changes early, or Alpha for the earliest previews. Nightly follows the latest code on main. Prerelease channels also include stable releases. You install prerelease and Nightly updates manually.</p>'
     +'<div class="row" style="flex-wrap:wrap"><label for="up-channel">Channel</label><select id="up-channel">'+[['stable','Stable'],['rc','Release candidate'],['beta','Beta'],['alpha','Alpha'],['nightly','Nightly']].map(([value,label])=>'<option value="'+value+'"'+(value===(d.settings?.update_channel||'stable')?' selected':'')+'>'+label+'</option>').join('')+'</select><button class="btn ghost" id="up-channel-save">Save and check</button><button class="btn ghost" id="up-releases">Browse releases</button></div><div id="up-release-list" class="help"></div><div id="up-release-message" role="status" aria-live="polite"></div></div>'
     +'<div class="update-advanced-section"><h3>Try a pull request</h3><p class="help">Try a change before it’s released. Review the changes and test results before running it. ROMarr can apply some pull requests directly to a Git checkout. For Docker, packaged apps, or a checkout ROMarr can’t update, use a separate preview build.</p>'
-    +'<div class="row" style="flex-wrap:wrap"><button class="btn ghost" id="up-pr-list">Find open PRs</button><select id="up-pr-choices" aria-label="Open pull requests" style="max-width:100%"><option value="">Choose a PR</option></select><label for="up-pr-number">PR number</label><input id="up-pr-number" type="number" min="1" max="999999" style="max-width:130px"><button class="btn ghost" id="up-pr-inspect">Inspect PR</button></div><div id="up-pr-catalogue-message" role="status" aria-live="polite"></div><div id="up-pr-result" style="overflow-wrap:anywhere"></div>'
+    +'<div class="row" style="flex-wrap:wrap"><button class="btn ghost" id="up-pr-list">Find open PRs</button><select id="up-pr-choices" aria-label="Open pull requests" style="max-width:100%"><option value="">Choose a PR</option></select><label for="up-pr-number">PR number</label><input id="up-pr-number" type="number" min="1" max="999999" style="max-width:130px"><button class="btn ghost" id="up-pr-inspect">Inspect PR</button></div><div id="up-pr-catalogue-message" role="status" aria-live="polite"></div><div id="up-pr-result" style="overflow-wrap:anywhere"></div><div id="up-pr-inspection-message" role="status" aria-live="polite"></div>'
     +'<div id="up-active-preview"></div><div id="up-advanced-message" role="status" aria-live="polite"></div></div></details>'
     +((inst.method||inst.kind)==='docker'
       ?'<section class="card update-container-guide"><h3>How to update this container</h3>'
@@ -9603,6 +9604,7 @@ RENDER.update=async()=>{
   const requireFreshCheck=()=>{
     freshCheckAfter=successId(d);
     freshCheckRequired=true;
+    legacyCheckReady=false;
     request++;
   };
   const checkResultVerified=(result,refreshed)=>refreshed&&(!freshCheckRequired
@@ -9639,6 +9641,7 @@ RENDER.update=async()=>{
       if(d.plugin_update_pending===false)pluginStatusUnverified=false;
       pluginInventoryStale=false;
     }
+    legacyCheckReady=d.worker_reserved===undefined;
     if(!unverifiedPreviewRequest&&typeof d.worker_reserved==='boolean')statusRetryRequired=false;
     observeWorker();
     renderSummary(d);
@@ -9667,7 +9670,7 @@ RENDER.update=async()=>{
   };
   const waitingForCheck=()=>{
     const check=d.check_status||{};
-    return pendingWorker!==null||statusRetryRequired||workerStatusBlocks(d)||d.plugin_update_pending===true||pluginStatusUnverified||pluginInventoryStale
+    return pendingWorker!==null||(statusRetryRequired&&!legacyCheckReady)||workerStatusBlocks(d)||d.plugin_update_pending===true||pluginStatusUnverified||pluginInventoryStale
       ||check.in_progress||(d.settings?.update_check===true&&(
       check.state==='never_checked'||['build_or_channel_changed','nightly_build_changed'].includes(check.reason)));
   };
@@ -9709,7 +9712,7 @@ RENDER.update=async()=>{
   const run=async(button,name,target=null)=>{
     const selector='#up-msg';
     const manualCheck=name==='UpdateCheck';
-    if(!currentUpdate()||operationBlocked())return;
+    if(!currentUpdate()||operationBlocked(manualCheck))return;
     if(!manualCheck){
       applyPending=true;
       $('#up-check').disabled=true;
@@ -9909,9 +9912,12 @@ RENDER.update=async()=>{
     let confirmed=false, busyDeadline=null;
     try{
       const saved=await updateRequest('/api/v1/config',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({update_channel:channel})});
-      if(!currentUpdate())return;
       if(saved.error)throw Error(saved.error);
       confirmed=true;
+      if(!currentUpdate()){
+        await cmd('UpdateCheck');
+        return;
+      }
       requireFreshCheck();
       d={...d,settings:{...d.settings,update_channel:channel},
         check_status:{...d.check_status,channel,state:'unknown',reason:'channel_saved',latest_revision:''}};
@@ -9972,7 +9978,13 @@ RENDER.update=async()=>{
       if(currentUpdate()){
         const remaining=busyDeadline===null?5000:Math.min(5000,busyDeadline-Date.now());
         const refreshed=remaining>0&&await refresh(false,remaining);
-        if(!refreshed)statusRetryRequired=confirmed;
+        if(!currentUpdate())return;
+        if(!refreshed)statusRetryRequired=true;
+        const persisted=d.settings?.update_channel||'stable';
+        if(refreshed&&select.value!==persisted){
+          select.value=persisted;
+          select.onchange();
+        }
         const verified=confirmed&&refreshed&&!freshCheckRequired
           &&(d.settings?.update_channel||'stable')===channel;
         if(verified){
@@ -10035,7 +10047,8 @@ RENDER.update=async()=>{
   };
   const prNumber=$('#up-pr-number'),prResult=$('#up-pr-result');
   let inspection=0;
-  const clearInspection=()=>{inspection++;prResult.replaceChildren();};
+  const inspectionSay=(message,bad)=>say(message,bad,'#up-pr-inspection-message');
+  const clearInspection=()=>{inspection++;prResult.replaceChildren();inspectionSay('');};
   prNumber.oninput=clearInspection;
   $('#up-pr-choices').onchange=e=>{prNumber.value=e.target.value;clearInspection();};
   const previewPost=(path,payload,request)=>{
@@ -10094,7 +10107,7 @@ RENDER.update=async()=>{
   $('#up-pr-inspect').onclick=async e=>{
     clearInspection();
     const inspected=inspection,number=Number(prNumber.value);
-    if(!Number.isInteger(number)||number<1||number>999999){advancedSay('Enter a valid PR number.',true);return;}
+    if(!Number.isInteger(number)||number<1||number>999999){inspectionSay('Enter a valid PR number.',true);return;}
     e.target.disabled=true;
     try{
       const pr=await previewPost('',{number});
@@ -10111,12 +10124,16 @@ RENDER.update=async()=>{
         if(launched&&currentUpdate()&&inspected===inspection)clearInspection();
       };
       syncAdvancedActions();
-    }catch(error){if(currentUpdate()&&inspected===inspection)advancedSay(error.message,true);}finally{if(currentUpdate())e.target.disabled=false;}
+    }catch(error){if(currentUpdate()&&inspected===inspection)inspectionSay(error.message,true);}finally{if(currentUpdate())e.target.disabled=false;}
   };
   let shownPreview=null;
   function renderPreview(){
     const preview=d.preview||null;
     if(preview?.backup_id===shownPreview?.backup_id&&preview?.head===shownPreview?.head)return;
+    if(prResult.innerHTML){
+      clearInspection();
+      inspectionSay('The active preview changed. Inspect the PR again to see its actions.');
+    }
     shownPreview=preview;
     $('#up-active-preview').innerHTML=preview
       ?'<div class="panel-note"><b>Active preview: PR #'+esc(String(preview.number))+'</b> · '+esc(preview.head.slice(0,12))
