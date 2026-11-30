@@ -9495,7 +9495,7 @@ RENDER.update=async()=>{
       :method==='docker'?'Update the container image from your Docker host.'
       :method==='lxc'?'Run the Proxmox LXC updater.':install.detail)||'ROMarr couldn’t identify the update method.';
     const methodLinks=packageDetail?.[1]||((method==='lxc'||kind==='Unknown installation')?' '+upgradeGuide:'');
-    const mobileMethod=packageDetail||methodLinks||(method==='git'&&!canApply)
+    const mobileMethod=packageDetail||methodLinks||method==='git'
       ?'<span class="update-package-mobile">'+esc(methodDetail)+methodLinks+'</span>':'';
     $('#up-update-heading').innerHTML='<h2 id="update-heading">'+labels[state]+'</h2><p class="help">'+esc(note)+'</p>';
     const focusedAction=typeof document==='undefined'?null:
@@ -9745,7 +9745,7 @@ RENDER.update=async()=>{
             invalidateCheck();
           }
           void poll(true);
-        }else if(result.ok===false||!refreshed)invalidateCheck(refreshed&&d.check_status?.in_progress===true);
+        }else if(!refreshed||(result.ok===false&&freshCheckRequired))invalidateCheck(refreshed&&d.check_status?.in_progress===true);
         if(result.ok!==false&&!result.busy&&!checkResultVerified(result,refreshed)){
           say('Could not verify the update check. Try Check now again.',true,selector);
           return;
@@ -9762,7 +9762,7 @@ RENDER.update=async()=>{
         if(result.check_required)requireFreshCheck();
         await verifyWorkerStatus();
       }
-      const completed=name==='UpdateCheck'&&['available','current'].includes(result.state);
+      const completed=name==='UpdateCheck'&&result.ok!==false&&['available','current'].includes(result.state);
       say(completed?'Update check complete.':result.error||result.message||'Done.',result.ok===false&&!result.busy,selector);
     }catch(error){
       if(!currentUpdate())return;
@@ -9974,7 +9974,7 @@ RENDER.update=async()=>{
         advancedSay('The saved channel changed to '+label+' before this check finished.',true);
         return;
       }
-      if(result.ok===false||!refreshed)invalidateCheck(refreshed&&d.check_status?.in_progress===true);
+      if(!refreshed||(result.ok===false&&freshCheckRequired))invalidateCheck(refreshed&&d.check_status?.in_progress===true);
       const verified=checkResultVerified(result,refreshed);
       advancedSay(!verified&&result.ok!==false?'Channel saved. Could not verify its update status.':result.error||result.message||'Channel saved',!verified||result.ok===false);
     }catch(error){
@@ -10049,7 +10049,7 @@ RENDER.update=async()=>{
     }catch(error){if(currentUpdate())catalogueSay(error.message,true);}finally{if(currentUpdate())e.target.disabled=false;}
   };
   const prNumber=$('#up-pr-number'),prResult=$('#up-pr-result');
-  let inspection=0;
+  let inspection=0, pendingInspection=null;
   const inspectionSay=(message,bad)=>say(message,bad,'#up-pr-inspection-message');
   const clearInspection=()=>{inspection++;prResult.replaceChildren();inspectionSay('');};
   prNumber.oninput=clearInspection;
@@ -10112,6 +10112,7 @@ RENDER.update=async()=>{
     const inspected=inspection,number=Number(prNumber.value);
     if(!Number.isInteger(number)||number<1||number>999999){inspectionSay('Enter a valid PR number.',true);return;}
     e.target.disabled=true;
+    pendingInspection=inspected;
     try{
       const pr=await previewPost('',{number});
       if(!currentUpdate()||inspected!==inspection)return;
@@ -10127,16 +10128,21 @@ RENDER.update=async()=>{
         if(launched&&currentUpdate()&&inspected===inspection)clearInspection();
       };
       syncAdvancedActions();
-    }catch(error){if(currentUpdate()&&inspected===inspection)inspectionSay(error.message,true);}finally{if(currentUpdate())e.target.disabled=false;}
+    }catch(error){if(currentUpdate()&&inspected===inspection)inspectionSay(error.message,true);}
+    finally{
+      if(pendingInspection===inspected){
+        pendingInspection=null;
+        if(currentUpdate())e.target.disabled=false;
+      }
+    }
   };
   let shownPreview=null;
   function renderPreview(){
     const preview=d.preview||null;
     if(preview?.backup_id===shownPreview?.backup_id&&preview?.head===shownPreview?.head)return;
-    if(prResult.innerHTML){
-      clearInspection();
-      inspectionSay('The active preview changed. Inspect the PR again to see its actions.');
-    }
+    const reinspectionNeeded=pendingInspection===inspection||!!prResult.innerHTML;
+    clearInspection();
+    if(reinspectionNeeded)inspectionSay('The active preview changed. Inspect the PR again to see its actions.');
     shownPreview=preview;
     $('#up-active-preview').innerHTML=preview
       ?'<div class="panel-note"><b>Active preview: PR #'+esc(String(preview.number))+'</b> · '+esc(preview.head.slice(0,12))

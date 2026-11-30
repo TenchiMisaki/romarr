@@ -1493,14 +1493,24 @@ let reads=0;
 const j=async()=>({...data,plugin_update_pending:++reads===1});
 """, """
 document.activeElement=$('#up-status-retry');
-let focused=0;
-$('#up-check').focus=()=>{focused++;};
+const panel=$('#up-update-actions'), previous=$('#up-check');
+let markup=panel.innerHTML, focused=0;
+previous.focus=()=>{throw Error('Focus sent to detached Check now button');};
+Object.defineProperty(panel,'innerHTML',{get:()=>markup,set:value=>{
+  markup=value;
+  document.activeElement=null;
+  delete controls['#up-check'];
+  delete controls['#up-status-retry'];
+  const replacement=$('#up-check');
+  replacement.focus=()=>{focused++;document.activeElement=replacement;};
+}});
 timers.shift()();
 await new Promise(resolve=>setImmediate(resolve));
-return {focused,retry:!!$('#up-status-retry')};
+return {focused,retry:!!$('#up-status-retry'),
+  replacementFocused:document.activeElement===$('#up-check')&&$('#up-check')!==previous};
 """, _payload(worker_reserved=False),
         timer="const timers=[];const setTimeout=callback=>timers.push(callback);")
-    assert result == {"focused":1,"retry":False}
+    assert result == {"focused": 1, "retry": False, "replacementFocused": True}
 
 
 
@@ -1735,6 +1745,14 @@ def test_git_without_worker_tools_has_no_in_app_controls():
     compact_css = ui.CSS.split("@container (max-width:34rem){", 1)[1].split(
         ".update-settings thead th:first-child", 1)[0]
     assert ".update-package-mobile,.update-pause-mobile{display:block" in compact_css
+
+
+def test_compact_git_update_method_keeps_the_service_prerequisite():
+    """An eligible Git installation still explains the service prerequisite on mobile."""
+    html = _update(_payload(install={"kind": "git", "can_apply": True}))["html"]
+    assert ('Update method<span class="update-package-mobile">'
+            'Select Update now when an update is available. The ROMarr systemd service must be active.'
+            '</span></th><td>In-app</td>') in html
 
 
 def test_preview_retry_confirms_the_saved_target_when_another_pr_is_visible():
@@ -1983,6 +2001,40 @@ return {unavailable,notice,apply:!!$('#up-pr-apply')};
     assert "Inspect the PR again" in result["notice"]
 
 
+def test_preview_changes_invalidate_an_inspection_that_has_not_returned():
+    """An inspection started under a restored preview needs a new request."""
+    result = _update_actions("""
+let finishInspection,restored=false,inspections=0;
+const j=async url=>{
+  if(url==='/api/v1/update/pr'){
+    const result={number:22,title:'Inspected',head:'a'.repeat(40),
+      base:'c'.repeat(40),checks_passed:true};
+    if(++inspections===1)return new Promise(resolve=>{finishInspection=()=>resolve(result);});
+    return result;
+  }
+  if(url==='/api/v1/update/pr/restore'){
+    restored=true;
+    return {ok:true,run_id:'restore'};
+  }
+  return restored?{...data,preview:null}:data;
+};
+""", """
+$('#up-pr-number').value='22';
+const pending=click('#up-pr-inspect');
+await click('#up-pr-restore');
+await click('#up-status-retry');
+await new Promise(resolve=>setImmediate(resolve));
+finishInspection();
+await pending;
+const result=$('#up-pr-result').innerHTML, notice=$('#up-pr-inspection-message').innerHTML;
+await click('#up-pr-inspect');
+return {result,notice,inspections,apply:!!$('#up-pr-apply')};
+""", _payload(install={"kind": "git", "can_apply": True}, worker_reserved=False,
+              preview={"number": 11, "head": "b"*40, "backup_id": "backup"}))
+    assert result["result"] == "" and "Inspect the PR again" in result["notice"]
+    assert result["inspections"] == 2 and result["apply"]
+
+
 def test_pr_inspection_failure_preserves_the_channel_result():
     """A late inspection failure belongs to the inspection status region."""
     result = _update_actions("""
@@ -2066,3 +2118,29 @@ return {heading:$('#up-update-heading').innerHTML,poll:timers.length>0,
         timer="const timers=[];const setTimeout=callback=>timers.push(callback);")
     assert "Checking for updates" in result["heading"]
     assert result["poll"] and result["checkDisabled"] and not result["apply"]
+
+
+@pytest.mark.parametrize("action", ["#up-check", "#up-channel-save"])
+@pytest.mark.parametrize("latest_receipt", ["old", "new"])
+def test_failed_check_reply_preserves_only_a_new_verified_receipt(action, latest_receipt):
+    """An older command failure cannot invalidate a successful newer check."""
+    result = _update_actions("""
+const document={activeElement:null,body:{}};
+let reads=0;
+const j=async url=>{
+  if(url==='/api/v1/config')return {};
+  if(url==='/api/v1/command')return {ok:false,message:'Earlier check failed'};
+  if(++reads===1)return data;
+  return {...data,check_status:{...data.check_status,last_success_id:data.latestReceipt}};
+};
+""", """
+$('#up-channel').value='stable';
+await click(data.action);
+const message=data.action==='#up-check'?'#up-msg':'#up-advanced-message';
+return {apply:!!$('#up-apply'),message:$(message).innerHTML};
+""", _payload(action=action, latestReceipt=latest_receipt, worker_reserved=False,
+              install={"kind": "git", "can_apply": True},
+              check_status={"state": "available", "channel": "stable",
+                            "last_success_channel": "stable", "last_success_id": "old"}))
+    assert result["apply"] is (latest_receipt == "new")
+    assert "Earlier check failed" in result["message"]
