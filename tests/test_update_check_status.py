@@ -692,3 +692,36 @@ def test_store_settings_save_preserves_the_server_owned_consumed_update_receipt(
 
     assert saved["auto_update"] is snapshot["auto_update"]
     assert saved["_update_consumed_check_id"] == "a" * 32
+
+
+def test_plugin_batch_and_update_launch_exclude_each_other(tmp_path, monkeypatch):
+    """Reject overlapping plugin writes and worker launch in either order."""
+    from romarr import hub
+
+    svc = _svc(tmp_path)
+    env = selfupdate.Environment(kind="git", repo=str(tmp_path), branch="main",
+                                 python="python3", commit="abc", service="romarr")
+    monkeypatch.setattr(selfupdate, "detect", lambda: env)
+    worker = False
+    launches = []
+
+    def launch(_env, target):
+        nonlocal worker
+        launches.append(target)
+        worker = True
+        return {"ok": True}
+
+    monkeypatch.setattr(selfupdate, "worker_reserved", lambda _env: worker)
+    monkeypatch.setattr(selfupdate, "launch", launch)
+    svc.store.settings["_latest_version"] = "1.8.2"
+
+    def batch():
+        result = svc.apply_update()
+        assert result["busy"] and not launches
+        return {"ok": True}
+
+    monkeypatch.setattr(hub, "_update_plugins", batch)
+    assert svc.run_command("PluginUpdate")["ok"]
+    assert svc.apply_update()["ok"]
+    assert svc.run_command("PluginUpdate")["busy"]
+    assert launches == ["refs/tags/v1.8.2"]

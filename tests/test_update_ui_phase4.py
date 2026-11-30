@@ -59,7 +59,7 @@ const $=selector=>{
   const owner={
     '#up-check':'#up-update-actions','#up-apply':'#up-update-actions',
     '#up-status-retry':'#up-update-actions','#up-preview-retry':'#up-update-actions',
-    '#up-plugins':'#up-plugin-panel','#up-pr-restore':'#up-active-preview','#up-pr-apply':'#up-pr-result'
+    '#up-plugins':'#up-plugin-panel','#up-pr-restore':'#up-active-preview','#up-pr-apply':'#up-pr-result','#up-pr-ack':'#up-pr-result'
   }[selector];
   const panel=controls[owner];
   const markup=panel?.innerHTML??root.innerHTML;
@@ -2393,3 +2393,92 @@ return {retryFocused:document.activeElement===$('#up-status-retry'),
     assert result == {"retryFocused": launched and not moved_focus, "otherFocused": moved_focus,
                       "applyFocused": not launched and not moved_focus,
                       "applyVisible": not launched}
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+def test_invalidated_check_waits_for_updater_reservation_to_clear(enabled):
+    """Schedule at most one opted-in check when a worker stops blocking it."""
+    result = _update_actions("""
+const document={activeElement:null,body:{}};
+let reserved=true, commands=0;
+const j=async(url,options)=>{
+  if(url==='/api/v1/command'){commands++;return {ok:true,state:'unknown'};}
+  return {...data,worker_reserved:reserved,
+    check_status:{state:'unknown',channel:'stable',reason:'build_or_channel_changed'}};
+};
+""", """
+const before=timers.filter(x=>x.delay===0).length;
+reserved=false;
+timers.shift().callback();
+await new Promise(resolve=>setImmediate(resolve));
+const scheduled=timers.filter(x=>x.delay===0);
+for(const timer of scheduled)timer.callback();
+await new Promise(resolve=>setImmediate(resolve));
+return {before,scheduled:scheduled.length,commands};
+""", _payload(settings={"update_channel": "stable", "update_check": enabled}),
+        timer="const timers=[];const setTimeout=(callback,delay)=>timers.push({callback,delay});")
+    assert result == {"before": 0, "scheduled": int(enabled), "commands": int(enabled)}
+
+
+def test_check_now_stays_available_when_installation_tools_are_missing():
+    """A status without an installation method still permits a read-only check."""
+    html = _update(_payload(worker_reserved=False,
+                            install={"kind": "none", "worker_tools_available": False},
+                            check_status={"state": "available", "last_success_id": "checked"}))["html"]
+    assert 'id="up-check">Check now' in html
+    assert 'id="up-apply"' not in html
+
+
+def test_preview_ack_field_exists_only_while_an_eligible_result_is_rendered():
+    """An absent acknowledgment field must never be synthesized by the fixture."""
+    result = _update_actions("""
+const j=async url=>url==='/api/v1/update/pr'
+  ?{number:22,title:'Preview',head:'a'.repeat(40),base:'b'.repeat(40),checks_passed:true}:data;
+""", """
+const before=!!$('#up-pr-ack');
+$('#up-pr-number').value='22';
+await click('#up-pr-inspect');
+const inspected=!!$('#up-pr-ack');
+$('#up-pr-number').oninput();
+return {before,inspected,after:!!$('#up-pr-ack')};
+""", _payload(install={"kind": "git", "can_apply": True}))
+    assert result == {"before": False, "inspected": True, "after": False}
+
+
+@pytest.mark.parametrize("moved_focus", [False, True])
+def test_preview_retry_preserves_keyboard_focus(moved_focus):
+    """Keep focus on an available control when preview retry blurs its button."""
+    result = _update_actions("""
+const document={activeElement:null,body:{}};
+let attempts=0, finish;
+const j=async url=>{
+  if(url==='/api/v1/update/pr/restore'){
+    if(++attempts===1)throw Error('Preview response lost');
+    return new Promise(resolve=>{finish=resolve;});
+  }
+  return data;
+};
+""", """
+await click('#up-pr-restore');
+const panel=$('#up-update-actions'), other=$('#up-channel'), retry=$('#up-preview-retry');
+let disabled=retry.disabled, markup=panel.innerHTML;
+Object.defineProperty(retry,'disabled',{get:()=>disabled,set:value=>{
+  disabled=value;
+  if(value&&document.activeElement===retry)document.activeElement=document.body;
+}});
+Object.defineProperty(panel,'innerHTML',{get:()=>markup,set:value=>{
+  markup=value;
+  delete controls['#up-status-retry'];
+  const replacement=$('#up-status-retry');
+  if(replacement)replacement.focus=()=>{document.activeElement=replacement;};
+}});
+document.activeElement=retry;
+const resumed=click('#up-preview-retry');
+if(data.movedFocus)document.activeElement=other;
+finish({ok:true,run_id:'preview'});
+await resumed;
+return {attempts,refresh:document.activeElement===$('#up-status-retry'),
+  other:document.activeElement===other};
+""", _payload(movedFocus=moved_focus, worker_reserved=False, preview_request_pending=False,
+              preview={"number": 11, "head": "a" * 40, "backup_id": "backup-a"}))
+    assert result == {"attempts": 2, "refresh": not moved_focus, "other": moved_focus}

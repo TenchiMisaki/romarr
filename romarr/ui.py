@@ -9370,6 +9370,7 @@ RENDER.update=async()=>{
     ||data.worker_reserved===true||data.worker_reserved===null;
   const operationBlocked=(checkOnly=false)=>actionPending()||pendingWorker!==null||workerStatusBlocks(d)
     ||d.check_status?.in_progress===true||(statusRetryRequired&&!(checkOnly&&legacyCheckReady));
+  const applyBlocked=()=>operationBlocked()||updatingPlugins;
   const validPreviewGuard=value=>typeof value==='string'&&/^[0-9a-f]{32}$/.test(value);
   const canRetryPreview=data=>previewRetryVerified&&validPreviewGuard(unverifiedPreviewRequest?.guard)
     &&data.preview_request_guard===unverifiedPreviewRequest.guard
@@ -9509,7 +9510,7 @@ RENDER.update=async()=>{
       });
     $('#up-update-actions').innerHTML='<button class="btn ghost" id="up-check"'+(check.in_progress||operationBlocked(true)?' disabled':'')+'>Check now</button>'
       +(canApply&&!freshCheckRequired&&verified&&verdict.state==='available'&&!check.in_progress&&!data.preview&&displayedTarget(data)
-        ?'<button class="btn" id="up-apply"'+(operationBlocked()?' disabled':'')+'>Update now</button>':'')
+        ?'<button class="btn" id="up-apply"'+(applyBlocked()?' disabled':'')+'>Update now</button>':'')
       +((pendingWorker||statusRetryRequired||workerStatusBlocks(data)||data.plugin_update_pending===true||pluginStatusUnverified||pluginInventoryStale||check.in_progress)&&!actionPending()
         ?'<button class="btn ghost" id="up-status-retry">Refresh status</button>':'')
       +(canRetryPreview(data)&&!actionPending()
@@ -9676,6 +9677,7 @@ RENDER.update=async()=>{
     bindCheck();
     renderPreview();
     renderPlugins(d);
+    scheduleInvalidatedCheck();
     return true;
   };
   const refreshPlugins=async()=>{
@@ -9875,7 +9877,7 @@ RENDER.update=async()=>{
     };
     const target=displayedTarget(d);
     if($('#up-apply'))$('#up-apply').onclick=async event=>{
-      if(!currentUpdate()||operationBlocked()||freshCheckRequired||!target)return;
+      if(!currentUpdate()||applyBlocked()||freshCheckRequired||!target)return;
       const candidate=target.channel==='nightly'?target.candidate.slice(0,8):target.candidate;
       if(!confirm('Update ROMarr to '+candidate+' ('+target.channel+')? Downloads in flight will defer the update; otherwise ROMarr restarts itself.'))return;
       await run(event.currentTarget||event.target,'ApplyUpdate',target);
@@ -9904,6 +9906,8 @@ RENDER.update=async()=>{
       if(!currentUpdate()||updatingPlugins||pluginStatusUnverified||d.plugin_update_pending===true)return;
       updatingPlugins=true;
       button.disabled=true;
+      const apply=$('#up-apply');
+      if(apply)apply.disabled=true;
       say('Updating ROM Hub plugins…',false,'#up-plugin-msg');
       try{
         // The server updates plugins sequentially. Bound client wait while leaving time for a batch.
@@ -9942,13 +9946,19 @@ RENDER.update=async()=>{
   renderSummary(d);
   bindCheck();
   bindPlugins();
-  if(waitingForCheck())void poll();
-  // A changed build or channel can invalidate a check long after startup.
-  // Recheck once when opted in, using the check-only command.
-  if(d.settings?.update_check===true&&!d.check_status?.in_progress
-      &&['build_or_channel_changed','nightly_build_changed'].includes(d.check_status?.reason)){
-    setTimeout(()=>{if(currentUpdate())void run($('#up-check'),'UpdateCheck');},0);
+  let invalidatedCheckScheduled=false;
+  const canRecheck=()=>currentUpdate()&&d.settings?.update_check===true&&!operationBlocked(true)
+    &&['build_or_channel_changed','nightly_build_changed'].includes(d.check_status?.reason);
+  function scheduleInvalidatedCheck(){
+    if(invalidatedCheckScheduled||!canRecheck())return;
+    invalidatedCheckScheduled=true;
+    setTimeout(()=>{
+      if(canRecheck())void run($('#up-check'),'UpdateCheck');
+      else invalidatedCheckScheduled=false;
+    },0);
   }
+  if(waitingForCheck())void poll();
+  scheduleInvalidatedCheck();
   const advancedSay=(text,bad)=>say(text,bad,'#up-advanced-message');
   $('#up-channel-save').onclick=async e=>{
     if(!currentUpdate()||operationBlocked())return;
@@ -10122,6 +10132,7 @@ RENDER.update=async()=>{
   const runPreview=async(button,request)=>{
     if(!currentUpdate()||actionPending()||!validPreviewGuard(d.preview_request_guard))return false;
     if(request.id ? request!==unverifiedPreviewRequest||!canRetryPreview(d) : operationBlocked())return false;
+    const restoreFocus=typeof document!=='undefined'&&document.activeElement===button;
     previewPending=true;
     previewRetryVerified=false;
     button.disabled=true;
@@ -10160,8 +10171,14 @@ RENDER.update=async()=>{
     finally{
       previewPending=false;
       if(currentUpdate()){
+        const focused=restoreFocus?document.activeElement:null;
         renderSummary(d);
         bindCheck();
+        if(restoreFocus&&(focused===document.body||focused===button)){
+          const focusTarget=['#up-preview-retry','#up-status-retry','#up-check']
+            .map(selector=>$(selector)).find(action=>action&&!action.disabled);
+          if(focusTarget&&focusTarget!==document.activeElement)focusTarget.focus({preventScroll:true});
+        }
         if(pendingWorker||statusRetryRequired||workerStatusBlocks(d))void poll();
         flushPluginRefresh();
       }

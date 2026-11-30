@@ -1320,7 +1320,7 @@ class ROMarr:
             "PluginUpdate", "Update ROM Hub plugins from their sources",
             lambda: (86400 if self.store.settings.get(
                 "auto_update_plugins", False) else 0),
-            lambda: hub.update_plugins()["message"])
+            lambda: self.update_plugins()["message"])
         # Netplay is useless without hashes, and a shelf this size takes
         # minutes to read. Nobody should have to know that, or press a
         # button for it, so it runs daily and once at startup.
@@ -9640,6 +9640,13 @@ class ROMarr:
                     self._last_preview_request_id = request_id
                 self._preview_request_lock.release()
 
+    def update_plugins(self) -> dict:
+        """Admit plugin writes only when no ROMarr worker can restart the service."""
+        from . import selfupdate
+
+        return hub.update_plugins(
+            updater_reserved=lambda: selfupdate.worker_reserved(selfupdate.detect()))
+
     def apply_update(self, *, expected_channel: str = "",
                      expected_release: str = "", displayed_target: dict | None = None) -> dict:
         """Launch the checked update, validating any caller's target under the launch lock."""
@@ -9650,7 +9657,9 @@ class ROMarr:
             return selfupdate.docker_guidance()
         if not env.can_apply:
             return {"ok": False, "error": env.detail}
-        with self._lock:
+        with self._lock, hub.plugin_update_guard() as plugin_idle:
+            if not plugin_idle:
+                return {"ok": False, "busy": True, "error": "A plugin update is still running"}
             if self._preview_request_lock.locked():
                 return {"ok": False, "busy": True, "error": "A preview request is still running"}
             channel = str(self.store.settings.get("update_channel")
@@ -10416,7 +10425,7 @@ class ROMarr:
         if name == "ApplyUpdate":
             return self.apply_update()
         if name == "PluginUpdate":
-            return hub.update_plugins()
+            return self.update_plugins()
         if name == "RefreshLibrary":
             self.request_library_refresh()
             counted, failed = 0, []
