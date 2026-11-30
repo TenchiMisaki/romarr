@@ -478,20 +478,21 @@ def test_update_check_failure_hides_stale_apply_until_fresh_check(failure):
     start = ui.JS.index("RENDER.update=async()=>")
     stop = ui.JS.index("RENDER.logs=async()=>", start)
     setup = _BASE.replace("const j=async()=>data;", """
-let failed=true;
+let failed=true,requestId;
 const document={activeElement:null,body:{}};
-const j=async(path)=>{
+const j=async(path,options)=>{
   if(path==='/api/v1/command'){
     if(failed){
       if(data.failure==='transport')throw Error('Check request failed');
       commandResponseStatus=data.failure==='http'?503:200;
       return {error:'Check request failed'};
     }
+    requestId=JSON.parse(options.body).request_id;
     commandResponseStatus=200;
     return {ok:true,state:'available'};
   }
   return failed?data:{...data,check_status:{...data.check_status,channel:'stable',
-    last_success_channel:'stable',last_success_id:'new-check'}};
+    last_success_channel:'stable',last_success_id:'new-check',last_success_request_id:requestId}};
 };
 """)
     exercise = """
@@ -823,6 +824,7 @@ const verified={...data,check_status:{state:'available',channel:'stable',last_su
 const j=async(url,options)=>{
   if(url==='/api/v1/command'){
     if(JSON.parse(options.body).name==='PluginUpdate')return new Promise(resolve=>{finishPlugin=resolve;});
+    verified.check_status.last_success_request_id=JSON.parse(options.body).request_id;
     return {ok:true,state:'available'};
   }
   if(++reads===1)return data;
@@ -1013,10 +1015,10 @@ return {heading:$('#up-update-heading').innerHTML};
 
 def test_background_poll_does_not_supersede_a_manual_check():
     result = _update_actions("""
-let resume,reads=0;
+let resume,requestId,reads=0;
 const document={activeElement:null,body:{}};
-const j=async url=>{
-  if(url==='/api/v1/command')return {ok:true,state:'available'};
+const j=async(url,options)=>{
+  if(url==='/api/v1/command'){requestId=JSON.parse(options.body).request_id;return {ok:true,state:'available'};}
   reads++;
   if(reads===1)return data;
   if(reads===2)return new Promise(resolve=>{resume=resolve;});
@@ -1028,7 +1030,7 @@ while(!resume)await Promise.resolve();
 timers.shift()();
 await Promise.resolve();
 resume({...data,check_status:{state:'available',channel:'stable',
-  last_success_channel:'stable',last_success_id:'new-check'}});
+  last_success_channel:'stable',last_success_id:'new-check',last_success_request_id:requestId}});
 await pending;
 return {reads,applyVisible:!!$('#up-apply'),message:$('#up-msg').innerHTML};
 """, _payload(install={"kind": "git", "can_apply": True}),
@@ -1263,12 +1265,15 @@ return {checks,summary:$('#up-settings-card').innerHTML,
 
 def test_save_and_check_retries_once_when_the_old_check_finishes():
     result = _update_actions("""
-let saved=false,checks=0;
-const j=async url=>{
+let saved=false,checks=0,requestId;
+const j=async(url,options)=>{
   if(url==='/api/v1/config'){saved=true;return {};}
-  if(url==='/api/v1/command')return ++checks===1?{ok:false,busy:true}:{ok:true,state:'current',message:'Beta checked'};
+  if(url==='/api/v1/command'){
+    requestId=JSON.parse(options.body).request_id;
+    return ++checks===1?{ok:false,busy:true}:{ok:true,state:'current',message:'Beta checked'};
+  }
   return saved?{...data,settings:{update_channel:'beta'},check_status:{state:'current',
-    channel:'beta',last_success_channel:'beta',last_success_id:checks>=2?'new-check':''}}:data;
+    channel:'beta',last_success_channel:'beta',last_success_id:checks>=2?'new-check':'',last_success_request_id:requestId}}:data;
 };
 """, """
 $('#up-channel').value='beta';
@@ -1298,11 +1303,11 @@ def test_failed_check_displays_last_successful_release_for_the_same_channel():
 def test_lost_apply_response_keeps_apply_hidden_until_a_new_check(worker_status):
     result = _update_actions("""
 const document={activeElement:null,body:{}};
-let applies=0,reads=0,checked=false;
+let applies=0,reads=0,requestId;
 const j=async(url,options)=>{
   if(url==='/api/v1/command'){
     if(JSON.parse(options.body).name==='UpdateCheck'){
-      checked=true;
+      requestId=JSON.parse(options.body).request_id;
       return {ok:true,state:'available'};
     }
     applies++;
@@ -1310,7 +1315,7 @@ const j=async(url,options)=>{
   }
   if(++reads>1&&data.worker_status==='offline')throw Error('Status offline');
   return {...data,worker_reserved:reads>1&&data.worker_status==='busy',
-    check_status:{...data.check_status,last_success_id:checked?'fresh-check':'first-check'}};
+    check_status:{...data.check_status,last_success_id:requestId?'fresh-check':'first-check',last_success_request_id:requestId}};
 };
 """, """
 await click('#up-apply');
@@ -1557,28 +1562,30 @@ return {warning,oldInventory,retry,cleared:note.hidden,writes,
 
 
 @pytest.mark.parametrize("action", ["#up-check", "#up-channel-save"])
-@pytest.mark.parametrize("fresh", [False, True])
-def test_successful_check_reply_requires_a_new_status_receipt(action, fresh):
+@pytest.mark.parametrize("receipt", ["old", "other-check", "this-check"])
+def test_successful_check_reply_requires_its_own_new_status_receipt(action, receipt):
+    """A successful command does not authorize a different request's receipt."""
     result = _update_actions("""
 const document={activeElement:null,body:{}};
-let checked=false;
-const j=async url=>{
+let requestId;
+const j=async(url,options)=>{
   if(url==='/api/v1/config')return {};
   if(url==='/api/v1/command'){
-    checked=true;
+    requestId=JSON.parse(options.body).request_id;
     return {ok:true,state:'available'};
   }
-  if(checked&&data.fresh)return {...data,check_status:{...data.check_status,last_success_id:'new'}};
-  return data;
+  if(!requestId||data.receipt==='old')return data;
+  return {...data,check_status:{...data.check_status,last_success_id:'new',
+    last_success_request_id:data.receipt==='this-check'?requestId:'f'.repeat(32)}};
 };
 """, """
 $('#up-channel').value='stable';
 await click(data.action);
-return {apply:!!$('#up-apply')};
-""", _payload(action=action, fresh=fresh, install={"kind": "git", "can_apply": True},
+return {apply:!!$('#up-apply'),generated:/^[0-9a-f]{32}$/.test(requestId)};
+""", _payload(action=action, receipt=receipt, install={"kind": "git", "can_apply": True},
               check_status={"state": "available", "channel": "stable",
                             "last_success_channel": "stable", "last_success_id": "old"}))
-    assert result["apply"] is fresh
+    assert result == {"apply": receipt == "this-check", "generated": True}
 
 
 def test_catalogue_error_does_not_overwrite_channel_result():
@@ -1659,16 +1666,16 @@ return {message:$(data.region).innerHTML,apply:!!$('#up-apply')};
 def test_release_catalogue_failure_keeps_the_completed_channel_save():
     """A late catalogue response owns only the Browse releases status region."""
     result = _update_actions("""
-let rejectCatalogue, checked=false;
-const j=async url=>{
+let rejectCatalogue,requestId;
+const j=async(url,options)=>{
   if(url.startsWith('/api/v1/update/releases'))return new Promise((_,reject)=>{rejectCatalogue=reject;});
   if(url==='/api/v1/config')return {};
   if(url==='/api/v1/command'){
-    checked=true;
+    requestId=JSON.parse(options.body).request_id;
     return {ok:true,state:'available',message:'Beta checked'};
   }
-  return checked?{...data,settings:{update_channel:'beta'},
-    check_status:{state:'available',channel:'beta',last_success_channel:'beta',last_success_id:'new'}}:data;
+  return requestId?{...data,settings:{update_channel:'beta'},
+    check_status:{state:'available',channel:'beta',last_success_channel:'beta',last_success_id:'new',last_success_request_id:requestId}}:data;
 };
 """, """
 $('#up-channel').value='beta';
@@ -1719,14 +1726,14 @@ def test_acknowledged_apply_keeps_same_receipt_hidden_after_worker_stops():
     """Only a new check can re-enable Apply after an acknowledged launch."""
     result = _update_actions("""
 const document={activeElement:null,body:{}};
-let checked=false;
+let requestId;
 const j=async (url,options)=>{
   if(url==='/api/v1/command'){
     if(JSON.parse(options.body).name==='ApplyUpdate')return {ok:true,state:'launched',run_id:'run'};
-    checked=true;
+    requestId=JSON.parse(options.body).request_id;
     return {ok:true,state:'available'};
   }
-  return {...data,check_status:{...data.check_status,last_success_id:checked?'new':'old'}};
+  return {...data,check_status:{...data.check_status,last_success_id:requestId?'new':'old',last_success_request_id:requestId}};
 };
 """, """
 await click('#up-apply');
@@ -1880,23 +1887,25 @@ return {message:$('#up-advanced-message').innerHTML,apply:!!$('#up-apply')};
     assert "Update check complete" in result["message"]
 
 
-def test_plugin_only_poll_timeout_keeps_the_release_check_result():
-    """A plugin inventory failure owns the plugin message region."""
+def test_plugin_poll_warning_clears_without_overwriting_a_batch_failure():
+    """Polling status must never replace the affected plugin names."""
     result = _update_actions("""
 const document={activeElement:null,body:{}};
-let checked=false, pluginLost=false;
+let requestId, failInventory=false;
 const j=async(url,opt)=>{
   if(url==='/api/v1/command'){
-    if(JSON.parse(opt.body).name==='PluginUpdate'){
-      pluginLost=true;
-      throw Error('Plugin reply lost');
+    const command=JSON.parse(opt.body);
+    if(command.name==='PluginUpdate'){
+      failInventory=true;
+      return {ok:false,updated:[],failed:{Example:'fixture failure'}};
     }
-    checked=true;
+    requestId=command.request_id;
     return {ok:true,state:'available'};
   }
-  if(pluginLost)throw Error('Status unavailable');
-  return checked?{...data,check_status:{
-    state:'available',channel:'stable',last_success_channel:'stable',last_success_id:'new'}}:data;
+  if(failInventory)throw Error('Status unavailable');
+  return requestId?{...data,check_status:{
+    state:'available',channel:'stable',last_success_channel:'stable',
+    last_success_id:'new',last_success_request_id:requestId}}:data;
 };
 """, """
 await click('#up-check');
@@ -1904,12 +1913,19 @@ await click('#up-plugins');
 now+=46000;
 timers.shift()();
 await new Promise(resolve=>setImmediate(resolve));
-return {release:$('#up-msg').innerHTML,plugin:$('#up-plugin-msg').innerHTML};
+const note=$('#up-plugin-inventory-note'),warning=note.textContent;
+const before=$('#up-plugin-msg').innerHTML;
+failInventory=false;
+await click('#up-status-retry');
+await new Promise(resolve=>setImmediate(resolve));
+return {release:$('#up-msg').innerHTML,warning,before,after:$('#up-plugin-msg').innerHTML,hideWarning:note.hidden};
 """, _payload(worker_reserved=False, plugin_update_pending=False,
               plugins={"Example": {"source":"fixture","commit":"a"*40}}),
         timer="let now=Date.now();Date.now=()=>now;const timers=[];const setTimeout=cb=>timers.push(cb);")
     assert "Update check complete" in result["release"]
-    assert "Plugin status is still unverified" in result["plugin"]
+    assert "Plugin status is still unverified" in result["warning"]
+    assert "Failed: Example" in result["before"]
+    assert result["after"] == result["before"] and result["hideWarning"]
 
 
 def test_save_and_check_finishes_the_acknowledged_action_after_navigation():
@@ -2049,17 +2065,17 @@ return {result,notice,inspections,apply:!!$('#up-pr-apply')};
 def test_pr_inspection_failure_preserves_the_channel_result():
     """A late inspection failure belongs to the inspection status region."""
     result = _update_actions("""
-let rejectInspection, checked=false;
-const j=async url=>{
+let rejectInspection,requestId;
+const j=async(url,options)=>{
   if(url==='/api/v1/update/pr')return new Promise((_,reject)=>{rejectInspection=reject;});
   if(url==='/api/v1/config')return {};
   if(url==='/api/v1/command'){
-    checked=true;
+    requestId=JSON.parse(options.body).request_id;
     return {ok:true,state:'current',message:'Beta check completed'};
   }
-  if(!checked)return data;
+  if(!requestId)return data;
   return {...data,settings:{update_channel:'beta'},check_status:{
-    state:'current',channel:'beta',last_success_channel:'beta',last_success_id:'new'}};
+    state:'current',channel:'beta',last_success_channel:'beta',last_success_id:'new',last_success_request_id:requestId}};
 };
 """, """
 $('#up-pr-number').value='22';
@@ -2199,3 +2215,33 @@ return {warning,after:$('#up-poll-msg').innerHTML,command:$('#up-msg').innerHTML
     assert "Status is still unverified" in result["warning"]
     assert result["after"] == "" and result["command"] == "Previous command result"
     assert not result["retry"]
+
+
+@pytest.mark.parametrize("edited_again", [False, True])
+def test_later_status_confirms_a_lost_channel_save_without_discarding_new_edits(edited_again):
+    """The selector follows saved state only when the submitted choice was confirmed."""
+    result = _update_actions("""
+let read=0;
+const j=async url=>{
+  if(url==='/api/v1/config')throw Error('Save reply lost');
+  if(++read===2)throw Error('First status read unavailable');
+  return {...data,settings:{update_channel:read===1?'stable':read===3?'beta':'alpha'}};
+};
+""", """
+const channel=$('#up-channel');
+channel.value='beta';
+channel.onchange();
+await click('#up-channel-save');
+if(data.editedAgain){channel.value='rc';channel.onchange();}
+await click('#up-status-retry');
+await new Promise(resolve=>setImmediate(resolve));
+const reconciled=channel.value;
+for(let i=0;i<3&&read<4;i++){
+  timers.shift()?.();
+  await new Promise(resolve=>setImmediate(resolve));
+}
+return {reconciled,final:channel.value,read};
+""", _payload(editedAgain=edited_again, worker_reserved=False, plugin_update_pending=True),
+        timer="const timers=[];const setTimeout=cb=>timers.push(cb);")
+    assert result == {"reconciled": "rc" if edited_again else "beta",
+                      "final": "rc" if edited_again else "alpha", "read": 4}

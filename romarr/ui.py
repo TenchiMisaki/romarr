@@ -9363,7 +9363,7 @@ RENDER.update=async()=>{
   }
   let manualCheckPending=false, channelSavePending=false, applyPending=false, previewPending=false;
   let freshCheckRequired=false, freshCheckAfter='', freshCheckRequest='';
-  let pendingWorker=null, statusRetryRequired=false, channelEdited=false;
+  let pendingWorker=null, statusRetryRequired=false, channelEdited=false, submittedChannel=null;
   let unverifiedPreviewRequest=null, legacyCheckReady=false, verifiedWorkerLog=null;
   const actionPending=()=>manualCheckPending||channelSavePending||applyPending||previewPending;
   const workerStatusBlocks=data=>data.preview_request_pending===true
@@ -9607,7 +9607,7 @@ RENDER.update=async()=>{
   };
   let request=0, pollGeneration=0, polling=false, pollRequestInFlight=false;
   let updatingPlugins=false, pluginRefreshPending=false;
-  let pluginStatusUnverified=false, pluginInventoryStale=false, pluginInventoryGeneration=0;
+  let pluginStatusUnverified=false, pluginInventoryStale=false, pluginInventoryGeneration=0, pluginPollWarning=false;
   const successId=data=>data.check_status?.last_success_id||'';
   const requireFreshCheck=(requestId='')=>{
     freshCheckAfter=successId(d);
@@ -9624,6 +9624,10 @@ RENDER.update=async()=>{
     if(!currentUpdate()||generation!==request||(background&&actionPending())
         ||!data||data.error||typeof data.running_version!=='string')return false;
     const savedChannel=data.settings?.update_channel||'stable';
+    if(submittedChannel===savedChannel){
+      submittedChannel=null;
+      if(channelSelect.value===savedChannel)channelEdited=false;
+    }
     if(!channelSavePending&&!channelEdited&&channelSelect.value!==savedChannel){
       channelSelect.value=savedChannel;
       resetReleaseList();
@@ -9651,6 +9655,7 @@ RENDER.update=async()=>{
       if(d.plugin_update_pending===false)pluginStatusUnverified=false;
       pluginInventoryStale=false;
     }
+    if(!pluginStatusUnverified&&!pluginInventoryStale&&d.plugin_update_pending!==true)pluginPollWarning=false;
     legacyCheckReady=d.worker_reserved===undefined;
     if(!unverifiedPreviewRequest&&typeof d.worker_reserved==='boolean')statusRetryRequired=false;
     observeWorker();
@@ -9716,7 +9721,8 @@ RENDER.update=async()=>{
           if(statusRetryRequired||workerStatusUnverified()||d.check_status?.in_progress){
             say('Status is still unverified. Use Refresh status to check again.',false,'#up-poll-msg');
           }else if(pluginStatusUnverified||pluginInventoryStale||d.plugin_update_pending===true){
-            say('Plugin status is still unverified. Use Refresh status to check again.',true,'#up-plugin-msg');
+            pluginPollWarning=true;
+            renderPlugins(d);
           }
         }
       }
@@ -9726,7 +9732,7 @@ RENDER.update=async()=>{
     const id=newRequestId();
     freshCheckRequest=id;
     const result=await cmd('UpdateCheck',null,timeout,id);
-    freshCheckRequest='';
+    if(result.busy||result.ok===false||result.error)freshCheckRequest='';
     return result;
   };
   const run=async(button,name,target=null)=>{
@@ -9855,8 +9861,8 @@ RENDER.update=async()=>{
   function renderPlugins(data){
     const panel=$('#up-plugin-panel'), markup=pluginMarkup(data);
     const inventoryNote=$('#up-plugin-inventory-note');
-    inventoryNote.hidden=!pluginInventoryStale;
-    inventoryNote.textContent=pluginInventoryStale?
+    inventoryNote.hidden=!pluginInventoryStale&&!pluginPollWarning;
+    inventoryNote.textContent=pluginPollWarning?'Plugin status is still unverified. Use Refresh status to check again.':pluginInventoryStale?
       'Installed plugin revisions could not be refreshed. Use Refresh status.':'';
     const button=$('#up-plugins');
     if(markup!==pluginPanelMarkup){
@@ -9925,6 +9931,7 @@ RENDER.update=async()=>{
     channelSavePending=true;
     e.target.disabled=true;
     const select=$('#up-channel'),channel=select.value;
+    submittedChannel=channel;
     select.disabled=true;
     requireFreshCheck();
     renderSummary(d);
@@ -9932,6 +9939,7 @@ RENDER.update=async()=>{
     let confirmed=false, busyDeadline=null;
     try{
       const saved=await updateRequest('/api/v1/config',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({update_channel:channel})});
+      submittedChannel=null;
       if(saved.error)throw Error(saved.error);
       confirmed=true;
       if(currentUpdate()){
@@ -10004,6 +10012,7 @@ RENDER.update=async()=>{
         if(refreshed&&select.value!==persisted){
           select.value=persisted;
           channelEdited=false;
+          submittedChannel=null;
           resetReleaseList();
         }
         const verified=confirmed&&refreshed&&!freshCheckRequired
@@ -10037,6 +10046,7 @@ RENDER.update=async()=>{
     releaseButton.disabled=false;
   };
   channelSelect.onchange=()=>{
+    submittedChannel=null;
     channelEdited=channelSelect.value!==(d.settings?.update_channel||'stable');
     resetReleaseList();
   };
