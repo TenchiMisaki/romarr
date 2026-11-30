@@ -1356,3 +1356,36 @@ return {focused,retry:!!$('#up-status-retry')};
 """, _payload(worker_reserved=False),
         timer="const timers=[];const setTimeout=callback=>timers.push(callback);")
     assert result == {"focused":1,"retry":False}
+
+
+
+def test_plugin_result_remains_visible_while_inventory_refresh_is_retried():
+    """An acknowledged batch and a failed inventory read have separate outcomes."""
+    result = _update_actions("""
+const document={activeElement:null};
+let writes=0, failInventory=false;
+const j=async(url,options)=>{
+  if(url==='/api/v1/command'){
+    writes++;
+    failInventory=true;
+    return {ok:true,updated:['Example'],message:'Plugin updated'};
+  }
+  if(failInventory)throw Error('Inventory unavailable');
+  if(!writes)return data;
+  return {...data,plugins:{Example:{source:'fixture',commit:'b'.repeat(40)}}};
+};
+""", """
+await click('#up-plugins');
+const note=$('#up-plugin-inventory-note');
+const warning=note.textContent;
+const retry=!!$('#up-status-retry');
+failInventory=false;
+await click('#up-status-retry');
+await new Promise(resolve=>setImmediate(resolve));
+return {warning,retry,cleared:note.hidden,writes,
+  message:$('#up-plugin-msg').innerHTML,inventory:$('#up-plugin-panel').innerHTML};
+""", _payload(plugins={"Example":{"source":"fixture","commit":"a"*40}},
+              plugin_update_pending=False))
+    assert result["warning"] == "Installed plugin revisions could not be refreshed. Use Refresh status."
+    assert result["retry"] and result["cleared"] and result["writes"] == 1
+    assert "Plugin updated" in result["message"] and "bbbbbbbb" in result["inventory"]

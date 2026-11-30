@@ -9433,12 +9433,13 @@ RENDER.update=async()=>{
     $('#up-update-actions').innerHTML='<button class="btn ghost" id="up-check"'+(check.in_progress||operationBlocked()?' disabled':'')+'>Check now</button>'
       +(install.can_apply&&!freshCheckRequired&&verified&&verdict.state==='available'&&!check.in_progress&&!data.preview&&displayedTarget(data)
         ?'<button class="btn" id="up-apply"'+(operationBlocked()?' disabled':'')+'>Update now</button>':'')
-      +((pendingWorker||statusRetryRequired||workerStatusBlocks(data)||data.plugin_update_pending===true||pluginStatusUnverified||check.in_progress)&&!actionPending()
+      +((pendingWorker||statusRetryRequired||workerStatusBlocks(data)||data.plugin_update_pending===true||pluginStatusUnverified||pluginInventoryStale||check.in_progress)&&!actionPending()
         ?'<button class="btn ghost" id="up-status-retry">Refresh status</button>':'')
       +(canRetryPreview(data)&&!actionPending()
         ?'<button class="btn ghost" id="up-preview-retry">Retry preview action</button>':'');
-    const focusTarget=focusedAction&&($(focusedAction)||$('#up-check'));
-    if(focusTarget&&!focusTarget.disabled)focusTarget.focus({preventScroll:true});
+    const focusTarget=focusedAction&&[focusedAction,'#up-status-retry','#up-check']
+      .map(selector=>$(selector)).find(action=>action&&!action.disabled);
+    if(focusTarget)focusTarget.focus({preventScroll:true});
     $('#up-version-comparison').innerHTML='<div class="update-comparison">'+info('Installed version',esc(running))
       +info(nightly?'Latest Nightly revision':verified?'Latest on GitHub':'Last known release',esc(latest))
       +info('Build type',esc(buildType))
@@ -9492,6 +9493,7 @@ RENDER.update=async()=>{
        +'</section>'
       :'')
     +'<div id="up-plugin-panel">'+pluginMarkup(d)+'</div><div id="up-plugin-msg" role="status" aria-live="polite"></div>'
+    +'<p id="up-plugin-inventory-note" class="help" role="status" hidden></p>'
     +'<div id="up-update-log"></div>';
   const say=(text,bad=false,selector='#up-msg')=>{
     if(!currentUpdate())return;
@@ -9523,7 +9525,7 @@ RENDER.update=async()=>{
     }
   };
   let request=0, pollGeneration=0, polling=false, updatingPlugins=false, pluginRefreshPending=false;
-  let pluginStatusUnverified=false;
+  let pluginStatusUnverified=false, pluginInventoryStale=false;
   const successId=data=>data.check_status?.last_success_id||'';
   const requireFreshCheck=()=>{
     freshCheckAfter=successId(d);
@@ -9558,6 +9560,7 @@ RENDER.update=async()=>{
       }
     }
     if(typeof d.plugin_update_pending==='boolean')pluginStatusUnverified=false;
+    pluginInventoryStale=false;
     if(!unverifiedPreviewRequest&&typeof d.worker_reserved==='boolean')statusRetryRequired=false;
     observeWorker();
     renderSummary(d);
@@ -9587,7 +9590,7 @@ RENDER.update=async()=>{
   };
   const waitingForCheck=()=>{
     const check=d.check_status||{};
-    return pendingWorker!==null||statusRetryRequired||workerStatusBlocks(d)||d.plugin_update_pending===true||pluginStatusUnverified
+    return pendingWorker!==null||statusRetryRequired||workerStatusBlocks(d)||d.plugin_update_pending===true||pluginStatusUnverified||pluginInventoryStale
       ||check.in_progress||(d.settings?.update_check===true&&(
       check.state==='never_checked'||['build_or_channel_changed','nightly_build_changed'].includes(check.reason)));
   };
@@ -9609,7 +9612,7 @@ RENDER.update=async()=>{
         polling=false;
         if(currentUpdate()&&pendingWorker){
           say('The updater has not reported a result yet. Use Refresh status to check again.',false,pendingWorker.selector);
-        }else if(currentUpdate()&&(statusRetryRequired||workerStatusBlocks(d)||pluginStatusUnverified||d.check_status?.in_progress)){
+        }else if(currentUpdate()&&(statusRetryRequired||workerStatusBlocks(d)||pluginStatusUnverified||pluginInventoryStale||d.check_status?.in_progress)){
           say('Status is still unverified. Use Refresh status to check again.');
         }
       }
@@ -9718,6 +9721,10 @@ RENDER.update=async()=>{
   let pluginPanelMarkup=pluginMarkup(d);
   function renderPlugins(data){
     const panel=$('#up-plugin-panel'), markup=pluginMarkup(data);
+    const inventoryNote=$('#up-plugin-inventory-note');
+    inventoryNote.hidden=!pluginInventoryStale;
+    inventoryNote.textContent=pluginInventoryStale?
+      'Installed plugin revisions could not be refreshed. Use Refresh status.':'';
     const button=$('#up-plugins');
     if(markup!==pluginPanelMarkup){
       const restoreFocus=button&&document.activeElement===button;
@@ -9739,6 +9746,7 @@ RENDER.update=async()=>{
         // The server updates plugins sequentially. Bound client wait while leaving time for a batch.
         const result=await cmd('PluginUpdate',null,300000);
         if(!currentUpdate())return;
+        pluginInventoryStale=true;
         await refreshPlugins();
         if(!currentUpdate())return;
         const names=Object.keys(result.failed||{});
@@ -9759,8 +9767,8 @@ RENDER.update=async()=>{
         if(currentUpdate()){
           renderSummary(d);
           bindCheck();
-          bindPlugins();
-          if(pluginStatusUnverified||d.plugin_update_pending===true)void poll();
+          renderPlugins(d);
+          if(pluginStatusUnverified||pluginInventoryStale||d.plugin_update_pending===true)void poll();
         }
       }
     };
