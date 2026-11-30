@@ -841,7 +841,7 @@ const document={activeElement:null};
 let receipt='',requestId='';
 const j=async(url,options)=>{
   if(url==='/api/v1/update/pr/restore'){
-    requestId=options.headers['X-Romarr-Preview-Request'];
+    requestId=new Headers(options.headers).get('X-ROMarr-Preview-Request');
     throw Error('Connection lost');
   }
   return {...data,last_preview_request_id:receipt};
