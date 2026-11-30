@@ -103,9 +103,12 @@ def test_pending_preview_is_visible_before_worker_reservation(endpoint, monkeypa
     monkeypatch.setattr(release_controls, "apply_pr", apply)
     headers = {"X-Api-Key": "test-update-owner"}
 
+    initial = requests.get(endpoint + "/api/v1/update", headers=headers, timeout=5).json()
+
     def post():
         completion.append(requests.post(endpoint + "/api/v1/update/pr/apply",
-                                        headers={**headers, "X-Romarr-Preview-Request": "a" * 32},
+                                        headers={**headers, "X-Romarr-Preview-Request": "a" * 32,
+                                                 "X-Romarr-Preview-Guard": initial["preview_request_guard"]},
                                         json={}, timeout=5))
 
     request = threading.Thread(target=post)
@@ -154,3 +157,17 @@ def test_guarded_preview_requests_admit_only_one_action_per_status(endpoint, mon
     assert submit("b" * 32, current["preview_request_guard"])["ok"] is True
     assert "status changed" in submit("a" * 32, original_guard)["error"]
     assert calls == [{"number": 7}, {"number": 7}]
+
+
+
+def test_preview_request_id_requires_a_guard(endpoint, monkeypatch):
+    """The guarded admission API rejects incomplete request metadata."""
+    monkeypatch.setattr(release_controls, "apply_pr",
+                        lambda *_: pytest.fail("Incomplete request must not reach preview logic"))
+    response = requests.post(
+        endpoint + "/api/v1/update/pr/apply",
+        headers={"X-Api-Key": "test-update-owner", "X-ROMarr-Preview-Request": "a" * 32},
+        json={}, timeout=5,
+    )
+    assert response.status_code == 400
+    assert "requires a valid preview request guard" in response.json()["error"]

@@ -1290,12 +1290,66 @@ await launch;
 const retry=!!$('#up-preview-retry');
 const message=$('#up-advanced-message').innerHTML;
 if(retry)await click('#up-preview-retry');
-return {retry,aborted:signal.aborted,attempts,message};
+return {retry,aborted:signal.aborted,attempts,message,unlocked:!$('#up-channel-save').disabled};
 """, _payload(same_guard=same_guard, preview_request_guard="a" * 32,
               worker_reserved=False, preview_request_pending=False,
               preview={"number": 11, "head": "a" * 40, "backup_id": "backup-a"}))
     assert result["aborted"] and result["retry"] is same_guard
+    assert result["unlocked"] is (not same_guard)
     assert "could not be verified" in result["message"]
     first = result["attempts"][0]
     assert len(first["id"]) == 32 and first["guard"] == "a" * 32
     assert result["attempts"] == ([first, first] if same_guard else [first])
+
+
+
+def test_plugin_update_timeout_blocks_retry_until_fresh_idle_status():
+    """An uncertain batch cannot be submitted again before checking server status."""
+    result = _update_actions("""
+const document={activeElement:null};
+let fireDeadline, commandTimeout, writes=0, failStatus=false;
+globalThis.setTimeout=(callback,delay)=>{fireDeadline=callback;return commandTimeout=delay;};
+globalThis.clearTimeout=()=>{};
+const j=async(url,options)=>{
+  if(url==='/api/v1/command'){
+    writes++;
+    failStatus=true;
+    return new Promise((_,reject)=>options.signal.addEventListener('abort',()=>reject(Error('aborted'))));
+  }
+  if(failStatus)throw Error('Status unavailable');
+  return {...data,plugin_update_pending:false};
+};
+""", """
+const pending=click('#up-plugins');
+const batchTimeout=commandTimeout;
+fireDeadline();
+await pending;
+const blocked=$('#up-plugins').disabled;
+const message=$('#up-plugin-msg').innerHTML;
+await click('#up-plugins');
+failStatus=false;
+await click('#up-status-retry');
+await new Promise(resolve=>setImmediate(resolve));
+return {batchTimeout,blocked,message,writes,unlocked:!$('#up-plugins').disabled};
+""", _payload(plugins={"Example":{"source":"fixture"}},plugin_update_pending=False))
+    assert result["batchTimeout"] == 300000
+    assert result["blocked"] and result["unlocked"] and result["writes"] == 1
+    assert "outcome could not be verified" in result["message"]
+
+
+def test_check_now_takes_focus_when_refresh_status_disappears():
+    """Keep keyboard focus in the update actions after the worker becomes idle."""
+    result = _update_actions("""
+const document={activeElement:null};
+let reads=0;
+const j=async()=>({...data,plugin_update_pending:++reads===1});
+""", """
+document.activeElement=$('#up-status-retry');
+let focused=0;
+$('#up-check').focus=()=>{focused++;};
+timers.shift()();
+await new Promise(resolve=>setImmediate(resolve));
+return {focused,retry:!!$('#up-status-retry')};
+""", _payload(worker_reserved=False),
+        timer="const timers=[];const setTimeout=callback=>timers.push(callback);")
+    assert result == {"focused":1,"retry":False}

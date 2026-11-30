@@ -9373,9 +9373,10 @@ class ROMarr:
         """Snapshot the check verdict; invalidate it after a build/channel change."""
         with self._lock:
             settings = dict(self.store.settings)
-        return self._update_check_from_settings(settings)
+            in_progress = self._update_check_lock.locked()
+        return self._update_check_from_settings(settings, in_progress=in_progress)
 
-    def _update_check_from_settings(self, settings: dict) -> dict:
+    def _update_check_from_settings(self, settings: dict, *, in_progress: bool) -> dict:
         """Read a settings snapshot, or live settings while the caller holds _lock."""
         channel = str(settings.get("update_channel") or "stable").lower()
         state = str(settings.get("_update_state") or "never_checked")
@@ -9419,7 +9420,7 @@ class ROMarr:
                 settings.get("_update_latest_revision") or ""
                 if channel == "nightly" and state in ("current", "available") else ""),
             "update_available": state == "available",
-            "in_progress": self._update_check_lock.locked(),
+            "in_progress": in_progress,
         }
 
     def check_update(self, *, manual: bool = False) -> dict:
@@ -9607,8 +9608,9 @@ class ROMarr:
         """Admit a pinned preview request once, then track it through reservation."""
         if request_id and not re.fullmatch(r"[0-9a-f]{32}", request_id):
             raise ValueError("Invalid preview request ID")
-        if guard and (not request_id or not re.fullmatch(r"[0-9a-f]{32}", guard)):
-            raise ValueError("Invalid preview request guard")
+        if request_id or guard:
+            if not request_id or not re.fullmatch(r"[0-9a-f]{32}", guard):
+                raise ValueError("A preview request ID requires a valid preview request guard")
         with self._lock:
             if request_id and request_id == self._last_preview_request_id:
                 return {"ok": False, "error": "This preview request was already processed. Check update status."}
@@ -9650,7 +9652,8 @@ class ROMarr:
                 if release_controls.active_preview(env):
                     return {"ok": False, "stale": True,
                             "error": "A pull request preview is active. Restore your previous build before installing an update."}
-                check = self._update_check_from_settings(self.store.settings)
+                check = self._update_check_from_settings(
+                    self.store.settings, in_progress=self._update_check_lock.locked())
                 candidate = check["latest_revision"] if channel == "nightly" else check["latest_version"]
                 if (check["state"] != "available" or check["in_progress"]
                         or not candidate or displayed_target.get("channel") != channel

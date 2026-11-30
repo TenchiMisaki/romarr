@@ -9430,11 +9430,11 @@ RENDER.update=async()=>{
     $('#up-update-actions').innerHTML='<button class="btn ghost" id="up-check"'+(check.in_progress||operationBlocked()?' disabled':'')+'>Check now</button>'
       +(install.can_apply&&!freshCheckRequired&&verified&&verdict.state==='available'&&!check.in_progress&&!data.preview&&displayedTarget(data)
         ?'<button class="btn" id="up-apply"'+(operationBlocked()?' disabled':'')+'>Update now</button>':'')
-      +((pendingWorker||statusRetryRequired||workerStatusBlocks(data)||data.plugin_update_pending===true||check.in_progress)&&!actionPending()
+      +((pendingWorker||statusRetryRequired||workerStatusBlocks(data)||data.plugin_update_pending===true||pluginStatusUnverified||check.in_progress)&&!actionPending()
         ?'<button class="btn ghost" id="up-status-retry">Refresh status</button>':'')
       +(canRetryPreview(data)&&!actionPending()
         ?'<button class="btn ghost" id="up-preview-retry">Retry preview action</button>':'');
-    const focusTarget=focusedAction&&$(focusedAction);
+    const focusTarget=focusedAction&&($(focusedAction)||$('#up-check'));
     if(focusTarget&&!focusTarget.disabled)focusTarget.focus({preventScroll:true});
     $('#up-version-comparison').innerHTML='<div class="update-comparison">'+info('Installed version',esc(running))
       +info(nightly?'Latest Nightly revision':verified?'Latest on GitHub':'Last known release',esc(latest))
@@ -9516,6 +9516,7 @@ RENDER.update=async()=>{
     }
   };
   let request=0, pollGeneration=0, polling=false, updatingPlugins=false, pluginRefreshPending=false;
+  let pluginStatusUnverified=false;
   const successId=data=>data.check_status?.last_success_id||'';
   const requireFreshCheck=()=>{
     freshCheckAfter=successId(d);
@@ -9538,9 +9539,17 @@ RENDER.update=async()=>{
         &&!check.in_progress&&['available','current'].includes(check.state)&&successId(d)&&successId(d)!==freshCheckAfter){
       freshCheckRequired=false;
     }
-    if(unverifiedPreviewRequest?.id===d.last_preview_request_id){
-      unverifiedPreviewRequest=null;
+    if(unverifiedPreviewRequest){
+      if(unverifiedPreviewRequest.id===d.last_preview_request_id){
+        unverifiedPreviewRequest=null;
+      }else if(d.preview_request_guard&&d.preview_request_guard!==unverifiedPreviewRequest.guard
+          &&d.preview_request_pending===false&&d.worker_reserved===false){
+        unverifiedPreviewRequest=null;
+        clearInspection();
+        say('The previous preview outcome could not be verified. Review the running build and active preview before starting a new action.',true,'#up-advanced-message');
+      }
     }
+    if(typeof d.plugin_update_pending==='boolean')pluginStatusUnverified=false;
     if(!unverifiedPreviewRequest&&typeof d.worker_reserved==='boolean')statusRetryRequired=false;
     observeWorker();
     renderSummary(d);
@@ -9570,7 +9579,7 @@ RENDER.update=async()=>{
   };
   const waitingForCheck=()=>{
     const check=d.check_status||{};
-    return pendingWorker!==null||statusRetryRequired||workerStatusBlocks(d)||d.plugin_update_pending===true
+    return pendingWorker!==null||statusRetryRequired||workerStatusBlocks(d)||d.plugin_update_pending===true||pluginStatusUnverified
       ||check.in_progress||(d.settings?.update_check===true&&(
       check.state==='never_checked'||['build_or_channel_changed','nightly_build_changed'].includes(check.reason)));
   };
@@ -9592,7 +9601,7 @@ RENDER.update=async()=>{
         polling=false;
         if(currentUpdate()&&pendingWorker){
           say('The updater has not reported a result yet. Use Refresh status to check again.',false,pendingWorker.selector);
-        }else if(currentUpdate()&&(statusRetryRequired||workerStatusBlocks(d)||d.check_status?.in_progress)){
+        }else if(currentUpdate()&&(statusRetryRequired||workerStatusBlocks(d)||pluginStatusUnverified||d.check_status?.in_progress)){
           say('Status is still unverified. Use Refresh status to check again.');
         }
       }
@@ -9711,14 +9720,15 @@ RENDER.update=async()=>{
   function bindPlugins(){
     const button=$('#up-plugins');
     if(!button)return;
-    button.disabled=updatingPlugins||d.plugin_update_pending===true;
+    button.disabled=updatingPlugins||pluginStatusUnverified||d.plugin_update_pending===true;
     button.onclick=async()=>{
-      if(!currentUpdate()||updatingPlugins||d.plugin_update_pending===true)return;
+      if(!currentUpdate()||updatingPlugins||pluginStatusUnverified||d.plugin_update_pending===true)return;
       updatingPlugins=true;
       button.disabled=true;
       say('Updating ROM Hub plugins…',false,'#up-plugin-msg');
       try{
-        const result=await cmd('PluginUpdate',null,null);
+        // The server updates plugins sequentially. Bound client wait while leaving time for a batch.
+        const result=await cmd('PluginUpdate',null,300000);
         if(!currentUpdate())return;
         await refreshPlugins();
         if(!currentUpdate())return;
@@ -9729,13 +9739,19 @@ RENDER.update=async()=>{
         say(names.length?'Updated '+updated+'. Failed: '+names.join(', ')+'.':message,
           names.length>0||failed,'#up-plugin-msg');
       }catch(error){
-        if(currentUpdate())await refreshPlugins();
-        say(error.message,true,'#up-plugin-msg');
+        if(currentUpdate()){
+          pluginStatusUnverified=true;
+          if(actionPending())pluginRefreshPending=true;
+          else await refresh(false,5000);
+          say(error.message+' The plugin update outcome could not be verified.',true,'#up-plugin-msg');
+        }
       }finally{
         updatingPlugins=false;
         if(currentUpdate()){
+          renderSummary(d);
+          bindCheck();
           bindPlugins();
-          if(d.plugin_update_pending===true)void poll();
+          if(pluginStatusUnverified||d.plugin_update_pending===true)void poll();
         }
       }
     };
@@ -9784,6 +9800,7 @@ RENDER.update=async()=>{
           if(!currentUpdate())return;
           if(d.settings?.update_channel!==channel){
             select.value=d.settings.update_channel;
+            select.onchange();
             advancedSay('The saved channel changed before this check could start.',true);
             return;
           }
@@ -9908,9 +9925,14 @@ RENDER.update=async()=>{
       return false;
     }catch(error){
       if(currentUpdate()){
-        if(request.id&&![400,401,403].includes(error.responseStatus))unverifiedPreviewRequest=request;
+        const uncertain=request.id&&![400,401,403].includes(error.responseStatus);
+        if(uncertain){
+          unverifiedPreviewRequest=request;
+          advancedSay(error.message+' The preview outcome could not be verified.',true);
+        }else{
+          advancedSay(error.message,true);
+        }
         await verifyWorkerStatus(5000);
-        advancedSay(unverifiedPreviewRequest?error.message+' The preview outcome could not be verified.':error.message,true);
       }
       return false;
     }
