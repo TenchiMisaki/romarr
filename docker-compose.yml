@@ -54,6 +54,19 @@ services:
       ROMARR_CHAT_OPENAI_URLS: ${ROMARR_CHAT_OPENAI_URLS:-}
       ROMARR_CHAT_ANTHROPIC_URLS: ${ROMARR_CHAT_ANTHROPIC_URLS:-}
 
+      # Optional Discord bot. Use a Discord-enabled image (docs/DISCORD.md).
+      ROMARR_DISCORD_ENABLED: ${ROMARR_DISCORD_ENABLED:-0}
+      ROMARR_DISCORD_GUILD_ID: ${ROMARR_DISCORD_GUILD_ID:-}
+      ROMARR_DISCORD_ROLE_ID: ${ROMARR_DISCORD_ROLE_ID:-}
+      ROMARR_DISCORD_CHANNEL_ID: ${ROMARR_DISCORD_CHANNEL_ID:-}
+      ROMARR_DISCORD_NOTIFY_CHANNEL_ID: ${ROMARR_DISCORD_NOTIFY_CHANNEL_ID:-}
+      ROMARR_DISCORD_AI_ENABLED: ${ROMARR_DISCORD_AI_ENABLED:-0}
+      ROMARR_DISCORD_TOKEN_FILE: ${ROMARR_DISCORD_TOKEN_FILE:-}
+      ROMARR_DISCORD_TOKEN: ${ROMARR_DISCORD_TOKEN:-}
+
+      ROMARR_DISCORD_WEBHOOK_URL_FILE: ${ROMARR_DISCORD_WEBHOOK_URL_FILE:-}
+      ROMARR_DISCORD_WEBHOOK_URL: ${ROMARR_DISCORD_WEBHOOK_URL:-}
+
       # Prowlarr -- how ROMarr finds releases.
       PROWLARR_URL: http://prowlarr:9696
       PROWLARR_API_KEY: ""
@@ -61,7 +74,9 @@ services:
       # Your game library. LIBRARY_KIND is romm, gaseous, retrom or folder.
       # `folder` needs no URL and no account -- only LIBRARY_PATH -- and is
       # what Batocera, ES-DE, EmuDeck and friends want.
-      LIBRARY_KIND: romm
+      # Leave the library kind blank to use the install profile's default.
+      ROMARR_INSTALL_PROFILE: ${ROMARR_INSTALL_PROFILE:-}
+      LIBRARY_KIND: ${LIBRARY_KIND:-}
       LIBRARY_URL: http://romm:8080
       LIBRARY_USERNAME: romarr
       LIBRARY_PASSWORD: ""

@@ -112,18 +112,29 @@ def test_authenticated_guide_can_be_skipped_and_reopened(server):
 
 
 @pytest.mark.parametrize("env,host", [({}, "0.0.0.0"),
-                                    ({"ROMARR_HOST": "127.0.0.1"}, "127.0.0.1")])
+                                    ({"ROMARR_HOST": "127.0.0.1"}, "127.0.0.1"),
+                                    ({"ROMARR_HOST": "0.0.0.0", "ROMARR_PRIVATE_ACCESS": "1"}, "127.0.0.1")])
 def test_explicit_loopback_preserves_container_default(monkeypatch, env, host):
-    calls = []
+    """Keep the requested bind address and close the plugin with the server."""
+    from romarr import arcade_punks, compressatorium_plugin, mdm_plugin, preinstalled_plugins
+
+    for plugin in (arcade_punks, compressatorium_plugin, mdm_plugin):
+        monkeypatch.setattr(plugin, "preinstall_in_background", lambda: None)
+    monkeypatch.setattr(preinstalled_plugins, "preinstall_defaults_in_background", lambda: None)
+    calls, lifecycle = [], []
     svc = SimpleNamespace(
-        store=SimpleNamespace(recover_seerr_dispatches=lambda: None), library="/roms",
-        load_dats_in_background=lambda: None)
+        store=SimpleNamespace(recover_seerr_dispatches=lambda: None), library="/roms", lite_profile=False,
+        load_dats_in_background=lambda: None,
+        discord_bot=SimpleNamespace(start=lambda: lifecycle.append("start bot"),
+                                    stop=lambda: lifecycle.append("stop bot")))
     monkeypatch.setattr(app, "ROMarr", lambda env, **kw: svc)
     monkeypatch.setattr(app, "ThreadingHTTPServer",
                         lambda address, handler: calls.append(address)
-                        or SimpleNamespace(serve_forever=lambda: None))
+                        or SimpleNamespace(serve_forever=lambda: lifecycle.append("serve HTTP"),
+                                           server_close=lambda: lifecycle.append("close HTTP")))
     app.serve(6868, env)
     assert calls == [(host, 6868)]
+    assert lifecycle == ["start bot", "serve HTTP", "stop bot", "close HTTP"]
 
 def test_existing_rom_path_skips_download_steps_and_finish_is_optional():
     import shutil
@@ -291,3 +302,21 @@ async function render(status,setup){
     result = subprocess.run([node, "-e", harness + ui.JS[start:end] + checks],
                             text=True, capture_output=True)
     assert result.returncode == 0, result.stderr
+
+
+def test_lite_seeds_standalone_and_preserves_optional_library_choice(tmp_path, monkeypatch):
+    monkeypatch.setattr(ROMarr, "_refresh_counts", lambda self: None)
+    monkeypatch.setattr(ROMarr, "start_hash_seed", lambda self, **kwargs: {})
+    lite = {"ROMARR_INSTALL_PROFILE": " Lite ", "LIBRARY_KIND": "",
+            "LIBRARY_PATH": str(tmp_path / "roms"), "ROMM_URL": "https://library.example",
+            "ROMM_API_TOKEN": "unused-credential", "ROMARR_DATA": str(tmp_path / "lite.json")}
+    svc = ROMarr(lite)
+    [library] = svc.store.list_items("libraries")
+    assert library["type"] == "folder"
+    assert library["url"] == library["api_key"] == ""
+    assert svc.setup_status()["suggested"]
+
+    svc = ROMarr({**lite, "ROMARR_DATA": str(tmp_path / "romm.json"), "LIBRARY_KIND": "romm"})
+    [library] = svc.store.list_items("libraries")
+    assert library["type"] == "romm"
+    assert library["url"] == "https://library.example"

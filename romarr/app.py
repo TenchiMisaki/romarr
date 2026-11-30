@@ -64,12 +64,13 @@ import requests
 
 from .libraries import (
     FolderScanError, LIBRARY_TYPES, RETROBAT_FOLDERS, build_library, build_library_from_config, library_counts, library_fingerprint,
-    load_backend_plugins, merge_library_secrets, redact_library, rom_file_extensions, route_library,
+    initial_library_kind, lite_install, load_backend_plugins, merge_library_secrets, redact_library, rom_file_extensions, route_library,
 )
 from .clients import QBittorrent, QbitConfig, QbitAuthenticationError, Romm, RommConfig
 from . import soundtracks as soundtracks_mod
 from . import hub  # ROM Hub bridge -- the Cartridge plugin layer
 from . import plugin_dashboard  # per-plugin dashboard (settings, how-to, try it)
+from .discord_bot import DiscordBot
 from . import clamav, scanners, nup, mdm
 from .emulators import EmulatorHub
 from .libretro import CoreHub
@@ -83,7 +84,7 @@ from .switch_report import report as build_switch_report
 from .titled import classify_tid, TitleDBIndex, build_index as build_titled_index, validate_switch_rom
 from .downloaders import (
     Transmission, Blackhole, CLIENT_TYPES, DebridClient, HubDownloader, NZBGet, NzbgetConfig, SABnzbd, SabConfig, SiteDownloader, build_client,
-    active_torrent_queue_hash, hand_off_with_id, match_queue_item, merge_secrets, pick_client, redact,
+    TorBox, active_torrent_queue_hash, hand_off_with_id, match_queue_item, merge_secrets, pick_client, redact,
 )
 from .indexers import INDEXER_TYPES, build_indexer, indexer_timeout, merge_indexer_secrets, redact_indexer
 from .indexers import Prowlarr, ProwlarrConfig, ProwlarrDownloadError
@@ -805,6 +806,7 @@ class ROMarr:
         # Kept so reload_libraries can seed from the environment on first run
         # without the caller having to hand it back in.
         self._env = e
+        self.discord_bot = DiscordBot(self, e)
         self.prowlarr = Prowlarr(ProwlarrConfig(
             base_url=e.get("PROWLARR_URL", ""),
             api_key=e.get("PROWLARR_API_KEY", ""),
@@ -836,7 +838,9 @@ class ROMarr:
         # NOT self.library: that name is already the ROM directory Path, and
         # assigning both silently leaves whichever ran last -- the same
         # collision that forced library_view() to be renamed.
-        self.game_library = build_library(e.get("LIBRARY_KIND", "romm"), e)
+        self.lite_profile = lite_install(e)
+        self.initial_library_kind = initial_library_kind(e)
+        self.game_library = build_library(self.initial_library_kind, e)
         # Kept under the old name so the rest of the service, and anything that
         # already reads it, does not have to care which backend is attached.
         self.romm = self.game_library
@@ -1646,7 +1650,7 @@ class ROMarr:
     def library_view(self, platform: str = "", q: str = "",
                      offset: int = 0, limit: int = 120, genre: str = "",
                      region: str = "", decade: str = "", origin: str = "",
-                     sort: str = "", source: str = "") -> dict:
+                     sort: str = "", source: str = "", *, platform_slug: str = "") -> dict:
         """One page of the library, organised the way RomM organises it.
 
         Platform chips, alphabetical within a platform, server-side search
@@ -1676,6 +1680,8 @@ class ROMarr:
         needle = str(q or "").strip().lower()
         if needle:
             rows = [g for g in rows if needle in str(g.name).lower()]
+        if platform_slug:
+            rows = [g for g in rows if self._slug_of(g).casefold() == platform_slug]
         if genre:
             low = genre.lower()
             rows = [g for g in rows if any(x.lower() == low for x in g.genres)]
@@ -1788,7 +1794,10 @@ class ROMarr:
         self.store.settings["_seeded_libraries"] = True
 
         url = e.get("LIBRARY_URL") or e.get("ROMM_URL", "")
-        kind = (e.get("LIBRARY_KIND") or "romm").strip().lower()
+        kind = self.initial_library_kind
+        is_lite_folder = self.lite_profile and kind == "folder"
+        if is_lite_folder:
+            url = ""
         # A folder library has no server, so requiring a URL would silently
         # leave the one kind that needs no configuration with nothing
         # configured. Its path is the whole of it.
@@ -1804,9 +1813,9 @@ class ROMarr:
             "name": LIBRARY_TYPES.get(kind, {}).get("label", kind.title()),
             "enable": True,
             "url": url,
-            "username": e.get("LIBRARY_USERNAME") or e.get("ROMM_USERNAME", ""),
-            "password": e.get("LIBRARY_PASSWORD") or e.get("ROMM_PASSWORD", ""),
-            "api_key": e.get("LIBRARY_API_KEY") or e.get("ROMM_API_TOKEN", ""),
+            "username": "" if is_lite_folder else e.get("LIBRARY_USERNAME") or e.get("ROMM_USERNAME", ""),
+            "password": "" if is_lite_folder else e.get("LIBRARY_PASSWORD") or e.get("ROMM_PASSWORD", ""),
+            "api_key": "" if is_lite_folder else e.get("LIBRARY_API_KEY") or e.get("ROMM_API_TOKEN", ""),
             "path": str(self.library),
             "is_default": True,
             "platforms": [],
@@ -2335,7 +2344,8 @@ class ROMarr:
         established = bool(libraries or clients or indexers
                            or self.store.events or self.store.wanted)
         return {
-            "suggested": not established and not bool(guide.get("dismissed")),
+            "suggested": (not established or self.lite_profile)
+                         and not bool(guide.get("dismissed")),
             "dismissed": bool(guide.get("dismissed")),
             "mode": guide.get("mode", "organize"),
             "library_path": str(self.library),
@@ -2473,9 +2483,20 @@ class ROMarr:
                     "game": game}
 
         log.info("GG Requestz webhook accepted: %r for %s", game, platform.slug)
-        threading.Thread(target=self.request, args=(game, platform.slug),
+        self.discord_bot.publish("request", game, platform.slug)
+        threading.Thread(target=self._dispatch_gg_request, args=(game, platform.slug),
                          daemon=True).start()
         return {"ok": True, "accepted": True, "game": game, "platform": platform.slug}
+
+    def _dispatch_gg_request(self, game, platform_slug):
+        """Run the usual GG Requestz workflow and report a failed handoff."""
+        try:
+            result = self.request(game, platform_slug)
+        except Exception:
+            self.discord_bot.publish("request_failed", game, platform_slug)
+            raise
+        if result and not result.get("ok"):
+            self.discord_bot.publish("request_failed", game, platform_slug)
 
     def test_indexer(self, cfg: dict) -> dict:
         """Try an indexer configuration without saving it.
@@ -3181,6 +3202,14 @@ class ROMarr:
         except ValueError as err:
             return {"ok": False, "error": str(err)}
         client = pick_client(pick.protocol, self.clients)
+        if (getattr(pick, "private", False) and isinstance(client, TorBox)
+                and not client.allows_private_torrents):
+            # Prefer a configured client that permits private trackers. If there
+            # is none, keep TorBox so the grab reports the policy refusal.
+            client = pick_client(pick.protocol, [
+                c for c in self.clients
+                if not isinstance(c, TorBox) or c.allows_private_torrents
+            ]) or client
         if pick.protocol == "torrent" and getattr(pick, "file_selection_required", False):
             selective = self._selective_torrent_client()
             if selective is not None:
@@ -3240,7 +3269,12 @@ class ROMarr:
             getattr(client, "supports_selective", False))
         supports_torrent_file = isinstance(client, QBittorrent) or bool(
             getattr(client, "supports_torrent_file", False))
-        if required_file and not selected_file:
+        if (isinstance(client, TorBox) and getattr(pick, "private", False)
+                and not client.allows_private_torrents):
+            ok, download_id = False, ""
+            release_fault = False
+            failure_detail = "TorBox private tracker uploads are disabled."
+        elif required_file and not selected_file:
             ok, download_id = False, ""
             release_fault = False
             failure_detail = "the source did not provide the exact file path"
@@ -3301,6 +3335,9 @@ class ROMarr:
         else:
             ok, download_id = hand_off_with_id(client, pick.download_url,
                                                name=pick.title)
+            if not ok and isinstance(client, TorBox):
+                release_fault = False
+                failure_detail = client.last_error or failure_detail
             if not ok and type(client) is Transmission and pick.download_url.lower().startswith("magnet:"):
                 from .retained_collection import magnet_hash
                 try:
@@ -10809,6 +10846,8 @@ class ROMarr:
                                 log.warning("could not clean up collection torrent %r: %s",
                                             queue_item.download_id, err)
             if all_ok:
+                kind = "romm_import" if isinstance(target_lib, Romm) else "import"
+                self.discord_bot.publish(kind, game_title, platform.slug)
                 if self.store.settings.get("rescan_after_import", True):
                     self._rescan_library(target_lib, target_cfg, platform.slug,
                                          platform_folders=target_folders)
@@ -12359,6 +12398,8 @@ def make_handler(service: ROMarr):
                                         "compressatorium": _compressatorium_status(service),
                                         "mdm": _mdm_status(),
                                         "arcade_punks": _arcade_punks_status(service),
+                                        "discord_bot": service.discord_bot.status(),
+                                        "cartridge": _cartridge_install_status(service.store.path.parent),
                                         "flaresolverr_configured": bool(hub.flaresolverr_url()),
                                         "searchable_plugins": searchable,
                                         "minerva_search_ready": minerva_ready,
@@ -13197,7 +13238,8 @@ def make_handler(service: ROMarr):
                         result = reports.restore(body.get("id"))
                     else:
                         result = reports.github(body.get("title"), body.get("body"),
-                            confirm=body.get("confirm") is True, report_id=body.get("report_id", ""))
+                            confirm=body.get("confirm") is True, report_id=body.get("report_id", ""),
+                            kind=body.get("kind", ""))
                     return self._json(200, result)
                 except ValueError as exc:
                     return self._json(400, {"error": str(exc)})
@@ -13593,6 +13635,8 @@ def make_handler(service: ROMarr):
             if route.path == "/api/v1/cartridge/install":
                 try:
                     cartridge_hub = CartridgeHub(service.store.path.parent)
+                    if not cartridge_hub.status()["can_auto_install"]:
+                        return self._json(400, {"error": "Install Cartridge on a Windows device."})
                     result = cartridge_hub.install(scanner=service.scan_installation)
                     return self._json(200, result)
                 except (ValueError, OSError, requests.RequestException, scanners.ScanUnavailable) as err:
@@ -13840,6 +13884,12 @@ def make_handler(service: ROMarr):
     return Handler
 
 
+def _cartridge_install_status(path) -> dict:
+    """Expose only the readiness flags needed by the Hub integration card."""
+    status = CartridgeHub(path).status()
+    return {"can_auto_install": status["can_auto_install"], "installed": status["installed"]}
+
+
 def _arcade_punks_status(service) -> dict:
     """The Arcade Punks card's state: plugin, link routes and setup hints."""
     from . import arcade_punks
@@ -13868,26 +13918,28 @@ def serve(port: int = 6868, env: dict[str, str] | None = None):
     except Exception:
         log.exception("integration recovery skipped (non-fatal)")
 
-    # Plugins ROMarr ships with are installed once, the first time ROM Hub is
-    # available; never again, so one the operator disabled stays disabled.
-    try:
-        from . import compressatorium_plugin, mdm_plugin, preinstalled_plugins
-        compressatorium_plugin.preinstall_in_background()
-        mdm_plugin.preinstall_in_background()
-        preinstalled_plugins.preinstall_defaults_in_background()
-        from . import arcade_punks
-        arcade_punks.preinstall_in_background()
-    except Exception:
-        log.exception("plugin preinstall skipped (non-fatal)")
-
     bind_env = env if env is not None else os.environ
-    host = str(bind_env.get("ROMARR_HOST") or "0.0.0.0").strip()
+    # The Lite profile leaves optional catalogues and tools for the operator.
+    # Existing settings and manually installed plugins still work.
+    if not service.lite_profile:
+        try:
+            from . import arcade_punks, compressatorium_plugin, mdm_plugin, preinstalled_plugins
+            compressatorium_plugin.preinstall_in_background()
+            mdm_plugin.preinstall_in_background()
+            preinstalled_plugins.preinstall_defaults_in_background()
+            arcade_punks.preinstall_in_background()
+        except Exception:
+            log.exception("plugin preinstall skipped (non-fatal)")
+
+    private_access = str(bind_env.get("ROMARR_PRIVATE_ACCESS") or "").strip().lower() in (
+        "1", "true", "yes", "on")
+    host = "127.0.0.1" if private_access else str(bind_env.get("ROMARR_HOST") or "0.0.0.0").strip()
     if host in ("127.0.0.1", "localhost", "::1") and (
             Path("/.dockerenv").exists() or bind_env.get("container")):
         log.warning(
             "ROMARR_HOST=%s inside a container only accepts loopback traffic; "
             "Docker port publishing and Gluetun (network_mode: service:gluetun) "
-            "will reset external connections. Set ROMARR_HOST=0.0.0.0 to expose the UI.",
+            "will reset external connections. For Docker host access, unset ROMARR_PRIVATE_ACCESS, use ROMARR_HOST=0.0.0.0 in the container and scope the published host port.",
             host,
         )
     ThreadingHTTPServer.request_queue_size = 256
@@ -13928,4 +13980,9 @@ def serve(port: int = 6868, env: dict[str, str] | None = None):
         signal.signal(signal.SIGTERM, _terminate)
     except (ValueError, AttributeError, OSError):   # not the main thread, or no SIGTERM
         pass
-    httpd.serve_forever()
+    service.discord_bot.start()
+    try:
+        httpd.serve_forever()
+    finally:
+        service.discord_bot.stop()
+        httpd.server_close()
