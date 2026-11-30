@@ -689,6 +689,58 @@ return {aborted:signal.aborted,reads,checkDisabled:$('#up-update-actions').inner
         assert result["applyDisabled"] and result["retry"]
 
 
+def test_prelaunch_status_cannot_clear_the_new_worker():
+    """An idle snapshot captured before launch cannot release update controls."""
+    result = _update_actions("""
+const document={activeElement:null,body:{}};
+globalThis.setTimeout=()=>1;
+globalThis.clearTimeout=()=>{};
+let reads=0, finishOldRead;
+const j=async url=>{
+  if(url==='/api/v1/command')return {ok:true,state:'launched',run_id:'new-worker'};
+  if(++reads===2)return new Promise(resolve=>{finishOldRead=resolve;});
+  return data;
+};
+""", """
+timers.shift()();
+await new Promise(resolve=>setImmediate(resolve));
+if(!finishOldRead)throw Error('Pre-launch status request did not start');
+await click('#up-apply');
+finishOldRead({...data,worker_reserved:false});
+await new Promise(resolve=>setImmediate(resolve));
+return {blocked:$('#up-channel-save').disabled,message:$('#up-msg').innerHTML};
+""", _payload(install={"kind": "git", "can_apply": True},
+              check_status={"state": "available"}, worker_reserved=False,
+              plugin_update_pending=True),
+        timer="const timers=[];const setTimeout=callback=>timers.push(callback);")
+    assert result["blocked"]
+    assert "Updater launched" in result["message"]
+
+
+def test_pr_inspection_times_out_and_reenables_the_button():
+    """A stalled read-only inspection must release its control."""
+    result = _update_actions("""
+let deadline;
+globalThis.setTimeout=callback=>{deadline=callback;return 1;};
+globalThis.clearTimeout=()=>{deadline=null;};
+const j=async(url,options)=>{
+  if(url==='/api/v1/update/pr'){
+    return new Promise((_,reject)=>options.signal.addEventListener('abort',()=>reject(Error('aborted'))));
+  }
+  return data;
+};
+""", """
+$('#up-pr-number').value='357';
+const pending=click('#up-pr-inspect');
+if(!deadline)return {enabled:false,message:''};
+deadline();
+await pending;
+return {enabled:!$('#up-pr-inspect').disabled,message:$('#up-advanced-message').innerHTML};
+""", _payload())
+    assert result["enabled"]
+    assert "The update request timed out." in result["message"]
+
+
 def test_manual_update_sends_the_candidate_displayed_on_the_page():
     result = _update_actions("""
 let submitted;

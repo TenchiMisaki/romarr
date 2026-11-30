@@ -9485,6 +9485,8 @@ RENDER.update=async()=>{
   const cmd=(name,target,timeout)=>updateRequest('/api/v1/command',
     {method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(target?{name,target}:{name})},timeout);
   const startWorker=(result,selector)=>{
+    // A status request started before acknowledgement cannot describe this worker.
+    request++;
     pendingWorker={id:result.run_id,selector};
     say(result.message||'Updater launched. This page will check its status while ROMarr restarts.',false,selector);
   };
@@ -9841,9 +9843,12 @@ RENDER.update=async()=>{
   const clearInspection=()=>{inspection++;prResult.replaceChildren();};
   prNumber.oninput=clearInspection;
   $('#up-pr-choices').onchange=e=>{prNumber.value=e.target.value;clearInspection();};
-  const previewPost=(path,payload,requestId)=>updateRequest('/api/v1/update/pr'+path,
-    {method:'POST',headers:{'Content-Type':'application/json','X-ROMarr-Preview-Request':requestId},
-      body:JSON.stringify(payload)},null);
+  const previewPost=(path,payload,requestId)=>{
+    const headers={'Content-Type':'application/json'};
+    if(requestId)headers['X-ROMarr-Preview-Request']=requestId;
+    return updateRequest('/api/v1/update/pr'+path,
+      {method:'POST',headers,body:JSON.stringify(payload)},requestId?null:undefined);
+  };
   const runPreview=async(button,path,payload)=>{
     if(!currentUpdate()||operationBlocked())return false;
     previewPending=true;
