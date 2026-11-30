@@ -837,6 +837,8 @@ problem), the container, or `/opt/romarr` beyond `.env` and `romarr.json`.
 
 ### Docker
 
+If your Compose file pins a version tag or digest, update its image reference to the verified replacement before pulling. Deployments on a moving tag can keep their current image reference.
+
 ```bash
 cd /srv/romarr
 docker compose pull

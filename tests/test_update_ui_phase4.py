@@ -207,7 +207,7 @@ def test_update_page_requires_a_verified_target_for_install(check):
     """Do not show an install action on pending, failed, or incomplete checks."""
     result = _update(_payload(
         settings={"update_channel": check["channel"]},
-        check_status={"running_revision": "a" * 40, **check},
+        check_status={"running_revision": "a" * 40, "last_success_id": "checked", **check},
         install={"kind": "git", "can_apply": True},
     ))
     assert 'id="up-apply"' not in result["html"]
@@ -221,6 +221,7 @@ def test_update_page_legacy_absence_is_honest():
     assert 'id="update-heading">Update status unverified</h2>' in html
     assert "<span>Build type</span><strong>Unknown</strong>" in html
     assert result["check_bound"]
+    assert "Official upgrade guide" in html
 
 
 def test_update_page_escapes_identity_and_preserves_optional_sections():
@@ -551,9 +552,10 @@ const j=async url=>{
 const initiallyAvailable=!!$('#up-apply');
 await click('#up-check');
 const afterFailure=!!$('#up-apply');
+const retry=!!$('#up-status-retry');
 timers.shift()();
 await new Promise(resolve=>setImmediate(resolve));
-return {reads,initiallyAvailable,afterFailure,afterPoll:!!$('#up-apply')};
+return {reads,initiallyAvailable,afterFailure,retry,afterPoll:!!$('#up-apply')};
 """, _payload(fresh=fresh, install={"kind": "git", "can_apply": True},
               check_status={"state": "available", "channel": "stable",
                             "last_success_channel": "stable",
@@ -561,7 +563,7 @@ return {reads,initiallyAvailable,afterFailure,afterPoll:!!$('#up-apply')};
                             "last_success_id": "first-check"}),
         timer="const timers=[];const setTimeout=callback=>timers.push(callback);")
     assert result == {"reads": 3, "initiallyAvailable": True,
-                      "afterFailure": False, "afterPoll": fresh}
+                      "afterFailure": False, "retry": True, "afterPoll": fresh}
 
 
 @pytest.mark.parametrize("action", ["#up-status-retry", "#up-check"])
@@ -1326,6 +1328,15 @@ def test_windows_update_method_uses_the_local_launcher_marker(monkeypatch):
     assert 'data-romarr-update-method="windows"' not in ui.page()
 
 
+def test_lxc_update_method_uses_the_installer_marker(monkeypatch):
+    """Identify LXC only when the installer marks the local service."""
+    monkeypatch.delenv("ROMARR_DESKTOP", raising=False)
+    monkeypatch.setenv("ROMARR_INSTALL_METHOD", "lxc")
+    assert 'id="page" data-romarr-update-method="lxc"' in ui.page()
+    monkeypatch.setenv("ROMARR_INSTALL_METHOD", "unknown")
+    assert "data-romarr-update-method" not in ui.page()
+
+
 @pytest.mark.parametrize("check", [
     {"state": "available", "channel": "nightly", "running_revision": "a" * 40},
     {"state": "available", "channel": "nightly", "running_revision": "a" * 40,
@@ -1335,7 +1346,7 @@ def test_windows_update_method_uses_the_local_launcher_marker(monkeypatch):
 def test_update_page_cannot_offer_install_for_invalid_or_stale_nightly_verdict(check):
     """Require a consistent comparison for the current channel before offering an update."""
     html = _update(_payload(
-        check_status=check, settings={"update_channel": "nightly"},
+        check_status={"last_success_id": "checked", **check}, settings={"update_channel": "nightly"},
         install={"kind": "git", "can_apply": True},
     ))["html"]
     assert 'id="update-heading">Update status unverified</h2>' in html
@@ -1782,3 +1793,77 @@ return {warning:$('#up-plugin-inventory-note').textContent,
     assert result["statusReads"] >= 3 and result["retry"]
     assert "could not be refreshed" in result["warning"]
     assert "Plugin updated" in result["result"]
+
+
+def test_status_retry_coalesces_clicks_while_a_read_is_pending():
+    """Repeated clicks share the one outstanding status read."""
+    result = _update_actions("""
+let reads=0, resolvePending;
+const j=async()=>{
+  if(++reads===1)return data;
+  return new Promise(resolve=>{resolvePending=resolve;});
+};
+""", """
+click('#up-status-retry');
+click('#up-status-retry');
+const whilePending=reads;
+resolvePending({...data,plugin_update_pending:false});
+await new Promise(resolve=>setImmediate(resolve));
+return {whilePending,hasRetry:!!$('#up-status-retry')};
+""", _payload(worker_reserved=False, plugin_update_pending=True),
+        timer="const setTimeout=()=>{};")
+    assert result == {"whilePending": 2, "hasRetry": False}
+
+
+def test_save_and_check_preserves_a_completed_status_after_a_lost_reply():
+    """A fresh recovery receipt is enough after the channel was saved."""
+    result = _update_actions("""
+let reads=0;
+const j=async url=>{
+  if(url==='/api/v1/config')return {};
+  if(url==='/api/v1/command')throw Error('Check reply lost');
+  if(++reads===1)return data;
+  return {...data,settings:{update_channel:'beta'},check_status:{
+    state:'available',channel:'beta',last_success_channel:'beta',
+    last_success_id:'new',in_progress:false}};
+};
+""", """
+$('#up-channel').value='beta';
+await click('#up-channel-save');
+return {message:$('#up-advanced-message').innerHTML,apply:!!$('#up-apply')};
+""", _payload(install={"kind": "git", "can_apply": True}, worker_reserved=False,
+              check_status={"state": "available", "channel": "stable", "last_success_id": "old"}))
+    assert result["apply"]
+    assert "Update check complete" in result["message"]
+
+
+def test_plugin_only_poll_timeout_keeps_the_release_check_result():
+    """A plugin inventory failure owns the plugin message region."""
+    result = _update_actions("""
+const document={activeElement:null,body:{}};
+let checked=false, pluginLost=false;
+const j=async(url,opt)=>{
+  if(url==='/api/v1/command'){
+    if(JSON.parse(opt.body).name==='PluginUpdate'){
+      pluginLost=true;
+      throw Error('Plugin reply lost');
+    }
+    checked=true;
+    return {ok:true,state:'available'};
+  }
+  if(pluginLost)throw Error('Status unavailable');
+  return checked?{...data,check_status:{
+    state:'available',channel:'stable',last_success_channel:'stable',last_success_id:'new'}}:data;
+};
+""", """
+await click('#up-check');
+await click('#up-plugins');
+now+=46000;
+timers.shift()();
+await new Promise(resolve=>setImmediate(resolve));
+return {release:$('#up-msg').innerHTML,plugin:$('#up-plugin-msg').innerHTML};
+""", _payload(worker_reserved=False, plugin_update_pending=False,
+              plugins={"Example": {"source":"fixture","commit":"a"*40}}),
+        timer="let now=Date.now();Date.now=()=>now;const timers=[];const setTimeout=cb=>timers.push(cb);")
+    assert "Update check complete" in result["release"]
+    assert "Plugin status is still unverified" in result["plugin"]

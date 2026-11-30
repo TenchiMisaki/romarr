@@ -9385,6 +9385,7 @@ RENDER.update=async()=>{
   const boolLabel=value=>value===true?'ON':value===false?'OFF':'Unknown';
   const cell=(status,detail,links='')=>'<td>'+status+'</td><td>'+esc(detail)+links+'</td></tr>';
   const releasesLink='<a href="https://github.com/BlizzHacker/romarr/releases" target="_blank" rel="noopener noreferrer">ROMarr Releases</a>';
+  const upgradeGuide='<a href="https://github.com/BlizzHacker/romarr/blob/main/docs/INSTALL.md#upgrading" target="_blank" rel="noopener noreferrer">Official upgrade guide</a>';
   const packageDetails={
     windows:['Get the latest Windows package from',' '+releasesLink+'.'],
     android:['Use the',' <a href="https://play.google.com/apps/internaltest/4700888732790045566" target="_blank" rel="noopener noreferrer">closed Google Play beta</a> or get the APK from '+releasesLink+'.']
@@ -9492,8 +9493,9 @@ RENDER.update=async()=>{
       :method==='git'?'Install updates using your original setup. In-app updates require Git and systemd tools.'
       :method==='docker'?'Update the container image from your Docker host.'
       :method==='lxc'?'Run the Proxmox LXC updater.':install.detail)||'ROMarr couldn’t identify the update method.';
-    const mobileMethod=packageDetail||method==='lxc'||(method==='git'&&!canApply)
-      ?'<span class="update-package-mobile">'+esc(methodDetail)+(packageDetail?.[1]||'')+'</span>':'';
+    const methodLinks=packageDetail?.[1]||((method==='lxc'||kind==='Unknown installation')?' '+upgradeGuide:'');
+    const mobileMethod=packageDetail||methodLinks||(method==='git'&&!canApply)
+      ?'<span class="update-package-mobile">'+esc(methodDetail)+methodLinks+'</span>':'';
     $('#up-update-heading').innerHTML='<h2 id="update-heading">'+labels[state]+'</h2><p class="help">'+esc(note)+'</p>';
     const focusedAction=typeof document==='undefined'?null:
       ['#up-check','#up-apply','#up-status-retry','#up-preview-retry'].find(selector=>{
@@ -9521,7 +9523,7 @@ RENDER.update=async()=>{
       +'<table class="update-settings"><thead><tr><th scope="col">Setting</th>'
       +'<th scope="col">Status</th><th scope="col">Details</th></tr></thead><tbody>'
       +'<tr><th scope="row">Update method'+mobileMethod+'</th>'
-      +cell(canApply?'In-app':kind==='Unknown installation'?'Unknown':'External',methodDetail,packageDetail?.[1])
+      +cell(canApply?'In-app':kind==='Unknown installation'?'Unknown':'External',methodDetail,methodLinks)
       +'<tr><th scope="row">Daily update check</th>'+cell(badge(boolLabel(settings.update_check)),settings.update_check===true?'Checks in the background while ROMarr is running.'
         :settings.update_check===false?'Use Check now to check manually.':'Schedule could not be verified.')
       +'<tr><th scope="row">Install ROMarr updates automatically</th>'+cell(badge(auto)+mobilePause,autoDetail)
@@ -9556,9 +9558,9 @@ RENDER.update=async()=>{
       ?'<section class="card update-container-guide"><h3>How to update this container</h3>'
        +'<p class="help">Update the ROMarr image on the Docker host using the tool that deployed it.</p>'
        +'<ol><li>Find the existing deployment and record its image digest, mounts, environment, ports and restart policy. Back up its configuration.</li>'
-       +'<li>Verify the replacement image. With Compose, pull it and recreate the ROMarr service from the existing project. For other setups, use your original deployment tool.</li>'
+       +'<li>Verify the replacement image. If Compose pins a version tag or digest, replace that pin with the verified image reference first. Then pull and recreate the service from the existing project. For other setups, use your original deployment tool.</li>'
        +'<li>Check that ROMarr is healthy and running the intended build. Keep the previous image and configuration for rollback.</li></ol>'
-       +'<a href="https://github.com/BlizzHacker/romarr/blob/main/docs/INSTALL.md#upgrading" target="_blank" rel="noopener noreferrer">Official upgrade guide</a>'
+       +upgradeGuide
        +((d.docker_guidance||[]).length?'<ul>'+d.docker_guidance.map(line=>'<li>'+esc(line)+'</li>').join('')+'</ul>':'')
        +'</section>'
       :'')
@@ -9594,7 +9596,8 @@ RENDER.update=async()=>{
       say('The updater stopped. Check the running build and self-update log to verify the result.',false,selector);
     }
   };
-  let request=0, pollGeneration=0, polling=false, updatingPlugins=false, pluginRefreshPending=false;
+  let request=0, pollGeneration=0, polling=false, pollRequestInFlight=false;
+  let updatingPlugins=false, pluginRefreshPending=false;
   let pluginStatusUnverified=false, pluginInventoryStale=false, pluginInventoryGeneration=0;
   const successId=data=>data.check_status?.last_success_id||'';
   const requireFreshCheck=()=>{
@@ -9669,7 +9672,7 @@ RENDER.update=async()=>{
       check.state==='never_checked'||['build_or_channel_changed','nightly_build_changed'].includes(check.reason)));
   };
   const poll=async(force=false)=>{
-    if(polling&&!force)return;
+    if(polling&&(!force||pollRequestInFlight))return;
     const generation=++pollGeneration;
     if(force)request++;
     const expires=Date.now()+45000;
@@ -9679,15 +9682,26 @@ RENDER.update=async()=>{
         if(!force||attempt>0)await new Promise(resolve=>setTimeout(resolve,1000));
         const remaining=expires-Date.now();
         if(!currentUpdate()||generation!==pollGeneration||remaining<=0)return;
-        if(!actionPending()&&await refresh(true,remaining))force=false;
+        if(!actionPending()){
+          pollRequestInFlight=true;
+          try{
+            if(await refresh(true,remaining))force=false;
+          }finally{
+            pollRequestInFlight=false;
+          }
+        }
       }
     }finally{
       if(generation===pollGeneration){
         polling=false;
         if(currentUpdate()&&pendingWorker){
           say('The updater has not reported a result yet. Use Refresh status to check again.',false,pendingWorker.selector);
-        }else if(currentUpdate()&&(statusRetryRequired||workerStatusBlocks(d)||pluginStatusUnverified||pluginInventoryStale||d.check_status?.in_progress)){
-          say('Status is still unverified. Use Refresh status to check again.');
+        }else if(currentUpdate()){
+          if(statusRetryRequired||workerStatusBlocks(d)||d.check_status?.in_progress){
+            say('Status is still unverified. Use Refresh status to check again.');
+          }else if(pluginStatusUnverified||pluginInventoryStale||d.plugin_update_pending===true){
+            say('Plugin status is still unverified. Use Refresh status to check again.',true,'#up-plugin-msg');
+          }
         }
       }
     }
@@ -9718,8 +9732,13 @@ RENDER.update=async()=>{
         if(result.error&&!result.busy)throw Error(result.error);
         const refreshed=await refresh();
         if(!currentUpdate())return;
-        if(result.busy)void poll(true);
-        else if(result.ok===false||!refreshed)invalidateCheck();
+        if(result.busy){
+          if(!refreshed){
+            statusRetryRequired=true;
+            invalidateCheck();
+          }
+          void poll(true);
+        }else if(result.ok===false||!refreshed)invalidateCheck();
         if(result.ok!==false&&!result.busy&&!checkResultVerified(result,refreshed)){
           say('Could not verify the update check. Try Check now again.',true,selector);
           return;
@@ -9954,8 +9973,14 @@ RENDER.update=async()=>{
         const remaining=busyDeadline===null?5000:Math.min(5000,busyDeadline-Date.now());
         const refreshed=remaining>0&&await refresh(false,remaining);
         if(!refreshed)statusRetryRequired=confirmed;
-        invalidateCheck(refreshed&&d.check_status?.in_progress===true);
-        advancedSay((confirmed?'Channel saved. ':'')+error.message,true);
+        const verified=confirmed&&refreshed&&!freshCheckRequired
+          &&(d.settings?.update_channel||'stable')===channel;
+        if(verified){
+          advancedSay('Channel saved. Update check complete.');
+        }else{
+          invalidateCheck(refreshed&&d.check_status?.in_progress===true);
+          advancedSay((confirmed?'Channel saved. ':'')+error.message,true);
+        }
       }
     }finally{
       channelSavePending=false;
@@ -10826,8 +10851,12 @@ RELEASE_ANNOUNCEMENT_JS = """
 
 def page() -> str:
     """Render the shared web, desktop and mobile interface."""
-    # The bundled Windows launcher sets this on its local backend, not a remote server.
-    update_method = ' data-romarr-update-method="windows"' if os.environ.get("ROMARR_DESKTOP") == "1" else ""
+    # Installers mark their own backend so packaged guidance is explicit.
+    update_method = ""
+    if os.environ.get("ROMARR_DESKTOP") == "1":
+        update_method = ' data-romarr-update-method="windows"'
+    elif os.environ.get("ROMARR_INSTALL_METHOD") == "lxc":
+        update_method = ' data-romarr-update-method="lxc"'
     return f"""<!doctype html><html lang="en"><head><meta charset="utf-8">
 <title>ROMarr</title><meta name="viewport" content="width=device-width,initial-scale=1">
 {FAVICON_LINK}{APP_HEAD}<style>{CSS}</style><script>{THEME_BOOT}</script></head><body>
