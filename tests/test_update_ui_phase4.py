@@ -56,11 +56,19 @@ const fetch=async(url,options)=>{
 const setTimeout=()=>{};
 const $=selector=>{
   if(selector==='#page')return root;
-  const markup=root.innerHTML+Object.values(controls).map(control=>control.innerHTML).join('');
-  if(['#up-check','#up-apply','#up-plugins','#up-pr-restore','#up-pr-apply','#up-status-retry','#up-preview-retry'].includes(selector)
-      &&!markup.includes('id="'+selector.slice(1)+'"'))return null;
+  const owner={
+    '#up-check':'#up-update-actions','#up-apply':'#up-update-actions',
+    '#up-status-retry':'#up-update-actions','#up-preview-retry':'#up-update-actions',
+    '#up-plugins':'#up-plugin-panel','#up-pr-restore':'#up-active-preview','#up-pr-apply':'#up-pr-result'
+  }[selector];
+  const panel=controls[owner];
+  const markup=panel?.innerHTML??root.innerHTML;
+  if(owner&&!markup.includes('id="'+selector.slice(1)+'"')){
+    delete controls[selector];
+    return null;
+  }
   return controls[selector]||(controls[selector]={
-    innerHTML:'',textContent:'',onclick:null,disabled:false,value:'',
+    innerHTML:selector==='#up-plugin-panel'?undefined:'',textContent:'',onclick:null,disabled:false,value:'',
     replaceChildren(){this.innerHTML='';}
   });
 };
@@ -507,7 +515,7 @@ def _update_actions(setup: str, exercise: str, payload: dict, *, timer=None) -> 
     start = ui.JS.index("RENDER.update=async()=>")
     stop = ui.JS.index("RENDER.logs=async()=>", start)
     fixture = _BASE.replace("const j=async()=>data;", setup).replace(
-        "confirm=()=>false", "confirm=()=>true")
+        "confirm=()=>false", "confirm=(...args)=>globalThis.previewConfirm?.(...args)??true")
     if timer:
         fixture = fixture.replace("const setTimeout=()=>{};", timer)
     date_helpers = ui.JS[ui.JS.index("const _parseUtc="):ui.JS.index("let PLATFORMS=")]
@@ -1067,7 +1075,7 @@ def test_browse_nightly_guides_the_user_based_on_the_saved_channel(saved, action
     result = _update_actions("const j=async()=>data;", """
 $('#up-channel').value='nightly';
 await click('#up-releases');
-return {message:$('#up-advanced-message').innerHTML};
+return {message:$('#up-release-message').innerHTML};
 """, _payload(settings={"update_channel": saved}))
     assert action in result["message"]
 
@@ -1117,10 +1125,10 @@ const j=async url=>{
 """, """
 await click('#up-plugins');
 return {inventory:$('#up-plugin-panel').innerHTML,settings:$('#up-settings-card').innerHTML,
-  persistentRegion:root.innerHTML.includes('id="up-plugin-msg" role="status"'),
+  hasButton:!!$('#up-plugins'),persistentRegion:root.innerHTML.includes('id="up-plugin-msg" role="status"'),
   message:$('#up-plugin-msg').innerHTML};
 """, _payload(plugins={"Example": {"source": "test"}}))
-    assert result["inventory"] == "" and result["persistentRegion"]
+    assert result["inventory"] == "" and result["persistentRegion"] and not result["hasButton"]
     assert "No ROM Hub plugins are installed." in result["settings"]
     assert "Failed: Example" in result["message"]
 
@@ -1258,7 +1266,7 @@ const j=async url=>url==='/api/v1/update'?data:{message:'Service unavailable'};
 commandResponseStatus=503;
 $('#up-channel').value='stable';
 await click(data.catalog);
-const message=data.catalog==='#up-pr-list'?'#up-pr-catalogue-message':'#up-advanced-message';
+const message=data.catalog==='#up-pr-list'?'#up-pr-catalogue-message':'#up-release-message';
 return {message:$(message).innerHTML,enabled:!$(data.catalog).disabled};
 """, _payload(catalog=catalog))
     assert result["enabled"]
@@ -1492,3 +1500,162 @@ def test_apply_replacement_in_final_markup_stays_disabled_while_worker_is_reserv
                             check_status={"state": "available"}, worker_reserved=True))["html"]
     assert 'id="up-apply" disabled' in html
     assert 'id="up-status-retry"' in html
+
+
+@pytest.mark.parametrize("action,region", [
+    ("#up-check", "#up-msg"), ("#up-channel-save", "#up-advanced-message"),
+])
+def test_inconclusive_check_preserves_its_explanation(action, region):
+    """An acknowledged unknown comparison explains why there is no Apply."""
+    result = _update_actions("""
+const document={activeElement:null,body:{}};
+let checked=false;
+const j=async url=>{
+  if(url==='/api/v1/config')return {};
+  if(url==='/api/v1/command'){
+    checked=true;
+    return {ok:true,state:'unknown',message:'This development build has no Stable comparison.'};
+  }
+  return checked?{...data,check_status:{...data.check_status,state:'unknown'}}:data;
+};
+""", """
+$('#up-channel').value='stable';
+await click(data.action);
+return {message:$(data.region).innerHTML,apply:!!$('#up-apply')};
+""", _payload(action=action, region=region, install={"kind": "git", "can_apply": True},
+              check_status={"state": "available", "channel": "stable", "last_success_id": "old"}))
+    assert "This development build has no Stable comparison." in result["message"]
+    assert not result["apply"]
+
+
+def test_release_catalogue_failure_keeps_the_completed_channel_save():
+    """A late catalogue response owns only the Browse releases status region."""
+    result = _update_actions("""
+let rejectCatalogue, checked=false;
+const j=async url=>{
+  if(url.startsWith('/api/v1/update/releases'))return new Promise((_,reject)=>{rejectCatalogue=reject;});
+  if(url==='/api/v1/config')return {};
+  if(url==='/api/v1/command'){
+    checked=true;
+    return {ok:true,state:'available',message:'Beta checked'};
+  }
+  return checked?{...data,settings:{update_channel:'beta'},
+    check_status:{state:'available',channel:'beta',last_success_channel:'beta',last_success_id:'new'}}:data;
+};
+""", """
+$('#up-channel').value='beta';
+const browsing=click('#up-releases');
+await click('#up-channel-save');
+rejectCatalogue(Error('Catalogue unavailable'));
+await browsing;
+return {save:$('#up-advanced-message').innerHTML,catalogue:$('#up-release-message').innerHTML};
+""", _payload())
+    assert "Beta checked" in result["save"]
+    assert "Catalogue unavailable" in result["catalogue"]
+
+
+def test_acknowledged_apply_keeps_same_receipt_hidden_after_worker_stops():
+    """Only a new check can re-enable Apply after an acknowledged launch."""
+    result = _update_actions("""
+const document={activeElement:null,body:{}};
+let checked=false;
+const j=async (url,options)=>{
+  if(url==='/api/v1/command'){
+    if(JSON.parse(options.body).name==='ApplyUpdate')return {ok:true,state:'launched',run_id:'run'};
+    checked=true;
+    return {ok:true,state:'available'};
+  }
+  return {...data,check_status:{...data.check_status,last_success_id:checked?'new':'old'}};
+};
+""", """
+await click('#up-apply');
+timers.shift()();
+await new Promise(resolve=>setImmediate(resolve));
+const afterWorker=!!$('#up-apply');
+await click('#up-check');
+return {afterWorker,fresh:!!$('#up-apply')};
+""", _payload(install={"kind": "git", "can_apply": True}, worker_reserved=False,
+              check_status={"state": "available", "channel": "stable", "last_success_channel": "stable",
+                            "last_success_id": "old"}),
+        timer="const timers=[];const setTimeout=callback=>timers.push(callback);")
+    assert result == {"afterWorker": False, "fresh": True}
+
+
+def test_git_without_worker_tools_has_no_in_app_controls():
+    """A Git source install alone cannot promise an in-app update."""
+    html = _update(_payload(install={"kind": "git", "can_apply": True, "worker_tools_available": False},
+                            check_status={"state": "available", "last_success_id": "new"}))["html"]
+    assert '<td>External</td>' in html and 'id="up-apply"' not in html
+    assert "In-app updates require Git and systemd tools." in html
+
+
+def test_preview_retry_confirms_the_saved_target_when_another_pr_is_visible():
+    """Decline or retry the original request explicitly, preserving its payload."""
+    result = _update_actions("""
+const prompts=[], attempts=[];
+let acceptRetry=false;
+globalThis.previewConfirm=message=>{
+  prompts.push(message);
+  return !message.startsWith('Retry')||acceptRetry;
+};
+const j=async(url,options)=>{
+  if(url==='/api/v1/update/pr'){
+    const {number}=JSON.parse(options.body);
+    return {number,title:'Review '+number,head:(number===22?'a':'b').repeat(40),
+      base:'c'.repeat(40),checks_passed:true};
+  }
+  if(url==='/api/v1/update/pr/apply'){
+    attempts.push([options.headers['X-ROMarr-Preview-Request'],options.headers['X-ROMarr-Preview-Guard'],options.body]);
+    if(attempts.length===1)throw Error('Reply lost');
+    return {ok:true,run_id:'preview'};
+  }
+  return data;
+};
+""", """
+$('#up-pr-number').value='22';
+await click('#up-pr-inspect');
+$('#up-pr-ack').value='APPLY PR #22';
+await click('#up-pr-apply');
+$('#up-pr-number').value='23';
+await click('#up-pr-inspect');
+await click('#up-preview-retry');
+const declined=attempts.length;
+acceptRetry=true;
+await click('#up-preview-retry');
+return {declined,prompts,attempts,visible:$('#up-pr-result').innerHTML.includes('#23 Review 23')};
+""", _payload(install={"kind": "git", "can_apply": True}, worker_reserved=False,
+              preview_request_pending=False))
+    assert result["visible"] and result["declined"] == 1
+    assert result["prompts"] == ["Retry applying PR #22 at aaaaaaaaaaaa?"] * 2
+    assert result["attempts"][0] == result["attempts"][1]
+
+
+def test_older_status_read_does_not_certify_refreshed_plugin_inventory():
+    """Keep the stale warning until a read begun after the batch succeeds."""
+    result = _update_actions("""
+const document={activeElement:null,body:{}};
+let resolveBatch, resolveOldInventory, statusReads=0;
+const j=async(url,options)=>{
+  if(url==='/api/v1/command'){
+    if(JSON.parse(options.body).name==='PluginUpdate')return new Promise(resolve=>{resolveBatch=resolve;});
+    return {ok:true,state:'current'};
+  }
+  if(++statusReads===1)return data;
+  if(statusReads===2)return new Promise(resolve=>{resolveOldInventory=()=>resolve(data);});
+  throw Error('Inventory refresh failed');
+};
+""", """
+const plugin=click('#up-plugins');
+const check=click('#up-check');
+while(!resolveOldInventory)await Promise.resolve();
+resolveBatch({ok:true,updated:['Example'],message:'Plugin updated'});
+await plugin;
+resolveOldInventory();
+await check;
+await new Promise(resolve=>setImmediate(resolve));
+return {warning:$('#up-plugin-inventory-note').textContent,
+  result:$('#up-plugin-msg').innerHTML,retry:!!$('#up-status-retry'),statusReads};
+""", _payload(plugins={"Example":{"source":"fixture","commit":"a"*40}},plugin_update_pending=False))
+    assert result["statusReads"] >= 3 and result["retry"]
+    assert "could not be refreshed" in result["warning"]
+    assert "Plugin updated" in result["result"]

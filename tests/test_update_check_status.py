@@ -623,7 +623,54 @@ def test_browser_apply_requires_an_unused_check_receipt(tmp_path, monkeypatch):
     first = checked_target()
     assert svc.apply_update(displayed_target=first)["ok"]
     assert svc.apply_update(displayed_target=first)["stale"]
+    reopened = _svc(tmp_path)
+    assert reopened.update_status()["check_status"]["apply_check_consumed"]
+    assert reopened.apply_update(displayed_target=first)["stale"]
+    assert launches == ["refs/tags/v1.8.2"]
     second = checked_target()
     assert svc.apply_update(displayed_target=first)["stale"]
     assert svc.apply_update(displayed_target=second)["ok"]
     assert launches == ["refs/tags/v1.8.2", "refs/tags/v1.8.2"]
+
+
+def test_browser_apply_does_not_launch_if_receipt_cannot_be_saved(tmp_path, monkeypatch):
+    """Keep the update worker idle when the consumed receipt cannot persist."""
+    svc = _svc(tmp_path)
+    monkeypatch.setattr("romarr.app.VERSION", "1.8.1")
+    monkeypatch.setattr("romarr.app.get_build_info", lambda _: {"type": "release"})
+    env = selfupdate.Environment(kind="git", repo=str(tmp_path), branch="main",
+                                 python="python3", commit="abc", service="romarr")
+    monkeypatch.setattr(selfupdate, "detect", lambda: env)
+    svc._record_update_check("available", "stable_release_version",
+                             checked_channel="stable", latest="1.8.2")
+    target = {"channel": "stable", "candidate": "1.8.2",
+              "check_id": svc.store.settings["_update_last_success_id"]}
+
+    def fail_save(*, raise_on_error=False):
+        """Simulate a state file write failure before worker launch."""
+        assert raise_on_error
+        raise OSError("state write failed")
+
+    monkeypatch.setattr(svc.store, "save", fail_save)
+    monkeypatch.setattr(selfupdate, "launch", lambda *_: pytest.fail("worker launched"))
+    assert not svc.apply_update(displayed_target=target)["ok"]
+    assert not svc.update_status()["check_status"]["apply_check_consumed"]
+
+
+@pytest.mark.parametrize("available", [True, False])
+def test_git_status_distinguishes_source_checkout_from_worker_tools(tmp_path, monkeypatch, available):
+    """Keep Git detection compatible while reporting the worker prerequisites."""
+    from romarr import update_safety
+
+    svc = _svc(tmp_path)
+    env = selfupdate.Environment(kind="git", repo=str(tmp_path))
+    monkeypatch.setattr(selfupdate, "detect", lambda: env)
+    monkeypatch.setattr("romarr.app.VERSION", "1.8.1")
+    monkeypatch.setattr("romarr.app.get_build_info", lambda _: {"type": "release"})
+    monkeypatch.setattr(update_safety.shutil, "which",
+                        lambda tool: tool if available or tool != "systemd-run" else None)
+    svc.store.settings.update(auto_update=True, update_check=True)
+    status = svc.update_status()
+    assert status["install"]["can_apply"]
+    assert status["install"]["worker_tools_available"] is available
+    assert status["settings"]["auto_update_effective"] is available

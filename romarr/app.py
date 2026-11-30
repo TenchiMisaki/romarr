@@ -868,7 +868,6 @@ class ROMarr:
         self._lock = threading.Lock()
         # A manual check and the daily sweep must never overlap or auto-apply twice.
         self._update_check_lock = threading.Lock()
-        self._last_apply_check_id: str | None = None
         # Preview validation can do network I/O before the detached worker claims ownership.
         self._preview_request_lock = threading.Lock()
         self._last_preview_request_id = ""
@@ -9404,13 +9403,15 @@ class ROMarr:
         elif state in ("available", "current") and channel != "nightly" and (
                 get_build_info(VERSION).get("type") == "development"):
             state, reason = "unknown", "development_build"
+        success_id = settings.get("_update_last_success_id") or ""
         return {
             "state": state,
             "reason": reason,
             "channel": channel,
             "last_attempt_at": settings.get("_update_last_attempt") or "",
             "last_success_at": settings.get("_update_last_success") or "",
-            "last_success_id": settings.get("_update_last_success_id") or "",
+            "last_success_id": success_id,
+            "apply_check_consumed": bool(success_id and success_id == settings.get("_update_consumed_check_id")),
             "last_success_channel": settings.get("_update_last_success_channel") or "",
             "last_success_version": settings.get("_update_last_success_version") or "",
             "last_error": (settings.get("_update_error") or ""
@@ -9664,7 +9665,7 @@ class ROMarr:
                             "error": "The available update changed. Check again before installing."}
                 check_id = displayed_target.get("check_id")
                 if "check_id" in displayed_target and (
-                        check_id != check["last_success_id"] or check_id == self._last_apply_check_id):
+                        not check_id or check_id != check["last_success_id"] or check["apply_check_consumed"]):
                     return {"ok": False, "stale": True,
                             "error": "The update check is no longer valid for installation. Check again before installing."}
                 if channel == "nightly":
@@ -9699,10 +9700,20 @@ class ROMarr:
                 return {"ok": False, "error": why}
             # The same lock protects HTTP settings writes. The target remains
             # pinned to the checked release, never re-read as origin/main.
-            # Consume a browser check before handing off to the worker. A delayed
-            # duplicate must fail even after the worker releases its reservation.
+            # Persist consumption before launch so recovery on the same build
+            # cannot make that browser receipt usable again.
             if check_id is not None:
-                self._last_apply_check_id = check_id
+                settings = self.store.settings
+                previous = settings.get("_update_consumed_check_id")
+                settings["_update_consumed_check_id"] = check_id
+                try:
+                    self.store.save(raise_on_error=True)
+                except OSError:
+                    if previous is None:
+                        settings.pop("_update_consumed_check_id", None)
+                    else:
+                        settings["_update_consumed_check_id"] = previous
+                    return {"ok": False, "error": "Could not save the update receipt. No update was started."}
             result = (selfupdate.launch(env, target, expected_revision=revision)
                       if revision else selfupdate.launch(env, target))
             if check_id is not None and not result.get("ok"):
@@ -9717,21 +9728,22 @@ class ROMarr:
 
     def update_status(self) -> dict:
         """Expose the current verdict separately from cached release and errors."""
-        from . import selfupdate
+        from . import selfupdate, update_safety
 
         env = selfupdate.detect()
+        worker_available = env.can_apply and update_safety.worker_tools_available()
         check = self._update_check_view()
         configured = bool(self.store.settings.get("auto_update", False))
         scheduled = bool(self.store.settings.get("update_check", True))
         development = get_build_info(VERSION).get("type") == "development"
-        effective = (configured and scheduled and env.can_apply
+        effective = (configured and scheduled and worker_available
                      and check["channel"] == "stable"
                      and _comparable_version(VERSION) and not development)
         if not configured:
             capability_reason = "disabled"
         elif not scheduled:
             capability_reason = "update_check_disabled"
-        elif not env.can_apply:
+        elif not worker_available:
             capability_reason = "install_cannot_self_update"
         elif check["channel"] in ("alpha", "beta", "rc"):
             capability_reason = "preview_channel_manual_apply"
@@ -9762,7 +9774,8 @@ class ROMarr:
                              if key not in ("latest_version", "update_available")},
             "install": {"kind": env.kind, "detail": env.detail,
                         "branch": env.branch, "commit": env.commit,
-                        "repo": env.repo, "can_apply": env.can_apply},
+                        "repo": env.repo, "can_apply": env.can_apply,
+                        "worker_tools_available": worker_available},
             "settings": {
                 "update_check": scheduled,
                 "auto_update": configured,

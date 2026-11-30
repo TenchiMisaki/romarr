@@ -9333,7 +9333,9 @@ RENDER.update=async()=>{
     alpha:'Alpha and later release stages.',
     nightly:'Checks for newer commits on the main branch.'
   };
+  const canInstall=install=>install?.worker_tools_available??install?.can_apply;
   const displayedTarget=data=>{
+    if(data.check_status?.apply_check_consumed||data.check_status?.last_success_id==='')return null;
     const channel=data.settings?.update_channel||data.check_status?.channel||'stable';
     const candidate=channel==='nightly'?data.check_status?.latest_revision:data.latest_version;
     return candidate?{channel,candidate,check_id:data.check_status?.last_success_id||''}:null;
@@ -9416,12 +9418,14 @@ RENDER.update=async()=>{
       :verdict.note;
     const info=(title,value)=>'<div><span>'+esc(title)+'</span><strong>'+value+'</strong></div>';
     const lastSuccess=!stale&&comparable&&timeLabel(check.last_success_at);
-    const detected={...install,method:method==='none'?'':method};
+    const canApply=canInstall(install);
+    const detected={...install,can_apply:canApply,method:method==='none'?'':method};
     const auto=automatic({...settings,update_channel:channel},detected,data.preview);
     const autoDetail=automaticDetail(auto,settings,detected,data.preview);
     const mobilePause=auto==='Paused'?'<span class="update-pause-mobile">'+esc(autoDetail)+'</span>':'';
     const packageDetail=packageDetails[method];
-    const methodDetail=packageDetail?.[0]||(install.can_apply?'Select Update now above when an update is available.'
+    const methodDetail=packageDetail?.[0]||(canApply?'Select Update now when an update is available. The ROMarr systemd service must be active.'
+      :method==='git'?'Install updates using your original setup. In-app updates require Git and systemd tools.'
       :method==='docker'?'Update the container image from your Docker host.'
       :method==='lxc'?'Run the Proxmox LXC updater.':install.detail)||'ROMarr couldn’t identify the update method.';
     const mobileMethod=packageDetail||method==='lxc'
@@ -9433,7 +9437,7 @@ RENDER.update=async()=>{
         return action&&action===document.activeElement;
       });
     $('#up-update-actions').innerHTML='<button class="btn ghost" id="up-check"'+(check.in_progress||operationBlocked()?' disabled':'')+'>Check now</button>'
-      +(install.can_apply&&!freshCheckRequired&&verified&&verdict.state==='available'&&!check.in_progress&&!data.preview&&displayedTarget(data)
+      +(canApply&&!freshCheckRequired&&verified&&verdict.state==='available'&&!check.in_progress&&!data.preview&&displayedTarget(data)
         ?'<button class="btn" id="up-apply"'+(operationBlocked()?' disabled':'')+'>Update now</button>':'')
       +((pendingWorker||statusRetryRequired||workerStatusBlocks(data)||data.plugin_update_pending===true||pluginStatusUnverified||pluginInventoryStale||check.in_progress)&&!actionPending()
         ?'<button class="btn ghost" id="up-status-retry">Refresh status</button>':'')
@@ -9453,7 +9457,7 @@ RENDER.update=async()=>{
       +'<table class="update-settings"><thead><tr><th scope="col">Setting</th>'
       +'<th scope="col">Status</th><th scope="col">Details</th></tr></thead><tbody>'
       +'<tr><th scope="row">Update method'+mobileMethod+'</th>'
-      +cell(install.can_apply?'In-app':kind==='Unknown installation'?'Unknown':'External',methodDetail,packageDetail?.[1])
+      +cell(canApply?'In-app':kind==='Unknown installation'?'Unknown':'External',methodDetail,packageDetail?.[1])
       +'<tr><th scope="row">Daily update check</th>'+cell(badge(boolLabel(settings.update_check)),settings.update_check===true?'Checks in the background while ROMarr is running.'
         :settings.update_check===false?'Use Check now to check manually.':'Schedule could not be verified.')
       +'<tr><th scope="row">Install ROMarr updates automatically</th>'+cell(badge(auto)+mobilePause,autoDetail)
@@ -9480,7 +9484,7 @@ RENDER.update=async()=>{
   $('#page').innerHTML=shell
     +'<details class="card adv update-advanced"><summary>Advanced: Release channels &amp; PR previews</summary>'
     +'<div class="update-advanced-section"><h3>Choose a release channel</h3><p class="help">Stable is the best choice for most people. Pick RC for a release that’s almost ready, Beta to try changes early, or Alpha for the earliest previews. Nightly follows the latest code on main. Prerelease channels also include stable releases. You install prerelease and Nightly updates manually.</p>'
-    +'<div class="row" style="flex-wrap:wrap"><label for="up-channel">Channel</label><select id="up-channel">'+[['stable','Stable'],['rc','Release candidate'],['beta','Beta'],['alpha','Alpha'],['nightly','Nightly']].map(([value,label])=>'<option value="'+value+'"'+(value===(d.settings?.update_channel||'stable')?' selected':'')+'>'+label+'</option>').join('')+'</select><button class="btn ghost" id="up-channel-save">Save and check</button><button class="btn ghost" id="up-releases">Browse releases</button></div><div id="up-release-list" class="help"></div></div>'
+    +'<div class="row" style="flex-wrap:wrap"><label for="up-channel">Channel</label><select id="up-channel">'+[['stable','Stable'],['rc','Release candidate'],['beta','Beta'],['alpha','Alpha'],['nightly','Nightly']].map(([value,label])=>'<option value="'+value+'"'+(value===(d.settings?.update_channel||'stable')?' selected':'')+'>'+label+'</option>').join('')+'</select><button class="btn ghost" id="up-channel-save">Save and check</button><button class="btn ghost" id="up-releases">Browse releases</button></div><div id="up-release-list" class="help"></div><div id="up-release-message" role="status" aria-live="polite"></div></div>'
     +'<div class="update-advanced-section"><h3>Try a pull request</h3><p class="help">Try a change before it’s released. Review the changes and test results before running it. ROMarr can apply some pull requests directly to a Git checkout. For Docker, packaged apps, or a checkout ROMarr can’t update, use a separate preview build.</p>'
     +'<div class="row" style="flex-wrap:wrap"><button class="btn ghost" id="up-pr-list">Find open PRs</button><select id="up-pr-choices" aria-label="Open pull requests" style="max-width:100%"><option value="">Choose a PR</option></select><label for="up-pr-number">PR number</label><input id="up-pr-number" type="number" min="1" max="999999" style="max-width:130px"><button class="btn ghost" id="up-pr-inspect">Inspect PR</button></div><div id="up-pr-catalogue-message" role="status" aria-live="polite"></div><div id="up-pr-result" style="overflow-wrap:anywhere"></div>'
     +'<div id="up-active-preview"></div><div id="up-advanced-message" role="status" aria-live="polite"></div></div></details>'
@@ -9527,15 +9531,17 @@ RENDER.update=async()=>{
     }
   };
   let request=0, pollGeneration=0, polling=false, updatingPlugins=false, pluginRefreshPending=false;
-  let pluginStatusUnverified=false, pluginInventoryStale=false;
+  let pluginStatusUnverified=false, pluginInventoryStale=false, pluginInventoryGeneration=0;
   const successId=data=>data.check_status?.last_success_id||'';
   const requireFreshCheck=()=>{
     freshCheckAfter=successId(d);
     freshCheckRequired=true;
     request++;
   };
+  const checkResultVerified=(result,refreshed)=>refreshed&&(!freshCheckRequired
+    ||(result.state==='unknown'&&d.check_status?.state==='unknown'&&!d.check_status.in_progress));
   const refresh=async(background=false,timeout)=>{
-    const generation=++request;
+    const generation=++request, inventoryGeneration=pluginInventoryGeneration;
     const data=await readUpdateStatus(timeout);
     if(!currentUpdate()||generation!==request||(background&&actionPending())
         ||!data||data.error||typeof data.running_version!=='string')return false;
@@ -9563,7 +9569,7 @@ RENDER.update=async()=>{
       }
     }
     if(typeof d.plugin_update_pending==='boolean')pluginStatusUnverified=false;
-    pluginInventoryStale=false;
+    if(inventoryGeneration===pluginInventoryGeneration&&!d.plugin_update_pending)pluginInventoryStale=false;
     if(!unverifiedPreviewRequest&&typeof d.worker_reserved==='boolean')statusRetryRequired=false;
     observeWorker();
     renderSummary(d);
@@ -9648,7 +9654,7 @@ RENDER.update=async()=>{
         if(!currentUpdate())return;
         if(result.busy)void poll(true);
         else if(result.ok===false||!refreshed)invalidateCheck();
-        if(result.ok!==false&&!result.busy&&(!refreshed||freshCheckRequired)){
+        if(result.ok!==false&&!result.busy&&!checkResultVerified(result,refreshed)){
           say('Could not verify the update check. Try Check now again.',true,selector);
           return;
         }
@@ -9657,6 +9663,7 @@ RENDER.update=async()=>{
         say(result.error,true,selector);
         return;
       }else if(result.ok&&result.state==='launched'){
+        requireFreshCheck();
         startWorker(result,selector);
         return;
       }else if(!result.ok){
@@ -9704,7 +9711,7 @@ RENDER.update=async()=>{
     const restore=$('#up-pr-restore'), preview=$('#up-pr-apply');
     const previewBlocked=operationBlocked()||!validPreviewGuard(d.preview_request_guard);
     if(restore)restore.disabled=previewBlocked;
-    if(preview)preview.disabled=previewBlocked||!d.install?.can_apply||!!d.preview;
+    if(preview)preview.disabled=previewBlocked||!canInstall(d.install)||!!d.preview;
   }
   function bindCheck(){
     syncAdvancedActions();
@@ -9713,9 +9720,12 @@ RENDER.update=async()=>{
     if(retry)retry.onclick=()=>{if(currentUpdate()&&!actionPending())void poll(true);};
     const previewRetry=$('#up-preview-retry');
     if(previewRetry)previewRetry.onclick=()=>{
-      if(currentUpdate()&&!actionPending()&&canRetryPreview(d)){
-        return runPreview(previewRetry,unverifiedPreviewRequest);
-      }
+      if(!currentUpdate()||actionPending()||!canRetryPreview(d))return;
+      const retry=unverifiedPreviewRequest;
+      const target=retry.path==='/apply'
+        ?'applying PR #'+retry.payload.number+' at '+retry.payload.head.slice(0,12)
+        :'restoring the previous code for PR #'+retry.previewNumber;
+      if(confirm('Retry '+target+'?'))return runPreview(previewRetry,retry);
     };
     const target=displayedTarget(d);
     if($('#up-apply'))$('#up-apply').onclick=async event=>{
@@ -9754,6 +9764,7 @@ RENDER.update=async()=>{
         const result=await cmd('PluginUpdate',null,300000);
         if(!currentUpdate())return;
         pluginInventoryStale=true;
+        pluginInventoryGeneration++;
         await refreshPlugins();
         if(!currentUpdate())return;
         const names=Object.keys(result.failed||{});
@@ -9860,7 +9871,7 @@ RENDER.update=async()=>{
         return;
       }
       if(result.ok===false||!refreshed)invalidateCheck();
-      const verified=refreshed&&!freshCheckRequired;
+      const verified=checkResultVerified(result,refreshed);
       advancedSay(!verified&&result.ok!==false?'Channel saved. Could not verify its update status.':result.error||result.message||'Channel saved',!verified||result.ok===false);
     }catch(error){
       if(currentUpdate()){
@@ -9883,19 +9894,21 @@ RENDER.update=async()=>{
   };
   const channelSelect=$('#up-channel'), releaseButton=$('#up-releases'), releaseList=$('#up-release-list');
   let releaseRequest=0;
+  const releaseSay=(message,bad)=>say(message,bad,'#up-release-message');
   channelSelect.onchange=()=>{
     releaseRequest++;
     releaseList.replaceChildren();
+    releaseSay('');
     releaseButton.disabled=false;
   };
   releaseButton.onclick=async()=>{
     const channel=channelSelect.value, generation=++releaseRequest;
-    advancedSay('');
+    releaseSay('');
     const isCurrent=()=>currentUpdate()&&generation===releaseRequest&&channel===channelSelect.value;
     releaseList.replaceChildren();
     if(channel==='nightly'){
       const saved=d.settings?.update_channel||d.check_status?.channel;
-      advancedSay('Nightly follows commits on main. '+(saved==='nightly'?'Use Check now.':'Select Save and check to switch to Nightly.'));
+      releaseSay('Nightly follows commits on main. '+(saved==='nightly'?'Use Check now.':'Select Save and check to switch to Nightly.'));
       return;
     }
     releaseButton.disabled=true;
@@ -9904,7 +9917,7 @@ RENDER.update=async()=>{
       if(!isCurrent())return;
       if(result.error)throw Error(result.error);
       releaseList.innerHTML=(result.items||[]).map(r=>'<p><a href="'+esc(r.url)+'" target="_blank" rel="noopener">'+esc(r.tag)+'</a> · '+esc(r.stage)+'</p>').join('')||'No recent releases in this channel.';
-    }catch(error){if(isCurrent())advancedSay(error.message,true);}
+    }catch(error){if(isCurrent())releaseSay(error.message,true);}
     finally{if(isCurrent())releaseButton.disabled=false;}
   };
   $('#up-pr-list').onclick=async e=>{
@@ -9988,9 +10001,9 @@ RENDER.update=async()=>{
       $('#up-pr-result').innerHTML='<h4><a href="'+esc(pr.url)+'" target="_blank" rel="noopener">#'+pr.number+' '+esc(pr.title)+'</a></h4><p>Author: '+esc(pr.author)+' · '+(pr.draft?'Draft':pr.checks_passed?'Checks passed':'Checks not ready')+'</p><p>Exact head: <code>'+esc(pr.head)+'</code><br>Base: <code>'+esc(pr.base)+'</code></p>'
         +(pr.checks||[]).map(c=>'<p class="help">'+esc(c.name)+': '+esc(c.conclusion||c.status)+'</p>').join('')
         +'<p class="help">'+esc(pr.build_guidance)+'</p>'
-        +(d.install?.can_apply&&pr.checks_passed&&!pr.draft&&!d.preview?'<label for="up-pr-ack">Type APPLY PR #'+pr.number+' to confirm running this code:</label><input id="up-pr-ack" autocomplete="off" style="max-width:100%;margin:8px 0"><button class="btn" id="up-pr-apply">Back up settings and apply this revision</button>':'<p class="help">In-app application is unavailable for this install or these checks. Use an isolated build or a verified native package.</p>');
+        +(canInstall(d.install)&&pr.checks_passed&&!pr.draft&&!d.preview?'<label for="up-pr-ack">Type APPLY PR #'+pr.number+' to confirm running this code:</label><input id="up-pr-ack" autocomplete="off" style="max-width:100%;margin:8px 0"><button class="btn" id="up-pr-apply">Back up settings and apply this revision</button>':'<p class="help">In-app application is unavailable for this install or these checks. Use an isolated build or a verified native package.</p>');
       if($('#up-pr-apply'))$('#up-pr-apply').onclick=async event=>{
-        if(!currentUpdate()||inspected!==inspection||event.target.disabled||operationBlocked()||!d.install?.can_apply||d.preview)return;
+        if(!currentUpdate()||inspected!==inspection||event.target.disabled||operationBlocked()||!canInstall(d.install)||d.preview)return;
         const launched=await runPreview(event.target,{path:'/apply',inspection:inspected,
           payload:{number:pr.number,head:pr.head,base:pr.base,confirm:true,acknowledgement:$('#up-pr-ack').value}});
         if(launched&&currentUpdate()&&inspected===inspection)clearInspection();
@@ -10013,7 +10026,7 @@ RENDER.update=async()=>{
       if(!currentUpdate()||e.target.disabled||operationBlocked()||!validPreviewGuard(d.preview_request_guard)
           ||d.preview?.backup_id!==preview.backup_id
           ||!confirm('Restore the previous code for PR #'+preview.number+'? Current settings are kept.'))return;
-      await runPreview(e.currentTarget||e.target,{path:'/restore',payload:{confirm:true,backup_id:preview.backup_id}});
+      await runPreview(e.currentTarget||e.target,{path:'/restore',previewNumber:preview.number,payload:{confirm:true,backup_id:preview.backup_id}});
     };
   }
   renderPreview();
