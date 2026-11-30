@@ -56,7 +56,7 @@ const fetch=async(url,options)=>{
 const setTimeout=()=>{};
 const controlOwners={
     '#up-check':'#up-update-actions','#up-apply':'#up-update-actions',
-    '#up-status-retry':'#up-update-actions','#up-preview-retry':'#up-update-actions',
+    '#up-status-retry':'#up-update-actions','#up-preview-retry':'#up-update-actions','#up-preview-dismiss':'#up-update-actions',
     '#up-plugins':'#up-plugin-panel','#up-pr-restore':'#up-active-preview','#up-pr-apply':'#up-pr-result','#up-pr-ack':'#up-pr-result'
 };
 const $=selector=>{
@@ -941,7 +941,7 @@ return {reads,writes,retry:!!$('#up-status-retry'),apply:!!$('#up-apply'),
                             "last_success_channel": "stable", "last_success_id": "old-check"}))
     message = result.pop("message")
     assert ("Update check complete" if receipt == "this-check" else "Check reply lost") in message
-    assert result == {"reads": 2, "writes": 1, "retry": receipt == "unavailable",
+    assert result == {"reads": 2, "writes": 1, "retry": receipt != "this-check",
                       "apply": receipt == "this-check", "generated": True}
 
 
@@ -2599,3 +2599,87 @@ const replacement=$('#up-pr-restore');
 return {replaced:old!==replacement,disabled:replacement.disabled};
 """, _payload())
     assert result == {"replaced": True, "disabled": True}
+
+
+@pytest.mark.parametrize("matches", [False, True])
+def test_idle_lost_check_reply_polls_for_same_request(matches):
+    """An idle recovery snapshot cannot verify a delayed check or another receipt."""
+    result = _update_actions("""
+const document={activeElement:null,body:{}};
+let requestId, reads=0;
+const j=async(url, options)=>{
+  if(url==='/api/v1/command'){
+    requestId=JSON.parse(options.body).request_id;
+    throw Error('Check reply lost');
+  }
+  if(++reads===1)return data;
+  return {...data,check_status:{...data.check_status,last_success_channel:'stable',
+    last_success_id:reads===2?'old':'new',in_progress:false,
+    last_success_request_id:reads===2?'':data.matches?requestId:'another'}};
+};
+""", """
+await click('#up-check');
+const scheduled=timers.length>0;
+timers.shift()?.();
+await new Promise(resolve=>setImmediate(resolve));
+return {scheduled,reads,apply:!!$('#up-apply')};
+""", _payload(matches=matches, worker_reserved=False,
+              install={"kind": "git", "can_apply": True},
+              check_status={"state": "available", "channel": "stable", "last_success_id": "old"}),
+        timer="const timers=[];const setTimeout=callback=>timers.push(callback);")
+    assert result == {"scheduled": True, "reads": 3, "apply": matches}
+
+
+def test_unverified_plugin_reply_keeps_worker_actions_blocked_until_explicit_idle():
+    """Keep Apply gated across a status without plugin activity information."""
+    result = _update_actions("""
+const document={activeElement:null,body:{}};
+let reads=0, applies=0;
+const j=async(url,options)=>{
+  if(url==='/api/v1/command'){
+    if(JSON.parse(options.body).name==='PluginUpdate')throw Error('Reply lost');
+    applies++;
+    return {ok:false};
+  }
+  return {...data,plugin_update_pending:++reads===2?undefined:false};
+};
+""", """
+await click('#up-plugins');
+const disabled=$('#up-apply').disabled, checkEnabled=!$('#up-check').disabled;
+await click('#up-apply');
+await click('#up-status-retry');
+await new Promise(resolve=>setImmediate(resolve));
+return {disabled,checkEnabled,applies,enabled:!$('#up-apply').disabled};
+""", _payload(plugins={"Example": {"source": "test"}}, worker_reserved=False,
+              install={"kind": "git", "can_apply": True},
+              check_status={"state": "available", "last_success_id": "checked"}))
+    assert result == {"disabled": True, "checkEnabled": True, "applies": 0, "enabled": True}
+
+
+def test_dismiss_preview_retry_releases_controls_without_reposting():
+    """Dismiss only after idle verification, and restore focus without submitting."""
+    result = _update_actions("""
+const document={activeElement:null,body:{}};
+let reads=0, writes=0;
+const j=async url=>{
+  if(url==='/api/v1/update/pr/restore'){
+    writes++;
+    throw Error('Preview reply lost');
+  }
+  return {...data,worker_reserved:++reads===2};
+};
+""", """
+await click('#up-pr-restore');
+const initiallyHidden=!$('#up-preview-dismiss');
+await click('#up-status-retry');
+await new Promise(resolve=>setImmediate(resolve));
+const dismiss=$('#up-preview-dismiss');
+document.activeElement=dismiss;
+await click('#up-preview-dismiss');
+return {initiallyHidden,writes,hidden:!$('#up-preview-dismiss'),
+  checkEnabled:!$('#up-check').disabled,saveEnabled:!$('#up-channel-save').disabled,
+  checkFocused:document.activeElement===$('#up-check')};
+""", _payload(preview_request_pending=False,
+              preview={"number": 11, "head": "a" * 40, "backup_id": "backup-a"}))
+    assert result == {"initiallyHidden": True, "writes": 1, "hidden": True,
+                      "checkEnabled": True, "saveEnabled": True, "checkFocused": True}

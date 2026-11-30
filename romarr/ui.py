@@ -9370,9 +9370,9 @@ RENDER.update=async()=>{
     ||data.worker_reserved===true||data.worker_reserved===null;
   const operationBlocked=(checkOnly=false)=>actionPending()||pendingWorker!==null||workerStatusBlocks(d)
     ||d.check_status?.in_progress===true||(statusRetryRequired&&!(checkOnly&&legacyCheckReady));
-  const pluginBatchActive=data=>updatingPlugins||data.plugin_update_pending===true;
+  const pluginBatchActive=data=>updatingPlugins||pluginStatusUnverified||data.plugin_update_pending===true;
   const applyBlocked=()=>operationBlocked()||pluginBatchActive(d);
-  const pluginBlocked=()=>pluginBatchActive(d)||pluginStatusUnverified
+  const pluginBlocked=()=>pluginBatchActive(d)
     ||applyPending||previewPending||pendingWorker!==null||workerStatusBlocks(d);
   const validPreviewGuard=value=>typeof value==='string'&&/^[0-9a-f]{32}$/.test(value);
   const canRetryPreview=data=>!pluginBatchActive(data)&&previewRetryVerified&&validPreviewGuard(unverifiedPreviewRequest?.guard)
@@ -9507,17 +9507,18 @@ RENDER.update=async()=>{
       ?'<span class="update-package-mobile">'+esc(methodDetail)+methodLinks+'</span>':'';
     $('#up-update-heading').innerHTML='<h2 id="update-heading">'+labels[state]+'</h2><p class="help">'+esc(note)+'</p>';
     const focusedAction=typeof document==='undefined'?null:
-      ['#up-check','#up-apply','#up-status-retry','#up-preview-retry'].find(selector=>{
+      ['#up-check','#up-apply','#up-status-retry','#up-preview-retry','#up-preview-dismiss'].find(selector=>{
         const action=$(selector);
         return action&&action===document.activeElement;
       });
     $('#up-update-actions').innerHTML='<button class="btn ghost" id="up-check"'+(check.in_progress||operationBlocked(true)?' disabled':'')+'>Check now</button>'
       +(canApply&&!freshCheckRequired&&verified&&verdict.state==='available'&&!check.in_progress&&!data.preview&&displayedTarget(data)
         ?'<button class="btn" id="up-apply"'+(applyBlocked()?' disabled':'')+'>Update now</button>':'')
-      +((pendingWorker||statusRetryRequired||workerStatusBlocks(data)||data.plugin_update_pending===true||pluginStatusUnverified||pluginInventoryStale||check.in_progress)&&!actionPending()
+      +((pendingWorker||statusRetryRequired||workerStatusBlocks(data)||data.plugin_update_pending===true||pluginStatusUnverified||pluginInventoryStale||check.in_progress||checkRecovery)&&!actionPending()
         ?'<button class="btn ghost" id="up-status-retry">Refresh status</button>':'')
       +(canRetryPreview(data)&&!actionPending()
-        ?'<button class="btn ghost" id="up-preview-retry">Retry preview action</button>':'');
+        ?'<button class="btn ghost" id="up-preview-retry">Retry preview action</button>'
+          +'<button class="btn ghost" id="up-preview-dismiss">Dismiss preview retry</button>':'');
     const focusTarget=focusedAction&&[focusedAction,'#up-status-retry','#up-check']
       .map(selector=>$(selector)).find(action=>action&&!action.disabled);
     if(focusTarget)focusTarget.focus({preventScroll:true});
@@ -9704,7 +9705,7 @@ RENDER.update=async()=>{
   const waitingForCheck=()=>{
     const check=d.check_status||{};
     return pendingWorker!==null||(statusRetryRequired&&!legacyCheckReady)||workerStatusBlocks(d)||d.plugin_update_pending===true||pluginStatusUnverified||pluginInventoryStale
-      ||check.in_progress||(d.settings?.update_check===true&&(
+      ||check.in_progress||checkRecovery!==null||(d.settings?.update_check===true&&(
       check.state==='never_checked'||['build_or_channel_changed','nightly_build_changed'].includes(check.reason)));
   };
   const poll=async(force=false)=>{
@@ -9837,7 +9838,7 @@ RENDER.update=async()=>{
             const focusTarget=check.disabled?$('#up-status-retry'):check;
             if(focusTarget&&focusTarget!==document.activeElement)focusTarget.focus({preventScroll:true});
           }
-          if(d.check_status?.in_progress)void poll();
+          if(d.check_status?.in_progress||checkRecovery)void poll();
         }
       }else{
         applyPending=false;
@@ -9879,6 +9880,17 @@ RENDER.update=async()=>{
         ?'applying PR #'+retry.payload.number+' at '+retry.payload.head.slice(0,12)
         :'restoring the previous code for PR #'+retry.previewNumber;
       if(confirm('Retry '+target+'?'))return runPreview(previewRetry,retry);
+    };
+    const dismiss=$('#up-preview-dismiss');
+    if(dismiss)dismiss.onclick=()=>{
+      if(!currentUpdate()||actionPending()||!canRetryPreview(d))return;
+      if(unverifiedPreviewRequest.inspection===inspection)clearInspection();
+      unverifiedPreviewRequest=null;
+      previewRetryVerified=false;
+      statusRetryRequired=false;
+      advancedSay('Preview retry dismissed. No new request was sent.');
+      renderSummary(d);
+      bindCheck();
     };
     const target=displayedTarget(d);
     if($('#up-apply'))$('#up-apply').onclick=async event=>{

@@ -777,3 +777,16 @@ def test_non_git_install_allows_plugin_batch_without_worker(tmp_path, monkeypatc
     monkeypatch.setattr(selfupdate, "detect", lambda: selfupdate.Environment(kind=kind))
     monkeypatch.setattr(hub, "_update_plugins", lambda: {"ok": True})
     assert svc.run_command("PluginUpdate") == {"ok": True}
+
+
+def test_lxc_marker_preserves_git_worker_capability(tmp_path, monkeypatch):
+    """Treat the installer marker as presentation guidance only."""
+    monkeypatch.setattr(selfupdate, "_container_marker", lambda: False)
+    monkeypatch.delenv("ROMARR_ANDROID", raising=False)
+    monkeypatch.delenv("ROMARR_INSTALL_METHOD", raising=False)
+    monkeypatch.setattr(selfupdate, "_git", lambda *_: "fixture")
+    (tmp_path / ".git").mkdir()
+    baseline = selfupdate.detect(tmp_path)
+    monkeypatch.setenv("ROMARR_INSTALL_METHOD", "lxc")
+    assert selfupdate.detect(tmp_path) == baseline
+    assert baseline.kind == "git" and baseline.can_apply
