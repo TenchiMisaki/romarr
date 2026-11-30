@@ -12730,11 +12730,11 @@ def make_handler(service: ROMarr):
                         raise ValueError("Expected an object")
                     if route.path.endswith("/apply"):
                         result = service.run_preview_request(
-                            body, request_id=self.headers.get("X-Romarr-Preview-Request", ""))
+                            body, request_id=self.headers.get("X-ROMarr-Preview-Request", ""))
                     elif route.path.endswith("/restore"):
                         result = service.run_preview_request(
                             body, restore=True,
-                            request_id=self.headers.get("X-Romarr-Preview-Request", ""))
+                            request_id=self.headers.get("X-ROMarr-Preview-Request", ""))
                     else:
                         result = release_controls.inspect_pr(body.get("number"))
                     return self._json(200, result)
