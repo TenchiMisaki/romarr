@@ -9842,7 +9842,7 @@ RENDER.update=async()=>{
   prNumber.oninput=clearInspection;
   $('#up-pr-choices').onchange=e=>{prNumber.value=e.target.value;clearInspection();};
   const previewPost=(path,payload,requestId)=>updateRequest('/api/v1/update/pr'+path,
-    {method:'POST',headers:{'Content-Type':'application/json','X-Romarr-Preview-Request':requestId},
+    {method:'POST',headers:{'Content-Type':'application/json','X-ROMarr-Preview-Request':requestId},
       body:JSON.stringify(payload)},null);
   const runPreview=async(button,path,payload)=>{
     if(!currentUpdate()||operationBlocked())return false;
