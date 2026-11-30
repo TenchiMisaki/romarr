@@ -9472,7 +9472,8 @@ RENDER.update=async()=>{
     const release=verified?data.latest_version:check.last_success_version;
     const latest=nightly?(verified&&validSha(check.latest_revision)?check.latest_revision.slice(0,8):'—')
       :(!stale&&comparable&&release?release:'—');
-    const packaged=install.kind==='none'&&$('#page').dataset?.romarrUpdateMethod;
+    const marker=$('#page').dataset?.romarrUpdateMethod;
+    const packaged=install.kind==='none'||(install.kind==='git'&&marker==='lxc')?marker:'';
     const method=install.method||(install.detail?.startsWith('Android app bundle;')?'android':packaged||install.kind);
     const kind={git:'Git checkout',docker:'Docker / Docker Compose',windows:'Windows',
       android:'Android',lxc:'Proxmox LXC'}[method]||'Unknown installation';
@@ -9492,10 +9493,11 @@ RENDER.update=async()=>{
     const autoDetail=automaticDetail(auto,settings,detected,data.preview);
     const mobilePause=auto==='Paused'?'<span class="update-pause-mobile">'+esc(autoDetail)+'</span>':'';
     const packageDetail=packageDetails[method];
-    const methodDetail=packageDetail?.[0]||(canApply?'Select Update now when an update is available. The ROMarr systemd service must be active.'
+    const methodDetail=packageDetail?.[0]||(method==='lxc'?'Run the Proxmox LXC updater.'
+      :canApply?'Select Update now when an update is available. The ROMarr systemd service must be active.'
       :method==='git'?'Install updates using your original setup. In-app updates require Git and systemd tools.'
       :method==='docker'?'Update the container image from your Docker host.'
-      :method==='lxc'?'Run the Proxmox LXC updater.':install.detail)||'ROMarr couldn’t identify the update method.';
+      :install.detail)||'ROMarr couldn’t identify the update method.';
     const methodLinks=packageDetail?.[1]||((method==='lxc'||kind==='Unknown installation')?' '+upgradeGuide:'');
     const mobileMethod=packageDetail||methodLinks||method==='git'
       ?'<span class="update-package-mobile">'+esc(methodDetail)+methodLinks+'</span>':'';
@@ -9618,8 +9620,9 @@ RENDER.update=async()=>{
     legacyCheckReady=false;
     request++;
   };
-  const checkResultVerified=(result,refreshed)=>refreshed&&(!freshCheckRequired
-    ||(result.state==='unknown'&&d.check_status?.state==='unknown'&&!d.check_status.in_progress));
+  const checkResultVerified=(result,refreshed,channel)=>refreshed&&(result.state==='unknown'
+    ?d.check_status?.state==='unknown'&&!d.check_status.in_progress&&d.check_status.channel===channel
+    :!freshCheckRequired);
   const refresh=async(background=false,timeout)=>{
     const generation=++request, inventoryGeneration=pluginInventoryGeneration;
     const data=await readUpdateStatus(timeout);
@@ -9746,6 +9749,7 @@ RENDER.update=async()=>{
     const selector='#up-msg';
     const manualCheck=name==='UpdateCheck';
     if(!currentUpdate()||operationBlocked(manualCheck))return;
+    const checkChannel=d.settings?.update_channel||d.check_status?.channel||'stable';
     if(!manualCheck){
       applyPending=true;
       $('#up-check').disabled=true;
@@ -9775,7 +9779,7 @@ RENDER.update=async()=>{
           }
           void poll(true);
         }else if(!refreshed||(result.ok===false&&freshCheckRequired))invalidateCheck(refreshed&&d.check_status?.in_progress===true);
-        if(result.ok!==false&&!result.busy&&!checkResultVerified(result,refreshed)){
+        if(result.ok!==false&&!result.busy&&!checkResultVerified(result,refreshed,checkChannel)){
           say('Could not verify the update check. Try Check now again.',true,selector);
           return;
         }
@@ -9837,9 +9841,10 @@ RENDER.update=async()=>{
           $('#up-channel-save').disabled=false;
           renderSummary(d);
           bindCheck();
-          if(restoreFocus&&pendingWorker&&(focused===document.body||focused===button)){
-            const retry=$('#up-status-retry');
-            if(retry&&retry!==document.activeElement)retry.focus({preventScroll:true});
+          if(restoreFocus&&(focused===document.body||focused===button)){
+            const focusTarget=['#up-apply','#up-status-retry','#up-check']
+              .map(selector=>$(selector)).find(action=>action&&!action.disabled);
+            if(focusTarget&&focusTarget!==document.activeElement)focusTarget.focus({preventScroll:true});
           }
           if(pendingWorker||statusRetryRequired||workerStatusBlocks(d))void poll();
         }
@@ -10019,7 +10024,7 @@ RENDER.update=async()=>{
         return;
       }
       if(!refreshed||(result.ok===false&&freshCheckRequired))invalidateCheck(refreshed&&d.check_status?.in_progress===true);
-      const verified=checkResultVerified(result,refreshed);
+      const verified=checkResultVerified(result,refreshed,channel);
       advancedSay(!verified&&result.ok!==false?'Channel saved. Could not verify its update status.':result.error||result.message||'Channel saved',!verified||result.ok===false);
     }catch(error){
       if(currentUpdate()){

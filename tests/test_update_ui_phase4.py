@@ -1399,6 +1399,26 @@ def test_lxc_update_method_uses_the_installer_marker(monkeypatch):
     assert "data-romarr-update-method" not in ui.page()
 
 
+@pytest.mark.parametrize("marker", ["", "lxc"])
+def test_installer_marker_selects_lxc_guidance_for_git_backed_service(marker):
+    """Use the installer update instructions for an installer-managed Git checkout."""
+    result = _update_actions("""
+root.dataset={romarrUpdateMethod:data.marker};
+const j=async()=>data;
+""", """
+return {html:root.innerHTML+Object.values(controls).map(control=>control.innerHTML).join(''),
+  canApply:!!$('#up-apply')};
+""", _payload(marker=marker, install={"kind": "git", "worker_tools_available": True},
+              check_status={"state": "available", "last_success_id": "checked"}))
+    if marker == "lxc":
+        assert "Proxmox LXC" in result["html"]
+        assert "Run the Proxmox LXC updater." in result["html"]
+    else:
+        assert "Git checkout" in result["html"]
+        assert "Run the Proxmox LXC updater." not in result["html"]
+    assert result["canApply"]
+
+
 @pytest.mark.parametrize("check", [
     {"state": "available", "channel": "nightly", "running_revision": "a" * 40},
     {"state": "available", "channel": "nightly", "running_revision": "a" * 40,
@@ -1678,7 +1698,8 @@ def test_apply_replacement_in_final_markup_stays_disabled_while_worker_is_reserv
 @pytest.mark.parametrize("action,region", [
     ("#up-check", "#up-msg"), ("#up-channel-save", "#up-advanced-message"),
 ])
-def test_inconclusive_check_preserves_its_explanation(action, region):
+@pytest.mark.parametrize("channel", ["stable", "beta"])
+def test_inconclusive_check_preserves_its_explanation(action, region, channel):
     """An acknowledged unknown comparison explains why there is no Apply."""
     result = _update_actions("""
 const document={activeElement:null,body:{}};
@@ -1689,15 +1710,15 @@ const j=async url=>{
     checked=true;
     return {ok:true,state:'unknown',message:'This development build has no Stable comparison.'};
   }
-  return checked?{...data,check_status:{...data.check_status,state:'unknown'}}:data;
+  return checked?{...data,check_status:{...data.check_status,state:'unknown',channel:data.channel}}:data;
 };
 """, """
 $('#up-channel').value='stable';
 await click(data.action);
 return {message:$(data.region).innerHTML,apply:!!$('#up-apply')};
-""", _payload(action=action, region=region, install={"kind": "git", "can_apply": True},
+""", _payload(action=action, region=region, channel=channel, install={"kind": "git", "can_apply": True},
               check_status={"state": "available", "channel": "stable", "last_success_id": "old"}))
-    assert "This development build has no Stable comparison." in result["message"]
+    assert ("This development build has no Stable comparison." in result["message"]) is (channel == "stable")
     assert not result["apply"]
 
 
@@ -2332,8 +2353,9 @@ return {before,refresh,whileChecking,after:!!$('#up-preview-retry'),attempts};
 
 
 @pytest.mark.parametrize("moved_focus", [False, True])
-def test_update_launch_preserves_keyboard_focus_on_an_available_control(moved_focus):
-    """Move focus to Refresh status only if launching displaced the focused action."""
+@pytest.mark.parametrize("launched", [False, True])
+def test_update_launch_preserves_keyboard_focus_on_an_available_control(moved_focus, launched):
+    """Restore displaced focus after Update now without stealing focus the user moved."""
     result = _update_actions("""
 const document={activeElement:null,body:{}};
 let finish;
@@ -2348,17 +2370,26 @@ Object.defineProperty(panel,'innerHTML',{get:()=>markup,set:value=>{
   delete controls['#up-status-retry'];
   const retry=$('#up-status-retry');
   if(retry)retry.focus=()=>{document.activeElement=retry;};
+  const replacement=$('#up-apply');
+  if(replacement)replacement.focus=()=>{document.activeElement=replacement;};
+}});
+let applyDisabled=apply.disabled;
+Object.defineProperty(apply,'disabled',{get:()=>applyDisabled,set:value=>{
+  applyDisabled=value;
+  if(value&&document.activeElement===apply)document.activeElement=document.body;
 }});
 apply.focus=()=>{throw Error('Focus sent to the removed Update now button');};
 document.activeElement=apply;
 const pending=click('#up-apply');
 if(data.movedFocus)document.activeElement=other;
-finish({ok:true,state:'launched',run_id:'run'});
+finish(data.launched?{ok:true,state:'launched',run_id:'run'}:{ok:false,error:'Update was declined'});
 await pending;
 return {retryFocused:document.activeElement===$('#up-status-retry'),
+  applyFocused:document.activeElement===$('#up-apply'),
   otherFocused:document.activeElement===other,applyVisible:!!$('#up-apply')};
-""", _payload(movedFocus=moved_focus, worker_reserved=False,
+""", _payload(movedFocus=moved_focus, launched=launched, worker_reserved=False,
               install={"kind": "git", "can_apply": True},
               check_status={"state": "available", "last_success_id": "checked"}))
-    assert result == {"retryFocused": not moved_focus, "otherFocused": moved_focus,
-                      "applyVisible": False}
+    assert result == {"retryFocused": launched and not moved_focus, "otherFocused": moved_focus,
+                      "applyFocused": not launched and not moved_focus,
+                      "applyVisible": not launched}
