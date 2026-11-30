@@ -741,6 +741,70 @@ return {enabled:!$('#up-pr-inspect').disabled,message:$('#up-advanced-message').
     assert "The update request timed out." in result["message"]
 
 
+def test_plugin_completion_cannot_supersede_a_manual_check():
+    """A plugin refresh waits for the manual check's authoritative status."""
+    result = _update_actions("""
+const document={activeElement:null,body:{}};
+let finishPlugin,finishCheck,reads=0;
+const verified={...data,check_status:{state:'available',channel:'stable',last_success_id:'new'}};
+const j=async(url,options)=>{
+  if(url==='/api/v1/command'){
+    if(JSON.parse(options.body).name==='PluginUpdate')return new Promise(resolve=>{finishPlugin=resolve;});
+    return {ok:true,state:'available'};
+  }
+  if(++reads===1)return data;
+  if(reads===2)return new Promise(resolve=>{finishCheck=resolve;});
+  return verified;
+};
+""", """
+const plugin=click('#up-plugins');
+const check=click('#up-check');
+await new Promise(resolve=>setImmediate(resolve));
+if(!finishPlugin||!finishCheck)throw Error('Expected both actions to be waiting');
+finishPlugin({ok:true,updated:[]});
+await new Promise(resolve=>setImmediate(resolve));
+const readsBeforeCheckCompletes=reads;
+finishCheck(verified);
+await check;
+await plugin;
+await new Promise(resolve=>setImmediate(resolve));
+return {readsBeforeCheckCompletes,reads,applyVisible:!!$('#up-apply'),message:$('#up-msg').innerHTML};
+""", _payload(install={"kind": "git", "can_apply": True},
+              plugins={"example": {"source": "https://example.org/plugin"}},
+              check_status={"state": "current", "channel": "stable"}))
+    assert result["readsBeforeCheckCompletes"] == 2
+    assert result["reads"] == 3 and result["applyVisible"]
+    assert "Update check complete" in result["message"]
+
+
+def test_exhausted_channel_wait_keeps_the_running_check_visible():
+    """A known in-progress check remains visible after the wait limit."""
+    result = _update_actions("""
+let saved=false;
+const j=async url=>{
+  if(url==='/api/v1/config'){saved=true;return {ok:true};}
+  if(url==='/api/v1/command')return {ok:false,busy:true};
+  if(saved)return {...data,settings:{...data.settings,update_channel:'beta'},
+    check_status:{state:'unknown',channel:'beta',in_progress:true}};
+  return data;
+};
+""", """
+$('#up-channel').value='beta';
+const pending=click('#up-channel-save');
+for(let attempt=0;attempt<10;attempt++){
+  await new Promise(resolve=>setImmediate(resolve));
+  if(!timers.length)throw Error('Missing channel wait');
+  timers.shift()();
+}
+await pending;
+const actions=$('#up-update-actions').innerHTML;
+return {checkDisabled:actions.includes('id="up-check" disabled'),
+  retry:!!$('#up-status-retry'),apply:!!$('#up-apply'),pollQueued:timers.length>0};
+""", _payload(check_status={"state": "current"}),
+        timer="const timers=[];const setTimeout=callback=>timers.push(callback);")
+    assert result == {"checkDisabled": True, "retry": True, "apply": False, "pollQueued": True}
+
+
 def test_manual_update_sends_the_candidate_displayed_on_the_page():
     result = _update_actions("""
 let submitted;

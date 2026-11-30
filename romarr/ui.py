@@ -9506,7 +9506,7 @@ RENDER.update=async()=>{
       say('The updater stopped. Check the running build and self-update log to verify the result.',false,selector);
     }
   };
-  let request=0, pollGeneration=0, polling=false, updatingPlugins=false;
+  let request=0, pollGeneration=0, polling=false, updatingPlugins=false, pluginRefreshPending=false;
   const successId=data=>data.check_status?.last_success_id||'';
   const requireFreshCheck=()=>{
     freshCheckAfter=successId(d);
@@ -9540,15 +9540,22 @@ RENDER.update=async()=>{
     renderPlugins(d);
     return true;
   };
+  const refreshPlugins=async()=>{
+    pluginRefreshPending=actionPending();
+    if(!pluginRefreshPending)await refresh();
+  };
+  const flushPluginRefresh=()=>{
+    if(pluginRefreshPending)void refreshPlugins();
+  };
   const verifyWorkerStatus=async()=>{
     statusRetryRequired=true;
     await refresh();
   };
-  const invalidateCheck=()=>{
+  const invalidateCheck=(inProgress=false)=>{
     if(!currentUpdate())return;
     requireFreshCheck();
     request++;
-    d={...d,check_status:{...d.check_status,state:'error',reason:'request_failed',in_progress:false,latest_revision:''}};
+    d={...d,check_status:{...d.check_status,state:'error',reason:'request_failed',in_progress:inProgress,latest_revision:''}};
     renderSummary(d);
     bindCheck();
   };
@@ -9653,6 +9660,7 @@ RENDER.update=async()=>{
           if(pendingWorker||statusRetryRequired||workerStatusBlocks(d))void poll();
         }
       }
+      if(currentUpdate())flushPluginRefresh();
     }
   };
   function syncAdvancedActions(){
@@ -9697,7 +9705,7 @@ RENDER.update=async()=>{
       try{
         const result=await cmd('PluginUpdate',null,null);
         if(!currentUpdate())return;
-        await refresh();
+        await refreshPlugins();
         if(!currentUpdate())return;
         const names=Object.keys(result.failed||{});
         const updated=Array.isArray(result.updated)?result.updated.length:0;
@@ -9706,7 +9714,7 @@ RENDER.update=async()=>{
         say(names.length?'Updated '+updated+'. Failed: '+names.join(', ')+'.':message,
           names.length>0||failed,'#up-plugin-msg');
       }catch(error){
-        if(currentUpdate())await refresh();
+        if(currentUpdate())await refreshPlugins();
         say(error.message,true,'#up-plugin-msg');
       }finally{
         updatingPlugins=false;
@@ -9768,7 +9776,7 @@ RENDER.update=async()=>{
         }
         if(!currentUpdate())return;
         if(result.busy){
-          invalidateCheck();
+          invalidateCheck(d.check_status?.in_progress===true);
           advancedSay('Channel saved. Use Check now to check it when the current check finishes.',true);
           return;
         }
@@ -9800,6 +9808,8 @@ RENDER.update=async()=>{
         select.disabled=false;
         renderSummary(d);
         bindCheck();
+        if(d.check_status?.in_progress)void poll();
+        flushPluginRefresh();
       }
     }
   };
@@ -9881,6 +9891,7 @@ RENDER.update=async()=>{
         renderSummary(d);
         bindCheck();
         if(pendingWorker||statusRetryRequired||workerStatusBlocks(d))void poll();
+        flushPluginRefresh();
       }
     }
   };
