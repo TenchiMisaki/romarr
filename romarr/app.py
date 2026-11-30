@@ -9623,22 +9623,26 @@ class ROMarr:
         if request_id or guard:
             if not request_id or not re.fullmatch(r"[0-9a-f]{32}", guard):
                 raise ValueError("A preview request ID requires a valid preview request guard")
-        with self._lock:
-            if request_id and request_id == self._last_preview_request_id:
-                return {"ok": False, "error": "This preview request was already processed. Check update status."}
-            if guard and guard != self._preview_request_guard:
-                return {"ok": False, "error": "Preview status changed. Refresh status before trying again."}
-            if not self._preview_request_lock.acquire(blocking=False):
-                return {"ok": False, "busy": True, "error": "A preview request is still running"}
-            self._preview_request_guard = uuid.uuid4().hex
-        try:
-            action = release_controls.restore_preview if restore else release_controls.apply_pr
-            return action(self, body)
-        finally:
+        with ExitStack() as admission:
             with self._lock:
-                if request_id:
-                    self._last_preview_request_id = request_id
-                self._preview_request_lock.release()
+                if request_id and request_id == self._last_preview_request_id:
+                    return {"ok": False, "error": "This preview request was already processed. Check update status."}
+                if guard and guard != self._preview_request_guard:
+                    return {"ok": False, "error": "Preview status changed. Refresh status before trying again."}
+                if not self._preview_request_lock.acquire(blocking=False):
+                    return {"ok": False, "busy": True, "error": "A preview request is still running"}
+                if not admission.enter_context(hub.plugin_update_guard()):
+                    self._preview_request_lock.release()
+                    return {"ok": False, "busy": True, "error": "A plugin update is still running"}
+                self._preview_request_guard = uuid.uuid4().hex
+            try:
+                action = release_controls.restore_preview if restore else release_controls.apply_pr
+                return action(self, body)
+            finally:
+                with self._lock:
+                    if request_id:
+                        self._last_preview_request_id = request_id
+                    self._preview_request_lock.release()
 
     def update_plugins(self) -> dict:
         """Admit plugin writes only when no ROMarr worker can restart the service."""

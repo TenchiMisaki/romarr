@@ -63,12 +63,15 @@ const $=selector=>{
   }[selector];
   const panel=controls[owner];
   const markup=panel?.innerHTML??root.innerHTML;
-  if(owner&&!markup.includes('id="'+selector.slice(1)+'"')){
+  const id='id="'+selector.slice(1)+'"';
+  const found=markup.indexOf(id);
+  if(owner&&found===-1){
     delete controls[selector];
     return null;
   }
+  const tag=found===-1?'':markup.slice(markup.lastIndexOf('<',found),markup.indexOf('>',found));
   return controls[selector]||(controls[selector]={
-    innerHTML:selector==='#up-plugin-panel'?undefined:'',textContent:'',onclick:null,disabled:false,value:'',
+    innerHTML:selector==='#up-plugin-panel'?undefined:'',textContent:'',onclick:null,disabled:/\sdisabled(?:\s|=|$)/.test(tag),value:'',
     replaceChildren(){this.innerHTML='';}
   });
 };
@@ -1061,10 +1064,7 @@ if(!data.preview){
   $('#up-pr-ack').value='APPLY PR #22';
 }
 const previewAction=data.preview?'#up-pr-restore':'#up-pr-apply';
-const previewDisabled=() => data.preview
-  ? $('#up-active-preview').innerHTML.includes('id="up-pr-restore" disabled')
-  : $(previewAction).disabled;
-const blocked=[$('#up-channel-save').disabled,previewDisabled()];
+const blocked=[$('#up-channel-save').disabled,$(previewAction).disabled];
 await click('#up-channel-save');
 await click(previewAction);
 checkActive=false;
@@ -2482,3 +2482,69 @@ return {attempts,refresh:document.activeElement===$('#up-status-retry'),
 """, _payload(movedFocus=moved_focus, worker_reserved=False, preview_request_pending=False,
               preview={"number": 11, "head": "a" * 40, "backup_id": "backup-a"}))
     assert result == {"attempts": 2, "refresh": not moved_focus, "other": moved_focus}
+
+
+@pytest.mark.parametrize("restore", [False, True])
+def test_plugin_batch_disables_preview_worker_controls(restore):
+    """Block preview writes while the current page is updating plugins."""
+    result = _update_actions("""
+const document={activeElement:null,body:{}};
+let finish, writes=0;
+const j=async url=>{
+  if(url==='/api/v1/update/pr')return {number:22,title:'Preview',head:'a'.repeat(40),
+    base:'b'.repeat(40),checks_passed:true};
+  if(url==='/api/v1/command')return new Promise(resolve=>{finish=resolve;});
+  if(url==='/api/v1/update')return data;
+  writes++;
+  return {ok:false};
+};
+""", """
+if(!data.preview){
+  $('#up-pr-number').value='22';
+  await click('#up-pr-inspect');
+  $('#up-pr-ack').value='APPLY PR #22';
+}
+const action=data.preview?'#up-pr-restore':'#up-pr-apply';
+const batch=click('#up-plugins');
+const blocked=$(action).disabled;
+await click(action);
+finish({ok:true,updated:[]});
+await batch;
+return {blocked,writes,enabled:!$(action).disabled};
+""", _payload(plugins={"Example": {"source": "test"}},
+              install={"kind": "git", "can_apply": True}, worker_reserved=False,
+              preview={"number": 11, "head": "a" * 40, "backup_id": "backup-a"}
+              if restore else None))
+    assert result == {"blocked": True, "writes": 0, "enabled": True}
+
+
+@pytest.mark.parametrize("replacement", ["plugin", "check", "moved"])
+def test_plugin_update_restores_displaced_keyboard_focus(replacement):
+    """Restore focus after blur and preserve deliberate keyboard navigation."""
+    result = _update_actions("""
+const document={activeElement:null,body:{}};
+let finish, completed=false;
+const j=async url=>{
+  if(url==='/api/v1/command')return new Promise(resolve=>{finish=resolve;});
+  return completed&&data.replacement==='check'?{...data,plugins:{}}:data;
+};
+""", """
+const button=$('#up-plugins'), other=$('#up-channel'), check=$('#up-check');
+button.focus=()=>{document.activeElement=button;};
+check.focus=()=>{document.activeElement=check;};
+let disabled=button.disabled;
+Object.defineProperty(button,'disabled',{get:()=>disabled,set:value=>{
+  disabled=value;
+  if(value&&document.activeElement===button)document.activeElement=document.body;
+}});
+document.activeElement=button;
+const batch=click('#up-plugins');
+if(data.replacement==='moved')document.activeElement=other;
+completed=true;
+finish({ok:true,updated:[]});
+await batch;
+return {target:document.activeElement===button?'plugin':
+  document.activeElement===check?'check':document.activeElement===other?'moved':'missing'};
+""", _payload(replacement=replacement, plugins={"Example": {"source": "test"}},
+              worker_reserved=False, check_status={"state": "current"}))
+    assert result == {"target": replacement}

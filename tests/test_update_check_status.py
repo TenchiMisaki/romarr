@@ -649,14 +649,18 @@ def test_browser_apply_does_not_launch_if_receipt_cannot_be_saved(tmp_path, monk
     target = {"channel": "stable", "candidate": "1.8.2",
               "check_id": svc.store.settings["_update_last_success_id"]}
 
+    save_attempts = []
+
     def fail_save(*, raise_on_error=False):
         """Simulate a state file write failure before worker launch."""
+        save_attempts.append(raise_on_error)
         assert raise_on_error
         raise OSError("state write failed")
 
     monkeypatch.setattr(svc.store, "save", fail_save)
     monkeypatch.setattr(selfupdate, "launch", lambda *_: pytest.fail("worker launched"))
     assert not svc.apply_update(displayed_target=target)["ok"]
+    assert save_attempts == [True]
     assert not svc.update_status()["check_status"]["apply_check_consumed"]
 
 
@@ -725,3 +729,38 @@ def test_plugin_batch_and_update_launch_exclude_each_other(tmp_path, monkeypatch
     assert svc.apply_update()["ok"]
     assert svc.run_command("PluginUpdate")["busy"]
     assert launches == ["refs/tags/v1.8.2"]
+
+
+@pytest.mark.parametrize("restore", [False, True])
+def test_preview_and_plugin_batch_exclude_each_other(tmp_path, monkeypatch, restore):
+    """Keep the preview guard usable on contention and protect both admission orders."""
+    from romarr import hub, release_controls
+
+    svc = _svc(tmp_path)
+    reserved = False
+    calls = []
+    request_id = "a" * 32
+    guard = svc._preview_request_guard
+
+    def launch_preview(_service, _body):
+        nonlocal reserved
+        calls.append(restore)
+        assert svc.update_plugins()["busy"]
+        reserved = True
+        return {"ok": True}
+
+    def batch():
+        result = svc.run_preview_request({}, restore=restore, request_id=request_id, guard=guard)
+        assert result["busy"]
+        assert svc._preview_request_guard == guard
+        assert not calls
+        return {"ok": True}
+
+    monkeypatch.setattr(selfupdate, "worker_reserved", lambda _env: reserved)
+    monkeypatch.setattr(release_controls, "restore_preview" if restore else "apply_pr",
+                        launch_preview)
+    monkeypatch.setattr(hub, "_update_plugins", batch)
+    assert svc.update_plugins()["ok"]
+    assert svc.run_preview_request({}, restore=restore, request_id=request_id, guard=guard)["ok"]
+    assert svc.update_plugins()["busy"]
+    assert calls == [restore]

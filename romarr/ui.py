@@ -9372,7 +9372,7 @@ RENDER.update=async()=>{
     ||d.check_status?.in_progress===true||(statusRetryRequired&&!(checkOnly&&legacyCheckReady));
   const applyBlocked=()=>operationBlocked()||updatingPlugins;
   const validPreviewGuard=value=>typeof value==='string'&&/^[0-9a-f]{32}$/.test(value);
-  const canRetryPreview=data=>previewRetryVerified&&validPreviewGuard(unverifiedPreviewRequest?.guard)
+  const canRetryPreview=data=>!updatingPlugins&&previewRetryVerified&&validPreviewGuard(unverifiedPreviewRequest?.guard)
     &&data.preview_request_guard===unverifiedPreviewRequest.guard
     &&data.preview_request_pending===false&&data.worker_reserved===false
     &&data.check_status?.in_progress!==true;
@@ -9857,7 +9857,7 @@ RENDER.update=async()=>{
   function syncAdvancedActions(){
     $('#up-channel-save').disabled=operationBlocked();
     const restore=$('#up-pr-restore'), preview=$('#up-pr-apply');
-    const previewBlocked=operationBlocked()||!validPreviewGuard(d.preview_request_guard);
+    const previewBlocked=applyBlocked()||!validPreviewGuard(d.preview_request_guard);
     if(restore)restore.disabled=previewBlocked;
     if(preview)preview.disabled=previewBlocked||!canInstall(d.install)||!!d.preview;
   }
@@ -9904,10 +9904,11 @@ RENDER.update=async()=>{
     button.disabled=updatingPlugins||pluginStatusUnverified||d.plugin_update_pending===true;
     button.onclick=async()=>{
       if(!currentUpdate()||updatingPlugins||pluginStatusUnverified||d.plugin_update_pending===true)return;
+      const restoreFocus=typeof document!=='undefined'&&document.activeElement===button;
       updatingPlugins=true;
       button.disabled=true;
-      const apply=$('#up-apply');
-      if(apply)apply.disabled=true;
+      renderSummary(d);
+      bindCheck();
       say('Updating ROM Hub plugins…',false,'#up-plugin-msg');
       try{
         // The server updates plugins sequentially. Bound client wait while leaving time for a batch.
@@ -9935,9 +9936,15 @@ RENDER.update=async()=>{
       }finally{
         updatingPlugins=false;
         if(currentUpdate()){
+          const focused=restoreFocus?document.activeElement:null;
           renderSummary(d);
           bindCheck();
           renderPlugins(d);
+          if(restoreFocus&&(focused===document.body||focused===button)){
+            const focusTarget=['#up-plugins','#up-status-retry','#up-check']
+              .map(selector=>$(selector)).find(action=>action&&!action.disabled);
+            if(focusTarget&&focusTarget!==document.activeElement)focusTarget.focus({preventScroll:true});
+          }
           if(pluginStatusUnverified||pluginInventoryStale||d.plugin_update_pending===true)void poll();
         }
       }
@@ -10131,7 +10138,7 @@ RENDER.update=async()=>{
   };
   const runPreview=async(button,request)=>{
     if(!currentUpdate()||actionPending()||!validPreviewGuard(d.preview_request_guard))return false;
-    if(request.id ? request!==unverifiedPreviewRequest||!canRetryPreview(d) : operationBlocked())return false;
+    if(request.id ? request!==unverifiedPreviewRequest||!canRetryPreview(d) : applyBlocked())return false;
     const restoreFocus=typeof document!=='undefined'&&document.activeElement===button;
     previewPending=true;
     previewRetryVerified=false;
@@ -10199,7 +10206,7 @@ RENDER.update=async()=>{
         +'<p class="help">'+esc(pr.build_guidance)+'</p>'
         +(canInstall(d.install)&&pr.checks_passed&&!pr.draft&&!d.preview?'<label for="up-pr-ack">Type APPLY PR #'+pr.number+' to confirm running this code:</label><input id="up-pr-ack" autocomplete="off" style="max-width:100%;margin:8px 0"><button class="btn" id="up-pr-apply">Back up settings and apply this revision</button>':'<p class="help">In-app application is unavailable for this install or these checks. Use an isolated build or a verified native package.</p>');
       if($('#up-pr-apply'))$('#up-pr-apply').onclick=async event=>{
-        if(!currentUpdate()||inspected!==inspection||event.target.disabled||operationBlocked()||!canInstall(d.install)||d.preview)return;
+        if(!currentUpdate()||inspected!==inspection||event.target.disabled||applyBlocked()||!canInstall(d.install)||d.preview)return;
         const launched=await runPreview(event.target,{path:'/apply',inspection:inspected,
           payload:{number:pr.number,head:pr.head,base:pr.base,confirm:true,acknowledgement:$('#up-pr-ack').value}});
         if(launched&&currentUpdate()&&inspected===inspection)clearInspection();
@@ -10224,11 +10231,11 @@ RENDER.update=async()=>{
     $('#up-active-preview').innerHTML=preview
       ?'<div class="panel-note"><b>Active preview: PR #'+esc(String(preview.number))+'</b> · '+esc(preview.head.slice(0,12))
        +'<p>Automatic ROMarr installation was turned off for this preview. After restoring, you can turn it back on in Settings → General. Restoring keeps your current settings.</p>'
-       +'<button class="btn ghost" id="up-pr-restore"'+(operationBlocked()||!validPreviewGuard(d.preview_request_guard)?' disabled':'')+'>Restore previous code</button></div>'
+       +'<button class="btn ghost" id="up-pr-restore"'+(applyBlocked()||!validPreviewGuard(d.preview_request_guard)?' disabled':'')+'>Restore previous code</button></div>'
       :'';
     const restore=$('#up-pr-restore');
     if(restore)restore.onclick=async e=>{
-      if(!currentUpdate()||e.target.disabled||operationBlocked()||!validPreviewGuard(d.preview_request_guard)
+      if(!currentUpdate()||e.target.disabled||applyBlocked()||!validPreviewGuard(d.preview_request_guard)
           ||d.preview?.backup_id!==preview.backup_id
           ||!confirm('Restore the previous code for PR #'+preview.number+'? Current settings are kept.'))return;
       await runPreview(e.currentTarget||e.target,{path:'/restore',previewNumber:preview.number,payload:{confirm:true,backup_id:preview.backup_id}});
