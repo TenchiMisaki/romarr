@@ -230,3 +230,14 @@ def test_simultaneous_preview_submissions_share_one_admission(endpoint, monkeypa
             release.set()
         assert sum(result.result()["ok"] for result in submissions) == 1
     assert calls == [{"number": 7}]
+
+
+def test_update_check_transports_busy_as_successful_http(endpoint, monkeypatch):
+    """Keep the current HTTP contract for Save and check's retry flow."""
+    monkeypatch.setattr(ROMarr, "check_update",
+                        lambda self, **kwargs: {"ok": False, "busy": True})
+    result = requests.post(endpoint + "/api/v1/command",
+                           headers={"X-Api-Key": "test-update-owner"},
+                           json={"name": "UpdateCheck", "request_id": "a" * 32},
+                           timeout=5)
+    assert result.status_code == 200 and result.json()["busy"] is True

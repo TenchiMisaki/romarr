@@ -711,6 +711,8 @@ def test_plugin_batch_and_update_launch_exclude_each_other(tmp_path, monkeypatch
 
     def launch(_env, target):
         nonlocal worker
+        assert not worker
+        assert svc.run_command("PluginUpdate")["busy"]
         launches.append(target)
         worker = True
         return {"ok": True}
@@ -764,3 +766,14 @@ def test_preview_and_plugin_batch_exclude_each_other(tmp_path, monkeypatch, rest
     assert svc.run_preview_request({}, restore=restore, request_id=request_id, guard=guard)["ok"]
     assert svc.update_plugins()["busy"]
     assert calls == [restore]
+
+
+@pytest.mark.parametrize("kind", ["docker", "none"])
+def test_non_git_install_allows_plugin_batch_without_worker(tmp_path, monkeypatch, kind):
+    """Allow the existing plugin command on installs without a Git worker."""
+    from romarr import hub
+
+    svc = _svc(tmp_path)
+    monkeypatch.setattr(selfupdate, "detect", lambda: selfupdate.Environment(kind=kind))
+    monkeypatch.setattr(hub, "_update_plugins", lambda: {"ok": True})
+    assert svc.run_command("PluginUpdate") == {"ok": True}

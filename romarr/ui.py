@@ -9370,9 +9370,12 @@ RENDER.update=async()=>{
     ||data.worker_reserved===true||data.worker_reserved===null;
   const operationBlocked=(checkOnly=false)=>actionPending()||pendingWorker!==null||workerStatusBlocks(d)
     ||d.check_status?.in_progress===true||(statusRetryRequired&&!(checkOnly&&legacyCheckReady));
-  const applyBlocked=()=>operationBlocked()||updatingPlugins;
+  const pluginBatchActive=data=>updatingPlugins||data.plugin_update_pending===true;
+  const applyBlocked=()=>operationBlocked()||pluginBatchActive(d);
+  const pluginBlocked=()=>pluginBatchActive(d)||pluginStatusUnverified
+    ||applyPending||previewPending||pendingWorker!==null||workerStatusBlocks(d);
   const validPreviewGuard=value=>typeof value==='string'&&/^[0-9a-f]{32}$/.test(value);
-  const canRetryPreview=data=>!updatingPlugins&&previewRetryVerified&&validPreviewGuard(unverifiedPreviewRequest?.guard)
+  const canRetryPreview=data=>!pluginBatchActive(data)&&previewRetryVerified&&validPreviewGuard(unverifiedPreviewRequest?.guard)
     &&data.preview_request_guard===unverifiedPreviewRequest.guard
     &&data.preview_request_pending===false&&data.worker_reserved===false
     &&data.check_status?.in_progress!==true;
@@ -9860,6 +9863,8 @@ RENDER.update=async()=>{
     const previewBlocked=applyBlocked()||!validPreviewGuard(d.preview_request_guard);
     if(restore)restore.disabled=previewBlocked;
     if(preview)preview.disabled=previewBlocked||!canInstall(d.install)||!!d.preview;
+    const plugins=$('#up-plugins');
+    if(plugins)plugins.disabled=pluginBlocked();
   }
   function bindCheck(){
     syncAdvancedActions();
@@ -9901,9 +9906,9 @@ RENDER.update=async()=>{
   function bindPlugins(){
     const button=$('#up-plugins');
     if(!button)return;
-    button.disabled=updatingPlugins||pluginStatusUnverified||d.plugin_update_pending===true;
+    button.disabled=pluginBlocked();
     button.onclick=async()=>{
-      if(!currentUpdate()||updatingPlugins||pluginStatusUnverified||d.plugin_update_pending===true)return;
+      if(!currentUpdate()||pluginBlocked())return;
       const restoreFocus=typeof document!=='undefined'&&document.activeElement===button;
       updatingPlugins=true;
       button.disabled=true;

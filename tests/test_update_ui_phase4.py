@@ -54,13 +54,14 @@ const fetch=async(url,options)=>{
   return {ok:status>=200&&status<300,status,json:async()=>body};
 };
 const setTimeout=()=>{};
-const $=selector=>{
-  if(selector==='#page')return root;
-  const owner={
+const controlOwners={
     '#up-check':'#up-update-actions','#up-apply':'#up-update-actions',
     '#up-status-retry':'#up-update-actions','#up-preview-retry':'#up-update-actions',
     '#up-plugins':'#up-plugin-panel','#up-pr-restore':'#up-active-preview','#up-pr-apply':'#up-pr-result','#up-pr-ack':'#up-pr-result'
-  }[selector];
+};
+const $=selector=>{
+  if(selector==='#page')return root;
+  const owner=controlOwners[selector];
   const panel=controls[owner];
   const markup=panel?.innerHTML??root.innerHTML;
   const id='id="'+selector.slice(1)+'"';
@@ -70,10 +71,25 @@ const $=selector=>{
     return null;
   }
   const tag=found===-1?'':markup.slice(markup.lastIndexOf('<',found),markup.indexOf('>',found));
-  return controls[selector]||(controls[selector]={
-    innerHTML:selector==='#up-plugin-panel'?undefined:'',textContent:'',onclick:null,disabled:/\sdisabled(?:\s|=|$)/.test(tag),value:'',
-    replaceChildren(){this.innerHTML='';}
-  });
+  if(!controls[selector]){
+    const children=Object.keys(controlOwners).filter(child=>controlOwners[child]===selector);
+    let html=selector==='#up-plugin-panel'?undefined:'';
+    controls[selector]={
+      get innerHTML(){return html;},
+      set innerHTML(value){
+        html=value;
+        for(const child of children){
+          if(typeof document!=='undefined'&&controls[child]&&document.activeElement===controls[child])
+            document.activeElement=document.body;
+          delete controls[child];
+        }
+      },
+      textContent:'',onclick:null,disabled:/\sdisabled(?:\s|=|$)/.test(tag),value:'',
+      replaceChildren(){this.innerHTML='';},
+      focus(){if(typeof document!=='undefined')document.activeElement=this;}
+    };
+  }
+  return controls[selector];
 };
 const toast=()=>{},go=()=>{},confirm=()=>false;
 """
@@ -521,7 +537,7 @@ const j=async(path,options)=>{
     assert "Check request failed" in message
 
 
-def _update_actions(setup: str, exercise: str, payload: dict, *, timer=None) -> dict:
+def _update_actions(setup: str, exercise: str, payload: dict, *, timer=None, expose_poll=False) -> dict:
     """Drive renderer event handlers with explicit API and timer fixtures."""
     start = ui.JS.index("RENDER.update=async()=>")
     stop = ui.JS.index("RENDER.logs=async()=>", start)
@@ -530,7 +546,12 @@ def _update_actions(setup: str, exercise: str, payload: dict, *, timer=None) -> 
     if timer:
         fixture = fixture.replace("const setTimeout=()=>{};", timer)
     date_helpers = ui.JS[ui.JS.index("const _parseUtc="):ui.JS.index("let PLATFORMS=")]
-    script = fixture + date_helpers + _helpers() + ui.JS[start:stop] + """
+    renderer = ui.JS[start:stop]
+    if expose_poll:
+        anchor = "  function bindCheck(){"
+        assert renderer.count(anchor) == 1
+        renderer = renderer.replace(anchor, "  globalThis.pollUpdateStatus=poll;\n" + anchor)
+    script = fixture + date_helpers + _helpers() + renderer + """
 (async()=>{
   const click=selector=>{
     const button=$(selector);
@@ -779,7 +800,7 @@ const j=async url=>{
   return data;
 };
 """, """
-timers.shift()();
+void globalThis.pollUpdateStatus(true);
 await new Promise(resolve=>setImmediate(resolve));
 if(!finishOldRead)throw Error('Pre-launch status request did not start');
 await click('#up-apply');
@@ -787,9 +808,8 @@ finishOldRead({...data,worker_reserved:false});
 await new Promise(resolve=>setImmediate(resolve));
 return {blocked:$('#up-channel-save').disabled,message:$('#up-msg').innerHTML};
 """, _payload(install={"kind": "git", "can_apply": True},
-              check_status={"state": "available", "last_success_id": "checked"}, worker_reserved=False,
-              plugin_update_pending=True),
-        timer="const timers=[];const setTimeout=callback=>timers.push(callback);")
+              check_status={"state": "available", "last_success_id": "checked"}, worker_reserved=False),
+        expose_poll=True)
     assert result["blocked"]
     assert "Updater launched" in result["message"]
 
@@ -2544,7 +2564,38 @@ completed=true;
 finish({ok:true,updated:[]});
 await batch;
 return {target:document.activeElement===button?'plugin':
-  document.activeElement===check?'check':document.activeElement===other?'moved':'missing'};
+  document.activeElement===$('#up-check')?'check':document.activeElement===other?'moved':'missing'};
 """, _payload(replacement=replacement, plugins={"Example": {"source": "test"}},
               worker_reserved=False, check_status={"state": "current"}))
     assert result == {"target": replacement}
+
+
+@pytest.mark.parametrize("worker_reserved", [False, True, None])
+def test_server_operation_status_disables_conflicting_worker_buttons(worker_reserved):
+    """Use server activity to guard install actions without disabling checks during plugin work."""
+    plugin_pending = worker_reserved is False
+    result = _update_actions("""
+const j=async()=>data;
+""", """
+const markup=$('#up-update-actions').innerHTML;
+return {apply:markup.includes('id="up-apply" disabled'),
+  check:!$('#up-check').disabled,plugin:$('#up-plugins').disabled};
+""", _payload(plugins={"Example": {"source": "test"}}, worker_reserved=worker_reserved,
+              plugin_update_pending=plugin_pending, install={"kind": "git", "can_apply": True},
+              check_status={"state": "available", "last_success_id": "checked"}))
+    assert result == {"apply": True, "check": plugin_pending, "plugin": True}
+
+
+def test_update_fixture_replaces_controls_with_their_rendered_state():
+    """A replacement Restore button must not inherit the old button's state."""
+    result = _update_actions("""
+const j=async()=>data;
+""", """
+const panel=$('#up-active-preview');
+panel.innerHTML='<button id="up-pr-restore">Restore</button>';
+const old=$('#up-pr-restore');
+panel.innerHTML='<button id="up-pr-restore" disabled>Restore</button>';
+const replacement=$('#up-pr-restore');
+return {replaced:old!==replacement,disabled:replacement.disabled};
+""", _payload())
+    assert result == {"replaced": True, "disabled": True}
