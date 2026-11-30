@@ -9363,7 +9363,7 @@ RENDER.update=async()=>{
   }
   let manualCheckPending=false, channelSavePending=false, applyPending=false, previewPending=false;
   let freshCheckRequired=false, freshCheckAfter='', pendingWorker=null, statusRetryRequired=false;
-  let unverifiedPreviewRequest=null, legacyCheckReady=false;
+  let unverifiedPreviewRequest=null, legacyCheckReady=false, verifiedWorkerLog=null;
   const actionPending=()=>manualCheckPending||channelSavePending||applyPending||previewPending;
   const workerStatusBlocks=data=>data.preview_request_pending===true
     ||data.worker_reserved===true||data.worker_reserved===null;
@@ -9579,6 +9579,7 @@ RENDER.update=async()=>{
     // A status request started before acknowledgement cannot describe this worker.
     request++;
     pendingWorker={id:result.run_id,selector};
+    verifiedWorkerLog=null;
     say(result.message||'Updater launched. This page will check its status while ROMarr restarts.',false,selector);
   };
   const observeWorker=()=>{
@@ -9591,6 +9592,7 @@ RENDER.update=async()=>{
     const recovery=/^(ERROR:.*RECOVERY REQUIRED|STATUS: CODE ROLLED BACK.*RECOVERY REQUIRED|STATUS: ROLLBACK BLOCKED)/.test(terminal);
     if(typeof id==='string'&&start.startsWith('START: '+id+';')&&(succeeded||recovery)){
       pendingWorker=null;
+      verifiedWorkerLog=d.update_log;
       say(terminal,recovery,selector);
     }else if(d.worker_reserved===false){
       pendingWorker=null;
@@ -9700,7 +9702,9 @@ RENDER.update=async()=>{
         if(currentUpdate()&&pendingWorker){
           say('The updater has not reported a result yet. Use Refresh status to check again.',false,pendingWorker.selector);
         }else if(currentUpdate()){
-          if(statusRetryRequired||workerStatusBlocks(d)||d.check_status?.in_progress){
+          const unresolvedWorker=workerStatusBlocks(d)
+            &&(verifiedWorkerLog===null||d.update_log!==verifiedWorkerLog);
+          if(statusRetryRequired||unresolvedWorker||d.check_status?.in_progress){
             say('Status is still unverified. Use Refresh status to check again.');
           }else if(pluginStatusUnverified||pluginInventoryStale||d.plugin_update_pending===true){
             say('Plugin status is still unverified. Use Refresh status to check again.',true,'#up-plugin-msg');
@@ -9741,7 +9745,7 @@ RENDER.update=async()=>{
             invalidateCheck();
           }
           void poll(true);
-        }else if(result.ok===false||!refreshed)invalidateCheck();
+        }else if(result.ok===false||!refreshed)invalidateCheck(refreshed&&d.check_status?.in_progress===true);
         if(result.ok!==false&&!result.busy&&!checkResultVerified(result,refreshed)){
           say('Could not verify the update check. Try Check now again.',true,selector);
           return;
@@ -9914,37 +9918,35 @@ RENDER.update=async()=>{
       const saved=await updateRequest('/api/v1/config',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({update_channel:channel})});
       if(saved.error)throw Error(saved.error);
       confirmed=true;
-      if(!currentUpdate()){
-        await cmd('UpdateCheck');
-        return;
+      if(currentUpdate()){
+        requireFreshCheck();
+        d={...d,settings:{...d.settings,update_channel:channel},
+          check_status:{...d.check_status,channel,state:'unknown',reason:'channel_saved',latest_revision:''}};
+        renderSummary(d);
+        bindCheck();
       }
-      requireFreshCheck();
-      d={...d,settings:{...d.settings,update_channel:channel},
-        check_status:{...d.check_status,channel,state:'unknown',reason:'channel_saved',latest_revision:''}};
-      renderSummary(d);
-      bindCheck();
       let result=await cmd('UpdateCheck');
-      if(!currentUpdate())return;
       if(result.busy){
         advancedSay('Channel saved. Waiting for the current check to finish…');
         busyDeadline=Date.now()+15000;
-        for(let attempt=0;attempt<10&&currentUpdate()&&Date.now()<busyDeadline;attempt++){
+        for(let attempt=0;attempt<10&&Date.now()<busyDeadline;attempt++){
           await new Promise(resolve=>setTimeout(resolve,Math.min(1000,busyDeadline-Date.now())));
-          if(!currentUpdate())return;
           const remaining=busyDeadline-Date.now();
           if(remaining<=0)break;
-          if(!await refresh(false,remaining))continue;
-          if(!currentUpdate())return;
-          if(d.settings?.update_channel!==channel){
-            select.value=d.settings.update_channel;
-            select.onchange();
-            advancedSay('The saved channel changed before this check could start.',true);
+          const status=currentUpdate()?(await refresh(false,remaining)?d:null):await readUpdateStatus(remaining);
+          if(!status||status.error||typeof status.running_version!=='string')continue;
+          if(status.settings?.update_channel!==channel){
+            if(currentUpdate()){
+              select.value=status.settings?.update_channel||'stable';
+              select.onchange();
+              advancedSay('The saved channel changed before this check could start.',true);
+            }
             return;
           }
-          if(!d.check_status?.in_progress){
+          if(!status.check_status?.in_progress){
             const timeLeft=busyDeadline-Date.now();
             if(timeLeft>0){
-              requireFreshCheck();
+              if(currentUpdate())requireFreshCheck();
               result=await cmd('UpdateCheck',null,timeLeft);
             }
             break;
@@ -9958,6 +9960,7 @@ RENDER.update=async()=>{
           return;
         }
       }
+      if(!currentUpdate())return;
       if(result.error&&!result.busy)throw Error(result.error);
       const remaining=busyDeadline===null?60000:busyDeadline-Date.now();
       const refreshed=remaining>0&&await refresh(false,remaining);
@@ -9971,7 +9974,7 @@ RENDER.update=async()=>{
         advancedSay('The saved channel changed to '+label+' before this check finished.',true);
         return;
       }
-      if(result.ok===false||!refreshed)invalidateCheck();
+      if(result.ok===false||!refreshed)invalidateCheck(refreshed&&d.check_status?.in_progress===true);
       const verified=checkResultVerified(result,refreshed);
       advancedSay(!verified&&result.ok!==false?'Channel saved. Could not verify its update status.':result.error||result.message||'Channel saved',!verified||result.ok===false);
     }catch(error){

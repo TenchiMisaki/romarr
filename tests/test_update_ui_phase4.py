@@ -140,10 +140,12 @@ def test_update_page_available_uses_positive_check_not_legacy_boolean():
 
 @pytest.mark.parametrize("status", [401, 503])
 def test_update_page_rejects_http_error_even_with_available_status_body(status):
-    result = _update(_payload(
-        check_status={"state": "available"},
+    payload = _payload(
+        check_status={"state": "available", "last_success_id": "checked"},
         install={"kind": "git", "can_apply": True},
-    ), status=status)
+    )
+    assert 'id="up-apply"' in _update(payload, status=200)["html"]
+    result = _update(payload, status=status)
     assert "Could not read update status." in result["html"]
     assert 'id="up-apply"' not in result["html"]
     assert not result["check_bound"]
@@ -151,7 +153,11 @@ def test_update_page_rejects_http_error_even_with_available_status_body(status):
 
 def test_update_page_docker_configured_is_not_effective():
     """A saved preference never authorizes an in-container Docker update."""
-    result = _update(_payload(check_status={"state": "available"}))
+    check = {"state": "available", "last_success_id": "checked"}
+    assert 'id="up-apply"' in _update(_payload(
+        check_status=check, install={"kind": "git", "can_apply": True},
+    ))["html"]
+    result = _update(_payload(check_status=check))
     html = result["html"]
     assert "Update the container image from your Docker host." in html
     assert 'id="up-check"' in html and result["check_bound"]
@@ -1193,10 +1199,13 @@ for(let i=0;i<3;i++){
   timers.shift()();
   while(!timers.length)await Promise.resolve();
 }
+now+=46000;
+timers.shift()();
+await new Promise(resolve=>setImmediate(resolve));
 return {reads,message:$('#up-msg').innerHTML,retry:!!$('#up-status-retry')};
 """, _payload(terminal=terminal, install={"kind": "git", "can_apply": True},
               check_status={"state": "available", "last_success_id": "checked"}),
-        timer="const timers=[];const setTimeout=callback=>timers.push(callback);")
+        timer="let now=Date.now();Date.now=()=>now;const timers=[];const setTimeout=callback=>timers.push(callback);")
     assert result["reads"] == 4 and result["retry"]
     assert terminal in result["message"] and "update-action-error" in result["message"]
 
@@ -2001,3 +2010,59 @@ return {channel:$('#up-advanced-message').innerHTML,
 """, _payload(worker_reserved=False))
     assert "Beta check completed" in result["channel"]
     assert "Inspection failed" in result["inspection"]
+
+
+@pytest.mark.parametrize("persisted", ["beta", "alpha"])
+def test_save_and_check_waits_for_busy_status_after_navigation(persisted):
+    """Retry the saved channel after navigation and stop if it changes again."""
+    result = _update_actions("""
+let activePage='update',pageVersion=1,resolveSave,commands=0,reads=0;
+const j=async url=>{
+  if(url==='/api/v1/config')return new Promise(resolve=>{resolveSave=resolve;});
+  if(url==='/api/v1/command')return ++commands===1?{ok:false,busy:true}:{ok:true,state:'current'};
+  if(++reads===1)return data;
+  return {...data,settings:{update_channel:data.persisted},check_status:{in_progress:false}};
+};
+""", """
+$('#up-channel').value='beta';
+const pending=click('#up-channel-save');
+while(!resolveSave)await Promise.resolve();
+activePage='status';
+pageVersion++;
+$('#up-advanced-message').innerHTML='Next page';
+resolveSave({});
+while(!timers.length)await Promise.resolve();
+timers.shift()();
+await pending;
+return {commands,reads,notice:$('#up-advanced-message').innerHTML};
+""", _payload(persisted=persisted, worker_reserved=False,
+              settings={"update_channel":"stable","update_check":False}),
+        timer="const timers=[];const setTimeout=callback=>timers.push(callback);")
+    assert result == {"commands": 2 if persisted == "beta" else 1,
+                      "reads": 2, "notice": "Next page"}
+
+
+@pytest.mark.parametrize("action", ["#up-check", "#up-channel-save"])
+def test_failed_check_reply_does_not_hide_another_running_check(action):
+    """Honor a confirmed active check even if the preceding command failed."""
+    result = _update_actions("""
+const document={activeElement:null,body:{}};
+let reads=0;
+const j=async url=>{
+  if(url==='/api/v1/config')return {};
+  if(url==='/api/v1/command')return {ok:false,message:'Earlier check failed'};
+  if(++reads===1)return data;
+  return {...data,check_status:{state:'unknown',channel:'stable',in_progress:true}};
+};
+""", """
+$('#up-channel').value='stable';
+await click(data.action);
+const actions=$('#up-update-actions').innerHTML;
+return {heading:$('#up-update-heading').innerHTML,poll:timers.length>0,
+  checkDisabled:actions.includes('id="up-check" disabled'),apply:!!$('#up-apply')};
+""", _payload(action=action,worker_reserved=False,
+              install={"kind":"git","can_apply":True},
+              check_status={"state":"available","last_success_id":"old"}),
+        timer="const timers=[];const setTimeout=callback=>timers.push(callback);")
+    assert "Checking for updates" in result["heading"]
+    assert result["poll"] and result["checkDisabled"] and not result["apply"]
