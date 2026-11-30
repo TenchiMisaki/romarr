@@ -1,5 +1,6 @@
 """Update-check status and manual safety regressions at the service boundary."""
 
+from datetime import datetime, timezone
 import threading
 
 import pytest
@@ -61,6 +62,30 @@ def test_failed_checks_keep_the_last_successful_channel_and_version(tmp_path, mo
     assert check["state"] == "error" and not status["update_available"]
     assert (check["last_success_channel"], check["last_success_version"],
             check["last_success_at"]) == ("stable", "1.8.2", stamp)
+
+
+def test_successful_checks_have_distinct_ids_at_the_same_timestamp(tmp_path, monkeypatch):
+    """Preserve the last successful ID through failures and distinguish fast checks."""
+    svc = _svc(tmp_path)
+    monkeypatch.setattr("romarr.app.VERSION", "1.8.1")
+    class FixedTime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls(2026, 11, 29, tzinfo=timezone.utc)
+
+    monkeypatch.setattr("romarr.app.datetime", FixedTime)
+
+    def record(state):
+        svc._record_update_check(state, "test", checked_channel="stable", latest="1.8.2")
+        return svc.update_status()["check_status"]
+
+    first = record("available")
+    failed = record("error")
+    second = record("available")
+    assert first["last_success_at"] == second["last_success_at"]
+    assert failed["last_success_id"] == first["last_success_id"]
+    assert first["last_success_id"] and second["last_success_id"]
+    assert second["last_success_id"] != first["last_success_id"]
 
 
 def test_manual_command_cannot_notify_or_auto_apply(tmp_path, monkeypatch):

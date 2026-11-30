@@ -868,6 +868,9 @@ class ROMarr:
         self._lock = threading.Lock()
         # A manual check and the daily sweep must never overlap or auto-apply twice.
         self._update_check_lock = threading.Lock()
+        # Preview validation can do network I/O before the detached worker claims ownership.
+        self._preview_request_lock = threading.Lock()
+        self._last_preview_request_id = ""
         # First-run setup claims serialize here after pre-hashing so concurrent
         # claimants cannot both observe an unclaimed install and mint sessions.
         self._setup_lock = threading.Lock()
@@ -4637,22 +4640,55 @@ class ROMarr:
                     source: str = "") -> dict:
         """Everything the game page shows, assembled from what ROMarr already has.
 
-        Library ids are only unique within one source, so an id that two
-        sources share is reported as ambiguous instead of guessing.
+        Library ids are only unique within one source. When a title or an id
+        matches several entries, the page shows them all side by side
+        (`versions`) and opens the one the operator chose for this game, or
+        else the recommended one, instead of stopping at "ambiguous". Nothing
+        here deletes or moves a file.
         """
+        from .game_versions import compare
+
         platform = resolve(platform_slug)
         slug = platform.slug if platform else platform_slug
         library, _, _ = self._library_cache
-        matches = [g for g in (library or [])
-                   if self._slug_of(g).casefold() == slug.casefold()
-                   and (not source or str(getattr(g, "source", "")) == source)
+        on_platform = [g for g in (library or [])
+                       if self._slug_of(g).casefold() == slug.casefold()]
+        matches = [g for g in on_platform
+                   if (not source or str(getattr(g, "source", "")) == source)
                    and ((game_id and str(getattr(g, "id", "")) == str(game_id))
                         or (not game_id and self._title_key(g.name) == self._title_key(title)))]
-        if len(matches) > 1:
-            return {"error": "This game matches more than one library entry. "
-                             "Open it from a specific library source.",
-                    "ambiguous": True}
+        regions = (self.store.settings.get("preferred_regions")
+                   or ("usa", "world", "europe", "japan"))
         row = matches[0] if matches else None
+        lookup_title = (row.name if row is not None else title) or ""
+        # Every row this link matched (an id two libraries share can name two
+        # different games), plus same-title rows from any library.
+        keys = {self._title_key(g.name) for g in matches} or {self._title_key(lookup_title)}
+        matched = {id(g) for g in matches}
+        siblings = [g for g in on_platform
+                    if id(g) in matched or self._title_key(g.name) in keys]
+        comparison = compare(siblings, regions) if len(siblings) > 1 else {}
+        chosen = (self.store.game_meta(slug, lookup_title).get("preferred_version")
+                  if lookup_title else None) or {}
+        if len(matches) > 1:
+            # Open the operator's chosen version, else the best-ranked one,
+            # but only among the rows this link's source and id allow.
+            allowed = {(str(getattr(g, "source", "") or ""), str(getattr(g, "id", ""))): g
+                       for g in matches}
+            ranked = [v for v in comparison.get("versions", [])
+                      if (v["source"], v["id"]) in allowed]
+            pick = next((v for v in ranked if v["source"] == chosen.get("source")
+                         and v["id"] == chosen.get("id")), ranked[0] if ranked else None)
+            row = allowed[(pick["source"], pick["id"])] if pick else matches[0]
+        versions = comparison.get("versions", [])
+        for v in versions:
+            v["current"] = (row is not None and v["id"] == str(getattr(row, "id", ""))
+                            and v["source"] == str(getattr(row, "source", "") or ""))
+            v["preferred"] = (v["source"] == chosen.get("source") and v["id"] == chosen.get("id"))
+            base = self._romm_link_base(v["source"])
+            v["romm_url"] = (f"{base}/rom/{quote(v['id'], safe='')}"
+                             if base and isinstance(self._library_backend(v["source"]), Romm)
+                             else "")
         name = (row.name if row is not None else title) or ""
         key = self._title_key(name)
         wanted = next((asdict(w) for w in self.store.wanted
@@ -4671,7 +4707,27 @@ class ROMarr:
                 "rom_id": rom_id, "wanted": wanted, "queue": queue, "history": history,
                 "meta": (self.store.game_meta(str(getattr(row, "platform", "") or slug), name)
                          if name else {}),
-                "romm_url": f"{romm}/rom/{quote(rom_id, safe='')}" if romm and rom_id else ""}
+                "romm_url": f"{romm}/rom/{quote(rom_id, safe='')}" if romm and rom_id else "",
+                "versions": versions,
+                "recommended_reason": comparison.get("reason", ""),
+                "ambiguous": len(matches) > 1,
+                "preferred_version": chosen,
+                # The key the default is saved and read under, whichever
+                # row is showing.
+                "preference_title": lookup_title}
+
+    def _library_backend(self, source: str):
+        """The backend behind one library source name, or None.
+
+        With one library the refresh leaves `Game.source` empty, so "" means
+        that library; with several, "" stays unresolved.
+        """
+        if not source and len(self.game_libraries) == 1:
+            return self.game_libraries[0][1]
+        for cfg, backend in self.game_libraries:
+            if (cfg.get("name") or getattr(backend, "name", "library")) == source:
+                return backend
+        return None
 
     def _romm_link_base(self, source: str) -> str:
         """The RomM address for one library source, without credentials.
@@ -9307,6 +9363,7 @@ class ROMarr:
                 settings["_latest_version"] = latest
             if state in ("current", "available"):
                 settings["_update_last_success"] = stamp
+                settings["_update_last_success_id"] = uuid.uuid4().hex
                 settings["_update_last_success_channel"] = checked_channel
                 settings["_update_last_success_version"] = latest
             self.store.save()
@@ -9350,6 +9407,7 @@ class ROMarr:
             "channel": channel,
             "last_attempt_at": settings.get("_update_last_attempt") or "",
             "last_success_at": settings.get("_update_last_success") or "",
+            "last_success_id": settings.get("_update_last_success_id") or "",
             "last_success_channel": settings.get("_update_last_success_channel") or "",
             "last_success_version": settings.get("_update_last_success_version") or "",
             "last_error": (settings.get("_update_error") or ""
@@ -9543,6 +9601,23 @@ class ROMarr:
         finally:
             self._update_check_lock.release()
 
+    def run_preview_request(self, body: dict, *, restore: bool = False,
+                            request_id: str = "") -> dict:
+        """Track a preview request from validation through worker reservation."""
+        if request_id and not re.fullmatch(r"[0-9a-f]{32}", request_id):
+            raise ValueError("Invalid preview request ID")
+        with self._lock:
+            if not self._preview_request_lock.acquire(blocking=False):
+                return {"ok": False, "busy": True, "error": "A preview request is still running"}
+        try:
+            action = release_controls.restore_preview if restore else release_controls.apply_pr
+            return action(self, body)
+        finally:
+            with self._lock:
+                if request_id:
+                    self._last_preview_request_id = request_id
+                self._preview_request_lock.release()
+
     def apply_update(self, *, expected_channel: str = "",
                      expected_release: str = "", displayed_target: dict | None = None) -> dict:
         """Launch the checked update, validating any caller's target under the launch lock."""
@@ -9554,6 +9629,8 @@ class ROMarr:
         if not env.can_apply:
             return {"ok": False, "error": env.detail}
         with self._lock:
+            if self._preview_request_lock.locked():
+                return {"ok": False, "busy": True, "error": "A preview request is still running"}
             channel = str(self.store.settings.get("update_channel")
                           or "stable").lower()
             revision = ""
@@ -9645,6 +9722,8 @@ class ROMarr:
         return {
             "running_version": VERSION,
             "preview": release_controls.active_preview(env),
+            "preview_request_pending": self._preview_request_lock.locked(),
+            "last_preview_request_id": self._last_preview_request_id,
             "worker_reserved": selfupdate.worker_reserved(env),
             "channels": list(release_controls.CHANNELS),
             "build": get_build_info(VERSION),
@@ -9664,6 +9743,7 @@ class ROMarr:
                 "auto_update_plugins": bool(
                     self.store.settings.get("auto_update_plugins", False)),
             },
+            "plugin_update_pending": hub.plugin_update_pending(),
             "plugins": hub.plugin_sources(),
             "docker_guidance": (selfupdate.docker_guidance()["guidance"]
                                 if env.kind == "docker" else []),
@@ -12649,9 +12729,12 @@ def make_handler(service: ROMarr):
                     if not isinstance(body, dict):
                         raise ValueError("Expected an object")
                     if route.path.endswith("/apply"):
-                        result = release_controls.apply_pr(service, body)
+                        result = service.run_preview_request(
+                            body, request_id=self.headers.get("X-ROMarr-Preview-Request", ""))
                     elif route.path.endswith("/restore"):
-                        result = release_controls.restore_preview(service, body)
+                        result = service.run_preview_request(
+                            body, restore=True,
+                            request_id=self.headers.get("X-ROMarr-Preview-Request", ""))
                     else:
                         result = release_controls.inspect_pr(body.get("number"))
                     return self._json(200, result)
@@ -13123,7 +13206,8 @@ def make_handler(service: ROMarr):
                         platform, game,
                         status=body.get("status"),
                         rating=body.get("rating"),
-                        notes=body.get("notes"))
+                        notes=body.get("notes"),
+                        preferred_version=body.get("preferred_version"))
                 except ValueError as exc:
                     return self._json(400, {"error": str(exc)})
                 return self._json(200, meta)

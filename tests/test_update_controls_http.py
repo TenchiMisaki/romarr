@@ -87,3 +87,42 @@ def test_update_summary_reads_preferences_saved_by_general(endpoint, enabled):
     summary = update.json()["settings"]
     assert {key: summary[key] for key in settings} == settings
     assert summary["auto_update_effective"] is False
+
+
+def test_pending_preview_is_visible_before_worker_reservation(endpoint, monkeypatch):
+    """A pending preview is visible even before the detached worker starts."""
+    entered = threading.Event()
+    finish = threading.Event()
+    completion = []
+
+    def apply(_service, _body):
+        entered.set()
+        assert finish.wait(5)
+        return {"ok": False, "error": "Preview validation did not pass"}
+
+    monkeypatch.setattr(release_controls, "apply_pr", apply)
+    headers = {"X-Api-Key": "test-update-owner"}
+
+    def post():
+        completion.append(requests.post(endpoint + "/api/v1/update/pr/apply",
+                                        headers={**headers, "X-Romarr-Preview-Request": "a" * 32},
+                                        json={}, timeout=5))
+
+    request = threading.Thread(target=post)
+    request.start()
+    try:
+        assert entered.wait(5)
+        status = requests.get(endpoint + "/api/v1/update", headers=headers, timeout=5).json()
+        assert status["preview_request_pending"] is True
+        assert status["worker_reserved"] is False
+        busy = requests.post(endpoint + "/api/v1/update/pr/restore",
+                             headers=headers, json={}, timeout=5).json()
+        assert busy["ok"] is False and busy["busy"] is True
+    finally:
+        finish.set()
+        request.join(6)
+
+    assert completion[0].json()["ok"] is False
+    status = requests.get(endpoint + "/api/v1/update", headers=headers, timeout=5).json()
+    assert status["preview_request_pending"] is False
+    assert status["last_preview_request_id"] == "a" * 32
