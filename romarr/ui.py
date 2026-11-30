@@ -9249,7 +9249,7 @@ RENDER.update=async()=>{
     return;
   }
   let manualCheckPending=false, channelSavePending=false, applyPending=false, previewPending=false;
-  let freshCheckRequired=false, pendingWorker=null, statusRetryRequired=false;
+  let freshCheckRequired=false, freshCheckAfter=0, pendingWorker=null, statusRetryRequired=false;
   const actionPending=()=>manualCheckPending||channelSavePending||applyPending||previewPending;
   const workerStatusBlocks=data=>data.worker_reserved===true||data.worker_reserved===null;
   const operationBlocked=()=>actionPending()||pendingWorker!==null||statusRetryRequired||workerStatusBlocks(d);
@@ -9369,11 +9369,14 @@ RENDER.update=async()=>{
     const mobileMethod=packageDetail||method==='lxc'
       ?'<span class="update-package-mobile">'+esc(methodDetail)+(packageDetail?.[1]||'')+'</span>':'';
     $('#up-update-heading').innerHTML='<h2 id="update-heading">'+labels[state]+'</h2><p class="help">'+esc(note)+'</p>';
+    const retry=$('#up-status-retry');
+    const restoreRetryFocus=retry&&typeof document!=='undefined'&&document.activeElement===retry;
     $('#up-update-actions').innerHTML='<button class="btn ghost" id="up-check"'+(check.in_progress||operationBlocked()?' disabled':'')+'>Check now</button>'
       +(install.can_apply&&!freshCheckRequired&&verified&&verdict.state==='available'&&!check.in_progress&&!data.preview&&displayedTarget(data)
         ?'<button class="btn" id="up-apply"'+(operationBlocked()?' disabled':'')+'>Update now</button>':'')
       +((pendingWorker||statusRetryRequired||workerStatusBlocks(data)||check.in_progress)&&!actionPending()
         ?'<button class="btn ghost" id="up-status-retry">Refresh status</button>':'');
+    if(restoreRetryFocus)$('#up-status-retry')?.focus({preventScroll:true});
     $('#up-version-comparison').innerHTML='<div class="update-comparison">'+info('Installed version',esc(running))
       +info(nightly?'Latest Nightly revision':verified?'Latest on GitHub':'Last known release',esc(latest))
       +info('Build type',esc(buildType))
@@ -9451,6 +9454,11 @@ RENDER.update=async()=>{
     }
   };
   let request=0, polling=false, updatingPlugins=false;
+  const successTime=data=>Date.parse(data.check_status?.last_success_at)||0;
+  const requireFreshCheck=()=>{
+    freshCheckAfter=successTime(d);
+    freshCheckRequired=true;
+  };
   const refresh=async(background=false)=>{
     const generation=++request;
     const data=await readUpdateStatus();
@@ -9463,6 +9471,11 @@ RENDER.update=async()=>{
       channelSelect.onchange();
     }
     d=data;
+    const check=d.check_status;
+    if(freshCheckRequired&&check?.channel===savedChannel&&check.last_success_channel===savedChannel
+        &&!check.in_progress&&['available','current'].includes(check.state)&&successTime(d)>freshCheckAfter){
+      freshCheckRequired=false;
+    }
     if(typeof d.worker_reserved==='boolean')statusRetryRequired=false;
     observeWorker();
     renderSummary(d);
@@ -9476,7 +9489,7 @@ RENDER.update=async()=>{
   };
   const invalidateCheck=()=>{
     if(!currentUpdate())return;
-    freshCheckRequired=true;
+    requireFreshCheck();
     request++;
     d={...d,check_status:{...d.check_status,state:'error',reason:'request_failed',in_progress:false,latest_revision:''}};
     renderSummary(d);
@@ -9528,6 +9541,7 @@ RENDER.update=async()=>{
       if(!currentUpdate())return;
       if(name==='UpdateCheck'){
         if(result.error&&!result.busy)throw Error(result.error);
+        if(result.busy)requireFreshCheck();
         const refreshed=await refresh();
         if(!currentUpdate())return;
         if(result.busy)void poll(true);
@@ -9581,7 +9595,7 @@ RENDER.update=async()=>{
     $('#up-channel-save').disabled=operationBlocked();
     const restore=$('#up-pr-restore'), preview=$('#up-pr-apply');
     if(restore)restore.disabled=operationBlocked();
-    if(preview)preview.disabled=operationBlocked()||!!d.preview;
+    if(preview)preview.disabled=operationBlocked()||!d.install?.can_apply||!!d.preview;
   }
   function bindCheck(){
     syncAdvancedActions();
@@ -9590,7 +9604,7 @@ RENDER.update=async()=>{
     if(retry)retry.onclick=()=>{if(currentUpdate()&&!actionPending())void poll(true);};
     const target=displayedTarget(d);
     if($('#up-apply'))$('#up-apply').onclick=async event=>{
-      if(!currentUpdate()||operationBlocked()||!target)return;
+      if(!currentUpdate()||operationBlocked()||freshCheckRequired||!target)return;
       const candidate=target.channel==='nightly'?target.candidate.slice(0,8):target.candidate;
       if(!confirm('Update ROMarr to '+candidate+' ('+target.channel+')? Downloads in flight will defer the update; otherwise ROMarr restarts itself.'))return;
       await run(event.currentTarget||event.target,'ApplyUpdate',target);
@@ -9620,8 +9634,10 @@ RENDER.update=async()=>{
         }
         const names=Object.keys(result.failed||{});
         const updated=Array.isArray(result.updated)?result.updated.length:0;
-        say(names.length?'Updated '+updated+'. Failed: '+names.join(', ')+'.':result.message||'Plugin update complete.',
-          names.length>0||result.ok===false,'#up-plugin-msg');
+        const failed=result.ok===false;
+        const message=failed?(result.error||result.message||'Plugin update failed.'):result.message||'Plugin update complete.';
+        say(names.length?'Updated '+updated+'. Failed: '+names.join(', ')+'.':message,
+          names.length>0||failed,'#up-plugin-msg');
       }catch(error){say(error.message,true,'#up-plugin-msg');}
       finally{updatingPlugins=false;button.disabled=false;}
     };
@@ -9651,7 +9667,7 @@ RENDER.update=async()=>{
       if(!currentUpdate())return;
       if(saved.error)throw Error(saved.error);
       confirmed=true;
-      freshCheckRequired=true;
+      requireFreshCheck();
       d={...d,settings:{...d.settings,update_channel:channel},
         check_status:{...d.check_status,channel,state:'unknown',reason:'channel_saved',latest_revision:''}};
       renderSummary(d);
@@ -9685,6 +9701,14 @@ RENDER.update=async()=>{
       if(result.error&&!result.busy)throw Error(result.error);
       const refreshed=await refresh();
       if(!currentUpdate())return;
+      const savedChannel=d.settings?.update_channel||'stable';
+      if(refreshed&&savedChannel!==channel){
+        select.value=savedChannel;
+        select.onchange();
+        const label=channels.find(([value])=>value===savedChannel)?.[1]||savedChannel;
+        advancedSay('The saved channel changed to '+label+' before this check finished.',true);
+        return;
+      }
       if(result.ok===false||!refreshed)invalidateCheck();
       else if(['available','current'].includes(result.state))freshCheckRequired=false;
       advancedSay(!refreshed?'Channel saved. Could not verify its update status.':result.message||'Channel saved',result.ok===false||!refreshed);
@@ -9789,9 +9813,9 @@ RENDER.update=async()=>{
         +'<p class="help">'+esc(pr.build_guidance)+'</p>'
         +(d.install?.can_apply&&pr.checks_passed&&!pr.draft&&!d.preview?'<label for="up-pr-ack">Type APPLY PR #'+pr.number+' to confirm running this code:</label><input id="up-pr-ack" autocomplete="off" style="max-width:100%;margin:8px 0"><button class="btn" id="up-pr-apply">Back up settings and apply this revision</button>':'<p class="help">In-app application is unavailable for this install or these checks. Use an isolated build or a verified native package.</p>');
       if($('#up-pr-apply'))$('#up-pr-apply').onclick=async event=>{
-        if(!currentUpdate()||inspected!==inspection||event.target.disabled||operationBlocked()||d.preview)return;
+        if(!currentUpdate()||inspected!==inspection||event.target.disabled||operationBlocked()||!d.install?.can_apply||d.preview)return;
         const launched=await runPreview(event.target,'/apply',{number:pr.number,head:pr.head,base:pr.base,confirm:true,acknowledgement:$('#up-pr-ack').value});
-        if(launched&&currentUpdate())clearInspection();
+        if(launched&&currentUpdate()&&inspected===inspection)clearInspection();
       };
       syncAdvancedActions();
     }catch(error){if(currentUpdate()&&inspected===inspection)advancedSay(error.message,true);}finally{if(currentUpdate())e.target.disabled=false;}

@@ -462,7 +462,8 @@ def _update_actions(setup: str, exercise: str, payload: dict, *, timer=None) -> 
         "confirm=()=>false", "confirm=()=>true")
     if timer:
         fixture = fixture.replace("const setTimeout=()=>{};", timer)
-    script = fixture + _helpers() + ui.JS[start:stop] + """
+    date_helpers = ui.JS[ui.JS.index("const _parseUtc="):ui.JS.index("let PLATFORMS=")]
+    script = fixture + date_helpers + _helpers() + ui.JS[start:stop] + """
 (async()=>{
   const click=selector=>{
     const button=$(selector);
@@ -475,6 +476,132 @@ def _update_actions(setup: str, exercise: str, payload: dict, *, timer=None) -> 
 """
     return json.loads(_node(script, payload))
 
+
+
+@pytest.mark.parametrize("fresh", [False, True])
+def test_busy_check_requires_a_new_verified_status_before_offering_install(fresh):
+    result = _update_actions("""
+const document={activeElement:null,body:{}};
+let reads=0;
+const j=async url=>{
+  if(url==='/api/v1/command')return {ok:false,busy:true};
+  reads++;
+  if(reads===2)throw Error('Status is unreachable');
+  if(reads>2&&data.fresh)return {...data,check_status:{...data.check_status,
+    last_success_at:'2026-11-29T23:02:00+00:00'}};
+  return data;
+};
+""", """
+const initiallyAvailable=!!$('#up-apply');
+await click('#up-check');
+const afterFailure=!!$('#up-apply');
+timers.shift()();
+await new Promise(resolve=>setImmediate(resolve));
+return {reads,initiallyAvailable,afterFailure,afterPoll:!!$('#up-apply')};
+""", _payload(fresh=fresh, install={"kind": "git", "can_apply": True},
+              check_status={"state": "available", "channel": "stable",
+                            "last_success_channel": "stable",
+                            "last_success_at": "2026-11-29T23:00:00+00:00"}),
+        timer="const timers=[];const setTimeout=callback=>timers.push(callback);")
+    assert result == {"reads": 3, "initiallyAvailable": True,
+                      "afterFailure": False, "afterPoll": fresh}
+
+
+def test_refresh_status_keeps_keyboard_focus_when_polling_rerenders():
+    result = _update_actions("""
+const document={activeElement:null};
+const j=async()=>data;
+""", """
+const retry=$('#up-status-retry');
+let focused=0;
+retry.focus=()=>{focused++;};
+document.activeElement=retry;
+timers.shift()();
+await new Promise(resolve=>setImmediate(resolve));
+return {focused,retry:!!$('#up-status-retry')};
+""", _payload(worker_reserved=True),
+        timer="const timers=[];const setTimeout=callback=>timers.push(callback);")
+    assert result == {"focused": 1, "retry": True}
+
+
+def test_preview_apply_uses_latest_install_capability():
+    result = _update_actions("""
+const document={activeElement:null,body:{}};
+let checked=false,submissions=0;
+const j=async url=>{
+  if(url==='/api/v1/update/pr')return {number:22,title:'Test',checks_passed:true};
+  if(url==='/api/v1/command'){checked=true;return {ok:true,state:'current'};}
+  if(url==='/api/v1/update/pr/apply'){submissions++;return {ok:true};}
+  return checked?{...data,install:{kind:'none',can_apply:false}}:data;
+};
+""", """
+$('#up-pr-number').value='22';
+await click('#up-pr-inspect');
+const enabled=!$('#up-pr-apply').disabled;
+await click('#up-check');
+const disabled=$('#up-pr-apply').disabled;
+$('#up-pr-apply').disabled=false;
+await click('#up-pr-apply');
+return {enabled,disabled,submissions,visible:$('#up-pr-result').innerHTML.includes('#22 Test')};
+""", _payload(install={"kind": "git", "can_apply": True}))
+    assert result == {"enabled": True, "disabled": True, "submissions": 0, "visible": True}
+
+
+def test_preview_launch_preserves_a_newer_inspection():
+    result = _update_actions("""
+let finishLaunch;
+const j=async(url,options)=>{
+  if(url==='/api/v1/update/pr'){
+    const {number}=JSON.parse(options.body);
+    return {number,title:'Review '+number,checks_passed:true};
+  }
+  if(url==='/api/v1/update/pr/apply')return new Promise(resolve=>{finishLaunch=resolve;});
+  return data;
+};
+""", """
+$('#up-pr-number').value='22';
+await click('#up-pr-inspect');
+const launching=click('#up-pr-apply');
+while(!finishLaunch)await Promise.resolve();
+$('#up-pr-number').value='23';
+await click('#up-pr-inspect');
+finishLaunch({ok:true,run_id:'older-preview'});
+await launching;
+return {details:$('#up-pr-result').innerHTML};
+""", _payload(install={"kind": "git", "can_apply": True}))
+    assert "#23 Review 23" in result["details"]
+
+
+def test_plugin_command_displays_explicit_failure_message():
+    result = _update_actions("""
+const document={activeElement:null};
+const j=async url=>url==='/api/v1/command'?{ok:false,error:'Plugin service unavailable'}:data;
+""", """
+await click('#up-plugins');
+return {message:$('#up-plugin-msg').innerHTML};
+""", _payload(plugins={"Example": {"source": "test"}}))
+    assert "Plugin service unavailable" in result["message"]
+    assert "update-action-error" in result["message"]
+
+
+def test_save_and_check_reports_externally_changed_channel():
+    result = _update_actions("""
+let submitted=false;
+const j=async url=>{
+  if(url==='/api/v1/config')return {};
+  if(url==='/api/v1/command'){
+    submitted=true;
+    return {ok:true,state:'current',message:'Beta checked'};
+  }
+  return submitted?{...data,settings:{update_channel:'alpha'}}:data;
+};
+""", """
+$('#up-channel').value='beta';
+await click('#up-channel-save');
+return {selected:$('#up-channel').value,message:$('#up-advanced-message').innerHTML};
+""", _payload(settings={"update_channel": "stable"}))
+    assert result["selected"] == "alpha"
+    assert "The saved channel changed to Alpha" in result["message"]
 
 
 def test_narrow_update_settings_keep_the_automatic_install_pause_reason():
