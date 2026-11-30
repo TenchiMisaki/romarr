@@ -868,6 +868,9 @@ class ROMarr:
         self._lock = threading.Lock()
         # A manual check and the daily sweep must never overlap or auto-apply twice.
         self._update_check_lock = threading.Lock()
+        # Preview validation can do network I/O before the detached worker claims ownership.
+        self._preview_request_lock = threading.Lock()
+        self._last_preview_request_id = ""
         # First-run setup claims serialize here after pre-hashing so concurrent
         # claimants cannot both observe an unclaimed install and mint sessions.
         self._setup_lock = threading.Lock()
@@ -9307,6 +9310,7 @@ class ROMarr:
                 settings["_latest_version"] = latest
             if state in ("current", "available"):
                 settings["_update_last_success"] = stamp
+                settings["_update_last_success_id"] = uuid.uuid4().hex
                 settings["_update_last_success_channel"] = checked_channel
                 settings["_update_last_success_version"] = latest
             self.store.save()
@@ -9350,6 +9354,7 @@ class ROMarr:
             "channel": channel,
             "last_attempt_at": settings.get("_update_last_attempt") or "",
             "last_success_at": settings.get("_update_last_success") or "",
+            "last_success_id": settings.get("_update_last_success_id") or "",
             "last_success_channel": settings.get("_update_last_success_channel") or "",
             "last_success_version": settings.get("_update_last_success_version") or "",
             "last_error": (settings.get("_update_error") or ""
@@ -9543,6 +9548,23 @@ class ROMarr:
         finally:
             self._update_check_lock.release()
 
+    def run_preview_request(self, body: dict, *, restore: bool = False,
+                            request_id: str = "") -> dict:
+        """Track a preview request from validation through worker reservation."""
+        if request_id and not re.fullmatch(r"[0-9a-f]{32}", request_id):
+            raise ValueError("Invalid preview request ID")
+        with self._lock:
+            if not self._preview_request_lock.acquire(blocking=False):
+                return {"ok": False, "busy": True, "error": "A preview request is still running"}
+        try:
+            action = release_controls.restore_preview if restore else release_controls.apply_pr
+            return action(self, body)
+        finally:
+            with self._lock:
+                if request_id:
+                    self._last_preview_request_id = request_id
+                self._preview_request_lock.release()
+
     def apply_update(self, *, expected_channel: str = "",
                      expected_release: str = "", displayed_target: dict | None = None) -> dict:
         """Launch the checked update, validating any caller's target under the launch lock."""
@@ -9554,6 +9576,8 @@ class ROMarr:
         if not env.can_apply:
             return {"ok": False, "error": env.detail}
         with self._lock:
+            if self._preview_request_lock.locked():
+                return {"ok": False, "busy": True, "error": "A preview request is still running"}
             channel = str(self.store.settings.get("update_channel")
                           or "stable").lower()
             revision = ""
@@ -9645,6 +9669,8 @@ class ROMarr:
         return {
             "running_version": VERSION,
             "preview": release_controls.active_preview(env),
+            "preview_request_pending": self._preview_request_lock.locked(),
+            "last_preview_request_id": self._last_preview_request_id,
             "worker_reserved": selfupdate.worker_reserved(env),
             "channels": list(release_controls.CHANNELS),
             "build": get_build_info(VERSION),
@@ -9664,6 +9690,7 @@ class ROMarr:
                 "auto_update_plugins": bool(
                     self.store.settings.get("auto_update_plugins", False)),
             },
+            "plugin_update_pending": hub.plugin_update_pending(),
             "plugins": hub.plugin_sources(),
             "docker_guidance": (selfupdate.docker_guidance()["guidance"]
                                 if env.kind == "docker" else []),
@@ -12649,9 +12676,12 @@ def make_handler(service: ROMarr):
                     if not isinstance(body, dict):
                         raise ValueError("Expected an object")
                     if route.path.endswith("/apply"):
-                        result = release_controls.apply_pr(service, body)
+                        result = service.run_preview_request(
+                            body, request_id=self.headers.get("X-Romarr-Preview-Request", ""))
                     elif route.path.endswith("/restore"):
-                        result = release_controls.restore_preview(service, body)
+                        result = service.run_preview_request(
+                            body, restore=True,
+                            request_id=self.headers.get("X-Romarr-Preview-Request", ""))
                     else:
                         result = release_controls.inspect_pr(body.get("number"))
                     return self._json(200, result)
