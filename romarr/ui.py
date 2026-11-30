@@ -9398,10 +9398,11 @@ RENDER.update=async()=>{
   };
   const canInstall=install=>install?.worker_tools_available??install?.can_apply;
   const displayedTarget=data=>{
-    if(data.check_status?.apply_check_consumed||data.check_status?.last_success_id==='')return null;
+    const receipt=data.check_status?.last_success_id;
+    if(data.check_status?.apply_check_consumed||typeof receipt!=='string'||!receipt.trim())return null;
     const channel=data.settings?.update_channel||data.check_status?.channel||'stable';
     const candidate=channel==='nightly'?data.check_status?.latest_revision:data.latest_version;
-    return candidate?{channel,candidate,check_id:data.check_status?.last_success_id||''}:null;
+    return candidate?{channel,candidate,check_id:receipt}:null;
   };
   const automatic=(settings,install,preview)=>{
     if(!install.method&&(!install.kind||install.kind==='none'))return 'Unknown';
@@ -9631,8 +9632,10 @@ RENDER.update=async()=>{
         say('The previous preview outcome could not be verified. Review the running build and active preview before starting a new action.',true,'#up-advanced-message');
       }
     }
-    if(typeof d.plugin_update_pending==='boolean')pluginStatusUnverified=false;
-    if(inventoryGeneration===pluginInventoryGeneration&&!d.plugin_update_pending)pluginInventoryStale=false;
+    if(inventoryGeneration===pluginInventoryGeneration&&!d.plugin_update_pending){
+      if(d.plugin_update_pending===false)pluginStatusUnverified=false;
+      pluginInventoryStale=false;
+    }
     if(!unverifiedPreviewRequest&&typeof d.worker_reserved==='boolean')statusRetryRequired=false;
     observeWorker();
     renderSummary(d);
@@ -9736,13 +9739,19 @@ RENDER.update=async()=>{
       const completed=name==='UpdateCheck'&&['available','current'].includes(result.state);
       say(completed?'Update check complete.':result.error||result.message||'Done.',result.ok===false&&!result.busy,selector);
     }catch(error){
-      if(currentUpdate()&&manualCheck)invalidateCheck();
-      if(currentUpdate()&&!manualCheck){
+      if(!currentUpdate())return;
+      if(manualCheck){
+        const refreshed=await refresh(false,5000);
+        if(!currentUpdate())return;
+        if(!refreshed){
+          statusRetryRequired=true;
+          invalidateCheck();
+        }
+        say(error.message+(!refreshed?' Use Refresh status to check again.':''),true,selector);
+      }else{
         if(![400,401,403].includes(error.responseStatus))requireFreshCheck();
         await verifyWorkerStatus();
         say(error.message+(freshCheckRequired?' Check status and run Check now before trying again.':''),true,selector);
-      }else{
-        say(error.message,true,selector);
       }
     }
     finally{
@@ -9753,9 +9762,11 @@ RENDER.update=async()=>{
           renderSummary(d);
           bindCheck();
           const check=$('#up-check');
-          if(restoreFocus&&!check.disabled&&(focused===document.body||focused===button)){
-            check.focus({preventScroll:true});
+          if(restoreFocus&&(focused===document.body||focused===button)){
+            const focusTarget=check.disabled?$('#up-status-retry'):check;
+            if(focusTarget&&focusTarget!==document.activeElement)focusTarget.focus({preventScroll:true});
           }
+          if(d.check_status?.in_progress)void poll();
         }
       }else{
         applyPending=false;

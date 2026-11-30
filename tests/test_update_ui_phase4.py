@@ -161,7 +161,7 @@ def test_update_page_docker_configured_is_not_effective():
 def test_update_page_git_eligible_keeps_manual_action():
     """Keep the original Update now action for capable Git installations."""
     html = _update(_payload(
-        check_status={"state": "available", "channel": "stable"},
+        check_status={"state": "available", "channel": "stable", "last_success_id": "checked"},
         install={"kind": "git", "can_apply": True},
         settings={"auto_update": True, "auto_update_effective": True},
     ))["html"]
@@ -503,7 +503,7 @@ const j=async(path)=>{
     source = setup + _helpers() + ui.JS[start:stop] + exercise
     before, after_failure, message, after_success = json.loads(_node(source, _payload(
         install={"kind": "git", "can_apply": True},
-        check_status={"state": "available"}, failure=failure,
+        check_status={"state": "available", "last_success_id": "checked"}, failure=failure,
     )))
     assert before and after_success
     assert not after_failure
@@ -717,12 +717,12 @@ return {channel:$('#up-channel').value, summary:$('#up-settings-card').innerHTML
 
 
 @pytest.mark.parametrize("action", ["#up-check", "#up-apply"])
-def test_update_deadline_releases_check_and_requires_worker_status_for_install(action):
+def test_update_deadline_requires_status_before_retry(action):
     result = _update_actions("""
 const document={activeElement:null,body:{}};
 let expire, signal, reads=0;
 globalThis.setTimeout=(callback,delay)=>{
-  if(delay!==60000)throw Error('Unexpected deadline');
+  if(delay!==60000&&delay!==5000)throw Error('Unexpected deadline');
   expire=callback;
   return 1;
 };
@@ -746,14 +746,10 @@ return {aborted:signal.aborted,reads,checkDisabled:$('#up-update-actions').inner
   applyVisible:!!apply,applyDisabled:apply?.disabled,retry:!!$('#up-status-retry'),
   message:$('#up-msg').innerHTML};
 """, _payload(action=action, install={"kind": "git", "can_apply": True},
-              check_status={"state": "available"}))
+              check_status={"state": "available", "last_success_id": "checked"}))
     assert result["aborted"] and "The update request timed out." in result["message"]
-    if action == "#up-check":
-        assert result["reads"] == 1 and not result["checkDisabled"]
-        assert not result["applyVisible"]
-    else:
-        assert result["reads"] == 2 and result["checkDisabled"]
-        assert not result["applyVisible"] and result["retry"]
+    assert result["reads"] == 2 and result["checkDisabled"]
+    assert not result["applyVisible"] and result["retry"]
 
 
 def test_prelaunch_status_cannot_clear_the_new_worker():
@@ -777,7 +773,7 @@ finishOldRead({...data,worker_reserved:false});
 await new Promise(resolve=>setImmediate(resolve));
 return {blocked:$('#up-channel-save').disabled,message:$('#up-msg').innerHTML};
 """, _payload(install={"kind": "git", "can_apply": True},
-              check_status={"state": "available"}, worker_reserved=False,
+              check_status={"state": "available", "last_success_id": "checked"}, worker_reserved=False,
               plugin_update_pending=True),
         timer="const timers=[];const setTimeout=callback=>timers.push(callback);")
     assert result["blocked"]
@@ -872,25 +868,112 @@ return {checkDisabled:actions.includes('id="up-check" disabled'),
     assert result == {"checkDisabled": True, "retry": True, "apply": False, "pollQueued": True}
 
 
-def test_manual_update_sends_the_candidate_displayed_on_the_page():
+@pytest.mark.parametrize("receipt", [None, "", "   "])
+def test_manual_update_requires_a_check_receipt(receipt):
+    """An available release without a receipt cannot expose Update now."""
+    check = {"state": "available"}
+    if receipt is not None:
+        check["last_success_id"] = receipt
+    result = _update(_payload(install={"kind": "git", "can_apply": True},
+                              check_status=check))
+    assert 'id="up-apply"' not in result["html"]
+
+
+@pytest.mark.parametrize("status_available", [False, True])
+def test_manual_check_recovers_a_lost_response_without_a_second_post(status_available):
+    """Reconcile the existing check or keep the stale target hidden."""
     result = _update_actions("""
-let submitted;
+const document={activeElement:null,body:{}};
+let reads=0,writes=0;
+const j=async url=>{
+  if(url==='/api/v1/command'){
+    writes++;
+    throw Error('Check reply lost');
+  }
+  if(++reads===1)return data;
+  if(!data.statusAvailable)throw Error('Status unavailable');
+  return {...data,check_status:{...data.check_status,last_success_id:'new-check'}};
+};
+""", """
+await click('#up-check');
+return {reads,writes,retry:!!$('#up-status-retry'),apply:!!$('#up-apply')};
+""", _payload(statusAvailable=status_available, worker_reserved=False,
+              install={"kind": "git", "can_apply": True},
+              check_status={"state": "available", "channel": "stable",
+                            "last_success_channel": "stable", "last_success_id": "old-check"}))
+    assert result == {"reads": 2, "writes": 1, "retry": not status_available,
+                      "apply": status_available}
+
+
+@pytest.mark.parametrize("busy", [False, True])
+def test_manual_check_keyboard_focus_follows_the_enabled_action(busy):
+    """Restore keyboard focus to Check now or the available Refresh status."""
+    result = _update_actions("""
+const document={activeElement:null,body:{}};
+let reads=0;
+const j=async url=>{
+  if(url==='/api/v1/command')return data.busy?{ok:false,busy:true}:{ok:true,state:'current'};
+  if(++reads===1)return data;
+  return {...data,check_status:{...data.check_status,in_progress:data.busy}};
+};
+""", """
+const actions=$('#up-update-actions');
+let markup=actions.innerHTML,focused='';
+Object.defineProperty(actions,'innerHTML',{get:()=>markup,set:value=>{
+  markup=value;
+  document.activeElement=document.body;
+  for(const id of ['#up-check','#up-status-retry']){
+    delete controls[id];
+    const next=$(id);
+    if(next){
+      next.disabled=value.includes('id="'+id.slice(1)+'" disabled');
+      next.focus=()=>{focused=id;document.activeElement=next;};
+    }
+  }
+}});
+document.activeElement=$('#up-check');
+await click('#up-check');
+return {focused};
+""", _payload(busy=busy, check_status={"state": "current"}))
+    assert result["focused"] == ("#up-status-retry" if busy else "#up-check")
+
+
+def test_stale_manual_status_cannot_unlock_an_unverified_plugin_batch():
+    """An idle snapshot taken before the batch outcome cannot enable a retry."""
+    result = _update_actions("""
+const document={activeElement:null,body:{}};
+let finishCheck,failPlugin,reads=0,writes=0;
 const j=async(url,options)=>{
   if(url==='/api/v1/command'){
-    submitted=JSON.parse(options.body);
-    return {ok:false,stale:true,error:'Target changed'};
+    if(JSON.parse(options.body).name==='PluginUpdate'){
+      writes++;
+      return new Promise((_,reject)=>{failPlugin=()=>reject(Error('Plugin reply lost'));});
+    }
+    return {ok:true,state:'current'};
   }
+  if(++reads===1)return data;
+  if(reads===2)return new Promise(resolve=>{finishCheck=()=>resolve(data);});
+  if(reads===3)throw Error('Status unavailable');
   return data;
 };
 """, """
-await click('#up-apply');
-return {submitted,applyVisible:!!$('#up-apply'),message:$('#up-msg').innerHTML};
-""", _payload(install={"kind": "git", "can_apply": True},
-              check_status={"state": "available"}))
-    assert result["submitted"] == {
-        "name": "ApplyUpdate", "target": {"channel": "stable", "candidate": "1.8.2", "check_id": ""},
-    }
-    assert not result["applyVisible"] and "Target changed" in result["message"]
+const plugin=click('#up-plugins');
+const check=click('#up-check');
+await new Promise(resolve=>setImmediate(resolve));
+if(!failPlugin||!finishCheck)throw Error('Expected two pending requests');
+failPlugin();
+await plugin;
+finishCheck();
+await check;
+await new Promise(resolve=>setImmediate(resolve));
+const blocked=$('#up-plugins').disabled,retry=!!$('#up-status-retry');
+await click('#up-status-retry');
+await new Promise(resolve=>setImmediate(resolve));
+return {blocked,retry,unlocked:!$('#up-plugins').disabled,writes,reads};
+""", _payload(plugin_update_pending=False, worker_reserved=False,
+              plugins={"Example":{"source":"fixture"}}, check_status={"state":"current"}))
+    assert result == {"blocked": True, "retry": True, "unlocked": True,
+                      "writes": 1, "reads": 4}
 
 
 def test_old_manual_check_cannot_redraw_reopened_update_page():
@@ -1012,7 +1095,7 @@ resumePreview({ok:true});
 await launch;
 return {submitted,previewGuard,stillPaused:$('#up-channel-save').disabled};
 """, _payload(install={"kind": "git", "can_apply": True},
-              check_status={"state": "available"}))
+              check_status={"state": "available", "last_success_id": "checked"}))
     assert result == {"stillPaused": True, "previewGuard": "e" * 32, "submitted": [{
         "number": 22, "head": "a" * 40, "base": "b" * 40,
         "confirm": True, "acknowledgement": "APPLY PR #22",
@@ -1105,7 +1188,7 @@ for(let i=0;i<3;i++){
 }
 return {reads,message:$('#up-msg').innerHTML,retry:!!$('#up-status-retry')};
 """, _payload(terminal=terminal, install={"kind": "git", "can_apply": True},
-              check_status={"state": "available"}),
+              check_status={"state": "available", "last_success_id": "checked"}),
         timer="const timers=[];const setTimeout=callback=>timers.push(callback);")
     assert result["reads"] == 4 and result["retry"]
     assert terminal in result["message"] and "update-action-error" in result["message"]
@@ -1502,7 +1585,7 @@ const j=()=>new Promise(resolve=>{finish=resolve;});
 
 def test_apply_replacement_in_final_markup_stays_disabled_while_worker_is_reserved():
     html = _update(_payload(install={"kind": "git", "can_apply": True},
-                            check_status={"state": "available"}, worker_reserved=True))["html"]
+                            check_status={"state": "available", "last_success_id": "checked"}, worker_reserved=True))["html"]
     assert 'id="up-apply" disabled' in html
     assert 'id="up-status-retry"' in html
 
