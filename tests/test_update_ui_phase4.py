@@ -1396,8 +1396,9 @@ return {focused,retry:!!$('#up-status-retry')};
 
 
 
-def test_plugin_result_remains_visible_while_inventory_refresh_is_retried():
-    """An acknowledged batch and a failed inventory read have separate outcomes."""
+@pytest.mark.parametrize("reply_lost", [False, True])
+def test_plugin_result_remains_visible_while_inventory_refresh_is_retried(reply_lost):
+    """Keep inventory stale after an acknowledged or unverified batch."""
     result = _update_actions("""
 const document={activeElement:null};
 let writes=0, failInventory=false;
@@ -1405,6 +1406,7 @@ const j=async(url,options)=>{
   if(url==='/api/v1/command'){
     writes++;
     failInventory=true;
+    if(data.replyLost)throw Error('Plugin update reply lost');
     return {ok:true,updated:['Example'],message:'Plugin updated'};
   }
   if(failInventory)throw Error('Inventory unavailable');
@@ -1415,17 +1417,20 @@ const j=async(url,options)=>{
 await click('#up-plugins');
 const note=$('#up-plugin-inventory-note');
 const warning=note.textContent;
+const oldInventory=$('#up-plugin-panel').innerHTML??$('#page').innerHTML;
 const retry=!!$('#up-status-retry');
 failInventory=false;
 await click('#up-status-retry');
 await new Promise(resolve=>setImmediate(resolve));
-return {warning,retry,cleared:note.hidden,writes,
+return {warning,oldInventory,retry,cleared:note.hidden,writes,
   message:$('#up-plugin-msg').innerHTML,inventory:$('#up-plugin-panel').innerHTML};
 """, _payload(plugins={"Example":{"source":"fixture","commit":"a"*40}},
-              plugin_update_pending=False))
+              plugin_update_pending=False, replyLost=reply_lost))
     assert result["warning"] == "Installed plugin revisions could not be refreshed. Use Refresh status."
     assert result["retry"] and result["cleared"] and result["writes"] == 1
-    assert "Plugin updated" in result["message"] and "bbbbbbbb" in result["inventory"]
+    assert "aaaaaaaa" in result["oldInventory"] and "bbbbbbbb" in result["inventory"]
+    expected = "outcome could not be verified" if reply_lost else "Plugin updated"
+    assert expected in result["message"]
 
 
 @pytest.mark.parametrize("action", ["#up-check", "#up-channel-save"])
@@ -1554,6 +1559,36 @@ return {save:$('#up-advanced-message').innerHTML,catalogue:$('#up-release-messag
     assert "Catalogue unavailable" in result["catalogue"]
 
 
+def test_save_and_check_keeps_polling_after_a_lost_check_reply():
+    """Preserve a server-confirmed running check while hiding stale Apply."""
+    result = _update_actions("""
+const document={activeElement:null,body:{}};
+let reads=0;
+const j=async url=>{
+  if(url==='/api/v1/config')return {};
+  if(url==='/api/v1/command')throw Error('Check reply lost');
+  if(++reads===1)return data;
+  return {...data,settings:{update_channel:'beta'},check_status:{
+    state:'available',channel:'beta',last_success_channel:'beta',
+    last_success_id:reads===2?'old':'new',in_progress:reads===2}};
+};
+""", """
+$('#up-channel').value='beta';
+await click('#up-channel-save');
+const during={heading:$('#up-update-heading').innerHTML,apply:!!$('#up-apply'),
+  checkDisabled:$('#up-update-actions').innerHTML.includes('id="up-check" disabled'),scheduled:timers.length>0};
+timers.shift()?.();
+await new Promise(resolve=>setImmediate(resolve));
+return {during,applyAfterPoll:!!$('#up-apply'),reads};
+""", _payload(install={"kind": "git", "can_apply": True}, worker_reserved=False,
+              check_status={"state": "available", "channel": "stable", "last_success_id": "old"}),
+        timer="const timers=[];const setTimeout=callback=>timers.push(callback);")
+    assert "Checking for updates" in result["during"]["heading"]
+    assert result["during"]["scheduled"] and result["during"]["checkDisabled"]
+    assert not result["during"]["apply"]
+    assert result["applyAfterPoll"] and result["reads"] == 3
+
+
 def test_acknowledged_apply_keeps_same_receipt_hidden_after_worker_stops():
     """Only a new check can re-enable Apply after an acknowledged launch."""
     result = _update_actions("""
@@ -1586,7 +1621,12 @@ def test_git_without_worker_tools_has_no_in_app_controls():
     html = _update(_payload(install={"kind": "git", "can_apply": True, "worker_tools_available": False},
                             check_status={"state": "available", "last_success_id": "new"}))["html"]
     assert '<td>External</td>' in html and 'id="up-apply"' not in html
-    assert "In-app updates require Git and systemd tools." in html
+    assert ('Update method<span class="update-package-mobile">'
+            'Install updates using your original setup. In-app updates require Git and systemd tools.'
+            '</span></th><td>External</td>') in html
+    compact_css = ui.CSS.split("@container (max-width:34rem){", 1)[1].split(
+        ".update-settings thead th:first-child", 1)[0]
+    assert ".update-package-mobile,.update-pause-mobile{display:block" in compact_css
 
 
 def test_preview_retry_confirms_the_saved_target_when_another_pr_is_visible():

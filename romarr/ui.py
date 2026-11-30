@@ -9428,7 +9428,7 @@ RENDER.update=async()=>{
       :method==='git'?'Install updates using your original setup. In-app updates require Git and systemd tools.'
       :method==='docker'?'Update the container image from your Docker host.'
       :method==='lxc'?'Run the Proxmox LXC updater.':install.detail)||'ROMarr couldn’t identify the update method.';
-    const mobileMethod=packageDetail||method==='lxc'
+    const mobileMethod=packageDetail||method==='lxc'||(method==='git'&&!canApply)
       ?'<span class="update-package-mobile">'+esc(methodDetail)+(packageDetail?.[1]||'')+'</span>':'';
     $('#up-update-heading').innerHTML='<h2 id="update-heading">'+labels[state]+'</h2><p class="help">'+esc(note)+'</p>';
     const focusedAction=typeof document==='undefined'?null:
@@ -9776,6 +9776,8 @@ RENDER.update=async()=>{
       }catch(error){
         if(currentUpdate()){
           pluginStatusUnverified=true;
+          pluginInventoryStale=true;
+          pluginInventoryGeneration++;
           if(actionPending())pluginRefreshPending=true;
           else await refresh(false,5000);
           say(error.message+' The plugin update outcome could not be verified.',true,'#up-plugin-msg');
@@ -9876,8 +9878,9 @@ RENDER.update=async()=>{
     }catch(error){
       if(currentUpdate()){
         const remaining=busyDeadline===null?5000:Math.min(5000,busyDeadline-Date.now());
-        if(remaining<=0||!await refresh(false,remaining))statusRetryRequired=confirmed;
-        invalidateCheck();
+        const refreshed=remaining>0&&await refresh(false,remaining);
+        if(!refreshed)statusRetryRequired=confirmed;
+        invalidateCheck(refreshed&&d.check_status?.in_progress===true);
         advancedSay((confirmed?'Channel saved. ':'')+error.message,true);
       }
     }finally{
