@@ -33,6 +33,7 @@ def _helpers() -> str:
 
 
 _BASE = r"""
+globalThis.crypto ??= require('node:crypto').webcrypto;
 const data=JSON.parse(process.argv[2]);
 const esc=s=>String(s==null?'':s).replace(/[&<>"]/g,c=>
   ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
@@ -44,7 +45,8 @@ let commandResponseStatus=200;
 // Mock only the Update page's known endpoints without using Node's network fetch.
 const fetch=async(url,options)=>{
   if(!['/api/v1/update','/api/v1/command','/api/v1/config','/api/v1/update/pr',
-    '/api/v1/update/pr/apply','/api/v1/update/pr/restore'].includes(url)){
+    '/api/v1/update/pr/apply','/api/v1/update/pr/restore','/api/v1/update/prs'].includes(url)
+      &&!url.startsWith('/api/v1/update/releases?channel=')){
     throw Error('Unexpected fetch: '+url);
   }
   const body=await j(url,options);
@@ -55,7 +57,7 @@ const setTimeout=()=>{};
 const $=selector=>{
   if(selector==='#page')return root;
   const markup=root.innerHTML+Object.values(controls).map(control=>control.innerHTML).join('');
-  if(['#up-check','#up-apply','#up-plugins','#up-pr-restore','#up-pr-apply','#up-status-retry'].includes(selector)
+  if(['#up-check','#up-apply','#up-plugins','#up-pr-restore','#up-pr-apply','#up-status-retry','#up-preview-retry'].includes(selector)
       &&!markup.includes('id="'+selector.slice(1)+'"'))return null;
   return controls[selector]||(controls[selector]={
     innerHTML:'',textContent:'',onclick:null,disabled:false,value:'',
@@ -550,12 +552,13 @@ return {reads,initiallyAvailable,afterFailure,afterPoll:!!$('#up-apply')};
                       "afterFailure": False, "afterPoll": fresh}
 
 
-def test_refresh_status_keeps_keyboard_focus_when_polling_rerenders():
+@pytest.mark.parametrize("action", ["#up-status-retry", "#up-check"])
+def test_update_actions_keep_keyboard_focus_when_polling_rerenders(action):
     result = _update_actions("""
 const document={activeElement:null};
 const j=async()=>data;
 """, """
-const retry=$('#up-status-retry');
+const retry=$(data.action);
 let oldFocused=0,newFocused=0;
 retry.focus=()=>{oldFocused++;};
 document.activeElement=retry;
@@ -565,13 +568,13 @@ Object.defineProperty(actions,'innerHTML',{
   get:()=>markup,
   set:value=>{
     markup=value;
-    controls['#up-status-retry']={...retry,focus(){newFocused++;}};
+    controls[data.action]={...retry,focus(){newFocused++;}};
   },
 });
 timers.shift()();
 await new Promise(resolve=>setImmediate(resolve));
-return {oldFocused,newFocused,replaced:$('#up-status-retry')!==retry};
-""", _payload(worker_reserved=True),
+return {oldFocused,newFocused,replaced:$(data.action)!==retry};
+""", _payload(action=action, plugin_update_pending=True, worker_reserved=False),
         timer="const timers=[];const setTimeout=callback=>timers.push(callback);")
     assert result == {"oldFocused": 0, "newFocused": 1, "replaced": True}
 
@@ -1215,3 +1218,84 @@ def test_update_page_cannot_offer_install_for_invalid_or_stale_nightly_verdict(c
     ))["html"]
     assert 'id="update-heading">Update status unverified</h2>' in html
     assert 'id="up-apply"' not in html
+
+@pytest.mark.parametrize("catalog", ["#up-releases", "#up-pr-list"])
+def test_update_catalog_displays_http_failure(catalog):
+    result = _update_actions("""
+const j=async url=>url==='/api/v1/update'?data:{message:'Service unavailable'};
+""", """
+commandResponseStatus=503;
+$('#up-channel').value='stable';
+await click(data.catalog);
+return {message:$('#up-advanced-message').innerHTML,enabled:!$(data.catalog).disabled};
+""", _payload(catalog=catalog))
+    assert result["enabled"]
+    assert "Service unavailable" in result["message"]
+    assert "There are no" not in result["message"]
+
+
+def test_channel_wait_spends_one_deadline_on_a_stalled_status_read():
+    result = _update_actions("""
+let now=0, saved=false, reads=0, expire, statusTimeout;
+Date.now=()=>now;
+globalThis.setTimeout=(callback,delay)=>{expire=callback;statusTimeout=delay;return 1;};
+globalThis.clearTimeout=()=>{expire=null;};
+const j=async(url,options)=>{
+  if(url==='/api/v1/config'){saved=true;return {ok:true};}
+  if(url==='/api/v1/command')return {ok:false,busy:true};
+  reads++;
+  if(!saved)return data;
+  return new Promise((_,reject)=>options.signal.addEventListener('abort',()=>reject(Error('aborted'))));
+};
+""", """
+$('#up-channel').value='beta';
+const pending=click('#up-channel-save');
+while(!timers.length)await Promise.resolve();
+now=1000;
+timers.shift()();
+await new Promise(resolve=>setImmediate(resolve));
+const budget=statusTimeout;
+now+=budget;
+expire();
+await pending;
+return {budget,reads,saveEnabled:!$('#up-channel').disabled,
+  retry:!!$('#up-status-retry'),message:$('#up-advanced-message').innerHTML};
+""", _payload(settings={"update_channel":"stable"}),
+        timer="const timers=[];const setTimeout=callback=>timers.push(callback);")
+    assert result["budget"] == 14000 and result["reads"] == 2
+    assert result["saveEnabled"] and result["retry"]
+    assert "Refresh status" in result["message"]
+
+
+@pytest.mark.parametrize("same_guard", [True, False])
+def test_stalled_preview_allows_only_a_guarded_explicit_retry(same_guard):
+    result = _update_actions("""
+let expire, attempts=[], signal;
+globalThis.setTimeout=callback=>{expire=callback;return 1;};
+globalThis.clearTimeout=()=>{expire=null;};
+const j=async(url,options)=>{
+  if(url==='/api/v1/update/pr/restore'){
+    attempts.push({id:options.headers['X-ROMarr-Preview-Request'],
+      guard:options.headers['X-ROMarr-Preview-Guard'],payload:options.body});
+    if(attempts.length>1)return {ok:true,run_id:'repeat-worker'};
+    signal=options.signal;
+    return new Promise((_,reject)=>signal.addEventListener('abort',()=>reject(Error('aborted'))));
+  }
+  return {...data,preview_request_guard:attempts.length&&!data.same_guard?'b'.repeat(32):data.preview_request_guard};
+};
+""".replace("const confirm=()=>true;\n", ""), """
+const launch=click('#up-pr-restore');
+expire();
+await launch;
+const retry=!!$('#up-preview-retry');
+const message=$('#up-advanced-message').innerHTML;
+if(retry)await click('#up-preview-retry');
+return {retry,aborted:signal.aborted,attempts,message};
+""", _payload(same_guard=same_guard, preview_request_guard="a" * 32,
+              worker_reserved=False, preview_request_pending=False,
+              preview={"number": 11, "head": "a" * 40, "backup_id": "backup-a"}))
+    assert result["aborted"] and result["retry"] is same_guard
+    assert "could not be verified" in result["message"]
+    first = result["attempts"][0]
+    assert len(first["id"]) == 32 and first["guard"] == "a" * 32
+    assert result["attempts"] == ([first, first] if same_guard else [first])

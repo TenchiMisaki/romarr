@@ -871,6 +871,7 @@ class ROMarr:
         # Preview validation can do network I/O before the detached worker claims ownership.
         self._preview_request_lock = threading.Lock()
         self._last_preview_request_id = ""
+        self._preview_request_guard = uuid.uuid4().hex
         # First-run setup claims serialize here after pre-hashing so concurrent
         # claimants cannot both observe an unclaimed install and mint sessions.
         self._setup_lock = threading.Lock()
@@ -9602,13 +9603,20 @@ class ROMarr:
             self._update_check_lock.release()
 
     def run_preview_request(self, body: dict, *, restore: bool = False,
-                            request_id: str = "") -> dict:
-        """Track a preview request from validation through worker reservation."""
+                            request_id: str = "", guard: str = "") -> dict:
+        """Admit a pinned preview request once, then track it through reservation."""
         if request_id and not re.fullmatch(r"[0-9a-f]{32}", request_id):
             raise ValueError("Invalid preview request ID")
+        if guard and (not request_id or not re.fullmatch(r"[0-9a-f]{32}", guard)):
+            raise ValueError("Invalid preview request guard")
         with self._lock:
+            if request_id and request_id == self._last_preview_request_id:
+                return {"ok": False, "error": "This preview request was already processed. Check update status."}
+            if guard and guard != self._preview_request_guard:
+                return {"ok": False, "error": "Preview status changed. Refresh status before trying again."}
             if not self._preview_request_lock.acquire(blocking=False):
                 return {"ok": False, "busy": True, "error": "A preview request is still running"}
+            self._preview_request_guard = uuid.uuid4().hex
         try:
             action = release_controls.restore_preview if restore else release_controls.apply_pr
             return action(self, body)
@@ -9719,11 +9727,16 @@ class ROMarr:
             capability_reason = "development_build"
         else:
             capability_reason = "enabled"
+        with self._lock:
+            preview_pending = self._preview_request_lock.locked()
+            last_preview_request_id = self._last_preview_request_id
+            preview_request_guard = self._preview_request_guard
         return {
             "running_version": VERSION,
             "preview": release_controls.active_preview(env),
-            "preview_request_pending": self._preview_request_lock.locked(),
-            "last_preview_request_id": self._last_preview_request_id,
+            "preview_request_pending": preview_pending,
+            "last_preview_request_id": last_preview_request_id,
+            "preview_request_guard": preview_request_guard,
             "worker_reserved": selfupdate.worker_reserved(env),
             "channels": list(release_controls.CHANNELS),
             "build": get_build_info(VERSION),
@@ -12728,13 +12741,11 @@ def make_handler(service: ROMarr):
                 try:
                     if not isinstance(body, dict):
                         raise ValueError("Expected an object")
-                    if route.path.endswith("/apply"):
+                    if route.path.endswith(("/apply", "/restore")):
                         result = service.run_preview_request(
-                            body, request_id=self.headers.get("X-ROMarr-Preview-Request", ""))
-                    elif route.path.endswith("/restore"):
-                        result = service.run_preview_request(
-                            body, restore=True,
-                            request_id=self.headers.get("X-ROMarr-Preview-Request", ""))
+                            body, restore=route.path.endswith("/restore"),
+                            request_id=self.headers.get("X-ROMarr-Preview-Request", ""),
+                            guard=self.headers.get("X-ROMarr-Preview-Guard", ""))
                     else:
                         result = release_controls.inspect_pr(body.get("number"))
                     return self._json(200, result)

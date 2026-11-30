@@ -126,3 +126,31 @@ def test_pending_preview_is_visible_before_worker_reservation(endpoint, monkeypa
     status = requests.get(endpoint + "/api/v1/update", headers=headers, timeout=5).json()
     assert status["preview_request_pending"] is False
     assert status["last_preview_request_id"] == "a" * 32
+
+
+
+def test_guarded_preview_requests_admit_only_one_action_per_status(endpoint, monkeypatch):
+    """A retry uses the original admission guard and never launches a duplicate."""
+    calls = []
+    monkeypatch.setattr(release_controls, "apply_pr",
+                        lambda _, body: calls.append(body) or {"ok": True})
+    update = endpoint + "/api/v1/update"
+    auth = {"X-Api-Key": "test-update-owner"}
+    status = requests.get(update, headers=auth, timeout=5).json()
+    original_guard = status["preview_request_guard"]
+
+    def submit(request_id, guard):
+        headers = {**auth, "X-ROMarr-Preview-Request": request_id,
+                   "X-ROMarr-Preview-Guard": guard}
+        return requests.post(update + "/pr/apply", headers=headers, json={"number": 7},
+                             timeout=5).json()
+
+    assert submit("a" * 32, original_guard)["ok"] is True
+    assert "already processed" in submit("a" * 32, original_guard)["error"]
+    assert "status changed" in submit("b" * 32, original_guard)["error"]
+    current = requests.get(update, headers=auth, timeout=5).json()
+    assert current["last_preview_request_id"] == "a" * 32
+    assert current["preview_request_guard"] != original_guard
+    assert submit("b" * 32, current["preview_request_guard"])["ok"] is True
+    assert "status changed" in submit("a" * 32, original_guard)["error"]
+    assert calls == [{"number": 7}, {"number": 7}]

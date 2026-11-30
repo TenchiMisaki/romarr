@@ -9298,11 +9298,14 @@ RENDER.update=async()=>{
   }
   let manualCheckPending=false, channelSavePending=false, applyPending=false, previewPending=false;
   let freshCheckRequired=false, freshCheckAfter='', pendingWorker=null, statusRetryRequired=false;
-  let unverifiedPreviewRequest='';
+  let unverifiedPreviewRequest=null;
   const actionPending=()=>manualCheckPending||channelSavePending||applyPending||previewPending;
   const workerStatusBlocks=data=>data.preview_request_pending===true
     ||data.worker_reserved===true||data.worker_reserved===null;
   const operationBlocked=()=>actionPending()||pendingWorker!==null||statusRetryRequired||workerStatusBlocks(d);
+  const canRetryPreview=data=>unverifiedPreviewRequest?.guard
+    &&data.preview_request_guard===unverifiedPreviewRequest.guard
+    &&data.preview_request_pending===false&&data.worker_reserved===false;
   const inst=d.install||{};
   const channels=[['stable','Stable'],['rc','Release candidate'],['beta','Beta'],['alpha','Alpha'],['nightly','Nightly']];
   const validSha=value=>typeof value==='string'&&/^[0-9a-f]{40}$/i.test(value);
@@ -9419,14 +9422,20 @@ RENDER.update=async()=>{
     const mobileMethod=packageDetail||method==='lxc'
       ?'<span class="update-package-mobile">'+esc(methodDetail)+(packageDetail?.[1]||'')+'</span>':'';
     $('#up-update-heading').innerHTML='<h2 id="update-heading">'+labels[state]+'</h2><p class="help">'+esc(note)+'</p>';
-    const retry=$('#up-status-retry');
-    const restoreRetryFocus=retry&&typeof document!=='undefined'&&document.activeElement===retry;
+    const focusedAction=typeof document==='undefined'?null:
+      ['#up-check','#up-apply','#up-status-retry','#up-preview-retry'].find(selector=>{
+        const action=$(selector);
+        return action&&action===document.activeElement;
+      });
     $('#up-update-actions').innerHTML='<button class="btn ghost" id="up-check"'+(check.in_progress||operationBlocked()?' disabled':'')+'>Check now</button>'
       +(install.can_apply&&!freshCheckRequired&&verified&&verdict.state==='available'&&!check.in_progress&&!data.preview&&displayedTarget(data)
         ?'<button class="btn" id="up-apply"'+(operationBlocked()?' disabled':'')+'>Update now</button>':'')
       +((pendingWorker||statusRetryRequired||workerStatusBlocks(data)||data.plugin_update_pending===true||check.in_progress)&&!actionPending()
-        ?'<button class="btn ghost" id="up-status-retry">Refresh status</button>':'');
-    if(restoreRetryFocus)$('#up-status-retry')?.focus({preventScroll:true});
+        ?'<button class="btn ghost" id="up-status-retry">Refresh status</button>':'')
+      +(canRetryPreview(data)&&!actionPending()
+        ?'<button class="btn ghost" id="up-preview-retry">Retry preview action</button>':'');
+    const focusTarget=focusedAction&&$(focusedAction);
+    if(focusTarget&&!focusTarget.disabled)focusTarget.focus({preventScroll:true});
     $('#up-version-comparison').innerHTML='<div class="update-comparison">'+info('Installed version',esc(running))
       +info(nightly?'Latest Nightly revision':verified?'Latest on GitHub':'Last known release',esc(latest))
       +info('Build type',esc(buildType))
@@ -9529,8 +9538,8 @@ RENDER.update=async()=>{
         &&!check.in_progress&&['available','current'].includes(check.state)&&successId(d)&&successId(d)!==freshCheckAfter){
       freshCheckRequired=false;
     }
-    if(unverifiedPreviewRequest&&d.last_preview_request_id===unverifiedPreviewRequest){
-      unverifiedPreviewRequest='';
+    if(unverifiedPreviewRequest?.id===d.last_preview_request_id){
+      unverifiedPreviewRequest=null;
     }
     if(!unverifiedPreviewRequest&&typeof d.worker_reserved==='boolean')statusRetryRequired=false;
     observeWorker();
@@ -9547,9 +9556,9 @@ RENDER.update=async()=>{
   const flushPluginRefresh=()=>{
     if(pluginRefreshPending)void refreshPlugins();
   };
-  const verifyWorkerStatus=async()=>{
+  const verifyWorkerStatus=async timeout=>{
     statusRetryRequired=true;
-    await refresh();
+    await refresh(false,timeout);
   };
   const invalidateCheck=(inProgress=false)=>{
     if(!currentUpdate())return;
@@ -9674,6 +9683,12 @@ RENDER.update=async()=>{
     $('#up-check').onclick=event=>run(event.currentTarget||event.target,'UpdateCheck');
     const retry=$('#up-status-retry');
     if(retry)retry.onclick=()=>{if(currentUpdate()&&!actionPending())void poll(true);};
+    const previewRetry=$('#up-preview-retry');
+    if(previewRetry)previewRetry.onclick=()=>{
+      if(currentUpdate()&&!actionPending()&&canRetryPreview(d)){
+        return runPreview(previewRetry,unverifiedPreviewRequest);
+      }
+    };
     const target=displayedTarget(d);
     if($('#up-apply'))$('#up-apply').onclick=async event=>{
       if(!currentUpdate()||operationBlocked()||freshCheckRequired||!target)return;
@@ -9744,7 +9759,7 @@ RENDER.update=async()=>{
     select.disabled=true;
     renderSummary(d);
     bindCheck();
-    let confirmed=false;
+    let confirmed=false, busyDeadline=null;
     try{
       const saved=await updateRequest('/api/v1/config',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({update_channel:channel})});
       if(!currentUpdate())return;
@@ -9759,10 +9774,13 @@ RENDER.update=async()=>{
       if(!currentUpdate())return;
       if(result.busy){
         advancedSay('Channel saved. Waiting for the current check to finish…');
-        for(let attempt=0;attempt<10&&currentUpdate();attempt++){
-          await new Promise(resolve=>setTimeout(resolve,1000));
+        busyDeadline=Date.now()+15000;
+        for(let attempt=0;attempt<10&&currentUpdate()&&Date.now()<busyDeadline;attempt++){
+          await new Promise(resolve=>setTimeout(resolve,Math.min(1000,busyDeadline-Date.now())));
           if(!currentUpdate())return;
-          if(!await refresh())continue;
+          const remaining=busyDeadline-Date.now();
+          if(remaining<=0)break;
+          if(!await refresh(false,remaining))continue;
           if(!currentUpdate())return;
           if(d.settings?.update_channel!==channel){
             select.value=d.settings.update_channel;
@@ -9770,20 +9788,24 @@ RENDER.update=async()=>{
             return;
           }
           if(!d.check_status?.in_progress){
-            result=await cmd('UpdateCheck');
+            const timeLeft=busyDeadline-Date.now();
+            if(timeLeft>0)result=await cmd('UpdateCheck',null,timeLeft);
             break;
           }
         }
         if(!currentUpdate())return;
         if(result.busy){
+          statusRetryRequired=true;
           invalidateCheck(d.check_status?.in_progress===true);
-          advancedSay('Channel saved. Use Check now to check it when the current check finishes.',true);
+          advancedSay('Channel saved. Use Refresh status to check whether the current check has finished.',true);
           return;
         }
       }
       if(result.error&&!result.busy)throw Error(result.error);
-      const refreshed=await refresh();
+      const remaining=busyDeadline===null?60000:busyDeadline-Date.now();
+      const refreshed=remaining>0&&await refresh(false,remaining);
       if(!currentUpdate())return;
+      if(!refreshed&&busyDeadline!==null)statusRetryRequired=true;
       const savedChannel=d.settings?.update_channel||'stable';
       if(refreshed&&savedChannel!==channel){
         select.value=savedChannel;
@@ -9797,7 +9819,8 @@ RENDER.update=async()=>{
       advancedSay(!refreshed?'Channel saved. Could not verify its update status.':result.message||'Channel saved',result.ok===false||!refreshed);
     }catch(error){
       if(currentUpdate()){
-        await refresh();
+        const remaining=busyDeadline===null?5000:Math.min(5000,busyDeadline-Date.now());
+        if(remaining<=0||!await refresh(false,remaining))statusRetryRequired=confirmed;
         invalidateCheck();
         advancedSay((confirmed?'Channel saved. ':'')+error.message,true);
       }
@@ -9808,7 +9831,7 @@ RENDER.update=async()=>{
         select.disabled=false;
         renderSummary(d);
         bindCheck();
-        if(d.check_status?.in_progress)void poll();
+        if(statusRetryRequired||d.check_status?.in_progress)void poll();
         flushPluginRefresh();
       }
     }
@@ -9832,7 +9855,7 @@ RENDER.update=async()=>{
     }
     releaseButton.disabled=true;
     try{
-      const result=await j('/api/v1/update/releases?channel='+encodeURIComponent(channel));
+      const result=await updateRequest('/api/v1/update/releases?channel='+encodeURIComponent(channel));
       if(!isCurrent())return;
       if(result.error)throw Error(result.error);
       releaseList.innerHTML=(result.items||[]).map(r=>'<p><a href="'+esc(r.url)+'" target="_blank" rel="noopener">'+esc(r.tag)+'</a> · '+esc(r.stage)+'</p>').join('')||'No recent releases in this channel.';
@@ -9842,7 +9865,7 @@ RENDER.update=async()=>{
   $('#up-pr-list').onclick=async e=>{
     e.target.disabled=true;
     try{
-      const result=await j('/api/v1/update/prs');if(!currentUpdate())return;if(result.error)throw Error(result.error);
+      const result=await updateRequest('/api/v1/update/prs');if(!currentUpdate())return;if(result.error)throw Error(result.error);
       const choices=$('#up-pr-choices');choices.replaceChildren(new Option('Choose a PR',''));
       for(const pr of result.items||[])choices.add(new Option('#'+pr.number+' · '+pr.title,String(pr.number)));
       if(!(result.items||[]).length)advancedSay('There are no open PRs. You can still inspect a specific open PR number.');
@@ -9853,34 +9876,40 @@ RENDER.update=async()=>{
   const clearInspection=()=>{inspection++;prResult.replaceChildren();};
   prNumber.oninput=clearInspection;
   $('#up-pr-choices').onchange=e=>{prNumber.value=e.target.value;clearInspection();};
-  const previewPost=(path,payload,requestId)=>{
+  const previewPost=(path,payload,request)=>{
     const headers={'Content-Type':'application/json'};
-    if(requestId)headers['X-ROMarr-Preview-Request']=requestId;
-    return updateRequest('/api/v1/update/pr'+path,
-      {method:'POST',headers,body:JSON.stringify(payload)},requestId?null:undefined);
+    if(request?.id)headers['X-ROMarr-Preview-Request']=request.id;
+    if(request?.guard)headers['X-ROMarr-Preview-Guard']=request.guard;
+    return updateRequest('/api/v1/update/pr'+path,{method:'POST',headers,body:JSON.stringify(payload)});
   };
-  const runPreview=async(button,path,payload)=>{
-    if(!currentUpdate()||operationBlocked())return false;
+  const runPreview=async(button,request)=>{
+    if(!currentUpdate()||actionPending())return false;
+    if(request.id ? request!==unverifiedPreviewRequest||!canRetryPreview(d) : operationBlocked())return false;
     previewPending=true;
     button.disabled=true;
     $('#up-channel-save').disabled=true;
     renderSummary(d);
     bindCheck();
-    let launched=false, requestId='';
     try{
-      requestId=Array.from(globalThis.crypto.getRandomValues(new Uint8Array(16)),
-        byte=>byte.toString(16).padStart(2,'0')).join('');
-      const result=await previewPost(path,payload,requestId);
+      if(!request.id){
+        const id=Array.from(globalThis.crypto.getRandomValues(new Uint8Array(16)),
+          byte=>byte.toString(16).padStart(2,'0')).join('');
+        request={...request,id,guard:d.preview_request_guard};
+      }
+      const result=await previewPost(request.path,request.payload,request);
       if(!currentUpdate())return false;
-      launched=result.ok===true;
-      if(!launched)await verifyWorkerStatus();
-      if(launched)startWorker(result,'#up-advanced-message');
-      else advancedSay(result.message||result.error||'Preview action failed.',true);
-      return launched;
+      if(result.ok===true){
+        unverifiedPreviewRequest=null;
+        startWorker(result,'#up-advanced-message');
+        return true;
+      }
+      await verifyWorkerStatus(5000);
+      advancedSay(result.message||result.error||'Preview action failed.',true);
+      return false;
     }catch(error){
       if(currentUpdate()){
-        if(![400,401,403].includes(error.responseStatus))unverifiedPreviewRequest=requestId;
-        await verifyWorkerStatus();
+        if(request.id&&![400,401,403].includes(error.responseStatus))unverifiedPreviewRequest=request;
+        await verifyWorkerStatus(5000);
         advancedSay(unverifiedPreviewRequest?error.message+' The preview outcome could not be verified.':error.message,true);
       }
       return false;
@@ -9910,7 +9939,8 @@ RENDER.update=async()=>{
         +(d.install?.can_apply&&pr.checks_passed&&!pr.draft&&!d.preview?'<label for="up-pr-ack">Type APPLY PR #'+pr.number+' to confirm running this code:</label><input id="up-pr-ack" autocomplete="off" style="max-width:100%;margin:8px 0"><button class="btn" id="up-pr-apply">Back up settings and apply this revision</button>':'<p class="help">In-app application is unavailable for this install or these checks. Use an isolated build or a verified native package.</p>');
       if($('#up-pr-apply'))$('#up-pr-apply').onclick=async event=>{
         if(!currentUpdate()||inspected!==inspection||event.target.disabled||operationBlocked()||!d.install?.can_apply||d.preview)return;
-        const launched=await runPreview(event.target,'/apply',{number:pr.number,head:pr.head,base:pr.base,confirm:true,acknowledgement:$('#up-pr-ack').value});
+        const launched=await runPreview(event.target,{path:'/apply',
+          payload:{number:pr.number,head:pr.head,base:pr.base,confirm:true,acknowledgement:$('#up-pr-ack').value}});
         if(launched&&currentUpdate()&&inspected===inspection)clearInspection();
       };
       syncAdvancedActions();
@@ -9930,7 +9960,7 @@ RENDER.update=async()=>{
     if(restore)restore.onclick=async e=>{
       if(!currentUpdate()||operationBlocked()||d.preview?.backup_id!==preview.backup_id
           ||!confirm('Restore the previous code for PR #'+preview.number+'? Current settings are kept.'))return;
-      await runPreview(e.currentTarget||e.target,'/restore',{confirm:true,backup_id:preview.backup_id});
+      await runPreview(e.currentTarget||e.target,{path:'/restore',payload:{confirm:true,backup_id:preview.backup_id}});
     };
   }
   renderPreview();
