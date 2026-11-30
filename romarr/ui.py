@@ -669,10 +669,10 @@ html:not(.sidebar-ready):has(#fallback-accent-5:checked){--accent:#7bd88f;}
 .update-settings tbody th{font-size:.8125rem;font-weight:550;color:var(--fg);text-transform:none;letter-spacing:normal;background:transparent}
 .update-settings tbody td:last-child{color:var(--fg-2)}
 .update-settings tbody tr:last-child>*{border-bottom:0}
-.update-package-mobile{display:none}
+.update-package-mobile,.update-pause-mobile{display:none}
 @container (max-width:34rem){
   .update-settings tr>:nth-child(3){display:none}
-  .update-package-mobile{display:block;margin-top:4px;font-weight:400}
+  .update-package-mobile,.update-pause-mobile{display:block;margin-top:4px;font-weight:400}
   .update-settings thead th:first-child{width:auto}
   .update-settings thead th:nth-child(2){width:28%}
   .update-settings th,.update-settings td{padding-inline:.5rem}
@@ -9222,12 +9222,21 @@ let LOG_TIMER=null;
 RENDER.update=async()=>{
   const viewVersion=typeof pageVersion==='number'?pageVersion:null;
   const updateRequest=async(url,options)=>{
-    const response=await fetch(url,options);
-    if(!response.ok){
-      const body=await response.json().catch(()=>null);
-      throw Error(body?.error||body?.message||'HTTP '+response.status);
+    const controller=new AbortController();
+    const deadline=globalThis.setTimeout(()=>controller.abort(),60000);
+    try{
+      const response=await fetch(url,{...options,signal:controller.signal});
+      if(!response.ok){
+        const body=await response.json().catch(()=>null);
+        throw Error(body?.error||body?.message||'HTTP '+response.status);
+      }
+      return await response.json();
+    }catch(error){
+      if(controller.signal.aborted)throw Error('The update request timed out.');
+      throw error;
+    }finally{
+      globalThis.clearTimeout(deadline);
     }
-    return response.json();
   };
   const readUpdateStatus=()=>updateRequest('/api/v1/update').catch(()=>null);
   let d=await readUpdateStatus();
@@ -9351,6 +9360,8 @@ RENDER.update=async()=>{
     const lastSuccess=!stale&&comparable&&timeLabel(check.last_success_at);
     const detected={...install,method:method==='none'?'':method};
     const auto=automatic({...settings,update_channel:channel},detected,data.preview);
+    const autoDetail=automaticDetail(auto,settings,detected,data.preview);
+    const mobilePause=auto==='Paused'?'<span class="update-pause-mobile">'+esc(autoDetail)+'</span>':'';
     const packageDetail=packageDetails[method];
     const methodDetail=packageDetail?.[0]||(install.can_apply?'Select Update now above when an update is available.'
       :method==='docker'?'Update the container image from your Docker host.'
@@ -9377,7 +9388,7 @@ RENDER.update=async()=>{
       +cell(install.can_apply?'In-app':kind==='Unknown installation'?'Unknown':'External',methodDetail,packageDetail?.[1])
       +'<tr><th scope="row">Daily update check</th>'+cell(badge(boolLabel(settings.update_check)),settings.update_check===true?'Checks in the background while ROMarr is running.'
         :settings.update_check===false?'Use Check now to check manually.':'Schedule could not be verified.')
-      +'<tr><th scope="row">Install ROMarr updates automatically</th>'+cell(badge(auto),automaticDetail(auto,settings,detected,data.preview))
+      +'<tr><th scope="row">Install ROMarr updates automatically</th>'+cell(badge(auto)+mobilePause,autoDetail)
       +'<tr><th scope="row">Channel</th>'+cell(esc(channels.find(([value])=>value===channel)?.[1]||channel),channelDetails[channel]||'Channel could not be verified.')
       +'<tr><th scope="row">Update ROM Hub plugins automatically</th>'+cell(badge(hasPlugins?boolLabel(settings.auto_update_plugins):'N/A'),hasPlugins
         ?(settings.auto_update_plugins===true?'Updates installed plugins while ROMarr is running.'
@@ -9445,6 +9456,12 @@ RENDER.update=async()=>{
     const data=await readUpdateStatus();
     if(!currentUpdate()||generation!==request||(background&&actionPending())
         ||!data||data.error||typeof data.running_version!=='string')return false;
+    const previousChannel=d.settings?.update_channel||'stable';
+    const savedChannel=data.settings?.update_channel||'stable';
+    if(!channelSavePending&&channelSelect.value===previousChannel&&previousChannel!==savedChannel){
+      channelSelect.value=savedChannel;
+      channelSelect.onchange();
+    }
     d=data;
     if(typeof d.worker_reserved==='boolean')statusRetryRequired=false;
     observeWorker();

@@ -198,6 +198,11 @@ def preflight(env, target: str, *, expected_revision: str = "", expected_base: s
     if not all(shutil.which(x) for x in ("git", "systemctl", "systemd-run")):
         raise ValueError("Git and systemd manager tools are required")
     git = shutil.which("git")
+    if target == "origin/main" and expected_revision:
+        version = re.match(r"git version (\d+)\.(\d+)(?:\.|\s|$)",
+                           _cmd(git, "--version", cwd=repo))
+        if not version or tuple(map(int, version.groups())) < (2, 29):
+            raise ValueError("Pinned Nightly updates require Git 2.29 or newer")
     if Path(_cmd(git, "rev-parse", "--show-toplevel", cwd=repo)).resolve() != repo:
         raise ValueError("Git checkout root does not match running installation")
     try:

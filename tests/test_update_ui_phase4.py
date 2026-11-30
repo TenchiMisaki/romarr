@@ -476,6 +476,82 @@ def _update_actions(setup: str, exercise: str, payload: dict, *, timer=None) -> 
     return json.loads(_node(script, payload))
 
 
+
+def test_narrow_update_settings_keep_the_automatic_install_pause_reason():
+    html = _update(_payload(
+        install={"kind": "git", "can_apply": True},
+        settings={"update_channel": "stable", "update_check": False,
+                  "auto_update": True, "auto_update_effective": False,
+                  "auto_update_reason": "update_check_disabled"},
+    ))["html"]
+    assert ('>Paused</span><span class="update-pause-mobile">'
+            'Turn on daily checks to install updates automatically.</span>') in html
+    compact_css = ui.CSS.split("@container (max-width:34rem){", 1)[1].split(
+        ".update-settings thead th:first-child", 1)[0]
+    assert ".update-pause-mobile{display:block" in compact_css
+
+
+@pytest.mark.parametrize("selected,expected", [("stable", "beta"), ("alpha", "alpha")])
+def test_update_refresh_syncs_only_an_unedited_channel_selector(selected, expected):
+    result = _update_actions("""
+const document={activeElement:null,body:{}};
+let checked=false;
+const j=async url=>{
+  if(url==='/api/v1/command'){
+    checked=true;
+    return {ok:true,state:'current'};
+  }
+  return checked?{...data,settings:{...data.settings,update_channel:'beta'}}:data;
+};
+""", """
+$('#up-channel').value=data.selected;
+await click('#up-check');
+return {channel:$('#up-channel').value, summary:$('#up-settings-card').innerHTML};
+""", _payload(selected=selected))
+    assert result["channel"] == expected
+    assert ">Beta</td>" in result["summary"]
+
+
+@pytest.mark.parametrize("action", ["#up-check", "#up-apply"])
+def test_update_deadline_releases_check_and_requires_worker_status_for_install(action):
+    result = _update_actions("""
+const document={activeElement:null,body:{}};
+let expire, signal, reads=0;
+globalThis.setTimeout=(callback,delay)=>{
+  if(delay!==60000)throw Error('Unexpected deadline');
+  expire=callback;
+  return 1;
+};
+globalThis.clearTimeout=()=>{expire=null;};
+const j=async(url,options)=>{
+  if(url==='/api/v1/command'){
+    signal=options.signal;
+    return new Promise((_,reject)=>signal.addEventListener('abort',()=>reject(Error('aborted'))));
+  }
+  reads++;
+  if(reads>1)throw Error('Status is unreachable');
+  return data;
+};
+""", """
+const pending=click(data.action);
+if(!signal||!expire)throw Error('No pending deadline');
+expire();
+await pending;
+const apply=$('#up-apply');
+return {aborted:signal.aborted,reads,checkDisabled:$('#up-update-actions').innerHTML.includes('id="up-check" disabled'),
+  applyVisible:!!apply,applyDisabled:apply?.disabled,retry:!!$('#up-status-retry'),
+  message:$('#up-msg').innerHTML};
+""", _payload(action=action, install={"kind": "git", "can_apply": True},
+              check_status={"state": "available"}))
+    assert result["aborted"] and "The update request timed out." in result["message"]
+    if action == "#up-check":
+        assert result["reads"] == 1 and not result["checkDisabled"]
+        assert not result["applyVisible"]
+    else:
+        assert result["reads"] == 2 and result["checkDisabled"]
+        assert result["applyDisabled"] and result["retry"]
+
+
 def test_manual_update_sends_the_candidate_displayed_on_the_page():
     result = _update_actions("""
 let submitted;

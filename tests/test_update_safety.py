@@ -366,6 +366,22 @@ def test_clean_fast_forward_and_verified_completion(checkout, monkeypatch):
     assert "consecutive=2" in log
 
 
+
+def test_pinned_nightly_rejects_old_git_before_worker_reservation(checkout, monkeypatch):
+    _publisher, repo, _origin, env = checkout
+    original = safety._cmd
+    monkeypatch.setattr(safety, "_cmd", lambda *args, **kwargs:
+                        "git version 2.28.0" if args[1:] == ("--version",)
+                        else original(*args, **kwargs))
+
+    result = safety.launch(env, "origin/main", expected_revision=env.commit)
+
+    assert result["ok"] is False
+    assert "require Git 2.29 or newer" in result["error"]
+    assert git("rev-parse", "HEAD", cwd=repo) == env.commit
+    assert not (repo / ".git" / safety.LOCK_NAME).exists()
+
+
 def test_nightly_worker_installs_the_checked_commit_after_main_advances(checkout, monkeypatch):
     publisher, consumer, _origin, _env = checkout
     checked = publish(publisher, "checked Nightly\n")
