@@ -718,6 +718,7 @@ const j=async url=>{
 };
 """, """
 $('#up-channel').value=data.selected;
+$('#up-channel').onchange();
 await click('#up-check');
 return {channel:$('#up-channel').value, summary:$('#up-settings-card').innerHTML};
 """, _payload(selected=selected))
@@ -888,30 +889,33 @@ def test_manual_update_requires_a_check_receipt(receipt):
     assert 'id="up-apply"' not in result["html"]
 
 
-@pytest.mark.parametrize("status_available", [False, True])
-def test_manual_check_recovers_a_lost_response_without_a_second_post(status_available):
-    """Reconcile the existing check or keep the stale target hidden."""
+@pytest.mark.parametrize("receipt", ["unavailable", "other-check", "this-check"])
+def test_manual_check_recovers_only_its_own_lost_response(receipt):
+    """Accept a lost reply only when the server correlates that request."""
     result = _update_actions("""
 const document={activeElement:null,body:{}};
-let reads=0,writes=0;
-const j=async url=>{
+let reads=0,writes=0,requestId;
+const j=async(url,options)=>{
   if(url==='/api/v1/command'){
     writes++;
+    requestId=JSON.parse(options.body).request_id;
     throw Error('Check reply lost');
   }
   if(++reads===1)return data;
-  if(!data.statusAvailable)throw Error('Status unavailable');
-  return {...data,check_status:{...data.check_status,last_success_id:'new-check'}};
+  if(data.receipt==='unavailable')throw Error('Status unavailable');
+  return {...data,check_status:{...data.check_status,last_success_id:'new-check',
+    last_success_request_id:data.receipt==='this-check'?requestId:'a'.repeat(32)}};
 };
 """, """
 await click('#up-check');
-return {reads,writes,retry:!!$('#up-status-retry'),apply:!!$('#up-apply')};
-""", _payload(statusAvailable=status_available, worker_reserved=False,
+return {reads,writes,retry:!!$('#up-status-retry'),apply:!!$('#up-apply'),
+  generated:/^[0-9a-f]{32}$/.test(requestId)};
+""", _payload(receipt=receipt, worker_reserved=False,
               install={"kind": "git", "can_apply": True},
               check_status={"state": "available", "channel": "stable",
                             "last_success_channel": "stable", "last_success_id": "old-check"}))
-    assert result == {"reads": 2, "writes": 1, "retry": not status_available,
-                      "apply": status_available}
+    assert result == {"reads": 2, "writes": 1, "retry": receipt == "unavailable",
+                      "apply": receipt == "this-check", "generated": True}
 
 
 @pytest.mark.parametrize("busy", [False, True])
@@ -1071,7 +1075,8 @@ return {visible,submitted,paused,configWrites,
 """, _payload(preview={"number": 11, "head": "a" * 40, "backup_id": "backup-a"},
               replacement=replacement, check_status={"state": "current"}))
     assert result["configWrites"] == 0
-    assert result["submitted"][0] == {"name": "UpdateCheck"}
+    assert result["submitted"][0]["name"] == "UpdateCheck"
+    assert len(result["submitted"][0]["request_id"]) == 32
     if replacement:
         assert "Active preview: PR #22" in result["visible"]
         assert result["paused"] and result["pairedHeaders"]
@@ -1681,14 +1686,17 @@ def test_save_and_check_keeps_polling_after_a_lost_check_reply():
     """Preserve a server-confirmed running check while hiding stale Apply."""
     result = _update_actions("""
 const document={activeElement:null,body:{}};
-let reads=0;
-const j=async url=>{
+let reads=0,requestId;
+const j=async(url,options)=>{
   if(url==='/api/v1/config')return {};
-  if(url==='/api/v1/command')throw Error('Check reply lost');
+  if(url==='/api/v1/command'){
+    requestId=JSON.parse(options.body).request_id;
+    throw Error('Check reply lost');
+  }
   if(++reads===1)return data;
   return {...data,settings:{update_channel:'beta'},check_status:{
     state:'available',channel:'beta',last_success_channel:'beta',
-    last_success_id:reads===2?'old':'new',in_progress:reads===2}};
+    last_success_id:reads===2?'old':'new',last_success_request_id:reads===2?'':requestId,in_progress:reads===2}};
 };
 """, """
 $('#up-channel').value='beta';
@@ -1850,14 +1858,17 @@ return {whilePending,hasRetry:!!$('#up-status-retry')};
 def test_save_and_check_preserves_a_completed_status_after_a_lost_reply():
     """A fresh recovery receipt is enough after the channel was saved."""
     result = _update_actions("""
-let reads=0;
-const j=async url=>{
+let reads=0,requestId;
+const j=async(url,options)=>{
   if(url==='/api/v1/config')return {};
-  if(url==='/api/v1/command')throw Error('Check reply lost');
+  if(url==='/api/v1/command'){
+    requestId=JSON.parse(options.body).request_id;
+    throw Error('Check reply lost');
+  }
   if(++reads===1)return data;
   return {...data,settings:{update_channel:'beta'},check_status:{
     state:'available',channel:'beta',last_success_channel:'beta',
-    last_success_id:'new',in_progress:false}};
+    last_success_id:'new',last_success_request_id:requestId,in_progress:false}};
 };
 """, """
 $('#up-channel').value='beta';
@@ -2144,3 +2155,47 @@ return {apply:!!$('#up-apply'),message:$(message).innerHTML};
                             "last_success_channel": "stable", "last_success_id": "old"}))
     assert result["apply"] is (latest_receipt == "new")
     assert "Earlier check failed" in result["message"]
+
+
+@pytest.mark.parametrize("edited", [False, True])
+def test_external_saves_do_not_replace_an_unsaved_channel_choice(edited):
+    """A temporary match with server state cannot erase a user's edit."""
+    result = _update_actions("""
+let reads=0;
+const j=async()=>({...data,settings:{update_channel:['stable','alpha','beta'][Math.min(reads++,2)]}});
+""", """
+const channel=$('#up-channel');
+channel.value='stable';
+if(data.edited){channel.value='alpha';channel.onchange();}
+timers.shift()();
+await new Promise(resolve=>setImmediate(resolve));
+const first=channel.value;
+timers.shift()();
+await new Promise(resolve=>setImmediate(resolve));
+return {first,second:channel.value,reads};
+""", _payload(edited=edited, worker_reserved=False, plugin_update_pending=True),
+        timer="const timers=[];const setTimeout=callback=>timers.push(callback);")
+    assert result == {"first": "alpha", "second": "alpha" if edited else "beta", "reads": 3}
+
+
+def test_poll_recovery_clears_warning_but_keeps_previous_command_result():
+    """An idle read clears only the dedicated poll message."""
+    result = _update_actions("""
+let ready=false;
+const j=async()=>({...data,worker_reserved:ready?false:null});
+""", """
+$('#up-msg').innerHTML='Previous command result';
+now+=46000;
+timers.shift()();
+await new Promise(resolve=>setImmediate(resolve));
+const warning=$('#up-poll-msg').innerHTML;
+ready=true;
+await click('#up-status-retry');
+await new Promise(resolve=>setImmediate(resolve));
+return {warning,after:$('#up-poll-msg').innerHTML,command:$('#up-msg').innerHTML,
+  retry:!!$('#up-status-retry')};
+""", _payload(worker_reserved=None),
+        timer="let now=Date.now();Date.now=()=>now;const timers=[];const setTimeout=cb=>timers.push(cb);")
+    assert "Status is still unverified" in result["warning"]
+    assert result["after"] == "" and result["command"] == "Previous command result"
+    assert not result["retry"]

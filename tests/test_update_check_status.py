@@ -75,13 +75,16 @@ def test_successful_checks_have_distinct_ids_at_the_same_timestamp(tmp_path, mon
 
     monkeypatch.setattr("romarr.app.datetime", FixedTime)
 
-    def record(state):
-        svc._record_update_check(state, "test", checked_channel="stable", latest="1.8.2")
+    def record(state, request_id=""):
+        svc._record_update_check(state, "test", checked_channel="stable", latest="1.8.2",
+                                 request_id=request_id)
         return svc.update_status()["check_status"]
 
-    first = record("available")
-    failed = record("error")
+    first = record("available", "a" * 32)
+    failed = record("error", "b" * 32)
     second = record("available")
+    assert first["last_success_request_id"] == failed["last_success_request_id"] == "a" * 32
+    assert second["last_success_request_id"] == ""
     assert first["last_success_at"] == second["last_success_at"]
     assert failed["last_success_id"] == first["last_success_id"]
     assert first["last_success_id"] and second["last_success_id"]

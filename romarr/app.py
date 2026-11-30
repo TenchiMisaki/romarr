@@ -9347,7 +9347,7 @@ class ROMarr:
     def _record_update_check(self, state: str, reason: str, *,
                              checked_channel: str, latest: str = "",
                              error: str = "", checked_revision: str = "",
-                             latest_revision: str = "") -> None:
+                             latest_revision: str = "", request_id: str = "") -> None:
         """Persist one completed check without erasing the last good comparison.
 
         The legacy Boolean is cleared for unknown/error outcomes, rather than
@@ -9372,6 +9372,7 @@ class ROMarr:
             if state in ("current", "available"):
                 settings["_update_last_success"] = stamp
                 settings["_update_last_success_id"] = uuid.uuid4().hex
+                settings["_update_last_success_request_id"] = request_id
                 settings["_update_last_success_channel"] = checked_channel
                 settings["_update_last_success_version"] = latest
             self.store.save()
@@ -9418,6 +9419,7 @@ class ROMarr:
             "last_attempt_at": settings.get("_update_last_attempt") or "",
             "last_success_at": settings.get("_update_last_success") or "",
             "last_success_id": success_id,
+            "last_success_request_id": settings.get("_update_last_success_request_id") or "",
             "apply_check_consumed": bool(success_id and success_id == settings.get("_update_consumed_check_id")),
             "last_success_channel": settings.get("_update_last_success_channel") or "",
             "last_success_version": settings.get("_update_last_success_version") or "",
@@ -9432,11 +9434,12 @@ class ROMarr:
             "in_progress": in_progress,
         }
 
-    def check_update(self, *, manual: bool = False) -> dict:
+    def check_update(self, *, manual: bool = False, request_id: str = "") -> dict:
         """Check release tags or verified Nightly ancestry without stale writes.
 
         A Nightly check is always informational, including scheduled checks.
         Only the existing stable scheduled path may notify or apply.
+        The optional request ID correlates the reply to a browser action.
         """
         import requests as _requests
 
@@ -9486,7 +9489,7 @@ class ROMarr:
                     state, reason, checked_channel=channel,
                     checked_revision=running,
                     latest_revision=verdict.get("latest_revision", ""),
-                    error=verdict.get("error", ""))
+                    error=verdict.get("error", ""), request_id=request_id)
                 message = ("new Nightly available" if state == "available" else
                            "Nightly is up to date" if state == "current" else
                            verdict.get("error") or "could not verify Nightly update availability")
@@ -9496,7 +9499,7 @@ class ROMarr:
                         "update_available": state == "available",
                         "message": message}
             if channel in ("alpha", "beta", "rc"):
-                return release_controls.check_channel(self, channel, VERSION)
+                return release_controls.check_channel(self, channel, VERSION, request_id=request_id)
             if channel != "stable":
                 self._record_update_check("unknown", "unsupported_update_channel",
                                           checked_channel=channel)
@@ -9575,7 +9578,7 @@ class ROMarr:
             newer = compare_key(latest) > compare_key(VERSION)
             state = "available" if newer else "current"
             self._record_update_check(state, "stable_release_version",
-                                      latest=latest, checked_channel=channel)
+                                      latest=latest, checked_channel=channel, request_id=request_id)
 
             if newer and not manual:
                 with self._lock:
@@ -13846,6 +13849,11 @@ def make_handler(service: ROMarr):
                         str(body.get("directory") or ""),
                         delete_originals=bool(body.get("delete_originals")),
                         dry_run=bool(body.get("dry_run"))))
+                if name == "UpdateCheck" and "request_id" in body:
+                    request_id = body["request_id"]
+                    if not isinstance(request_id, str) or not re.fullmatch(r"[0-9a-f]{32}", request_id):
+                        return self._json(400, {"error": "Invalid update check request ID"})
+                    return self._json(200, service.check_update(manual=True, request_id=request_id))
                 if name == "ApplyUpdate" and "target" in body:
                     target = body["target"]
                     if (not isinstance(target, dict)

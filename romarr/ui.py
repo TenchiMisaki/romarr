@@ -9362,7 +9362,8 @@ RENDER.update=async()=>{
     return;
   }
   let manualCheckPending=false, channelSavePending=false, applyPending=false, previewPending=false;
-  let freshCheckRequired=false, freshCheckAfter='', pendingWorker=null, statusRetryRequired=false;
+  let freshCheckRequired=false, freshCheckAfter='', freshCheckRequest='';
+  let pendingWorker=null, statusRetryRequired=false, channelEdited=false;
   let unverifiedPreviewRequest=null, legacyCheckReady=false, verifiedWorkerLog=null;
   const actionPending=()=>manualCheckPending||channelSavePending||applyPending||previewPending;
   const workerStatusBlocks=data=>data.preview_request_pending===true
@@ -9546,6 +9547,7 @@ RENDER.update=async()=>{
   const shell='<section class="card update-overview" aria-labelledby="update-heading"><div class="update-head">'
     +'<div id="up-update-heading"></div><div class="update-check-controls">'
     +'<div id="up-update-actions" class="row"></div><div id="up-msg" role="status" aria-live="polite"></div>'
+    +'<div id="up-poll-msg" role="status" aria-live="polite"></div>'
     +'</div></div><p class="help update-install">Check now only checks for updates.</p>'
     +'<div id="up-version-comparison"></div></section><div id="up-settings-card"></div>';
   $('#page').innerHTML=shell
@@ -9573,8 +9575,12 @@ RENDER.update=async()=>{
     const message=$(selector);
     if(message)message.innerHTML='<p class="'+(bad?'update-action-error':'')+'">'+esc(text)+'</p>';
   };
-  const cmd=(name,target,timeout)=>updateRequest('/api/v1/command',
-    {method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(target?{name,target}:{name})},timeout);
+  const cmd=(name,target,timeout,requestId)=>updateRequest('/api/v1/command',
+    {method:'POST',headers:{'content-type':'application/json'},
+      body:JSON.stringify(requestId?{name,request_id:requestId}:target?{name,target}:{name})},timeout);
+  const newRequestId=()=>Array.from(globalThis.crypto.getRandomValues(new Uint8Array(16)),
+    byte=>byte.toString(16).padStart(2,'0')).join('');
+  const workerStatusUnverified=()=>workerStatusBlocks(d)&&(verifiedWorkerLog===null||d.update_log!==verifiedWorkerLog);
   const startWorker=(result,selector)=>{
     // A status request started before acknowledgement cannot describe this worker.
     request++;
@@ -9603,8 +9609,9 @@ RENDER.update=async()=>{
   let updatingPlugins=false, pluginRefreshPending=false;
   let pluginStatusUnverified=false, pluginInventoryStale=false, pluginInventoryGeneration=0;
   const successId=data=>data.check_status?.last_success_id||'';
-  const requireFreshCheck=()=>{
+  const requireFreshCheck=(requestId='')=>{
     freshCheckAfter=successId(d);
+    freshCheckRequest=requestId;
     freshCheckRequired=true;
     legacyCheckReady=false;
     request++;
@@ -9616,17 +9623,18 @@ RENDER.update=async()=>{
     const data=await readUpdateStatus(timeout);
     if(!currentUpdate()||generation!==request||(background&&actionPending())
         ||!data||data.error||typeof data.running_version!=='string')return false;
-    const previousChannel=d.settings?.update_channel||'stable';
     const savedChannel=data.settings?.update_channel||'stable';
-    if(!channelSavePending&&channelSelect.value===previousChannel&&previousChannel!==savedChannel){
+    if(!channelSavePending&&!channelEdited&&channelSelect.value!==savedChannel){
       channelSelect.value=savedChannel;
-      channelSelect.onchange();
+      resetReleaseList();
     }
     d=data;
     const check=d.check_status;
     if(freshCheckRequired&&check?.channel===savedChannel&&check.last_success_channel===savedChannel
-        &&!check.in_progress&&['available','current'].includes(check.state)&&successId(d)&&successId(d)!==freshCheckAfter){
+        &&!check.in_progress&&['available','current'].includes(check.state)&&successId(d)&&successId(d)!==freshCheckAfter
+        &&(!freshCheckRequest||check.last_success_request_id===freshCheckRequest)){
       freshCheckRequired=false;
+      freshCheckRequest='';
     }
     if(unverifiedPreviewRequest){
       if(unverifiedPreviewRequest.id===d.last_preview_request_id){
@@ -9646,6 +9654,9 @@ RENDER.update=async()=>{
     legacyCheckReady=d.worker_reserved===undefined;
     if(!unverifiedPreviewRequest&&typeof d.worker_reserved==='boolean')statusRetryRequired=false;
     observeWorker();
+    if(!pendingWorker&&!statusRetryRequired&&!workerStatusUnverified()&&!check?.in_progress){
+      $('#up-poll-msg').replaceChildren();
+    }
     renderSummary(d);
     bindCheck();
     renderPreview();
@@ -9665,7 +9676,7 @@ RENDER.update=async()=>{
   };
   const invalidateCheck=(inProgress=false)=>{
     if(!currentUpdate())return;
-    requireFreshCheck();
+    requireFreshCheck(freshCheckRequest);
     d={...d,check_status:{...d.check_status,state:'error',reason:'request_failed',in_progress:inProgress,latest_revision:''}};
     renderSummary(d);
     bindCheck();
@@ -9700,18 +9711,23 @@ RENDER.update=async()=>{
       if(generation===pollGeneration){
         polling=false;
         if(currentUpdate()&&pendingWorker){
-          say('The updater has not reported a result yet. Use Refresh status to check again.',false,pendingWorker.selector);
+          say('The updater has not reported a result yet. Use Refresh status to check again.',false,'#up-poll-msg');
         }else if(currentUpdate()){
-          const unresolvedWorker=workerStatusBlocks(d)
-            &&(verifiedWorkerLog===null||d.update_log!==verifiedWorkerLog);
-          if(statusRetryRequired||unresolvedWorker||d.check_status?.in_progress){
-            say('Status is still unverified. Use Refresh status to check again.');
+          if(statusRetryRequired||workerStatusUnverified()||d.check_status?.in_progress){
+            say('Status is still unverified. Use Refresh status to check again.',false,'#up-poll-msg');
           }else if(pluginStatusUnverified||pluginInventoryStale||d.plugin_update_pending===true){
             say('Plugin status is still unverified. Use Refresh status to check again.',true,'#up-plugin-msg');
           }
         }
       }
     }
+  };
+  const checkCommand=async timeout=>{
+    const id=newRequestId();
+    freshCheckRequest=id;
+    const result=await cmd('UpdateCheck',null,timeout,id);
+    freshCheckRequest='';
+    return result;
   };
   const run=async(button,name,target=null)=>{
     const selector='#up-msg';
@@ -9733,7 +9749,7 @@ RENDER.update=async()=>{
     button.disabled=true;
     say('Working…',false,selector);
     try{
-      const result=await cmd(name,target);
+      const result=await (manualCheck?checkCommand():cmd(name,target));
       if(!currentUpdate())return;
       if(name==='UpdateCheck'){
         if(result.error&&!result.busy)throw Error(result.error);
@@ -9919,13 +9935,14 @@ RENDER.update=async()=>{
       if(saved.error)throw Error(saved.error);
       confirmed=true;
       if(currentUpdate()){
+        channelEdited=false;
         requireFreshCheck();
         d={...d,settings:{...d.settings,update_channel:channel},
           check_status:{...d.check_status,channel,state:'unknown',reason:'channel_saved',latest_revision:''}};
         renderSummary(d);
         bindCheck();
       }
-      let result=await cmd('UpdateCheck');
+      let result=await checkCommand();
       if(result.busy){
         advancedSay('Channel saved. Waiting for the current check to finish…');
         busyDeadline=Date.now()+15000;
@@ -9938,7 +9955,7 @@ RENDER.update=async()=>{
           if(status.settings?.update_channel!==channel){
             if(currentUpdate()){
               select.value=status.settings?.update_channel||'stable';
-              select.onchange();
+              resetReleaseList();
               advancedSay('The saved channel changed before this check could start.',true);
             }
             return;
@@ -9947,7 +9964,7 @@ RENDER.update=async()=>{
             const timeLeft=busyDeadline-Date.now();
             if(timeLeft>0){
               if(currentUpdate())requireFreshCheck();
-              result=await cmd('UpdateCheck',null,timeLeft);
+              result=await checkCommand(timeLeft);
             }
             break;
           }
@@ -9969,7 +9986,7 @@ RENDER.update=async()=>{
       const savedChannel=d.settings?.update_channel||'stable';
       if(refreshed&&savedChannel!==channel){
         select.value=savedChannel;
-        select.onchange();
+        resetReleaseList();
         const label=channels.find(([value])=>value===savedChannel)?.[1]||savedChannel;
         advancedSay('The saved channel changed to '+label+' before this check finished.',true);
         return;
@@ -9986,7 +10003,8 @@ RENDER.update=async()=>{
         const persisted=d.settings?.update_channel||'stable';
         if(refreshed&&select.value!==persisted){
           select.value=persisted;
-          select.onchange();
+          channelEdited=false;
+          resetReleaseList();
         }
         const verified=confirmed&&refreshed&&!freshCheckRequired
           &&(d.settings?.update_channel||'stable')===channel;
@@ -10012,11 +10030,15 @@ RENDER.update=async()=>{
   const channelSelect=$('#up-channel'), releaseButton=$('#up-releases'), releaseList=$('#up-release-list');
   let releaseRequest=0;
   const releaseSay=(message,bad)=>say(message,bad,'#up-release-message');
-  channelSelect.onchange=()=>{
+  const resetReleaseList=()=>{
     releaseRequest++;
     releaseList.replaceChildren();
     releaseSay('');
     releaseButton.disabled=false;
+  };
+  channelSelect.onchange=()=>{
+    channelEdited=channelSelect.value!==(d.settings?.update_channel||'stable');
+    resetReleaseList();
   };
   releaseButton.onclick=async()=>{
     const channel=channelSelect.value, generation=++releaseRequest;

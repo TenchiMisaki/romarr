@@ -72,6 +72,22 @@ def test_apply_command_passes_the_displayed_target_to_the_service(endpoint, monk
     assert captured == [{"displayed_target": target}, {}]
 
 
+def test_update_check_command_accepts_only_a_well_formed_correlation_id(endpoint, monkeypatch):
+    """Keep old command clients working and pass a new identifier to the checker."""
+    captured = []
+    monkeypatch.setattr(ROMarr, "check_update",
+                        lambda self, **kwargs: captured.append(kwargs) or {"ok": True})
+    url = endpoint + "/api/v1/command"
+    headers = {"X-Api-Key": "test-update-owner"}
+    request_id = "a" * 32
+    for value, status in [(request_id, 200), ("wrong-shape", 400), (None, 400)]:
+        response = requests.post(url, headers=headers, timeout=5,
+                                 json={"name": "UpdateCheck", "request_id": value})
+        assert response.status_code == status
+    assert requests.post(url, headers=headers, timeout=5, json={"name": "UpdateCheck"}).json()["ok"]
+    assert captured == [{"manual": True, "request_id": request_id}, {"manual": True}]
+
+
 @pytest.mark.parametrize("enabled", [True, False])
 def test_update_summary_reads_preferences_saved_by_general(endpoint, enabled):
     """The existing settings route feeds the Update summary without a second store."""
