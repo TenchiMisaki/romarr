@@ -1041,6 +1041,42 @@ return {reads,applyVisible:!!$('#up-apply'),message:$('#up-msg').innerHTML};
     assert "Update check complete" in result["message"]
 
 
+@pytest.mark.parametrize("active_preview", [False, True])
+def test_running_check_blocks_update_page_writes_until_status_is_idle(active_preview):
+    """Keep mutation actions paused while another update check is running."""
+    result = _update_actions("""
+const document={activeElement:null,body:{}};
+let checkActive=true, writes=[];
+const j=async url=>{
+  if(url==='/api/v1/update/pr')return {number:22,title:'Preview',head:'a'.repeat(40),
+    base:'b'.repeat(40),checks_passed:true};
+  if(url==='/api/v1/update')return {...data,check_status:{...data.check_status,in_progress:checkActive}};
+  writes.push(url);
+  return {ok:false};
+};
+""", """
+if(!data.preview){
+  $('#up-pr-number').value='22';
+  await click('#up-pr-inspect');
+  $('#up-pr-ack').value='APPLY PR #22';
+}
+const previewAction=data.preview?'#up-pr-restore':'#up-pr-apply';
+const previewDisabled=() => data.preview
+  ? $('#up-active-preview').innerHTML.includes('id="up-pr-restore" disabled')
+  : $(previewAction).disabled;
+const blocked=[$('#up-channel-save').disabled,previewDisabled()];
+await click('#up-channel-save');
+await click(previewAction);
+checkActive=false;
+await click('#up-status-retry');
+await new Promise(resolve=>setImmediate(resolve));
+return {blocked,writes,enabled:[!$('#up-channel-save').disabled,!$(previewAction).disabled]};
+""", _payload(install={"kind": "git", "can_apply": True}, worker_reserved=False,
+              preview={"number": 11, "head": "a" * 40, "backup_id": "backup-a"}
+              if active_preview else None))
+    assert result == {"blocked": [True, True], "writes": [], "enabled": [True, True]}
+
+
 @pytest.mark.parametrize("replacement", [True, False])
 def test_restore_tracks_the_visible_preview_and_blocks_conflicting_actions(replacement):
     result = _update_actions("""
@@ -2261,7 +2297,7 @@ return {reconciled,final:channel.value,read};
 def test_preview_retry_requires_an_idle_status_read_after_the_failed_post():
     """The pre-request idle snapshot cannot make Retry preview action available."""
     result = _update_actions("""
-let blocked=false,attempts=0;
+let blocked=false,checkActive=false,attempts=0;
 const j=async url=>{
   if(url==='/api/v1/update/pr')return {number:22,title:'Review',head:'a'.repeat(40),
     base:'c'.repeat(40),checks_passed:true};
@@ -2271,7 +2307,7 @@ const j=async url=>{
     throw Error('Reply lost');
   }
   if(blocked)throw Error('Status unavailable');
-  return data;
+  return {...data,check_status:{...data.check_status,in_progress:checkActive}};
 };
 """, """
 $('#up-pr-number').value='22';
@@ -2280,13 +2316,19 @@ $('#up-pr-ack').value='APPLY PR #22';
 await click('#up-pr-apply');
 const before=!!$('#up-preview-retry'),refresh=!!$('#up-status-retry');
 blocked=false;
+checkActive=true;
 await click('#up-status-retry');
 await new Promise(resolve=>setImmediate(resolve));
-return {before,refresh,after:!!$('#up-preview-retry'),attempts};
+const whileChecking=!!$('#up-preview-retry');
+checkActive=false;
+await click('#up-status-retry');
+await new Promise(resolve=>setImmediate(resolve));
+return {before,refresh,whileChecking,after:!!$('#up-preview-retry'),attempts};
 """, _payload(install={"kind": "git", "can_apply": True}, worker_reserved=False,
               preview_request_pending=False),
         timer="const timers=[];const setTimeout=cb=>timers.push(cb);")
-    assert result == {"before": False, "refresh": True, "after": True, "attempts": 1}
+    assert result == {"before": False, "refresh": True, "whileChecking": False,
+                      "after": True, "attempts": 1}
 
 
 @pytest.mark.parametrize("moved_focus", [False, True])

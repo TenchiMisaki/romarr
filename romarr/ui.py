@@ -9369,11 +9369,12 @@ RENDER.update=async()=>{
   const workerStatusBlocks=data=>data.preview_request_pending===true
     ||data.worker_reserved===true||data.worker_reserved===null;
   const operationBlocked=(checkOnly=false)=>actionPending()||pendingWorker!==null||workerStatusBlocks(d)
-    ||(statusRetryRequired&&!(checkOnly&&legacyCheckReady));
+    ||d.check_status?.in_progress===true||(statusRetryRequired&&!(checkOnly&&legacyCheckReady));
   const validPreviewGuard=value=>typeof value==='string'&&/^[0-9a-f]{32}$/.test(value);
   const canRetryPreview=data=>previewRetryVerified&&validPreviewGuard(unverifiedPreviewRequest?.guard)
     &&data.preview_request_guard===unverifiedPreviewRequest.guard
-    &&data.preview_request_pending===false&&data.worker_reserved===false;
+    &&data.preview_request_pending===false&&data.worker_reserved===false
+    &&data.check_status?.in_progress!==true;
   const inst=d.install||{};
   const channels=[['stable','Stable'],['rc','Release candidate'],['beta','Beta'],['alpha','Alpha'],['nightly','Nightly']];
   const validSha=value=>typeof value==='string'&&/^[0-9a-f]{40}$/i.test(value);
