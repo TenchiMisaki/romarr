@@ -911,11 +911,13 @@ const j=async(url,options)=>{
 """, """
 await click('#up-check');
 return {reads,writes,retry:!!$('#up-status-retry'),apply:!!$('#up-apply'),
-  generated:/^[0-9a-f]{32}$/.test(requestId)};
+  generated:/^[0-9a-f]{32}$/.test(requestId),message:$('#up-msg').innerHTML};
 """, _payload(receipt=receipt, worker_reserved=False,
               install={"kind": "git", "can_apply": True},
               check_status={"state": "available", "channel": "stable",
                             "last_success_channel": "stable", "last_success_id": "old-check"}))
+    message = result.pop("message")
+    assert ("Update check complete" if receipt == "this-check" else "Check reply lost") in message
     assert result == {"reads": 2, "writes": 1, "retry": receipt == "unavailable",
                       "apply": receipt == "this-check", "generated": True}
 
@@ -2245,3 +2247,34 @@ return {reconciled,final:channel.value,read};
         timer="const timers=[];const setTimeout=cb=>timers.push(cb);")
     assert result == {"reconciled": "rc" if edited_again else "beta",
                       "final": "rc" if edited_again else "alpha", "read": 4}
+
+
+def test_preview_retry_requires_an_idle_status_read_after_the_failed_post():
+    """The pre-request idle snapshot cannot make Retry preview action available."""
+    result = _update_actions("""
+let blocked=false,attempts=0;
+const j=async url=>{
+  if(url==='/api/v1/update/pr')return {number:22,title:'Review',head:'a'.repeat(40),
+    base:'c'.repeat(40),checks_passed:true};
+  if(url==='/api/v1/update/pr/apply'){
+    attempts++;
+    blocked=true;
+    throw Error('Reply lost');
+  }
+  if(blocked)throw Error('Status unavailable');
+  return data;
+};
+""", """
+$('#up-pr-number').value='22';
+await click('#up-pr-inspect');
+$('#up-pr-ack').value='APPLY PR #22';
+await click('#up-pr-apply');
+const before=!!$('#up-preview-retry'),refresh=!!$('#up-status-retry');
+blocked=false;
+await click('#up-status-retry');
+await new Promise(resolve=>setImmediate(resolve));
+return {before,refresh,after:!!$('#up-preview-retry'),attempts};
+""", _payload(install={"kind": "git", "can_apply": True}, worker_reserved=False,
+              preview_request_pending=False),
+        timer="const timers=[];const setTimeout=cb=>timers.push(cb);")
+    assert result == {"before": False, "refresh": True, "after": True, "attempts": 1}

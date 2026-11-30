@@ -9364,14 +9364,14 @@ RENDER.update=async()=>{
   let manualCheckPending=false, channelSavePending=false, applyPending=false, previewPending=false;
   let freshCheckRequired=false, freshCheckAfter='', freshCheckRequest='';
   let pendingWorker=null, statusRetryRequired=false, channelEdited=false, submittedChannel=null;
-  let unverifiedPreviewRequest=null, legacyCheckReady=false, verifiedWorkerLog=null;
+  let unverifiedPreviewRequest=null, previewRetryVerified=false, legacyCheckReady=false, verifiedWorkerLog=null;
   const actionPending=()=>manualCheckPending||channelSavePending||applyPending||previewPending;
   const workerStatusBlocks=data=>data.preview_request_pending===true
     ||data.worker_reserved===true||data.worker_reserved===null;
   const operationBlocked=(checkOnly=false)=>actionPending()||pendingWorker!==null||workerStatusBlocks(d)
     ||(statusRetryRequired&&!(checkOnly&&legacyCheckReady));
   const validPreviewGuard=value=>typeof value==='string'&&/^[0-9a-f]{32}$/.test(value);
-  const canRetryPreview=data=>validPreviewGuard(unverifiedPreviewRequest?.guard)
+  const canRetryPreview=data=>previewRetryVerified&&validPreviewGuard(unverifiedPreviewRequest?.guard)
     &&data.preview_request_guard===unverifiedPreviewRequest.guard
     &&data.preview_request_pending===false&&data.worker_reserved===false;
   const inst=d.install||{};
@@ -9641,6 +9641,7 @@ RENDER.update=async()=>{
       freshCheckRequest='';
     }
     if(unverifiedPreviewRequest){
+      previewRetryVerified=true;
       if(unverifiedPreviewRequest.id===d.last_preview_request_id){
         unverifiedPreviewRequest=null;
         say('ROMarr received the previous preview request. Check the running build and self-update log to verify the result.',false,'#up-advanced-message');
@@ -9789,13 +9790,17 @@ RENDER.update=async()=>{
     }catch(error){
       if(!currentUpdate())return;
       if(manualCheck){
+        const recoveringRequest=freshCheckRequest;
         const refreshed=await refresh(false,5000);
         if(!currentUpdate())return;
         if(!refreshed){
           statusRetryRequired=true;
           invalidateCheck();
         }
-        say(error.message+(!refreshed?' Use Refresh status to check again.':''),true,selector);
+        const recovered=refreshed&&recoveringRequest&&!freshCheckRequired
+          &&d.check_status?.last_success_request_id===recoveringRequest;
+        if(recovered)say('Update check complete.',false,selector);
+        else say(error.message+(!refreshed?' Use Refresh status to check again.':''),true,selector);
       }else{
         if(![400,401,403].includes(error.responseStatus))requireFreshCheck();
         await verifyWorkerStatus();
@@ -10096,6 +10101,7 @@ RENDER.update=async()=>{
     if(!currentUpdate()||actionPending()||!validPreviewGuard(d.preview_request_guard))return false;
     if(request.id ? request!==unverifiedPreviewRequest||!canRetryPreview(d) : operationBlocked())return false;
     previewPending=true;
+    previewRetryVerified=false;
     button.disabled=true;
     $('#up-channel-save').disabled=true;
     renderSummary(d);
