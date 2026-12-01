@@ -10026,7 +10026,8 @@ RENDER.update=async()=>{
       submittedChannel=null;
       if(saved?.error)throw Error(saved.error);
       confirmed=true;
-      if(RENDER.update.channelSave===save)delete RENDER.update.deferredChannelCheck;
+      if(RENDER.update.channelSave!==save)return;
+      delete RENDER.update.deferredChannelCheck;
       if(currentUpdate()){
         channelEdited=false;
         requireFreshCheck();
@@ -10044,6 +10045,7 @@ RENDER.update=async()=>{
           const remaining=busyDeadline-Date.now();
           if(remaining<=0)break;
           const status=currentUpdate()?(await refresh(false,remaining)?d:null):await readUpdateStatus(remaining);
+          if(RENDER.update.channelSave!==save)return;
           if(!status||status.error||typeof status.running_version!=='string')continue;
           if(status.settings?.update_channel!==channel){
             if(currentUpdate()){

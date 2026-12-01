@@ -2330,6 +2330,39 @@ return {commands,reads,notice:$('#up-advanced-message').innerHTML};
 
 
 
+
+def test_late_save_reply_does_not_recheck_a_newer_saved_channel():
+    """A superseded Save and check must not replace the newer check receipt."""
+    result = _update_actions("""
+const document={activeElement:null,body:{}};
+let activePage='update',pageVersion=1,saved='stable',finishBeta,checks=[];
+const j=async(url,options)=>{
+  if(url==='/api/v1/config'){
+    saved=JSON.parse(options.body).update_channel;
+    if(saved==='beta')return new Promise(resolve=>{finishBeta=()=>resolve({});});
+    return {};
+  }
+  if(url==='/api/v1/command'){
+    checks.push(saved);
+    return {ok:true,state:'current'};
+  }
+  return {...data,settings:{update_channel:saved,update_check:false}};
+};
+""", """
+$('#up-channel').value='beta';
+const older=click('#up-channel-save');
+while(!finishBeta)await Promise.resolve();
+pageVersion++;
+await RENDER.update();
+$('#up-channel').value='alpha';
+await click('#up-channel-save');
+finishBeta();
+await older;
+return {checks,saved};
+""", _payload(worker_reserved=False))
+    assert result == {"checks": ["alpha"], "saved": "alpha"}
+
+
 @pytest.mark.parametrize("changed", [False, True])
 def test_deferred_saved_channel_check_survives_navigation(changed):
     """Retry the saved channel after a busy check outlasts the initial wait."""
