@@ -204,9 +204,10 @@ def run(args):
 
 def finalize(args):
     """Publish sanitized accounting and independently verify the live source."""
+    repository = source_repository()
     target = read(args.private / "pin.json")
     args.public.mkdir(parents=True, exist_ok=False)
-    summary = {"schema": 1, "repository": source_repository(), "tested_head": sha(target["head"]),
+    summary = {"schema": 1, "repository": repository, "tested_head": sha(target["head"]),
                "tested_base": sha(target["base"]), "scope": args.scope,
                "environment": "FAIL", "test": "NOT_RUN", "collection": "FAIL",
                "source": "STALE_OR_UNVERIFIED", "exit": None, "counts": None}

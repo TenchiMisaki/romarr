@@ -131,7 +131,7 @@ def test_missing_runtime_is_environment_failure(args, monkeypatch):
     assert ci.read(args.private / "run.json") == dict(environment="FAIL", test="NOT_RUN", exit=None)
 
 
-@pytest.mark.parametrize("repository", ["BlizzHacker/romarr", "TenchiMisaki/romarr"])
+@pytest.mark.parametrize("repository", [ci.REPOSITORY, "TenchiMisaki/romarr"])
 def test_workflow_base_identity_and_full_sha_are_required(monkeypatch, repository):
     monkeypatch.setenv("GITHUB_REPOSITORY", repository)
     data = dict(number=188, state="open", head=dict(sha=HEAD),
@@ -145,6 +145,18 @@ def test_workflow_base_identity_and_full_sha_are_required(monkeypatch, repositor
         ci.live("188", "", fetch=lambda _: data)
     with pytest.raises(ValueError, match="invalid PR"):
         ci.live("../../188", "", fetch=lambda _: data)
+
+
+@pytest.mark.parametrize("repository", [None, "fork/romarr"])
+def test_finalize_rejects_unsupported_repository_without_output(args, monkeypatch, repository):
+    prepared(args, monkeypatch)
+    if repository is None:
+        monkeypatch.delenv("GITHUB_REPOSITORY")
+    else:
+        monkeypatch.setenv("GITHUB_REPOSITORY", repository)
+    with pytest.raises(ci.SourcePinError, match="workflow repository"):
+        ci.finalize(args)
+    assert not args.public.exists()
 
 
 def test_metadata_api_retries_server_errors_only(monkeypatch):
