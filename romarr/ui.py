@@ -9786,7 +9786,10 @@ RENDER.update=async()=>{
           void poll(true);
         }else if(!refreshed||(result.ok===false&&freshCheckRequired))invalidateCheck(refreshed&&d.check_status?.in_progress===true);
         if(result.ok!==false&&!result.busy&&!checkResultVerified(result,refreshed,checkChannel)){
-          say('Could not verify the update check. Try Check now again.',true,selector);
+          if(!refreshed&&['available','current'].includes(result.state)&&freshCheckRequest){
+            checkRecovery={id:freshCheckRequest,selector,text:'Update check complete.'};
+          }
+          say('Could not verify the update check. '+(checkRecovery?'Use Refresh status to check again.':'Try Check now again.'),true,selector);
           return;
         }
       }else if(result.stale){
@@ -10031,8 +10034,8 @@ RENDER.update=async()=>{
             if(timeLeft>0){
               if(currentUpdate())requireFreshCheck();
               result=await checkCommand(timeLeft);
+              if(!result.busy)break;
             }
-            break;
           }
         }
         if(!currentUpdate())return;
@@ -10059,7 +10062,11 @@ RENDER.update=async()=>{
       }
       if(!refreshed||(result.ok===false&&freshCheckRequired))invalidateCheck(refreshed&&d.check_status?.in_progress===true);
       const verified=checkResultVerified(result,refreshed,channel);
-      advancedSay(!verified&&result.ok!==false?'Channel saved. Could not verify its update status.':result.error||result.message||'Channel saved',!verified||result.ok===false);
+      if(!refreshed&&result.ok!==false&&['available','current'].includes(result.state)&&freshCheckRequest){
+        checkRecovery={id:freshCheckRequest,selector:'#up-advanced-message',text:'Channel saved. Update check complete.'};
+      }
+      const unverified='Channel saved. Could not verify its update status.'+(checkRecovery?' Use Refresh status to check again.':'');
+      advancedSay(!verified&&result.ok!==false?unverified:result.error||result.message||'Channel saved',!verified||result.ok===false);
     }catch(error){
       if(currentUpdate()){
         const remaining=busyDeadline===null?5000:Math.min(5000,busyDeadline-Date.now());
@@ -10092,7 +10099,7 @@ RENDER.update=async()=>{
         select.disabled=false;
         renderSummary(d);
         bindCheck();
-        if(statusRetryRequired||d.check_status?.in_progress)void poll();
+        if(statusRetryRequired||d.check_status?.in_progress||checkRecovery)void poll();
         flushPluginRefresh();
       }
     }

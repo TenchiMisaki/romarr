@@ -1321,28 +1321,32 @@ return {checks,summary:$('#up-settings-card').innerHTML,
     assert ("Channel saved. Check offline" if put_ok else "Save rejected") in result["message"]
 
 
-def test_save_and_check_retries_once_when_the_old_check_finishes():
+@pytest.mark.parametrize("busy_checks", [1, 2])
+def test_save_and_check_retries_when_the_old_check_finishes(busy_checks):
     result = _update_actions("""
 let saved=false,checks=0,requestId;
 const j=async(url,options)=>{
   if(url==='/api/v1/config'){saved=true;return {};}
   if(url==='/api/v1/command'){
     requestId=JSON.parse(options.body).request_id;
-    return ++checks===1?{ok:false,busy:true}:{ok:true,state:'current',message:'Beta checked'};
+    return ++checks<=data.busy_checks?{ok:false,busy:true}:{ok:true,state:'current',message:'Beta checked'};
   }
   return saved?{...data,settings:{update_channel:'beta'},check_status:{state:'current',
-    channel:'beta',last_success_channel:'beta',last_success_id:checks>=2?'new-check':'',last_success_request_id:requestId}}:data;
+    channel:'beta',last_success_channel:'beta',last_success_id:checks>data.busy_checks?'new-check':'',last_success_request_id:requestId}}:data;
 };
 """, """
 $('#up-channel').value='beta';
 const save=click('#up-channel-save');
-while(!timers.length)await Promise.resolve();
-timers.shift()();
+for(let step=0;step<data.busy_checks;step++){
+  await new Promise(resolve=>setImmediate(resolve));
+  timers.shift()?.();
+}
 await save;
 return {checks,message:$('#up-advanced-message').innerHTML};
-""", _payload(settings={"update_channel": "stable"}),
+""", _payload(busy_checks=busy_checks, settings={"update_channel": "stable"}),
         timer="const timers=[];const setTimeout=callback=>timers.push(callback);")
-    assert result["checks"] == 2 and "Beta checked" in result["message"]
+    assert result["checks"] == busy_checks + 1
+    assert "Beta checked" in result["message"]
 
 
 def test_failed_check_displays_last_successful_release_for_the_same_channel():
@@ -2628,6 +2632,50 @@ return {scheduled,reads,apply:!!$('#up-apply')};
               check_status={"state": "available", "channel": "stable", "last_success_id": "old"}),
         timer="const timers=[];const setTimeout=callback=>timers.push(callback);")
     assert result == {"scheduled": True, "reads": 3, "apply": matches}
+
+
+@pytest.mark.parametrize("action,reply_lost", [
+    ("#up-check", False), ("#up-channel-save", False), ("#up-channel-save", True),
+])
+def test_check_recovery_waits_for_its_receipt_after_status_cannot_verify(action, reply_lost):
+    """Recover the same request after a failed status read or an initially idle read."""
+    result = _update_actions("""
+const document={activeElement:null,body:{}};
+let requestId, reads=0, checks=0;
+const j=async(url, options)=>{
+  if(url==='/api/v1/config')return {};
+  if(url==='/api/v1/command'){
+    requestId=JSON.parse(options.body).request_id;
+    checks++;
+    if(data.reply_lost)throw Error('Check reply lost');
+    return {ok:true,state:'available'};
+  }
+  if(++reads===1)return data;
+  if(reads===2){
+    if(!data.reply_lost)throw Error('Status unavailable');
+    return data;
+  }
+  return {...data,check_status:{...data.check_status,last_success_channel:'stable',
+    last_success_id:'new',last_success_request_id:reads===3?'other-request':requestId}};
+};
+""", """
+$('#up-channel').value='stable';
+await click(data.action);
+const region=data.action==='#up-check'?'#up-msg':'#up-advanced-message';
+const offered=!!$('#up-status-retry'), startApply=!!$('#up-apply');
+timers.shift()?.();
+await new Promise(resolve=>setImmediate(resolve));
+const unrelatedApply=!!$('#up-apply');
+timers.shift()?.();
+await new Promise(resolve=>setImmediate(resolve));
+return {offered,startApply,unrelatedApply,checks,endApply:!!$('#up-apply'),
+  recovered:$(region).innerHTML.includes('Update check complete.')};
+""", _payload(action=action, reply_lost=reply_lost, worker_reserved=False,
+              install={"kind": "git", "can_apply": True},
+              check_status={"state": "available", "channel": "stable", "last_success_id": "old"}),
+        timer="const timers=[];const setTimeout=callback=>timers.push(callback);")
+    assert result == {"offered": True, "startApply": False, "unrelatedApply": False,
+                      "checks": 1, "endApply": True, "recovered": True}
 
 
 def test_unverified_plugin_reply_keeps_worker_actions_blocked_until_explicit_idle():
