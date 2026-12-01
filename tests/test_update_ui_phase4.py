@@ -1132,7 +1132,8 @@ await restore;
 return {visible,submitted,paused,configWrites,
   pairedHeaders:/^[0-9a-f]{32}$/.test(restoreHeaders['X-ROMarr-Preview-Request'])
     &&restoreHeaders['X-ROMarr-Preview-Guard']===data.preview_request_guard};
-""", _payload(preview={"number": 11, "head": "a" * 40, "backup_id": "backup-a"},
+""", _payload(install={"kind": "git", "can_apply": True},
+              preview={"number": 11, "head": "a" * 40, "backup_id": "backup-a"},
               replacement=replacement, check_status={"state": "current"}))
     assert result["configWrites"] == 0
     assert result["submitted"][0]["name"] == "UpdateCheck"
@@ -1205,7 +1206,8 @@ await new Promise(resolve=>setImmediate(resolve));
 return {blockedWithIdleWorker,blockedWithDifferentReceipt,
   unlocked:!$('#up-channel-save').disabled,hasId:/^[0-9a-f]{32}$/.test(requestId),
   accounted:$('#up-advanced-message').innerHTML.includes('received the previous preview request')};
-""", _payload(worker_reserved=False, preview_request_pending=False,
+""", _payload(install={"kind": "git", "can_apply": True},
+              worker_reserved=False, preview_request_pending=False,
               preview={"number": 11, "head": "a" * 40, "backup_id": "backup-a"}),
         timer="const setTimeout=()=>{};")
     assert result == {"blockedWithIdleWorker": True, "blockedWithDifferentReceipt": True,
@@ -1225,7 +1227,8 @@ await click('#up-channel-save');
 await click('#up-pr-restore');
 return {writes,restoreDisabled:$('#up-active-preview').innerHTML.includes('id="up-pr-restore" disabled'),
   notice:$('#up-update-heading').innerHTML};
-""", _payload(worker_reserved=True,
+""", _payload(install={"kind": "git", "can_apply": True},
+              worker_reserved=True,
               preview={"number": 11, "head": "a" * 40, "backup_id": "backup-a"}))
     assert result["writes"] == 0 and result["restoreDisabled"]
     assert "An updater is running or needs recovery." in result["notice"]
@@ -1531,7 +1534,8 @@ const retry=!!$('#up-preview-retry');
 const message=$('#up-advanced-message').innerHTML;
 if(retry)await click('#up-preview-retry');
 return {retry,aborted:signal.aborted,attempts,message,unlocked:!$('#up-channel-save').disabled};
-""", _payload(same_guard=same_guard, preview_request_guard="a" * 32,
+""", _payload(install={"kind": "git", "can_apply": True},
+              same_guard=same_guard, preview_request_guard="a" * 32,
               worker_reserved=False, preview_request_pending=False,
               preview={"number": 11, "head": "a" * 40, "backup_id": "backup-a"}))
     assert result["aborted"] and result["retry"] is same_guard
@@ -2043,16 +2047,25 @@ return {commands,notice:$('#up-advanced-message').innerHTML};
     assert result == {"commands": 1, "notice": "Next page"}
 
 
-def test_lost_channel_save_recovers_the_persisted_channel_without_resending():
-    """Recover a lost save acknowledgement through status only."""
+@pytest.mark.parametrize("persisted", ["beta", "stable"])
+def test_lost_channel_save_checks_once_after_status_confirms_the_channel(persisted):
+    """Continue the check after a later confirming read without repeating the save."""
     result = _update_actions("""
-let puts=0, commands=0, reads=0;
-const j=async url=>{
+const document={activeElement:null,body:{}};
+let puts=0, commands=0, reads=0, requestId;
+const j=async(url,options)=>{
   if(url==='/api/v1/config'){puts++;throw Error('Save reply lost');}
-  if(url==='/api/v1/command'){commands++;return {ok:true,state:'current'};}
+  if(url==='/api/v1/command'){
+    commands++;
+    requestId=JSON.parse(options.body).request_id;
+    return {ok:true,state:'current',message:'Update checked'};
+  }
   if(++reads===1)return data;
   if(reads===2)throw Error('Status unavailable');
-  return {...data,settings:{update_channel:'beta'}};
+  const channel=data.persisted;
+  return {...data,settings:{update_channel:channel,update_check:false},
+    check_status:{state:'current',channel,last_success_channel:channel,
+      last_success_id:requestId?'new':'old',last_success_request_id:requestId}};
 };
 """, """
 $('#up-channel').value='beta';
@@ -2061,10 +2074,13 @@ const retry=!!$('#up-status-retry');
 await click('#up-status-retry');
 await new Promise(resolve=>setImmediate(resolve));
 return {puts,commands,retry,channel:$('#up-channel').value,
-    showsBeta:$('#up-settings-card').innerHTML.includes('>Beta</td>')};
-""", _payload(worker_reserved=False,settings={"update_channel":"stable"}))
-    assert result == {"puts": 1, "commands": 0, "retry": True,
-                      "channel": "beta", "showsBeta": True}
+    notice:$('#up-advanced-message').innerHTML};
+""", _payload(persisted=persisted, worker_reserved=False,
+              settings={"update_channel":"stable","update_check":False}))
+    assert result["puts"] == 1 and result["retry"]
+    assert result["commands"] == (1 if persisted == "beta" else 0)
+    assert result["channel"] == persisted
+    assert ("Update check complete." in result["notice"]) is (persisted == "beta")
 
 
 @pytest.mark.parametrize("persisted", ["beta", "stable"])
@@ -2373,9 +2389,14 @@ return {warning,after:$('#up-poll-msg').innerHTML,command:$('#up-msg').innerHTML
 def test_later_status_confirms_a_lost_channel_save_without_discarding_new_edits(edited_again):
     """The selector follows saved state only when the submitted choice was confirmed."""
     result = _update_actions("""
-let read=0;
+const document={activeElement:null,body:{}};
+let read=0,commands=0,finishCheck;
 const j=async url=>{
   if(url==='/api/v1/config')throw Error('Save reply lost');
+  if(url==='/api/v1/command'){
+    commands++;
+    return new Promise(resolve=>{finishCheck=()=>resolve({ok:true,state:'current'});});
+  }
   if(++read===2)throw Error('First status read unavailable');
   return {...data,settings:{update_channel:read===1?'stable':read===3?'beta':'alpha'}};
 };
@@ -2388,15 +2409,18 @@ if(data.editedAgain){channel.value='rc';channel.onchange();}
 await click('#up-status-retry');
 await new Promise(resolve=>setImmediate(resolve));
 const reconciled=channel.value;
+finishCheck?.();
+await new Promise(resolve=>setImmediate(resolve));
 for(let i=0;i<3&&read<4;i++){
   timers.shift()?.();
   await new Promise(resolve=>setImmediate(resolve));
 }
-return {reconciled,final:channel.value,read};
+return {reconciled,final:channel.value,read,commands};
 """, _payload(editedAgain=edited_again, worker_reserved=False, plugin_update_pending=True),
         timer="const timers=[];const setTimeout=cb=>timers.push(cb);")
     assert result == {"reconciled": "rc" if edited_again else "beta",
-                      "final": "rc" if edited_again else "alpha", "read": 4}
+                      "final": "rc" if edited_again else "alpha", "read": 4,
+                      "commands": 0 if edited_again else 1}
 
 
 def test_preview_retry_requires_an_idle_status_read_after_the_failed_post():
@@ -2563,7 +2587,8 @@ finish({ok:true,run_id:'preview'});
 await resumed;
 return {attempts,refresh:document.activeElement===$('#up-status-retry'),
   other:document.activeElement===other};
-""", _payload(movedFocus=moved_focus, worker_reserved=False, preview_request_pending=False,
+""", _payload(install={"kind": "git", "can_apply": True},
+              movedFocus=moved_focus, worker_reserved=False, preview_request_pending=False,
               preview={"number": 11, "head": "a" * 40, "backup_id": "backup-a"}))
     assert result == {"attempts": 2, "refresh": not moved_focus, "other": moved_focus}
 
@@ -2764,6 +2789,31 @@ return {disabled,checkEnabled,applies,enabled:!$('#up-apply').disabled};
     assert result == {"disabled": True, "checkEnabled": True, "applies": 0, "enabled": True}
 
 
+def test_preview_restore_checks_worker_capability_again_after_status_refresh():
+    """Restore follows changing worker capability without replacing the preview."""
+    result = _update_actions("""
+const document={activeElement:null,body:{}};
+let reads=0,writes=0;
+const j=async(url)=>{
+  if(url==='/api/v1/update/pr/restore'){writes++;return {ok:true,run_id:'restore'};}
+  return {...data,worker_reserved:false,
+    install:{kind:'git',can_apply:true,worker_tools_available:++reads>1}};
+};
+""", """
+const restore=$('#up-pr-restore');
+const initial=restore.disabled;
+const guidance=$('#up-active-preview').innerHTML.includes('Restore the updater tools');
+await click('#up-pr-restore');
+await pollUpdateStatus(true);
+const enabled=!restore.disabled;
+await click('#up-pr-restore');
+return {initial,guidance,enabled,writes};
+""", _payload(preview={"number":11,"head":"a"*40,"backup_id":"backup"},
+              settings={"update_channel":"stable","update_check":False}),
+        expose_poll=True, timer="const timers=[];const setTimeout=cb=>timers.push(cb);")
+    assert result == {"initial": True, "guidance": True, "enabled": True, "writes": 1}
+
+
 def test_dismiss_preview_retry_releases_controls_without_reposting():
     """Dismiss only after idle verification, and restore focus without submitting."""
     result = _update_actions("""
@@ -2787,7 +2837,8 @@ await click('#up-preview-dismiss');
 return {initiallyHidden,writes,hidden:!$('#up-preview-dismiss'),
   checkEnabled:!$('#up-check').disabled,saveEnabled:!$('#up-channel-save').disabled,
   checkFocused:document.activeElement===$('#up-check')};
-""", _payload(preview_request_pending=False,
+""", _payload(install={"kind": "git", "can_apply": True},
+              preview_request_pending=False,
               preview={"number": 11, "head": "a" * 40, "backup_id": "backup-a"}))
     assert result == {"initiallyHidden": True, "writes": 1, "hidden": True,
                       "checkEnabled": True, "saveEnabled": True, "checkFocused": True}

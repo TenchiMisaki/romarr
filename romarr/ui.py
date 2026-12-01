@@ -9364,6 +9364,7 @@ RENDER.update=async()=>{
   let manualCheckPending=false, channelSavePending=false, applyPending=false, previewPending=false;
   let freshCheckRequired=false, freshCheckAfter='', freshCheckRequest='', checkRecovery=null;
   let pendingWorker=null, statusRetryRequired=false, channelEdited=false, submittedChannel=null;
+  let deferredChannelCheck=null;
   let unverifiedPreviewRequest=null, previewRetryVerified=false, legacyCheckReady=false, verifiedWorkerLog=null;
   const actionPending=()=>manualCheckPending||channelSavePending||applyPending||previewPending;
   const workerStatusBlocks=data=>data.preview_request_pending===true
@@ -9517,7 +9518,7 @@ RENDER.update=async()=>{
       +((pendingWorker||statusRetryRequired||workerStatusBlocks(data)||data.plugin_update_pending===true||pluginStatusUnverified||pluginInventoryStale||check.in_progress||checkRecovery)&&!actionPending()
         ?'<button class="btn ghost" id="up-status-retry">Refresh status</button>':'')
       +(canRetryPreview(data)&&!actionPending()
-        ?'<button class="btn ghost" id="up-preview-retry">Retry preview action</button>'
+        ?'<button class="btn ghost" id="up-preview-retry"'+(canInstall(data.install)?'':' disabled')+'>Retry preview action</button>'
           +'<button class="btn ghost" id="up-preview-dismiss">Dismiss preview retry</button>':'');
     const focusTarget=focusedAction&&[focusedAction,'#up-status-retry','#up-check']
       .map(selector=>$(selector)).find(action=>action&&!action.disabled);
@@ -9681,7 +9682,15 @@ RENDER.update=async()=>{
     bindCheck();
     renderPreview();
     renderPlugins(d);
-    scheduleInvalidatedCheck();
+    if(deferredChannelCheck!==null&&deferredChannelCheck!==savedChannel)deferredChannelCheck=null;
+    if(deferredChannelCheck!==null){
+      if(!operationBlocked(true)){
+        deferredChannelCheck=null;
+        void run($('#up-check'),'UpdateCheck',null,'#up-advanced-message');
+      }
+    }else{
+      scheduleInvalidatedCheck();
+    }
     return true;
   };
   const refreshPlugins=async()=>{
@@ -9751,8 +9760,7 @@ RENDER.update=async()=>{
     if(result.busy||result.ok===false||result.error)freshCheckRequest='';
     return result;
   };
-  const run=async(button,name,target=null)=>{
-    const selector='#up-msg';
+  const run=async(button,name,target=null,selector='#up-msg')=>{
     const manualCheck=name==='UpdateCheck';
     if(!currentUpdate()||operationBlocked(manualCheck))return;
     const checkChannel=d.settings?.update_channel||d.check_status?.channel||'stable';
@@ -9763,6 +9771,7 @@ RENDER.update=async()=>{
     }
     const restoreFocus=typeof document!=='undefined'&&document.activeElement===button;
     if(manualCheck){
+      deferredChannelCheck=null;
       manualCheckPending=true;
       requireFreshCheck();
       const apply=$('#up-apply');
@@ -9865,7 +9874,12 @@ RENDER.update=async()=>{
     $('#up-channel-save').disabled=operationBlocked();
     const restore=$('#up-pr-restore'), preview=$('#up-pr-apply');
     const previewBlocked=applyBlocked()||!validPreviewGuard(d.preview_request_guard);
-    if(restore)restore.disabled=previewBlocked;
+    if(restore){
+      const toolsAvailable=!!canInstall(d.install);
+      restore.disabled=previewBlocked||!toolsAvailable;
+      const help=$('#up-pr-restore-help');
+      if(help)help.hidden=toolsAvailable;
+    }
     if(preview)preview.disabled=previewBlocked||!canInstall(d.install)||!!d.preview;
     const plugins=$('#up-plugins');
     if(plugins)plugins.disabled=pluginBlocked();
@@ -9877,7 +9891,7 @@ RENDER.update=async()=>{
     if(retry)retry.onclick=()=>{if(currentUpdate()&&!actionPending())void poll(true);};
     const previewRetry=$('#up-preview-retry');
     if(previewRetry)previewRetry.onclick=()=>{
-      if(!currentUpdate()||actionPending()||!canRetryPreview(d))return;
+      if(!currentUpdate()||actionPending()||!canInstall(d.install)||!canRetryPreview(d))return;
       const retry=unverifiedPreviewRequest;
       const target=retry.path==='/apply'
         ?'applying PR #'+retry.payload.number+' at '+retry.payload.head.slice(0,12)
@@ -9993,6 +10007,7 @@ RENDER.update=async()=>{
     e.target.disabled=true;
     const select=$('#up-channel'),channel=select.value;
     submittedChannel=channel;
+    deferredChannelCheck=null;
     select.disabled=true;
     requireFreshCheck();
     renderSummary(d);
@@ -10080,6 +10095,7 @@ RENDER.update=async()=>{
         const refreshed=saveStatus??(remaining>0&&await refresh(false,remaining));
         if(!currentUpdate())return;
         if(!refreshed)statusRetryRequired=true;
+        if(!confirmed&&saveStatus===false)deferredChannelCheck=channel;
         const persisted=d.settings?.update_channel||'stable';
         if(refreshed&&select.value!==persisted){
           select.value=persisted;
@@ -10122,6 +10138,7 @@ RENDER.update=async()=>{
   };
   channelSelect.onchange=()=>{
     submittedChannel=null;
+    deferredChannelCheck=null;
     channelEdited=channelSelect.value!==(d.settings?.update_channel||'stable');
     resetReleaseList();
   };
@@ -10174,7 +10191,7 @@ RENDER.update=async()=>{
     return updateRequest('/api/v1/update/pr'+path,{method:'POST',headers,body:JSON.stringify(payload)});
   };
   const runPreview=async(button,request)=>{
-    if(!currentUpdate()||actionPending()||!validPreviewGuard(d.preview_request_guard))return false;
+    if(!currentUpdate()||actionPending()||!canInstall(d.install)||!validPreviewGuard(d.preview_request_guard))return false;
     if(request.id ? request!==unverifiedPreviewRequest||!canRetryPreview(d) : applyBlocked())return false;
     const restoreFocus=typeof document!=='undefined'&&document.activeElement===button;
     previewPending=true;
@@ -10268,11 +10285,12 @@ RENDER.update=async()=>{
     $('#up-active-preview').innerHTML=preview
       ?'<div class="panel-note"><b>Active preview: PR #'+esc(String(preview.number))+'</b> · '+esc(preview.head.slice(0,12))
        +'<p>Automatic ROMarr installation was turned off for this preview. After restoring, you can turn it back on in Settings → General. Restoring keeps your current settings.</p>'
-       +'<button class="btn ghost" id="up-pr-restore"'+(applyBlocked()||!validPreviewGuard(d.preview_request_guard)?' disabled':'')+'>Restore previous code</button></div>'
+       +'<button class="btn ghost" id="up-pr-restore"'+(applyBlocked()||!canInstall(d.install)||!validPreviewGuard(d.preview_request_guard)?' disabled':'')+'>Restore previous code</button>'
+       +'<p class="help" id="up-pr-restore-help"'+(canInstall(d.install)?' hidden':'')+'>Restore the updater tools before trying again. '+upgradeGuide+'</p></div>'
       :'';
     const restore=$('#up-pr-restore');
     if(restore)restore.onclick=async e=>{
-      if(!currentUpdate()||e.target.disabled||applyBlocked()||!validPreviewGuard(d.preview_request_guard)
+      if(!currentUpdate()||e.target.disabled||applyBlocked()||!canInstall(d.install)||!validPreviewGuard(d.preview_request_guard)
           ||d.preview?.backup_id!==preview.backup_id
           ||!confirm('Restore the previous code for PR #'+preview.number+'? Current settings are kept.'))return;
       await runPreview(e.currentTarget||e.target,{path:'/restore',previewNumber:preview.number,payload:{confirm:true,backup_id:preview.backup_id}});

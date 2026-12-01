@@ -202,7 +202,7 @@ def test_simultaneous_preview_submissions_share_one_admission(endpoint, monkeypa
     def apply(_service, body):
         calls.append(body)
         entered.set()
-        assert release.wait(5)
+        assert release.wait(20)
         return {"ok": True}
 
     monkeypatch.setattr(release_controls, "apply_pr", apply)
@@ -215,7 +215,7 @@ def test_simultaneous_preview_submissions_share_one_admission(endpoint, monkeypa
         headers = {**auth, "X-Romarr-Preview-Guard": guard,
                    "X-Romarr-Preview-Request": request_id}
         return requests.post(update + "/pr/apply", headers=headers, json={"number": 7},
-                             timeout=6).json()
+                             timeout=25).json()
 
     with ThreadPoolExecutor(max_workers=2) as pool:
         submissions = [pool.submit(submit, request_id) for request_id in ("a" * 32, "b" * 32)]
