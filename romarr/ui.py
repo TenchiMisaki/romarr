@@ -9364,7 +9364,6 @@ RENDER.update=async()=>{
   let manualCheckPending=false, channelSavePending=false, applyPending=false, previewPending=false;
   let freshCheckRequired=false, freshCheckAfter='', freshCheckRequest='', checkRecovery=null;
   let pendingWorker=null, statusRetryRequired=false, channelEdited=false, submittedChannel=null;
-  let deferredChannelCheck=null;
   let unverifiedPreviewRequest=null, previewRetryVerified=false, legacyCheckReady=false, verifiedWorkerLog=null;
   const actionPending=()=>manualCheckPending||channelSavePending||applyPending||previewPending;
   const workerStatusBlocks=data=>data.preview_request_pending===true
@@ -9374,7 +9373,7 @@ RENDER.update=async()=>{
   const pluginBatchActive=data=>updatingPlugins||pluginStatusUnverified||data.plugin_update_pending===true;
   const applyBlocked=()=>operationBlocked()||pluginBatchActive(d);
   const pluginBlocked=()=>pluginBatchActive(d)
-    ||applyPending||previewPending||pendingWorker!==null||workerStatusBlocks(d);
+    ||applyPending||previewPending||statusRetryRequired||pendingWorker!==null||workerStatusBlocks(d);
   const validPreviewGuard=value=>typeof value==='string'&&/^[0-9a-f]{32}$/.test(value);
   const canRetryPreview=data=>!pluginBatchActive(data)&&previewRetryVerified&&validPreviewGuard(unverifiedPreviewRequest?.guard)
     &&data.preview_request_guard===unverifiedPreviewRequest.guard
@@ -9682,13 +9681,11 @@ RENDER.update=async()=>{
     bindCheck();
     renderPreview();
     renderPlugins(d);
-    if(deferredChannelCheck!==null&&deferredChannelCheck!==savedChannel)deferredChannelCheck=null;
-    if(deferredChannelCheck!==null){
-      if(!operationBlocked(true)){
-        deferredChannelCheck=null;
-        void run($('#up-check'),'UpdateCheck',null,'#up-advanced-message');
-      }
+    const deferred=RENDER.update.deferredChannelCheck;
+    if(deferred?.channel===savedChannel){
+      if(!operationBlocked(true))void run($('#up-check'),'UpdateCheck',null,'#up-advanced-message',deferred);
     }else{
+      if(deferred)delete RENDER.update.deferredChannelCheck;
       scheduleInvalidatedCheck();
     }
     return true;
@@ -9714,7 +9711,7 @@ RENDER.update=async()=>{
   const waitingForCheck=()=>{
     const check=d.check_status||{};
     return pendingWorker!==null||(statusRetryRequired&&!legacyCheckReady)||workerStatusBlocks(d)||d.plugin_update_pending===true||pluginStatusUnverified||pluginInventoryStale
-      ||check.in_progress||checkRecovery!==null||(d.settings?.update_check===true&&(
+      ||check.in_progress||checkRecovery!==null||!!RENDER.update.deferredChannelCheck||(d.settings?.update_check===true&&(
       check.state==='never_checked'||['build_or_channel_changed','nightly_build_changed'].includes(check.reason)));
   };
   const poll=async(force=false)=>{
@@ -9760,7 +9757,7 @@ RENDER.update=async()=>{
     if(result.busy||result.ok===false||result.error)freshCheckRequest='';
     return result;
   };
-  const run=async(button,name,target=null,selector='#up-msg')=>{
+  const run=async(button,name,target=null,selector='#up-msg',deferred=null)=>{
     const manualCheck=name==='UpdateCheck';
     if(!currentUpdate()||operationBlocked(manualCheck))return;
     const checkChannel=d.settings?.update_channel||d.check_status?.channel||'stable';
@@ -9771,7 +9768,7 @@ RENDER.update=async()=>{
     }
     const restoreFocus=typeof document!=='undefined'&&document.activeElement===button;
     if(manualCheck){
-      deferredChannelCheck=null;
+      if(RENDER.update.deferredChannelCheck?.channel===checkChannel)delete RENDER.update.deferredChannelCheck;
       manualCheckPending=true;
       requireFreshCheck();
       const apply=$('#up-apply');
@@ -9782,6 +9779,9 @@ RENDER.update=async()=>{
     say('Working…',false,selector);
     try{
       const result=await (manualCheck?checkCommand():cmd(name,target));
+      if(result.busy&&deferred&&RENDER.update.channelSave===deferred&&!RENDER.update.deferredChannelCheck){
+        RENDER.update.deferredChannelCheck=deferred;
+      }
       if(!currentUpdate())return;
       if(name==='UpdateCheck'){
         if(result.error&&!result.busy)throw Error(result.error);
@@ -9998,7 +9998,7 @@ RENDER.update=async()=>{
       else invalidatedCheckScheduled=false;
     },0);
   }
-  if(waitingForCheck())void poll();
+  if(waitingForCheck())void poll(!!RENDER.update.deferredChannelCheck);
   scheduleInvalidatedCheck();
   const advancedSay=(text,bad)=>say(text,bad,'#up-advanced-message');
   $('#up-channel-save').onclick=async e=>{
@@ -10006,8 +10006,9 @@ RENDER.update=async()=>{
     channelSavePending=true;
     e.target.disabled=true;
     const select=$('#up-channel'),channel=select.value;
+    const save={channel};
+    RENDER.update.channelSave=save;
     submittedChannel=channel;
-    deferredChannelCheck=null;
     select.disabled=true;
     requireFreshCheck();
     renderSummary(d);
@@ -10025,6 +10026,7 @@ RENDER.update=async()=>{
       submittedChannel=null;
       if(saved?.error)throw Error(saved.error);
       confirmed=true;
+      if(RENDER.update.channelSave===save)delete RENDER.update.deferredChannelCheck;
       if(currentUpdate()){
         channelEdited=false;
         requireFreshCheck();
@@ -10035,7 +10037,7 @@ RENDER.update=async()=>{
       }
       let result=await checkCommand();
       if(result.busy){
-        advancedSay('Channel saved. Waiting for the current check to finish…');
+        if(currentUpdate())advancedSay('Channel saved. Waiting for the current check to finish…');
         busyDeadline=Date.now()+15000;
         for(let attempt=0;attempt<10&&Date.now()<busyDeadline;attempt++){
           await new Promise(resolve=>setTimeout(resolve,Math.min(1000,busyDeadline-Date.now())));
@@ -10060,9 +10062,9 @@ RENDER.update=async()=>{
             }
           }
         }
-        if(!currentUpdate())return;
         if(result.busy){
-          deferredChannelCheck=channel;
+          if(RENDER.update.channelSave===save)RENDER.update.deferredChannelCheck=save;
+          if(!currentUpdate())return;
           statusRetryRequired=true;
           invalidateCheck(d.check_status?.in_progress===true);
           advancedSay('Channel saved. Its update check will start when the current check finishes. Use Refresh status to check again.',true);
@@ -10096,7 +10098,9 @@ RENDER.update=async()=>{
         const refreshed=saveStatus??(remaining>0&&await refresh(false,remaining));
         if(!currentUpdate())return;
         if(!refreshed)statusRetryRequired=true;
-        if(!confirmed&&saveStatus===false)deferredChannelCheck=channel;
+        if(!confirmed&&saveStatus===false&&RENDER.update.channelSave===save&&!RENDER.update.deferredChannelCheck){
+          RENDER.update.deferredChannelCheck=save;
+        }
         const persisted=d.settings?.update_channel||'stable';
         if(refreshed&&select.value!==persisted){
           select.value=persisted;
@@ -10139,7 +10143,6 @@ RENDER.update=async()=>{
   };
   channelSelect.onchange=()=>{
     submittedChannel=null;
-    deferredChannelCheck=null;
     channelEdited=channelSelect.value!==(d.settings?.update_channel||'stable');
     resetReleaseList();
   };

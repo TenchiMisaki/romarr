@@ -1388,7 +1388,7 @@ return {before,checks,selected:$('#up-channel').value};
 """, _payload(change_selection=change_selection, settings={"update_channel": "stable"},
               worker_reserved=False, check_status={"state":"current", "channel":"stable"}),
         timer="const timers=[];const setTimeout=callback=>timers.push(callback);")
-    assert result == {"before": 1, "checks": 1 if change_selection else 2,
+    assert result == {"before": 1, "checks": 2,
                       "selected": "rc" if change_selection else "beta"}
 
 
@@ -2329,6 +2329,92 @@ return {commands,reads,notice:$('#up-advanced-message').innerHTML};
                       "reads": 2, "notice": "Next page"}
 
 
+
+@pytest.mark.parametrize("changed", [False, True])
+def test_deferred_saved_channel_check_survives_navigation(changed):
+    """Retry the saved channel after a busy check outlasts the initial wait."""
+    result = _update_actions("""
+const document={activeElement:null,body:{}};
+let activePage='update',pageVersion=1,saved='stable',busy=true,commands=[];
+const j=async(url,options)=>{
+  if(url==='/api/v1/config'){
+    saved=JSON.parse(options.body).update_channel;
+    return {};
+  }
+  if(url==='/api/v1/command'){
+    commands.push(saved);
+    return busy?{ok:false,busy:true}:{ok:true,state:'current'};
+  }
+  return {...data,settings:{update_channel:saved,update_check:false},
+    check_status:{...data.check_status,channel:saved,in_progress:busy&&saved==='beta'}};
+};
+""", """
+$('#up-channel').value='beta';
+const pending=click('#up-channel-save');
+while(!timers.length)await new Promise(resolve=>setImmediate(resolve));
+activePage='status';
+pageVersion++;
+$('#up-advanced-message').innerHTML='Next page';
+for(let attempt=0;attempt<10;attempt++){
+  timers.shift()();
+  await new Promise(resolve=>setImmediate(resolve));
+}
+await pending;
+const preserved=$('#up-advanced-message').innerHTML==='Next page';
+if(data.changed)saved='alpha';
+activePage='update';
+pageVersion++;
+await RENDER.update();
+await new Promise(resolve=>setImmediate(resolve));
+busy=false;
+for(let attempt=0;attempt<3&&commands.length===1&&timers.length;attempt++){
+  timers.shift()();
+  await new Promise(resolve=>setImmediate(resolve));
+}
+return {commands,preserved,saved};
+""", _payload(changed=changed,worker_reserved=False),
+        timer="const timers=[];const setTimeout=callback=>timers.push(callback);")
+    assert result == {"commands": ["beta"] if changed else ["beta", "beta"],
+                      "preserved": True, "saved": "alpha" if changed else "beta"}
+
+
+def test_unverified_worker_status_disables_plugin_writes():
+    """A failed update response and status read leave plugin writes blocked."""
+    result = _update_actions("""
+const document={activeElement:null,body:{}};
+let unavailable=false,writes=0;
+const j=async(url,options)=>{
+  if(url==='/api/v1/command'){
+    const command=JSON.parse(options.body).name;
+    if(command==='PluginUpdate'){
+      writes++;
+      return {ok:true};
+    }
+    unavailable=true;
+    throw Error('Update reply lost');
+  }
+  if(unavailable)throw Error('Status unavailable');
+  return data;
+};
+""", """
+await click('#up-apply');
+const blocked=$('#up-plugins').disabled;
+await click('#up-plugins');
+const beforeRecovery=writes;
+unavailable=false;
+await click('#up-status-retry');
+await new Promise(resolve=>setImmediate(resolve));
+const unlocked=!$('#up-plugins').disabled;
+await click('#up-plugins');
+return {blocked,beforeRecovery,unlocked,writes};
+""", _payload(worker_reserved=False, plugin_update_pending=False,
+              install={"kind":"git","can_apply":True}, latest_version="2.0.0",
+              plugins={"Example":{"source":"fixture"}},
+              check_status={"state":"available","channel":"stable",
+                            "last_success_channel":"stable","last_success_id":"checked"}))
+    assert result == {"blocked": True, "beforeRecovery": 0, "unlocked": True, "writes": 1}
+
+
 @pytest.mark.parametrize("action", ["#up-check", "#up-channel-save"])
 def test_failed_check_reply_does_not_hide_another_running_check(action):
     """Honor a confirmed active check even if the preceding command failed."""
@@ -2427,7 +2513,7 @@ return {warning,after:$('#up-poll-msg').innerHTML,command:$('#up-msg').innerHTML
 
 @pytest.mark.parametrize("edited_again", [False, True])
 def test_later_status_confirms_a_lost_channel_save_without_discarding_new_edits(edited_again):
-    """The selector follows saved state only when the submitted choice was confirmed."""
+    """Verify and check the saved channel while preserving any newer unsaved selection."""
     result = _update_actions("""
 const document={activeElement:null,body:{}};
 let read=0,commands=0,finishCheck;
@@ -2460,7 +2546,7 @@ return {reconciled,final:channel.value,read,commands};
         timer="const timers=[];const setTimeout=cb=>timers.push(cb);")
     assert result == {"reconciled": "rc" if edited_again else "beta",
                       "final": "rc" if edited_again else "alpha", "read": 4,
-                      "commands": 0 if edited_again else 1}
+                      "commands": 1}
 
 
 def test_preview_retry_requires_an_idle_status_read_after_the_failed_post():
