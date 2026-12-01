@@ -190,7 +190,7 @@ def test_update_page_git_eligible_keeps_manual_action():
         install={"kind": "git", "can_apply": True},
         settings={"auto_update": True, "auto_update_effective": True},
     ))["html"]
-    assert "ROMarr can install Stable updates automatically." in html
+    assert "Automatic Stable updates are enabled. Installation requires an active ROMarr systemd service." in html
     assert 'id="up-apply"' in html
 
 
@@ -1350,6 +1350,46 @@ return {checks,message:$('#up-advanced-message').innerHTML};
         timer="const timers=[];const setTimeout=callback=>timers.push(callback);")
     assert result["checks"] == busy_checks + 1
     assert "Beta checked" in result["message"]
+
+
+@pytest.mark.parametrize("change_selection", [False, True])
+def test_channel_check_after_busy_wait_expires(change_selection):
+    result = _update_actions("""
+const document={activeElement:null,body:{}};
+let saved=false,idle=false,checks=0,requestId;
+const j=async(url,options)=>{
+  if(url==='/api/v1/config'){saved=true;return {};}
+  if(url==='/api/v1/command'){
+    requestId=JSON.parse(options.body).request_id;
+    checks++;
+    return idle?{ok:true,state:'current'}:{ok:false,busy:true};
+  }
+  return saved?{...data,settings:{update_channel:'beta'},check_status:{
+    state:'current',channel:'beta',in_progress:!idle,last_success_channel:'beta',
+    last_success_id:checks>1?'beta-check':'',last_success_request_id:requestId}}:data;
+};
+""", """
+$('#up-channel').value='beta';
+const save=click('#up-channel-save');
+for(let step=0;step<10;step++){
+  await new Promise(resolve=>setImmediate(resolve));
+  timers.shift()?.();
+}
+await save;
+const before=checks;
+if(data.change_selection){
+  $('#up-channel').value='rc';
+  $('#up-channel').onchange();
+}
+idle=true;
+await click('#up-status-retry');
+await new Promise(resolve=>setImmediate(resolve));
+return {before,checks,selected:$('#up-channel').value};
+""", _payload(change_selection=change_selection, settings={"update_channel": "stable"},
+              worker_reserved=False, check_status={"state":"current", "channel":"stable"}),
+        timer="const timers=[];const setTimeout=callback=>timers.push(callback);")
+    assert result == {"before": 1, "checks": 1 if change_selection else 2,
+                      "selected": "rc" if change_selection else "beta"}
 
 
 def test_failed_check_displays_last_successful_release_for_the_same_channel():

@@ -9423,7 +9423,7 @@ RENDER.update=async()=>{
     return settings.auto_update_effective===false?'Paused':'Unknown';
   };
   const automaticDetail=(label,settings,install,preview)=>{
-    if(label==='ON')return 'ROMarr can install Stable updates automatically.';
+    if(label==='ON')return 'Automatic Stable updates are enabled. Installation requires an active ROMarr systemd service.';
     if(label==='OFF')return 'Automatic installation is off.';
     if(install.method==='windows')return 'On Windows, install ROMarr updates manually.';
     if(install.kind==='docker')return 'Update the container image from your Docker host.';
@@ -10062,9 +10062,10 @@ RENDER.update=async()=>{
         }
         if(!currentUpdate())return;
         if(result.busy){
+          deferredChannelCheck=channel;
           statusRetryRequired=true;
           invalidateCheck(d.check_status?.in_progress===true);
-          advancedSay('Channel saved. Use Refresh status to check whether the current check has finished.',true);
+          advancedSay('Channel saved. Its update check will start when the current check finishes. Use Refresh status to check again.',true);
           return;
         }
       }

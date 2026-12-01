@@ -624,7 +624,9 @@ def test_browser_apply_requires_an_unused_check_receipt(tmp_path, monkeypatch):
                 "check_id": svc.store.settings["_update_last_success_id"]}
 
     first = checked_target()
-    assert svc.apply_update(displayed_target=first)["ok"]
+    legacy_target = {key: first[key] for key in ("channel", "candidate")}
+    assert svc.apply_update(displayed_target=legacy_target)["ok"]
+    assert svc.apply_update(displayed_target=legacy_target)["stale"]
     assert svc.apply_update(displayed_target=first)["stale"]
     reopened = _svc(tmp_path)
     assert reopened.update_status()["check_status"]["apply_check_consumed"]

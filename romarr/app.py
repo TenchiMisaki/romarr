@@ -9686,9 +9686,9 @@ class ROMarr:
                         or displayed_target.get("candidate") != candidate):
                     return {"ok": False, "stale": True,
                             "error": "The available update changed. Check again before installing."}
-                check_id = displayed_target.get("check_id")
-                if "check_id" in displayed_target and (
-                        not check_id or check_id != check["last_success_id"] or check["apply_check_consumed"]):
+                # Older target objects use the current matching check receipt.
+                check_id = displayed_target.get("check_id", check["last_success_id"])
+                if not check_id or check_id != check["last_success_id"] or check["apply_check_consumed"]:
                     return {"ok": False, "stale": True,
                             "error": "The update check is no longer valid for installation. Check again before installing."}
                 if channel == "nightly":
@@ -9707,9 +9707,10 @@ class ROMarr:
             except (TypeError, ValueError):
                 stall = 0
             if selfupdate.queue_busy(self.queue, stall_minutes=stall):
+                retry = ("the next daily check can try again"
+                         if expected_channel else "try again when downloads and imports finish")
                 return {"ok": False, "deferred": True,
-                        "error": "downloads or imports are in flight; the update "
-                                 "will apply on the next daily check"}
+                        "error": f"Downloads or imports are in flight. No update started; {retry}."}
             if channel in ("alpha", "beta", "rc") and (
                     self.store.settings.get("_update_checked_channel") != channel
                     or self.store.settings.get("_update_state") != "available"):
