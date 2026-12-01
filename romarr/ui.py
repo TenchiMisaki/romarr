@@ -9997,11 +9997,18 @@ RENDER.update=async()=>{
     requireFreshCheck();
     renderSummary(d);
     bindCheck();
-    let confirmed=false, busyDeadline=null;
+    let confirmed=false, busyDeadline=null, saveStatus=null;
     try{
-      const saved=await updateRequest('/api/v1/config',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({update_channel:channel})});
+      let saved;
+      try{
+        saved=await updateRequest('/api/v1/config',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({update_channel:channel})});
+      }catch(error){
+        if(!currentUpdate()||error.responseStatus)throw error;
+        saveStatus=await refresh(false,5000);
+        if(!currentUpdate()||!saveStatus||d.settings?.update_channel!==channel)throw error;
+      }
       submittedChannel=null;
-      if(saved.error)throw Error(saved.error);
+      if(saved?.error)throw Error(saved.error);
       confirmed=true;
       if(currentUpdate()){
         channelEdited=false;
@@ -10070,7 +10077,7 @@ RENDER.update=async()=>{
     }catch(error){
       if(currentUpdate()){
         const remaining=busyDeadline===null?5000:Math.min(5000,busyDeadline-Date.now());
-        const refreshed=remaining>0&&await refresh(false,remaining);
+        const refreshed=saveStatus??(remaining>0&&await refresh(false,remaining));
         if(!currentUpdate())return;
         if(!refreshed)statusRetryRequired=true;
         const persisted=d.settings?.update_channel||'stable';
@@ -10148,10 +10155,16 @@ RENDER.update=async()=>{
       if(!(result.items||[]).length)catalogueSay('There are no open PRs. You can still inspect a specific open PR number.');
     }catch(error){if(currentUpdate())catalogueSay(error.message,true);}finally{if(currentUpdate())e.target.disabled=false;}
   };
-  const prNumber=$('#up-pr-number'),prResult=$('#up-pr-result');
+  const prNumber=$('#up-pr-number'),prResult=$('#up-pr-result'),inspectButton=$('#up-pr-inspect');
   let inspection=0, pendingInspection=null;
   const inspectionSay=(message,bad)=>say(message,bad,'#up-pr-inspection-message');
-  const clearInspection=()=>{inspection++;prResult.replaceChildren();inspectionSay('');};
+  const clearInspection=()=>{
+    inspection++;
+    pendingInspection=null;
+    inspectButton.disabled=false;
+    prResult.replaceChildren();
+    inspectionSay('');
+  };
   prNumber.oninput=clearInspection;
   $('#up-pr-choices').onchange=e=>{prNumber.value=e.target.value;clearInspection();};
   const previewPost=(path,payload,request)=>{
@@ -10215,7 +10228,7 @@ RENDER.update=async()=>{
       }
     }
   };
-  $('#up-pr-inspect').onclick=async e=>{
+  inspectButton.onclick=async e=>{
     clearInspection();
     const inspected=inspection,number=Number(prNumber.value);
     if(!Number.isInteger(number)||number<1||number>999999){inspectionSay('Enter a valid PR number.',true);return;}

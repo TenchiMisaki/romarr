@@ -2067,6 +2067,37 @@ return {puts,commands,retry,channel:$('#up-channel').value,
                       "channel": "beta", "showsBeta": True}
 
 
+@pytest.mark.parametrize("persisted", ["beta", "stable"])
+def test_save_and_check_continues_after_a_lost_save_reply_only_if_confirmed(persisted):
+    """An immediate confirming read permits checking without repeating the save."""
+    result = _update_actions("""
+const document={activeElement:null,body:{}};
+let puts=0, commands=0, reads=0, requestId;
+const j=async(url,options)=>{
+  if(url==='/api/v1/config'){puts++;throw Error('Save reply lost');}
+  if(url==='/api/v1/command'){
+    commands++;
+    requestId=JSON.parse(options.body).request_id;
+    return {ok:true,state:'current',message:'Beta checked'};
+  }
+  if(++reads===1)return data;
+  const channel=data.persisted;
+  return {...data,settings:{update_channel:channel},
+    check_status:{state:'current',channel,last_success_channel:channel,
+      last_success_id:requestId?'new':'old',last_success_request_id:requestId}};
+};
+""", """
+$('#up-channel').value='beta';
+await click('#up-channel-save');
+return {puts,commands,reads,notice:$('#up-advanced-message').innerHTML};
+""", _payload(persisted=persisted, worker_reserved=False,
+              settings={"update_channel": "stable", "update_check": False}))
+    assert result["puts"] == 1
+    assert result["commands"] == (1 if persisted == "beta" else 0)
+    assert result["reads"] == (3 if persisted == "beta" else 2)
+    assert ("Beta checked" if persisted == "beta" else "Save reply lost") in result["notice"]
+
+
 def test_legacy_recovery_unlocks_only_check_now():
     """Accepted legacy status permits a new check without enabling mutation."""
     result = _update_actions("""
@@ -2152,6 +2183,35 @@ return {result,notice,inspections,apply:!!$('#up-pr-apply')};
               preview={"number": 11, "head": "b"*40, "backup_id": "backup"}))
     assert result["result"] == "" and "Inspect the PR again" in result["notice"]
     assert result["inspections"] == 2 and result["apply"]
+
+
+def test_changing_pr_number_allows_inspection_before_the_old_reply():
+    """The old request cannot render or release the replacement request's button."""
+    result = _update_actions("""
+const finish={};
+const j=async(url,options)=>{
+  if(url!=='/api/v1/update/pr')return data;
+  const {number}=JSON.parse(options.body);
+  return new Promise(resolve=>{
+    finish[number]=()=>resolve({number,title:'PR '+number,head:'a'.repeat(40),base:'c'.repeat(40)});
+  });
+};
+""", """
+const number=$('#up-pr-number'), button=$('#up-pr-inspect');
+number.value='22';
+const old=click('#up-pr-inspect');
+number.value='23';
+number.oninput();
+const enabled=!button.disabled;
+const current=click('#up-pr-inspect');
+finish[22]();
+await old;
+const held=button.disabled, stale=$('#up-pr-result').innerHTML;
+finish[23]?.();
+await current;
+return {enabled,held,stale,current:$('#up-pr-result').innerHTML.includes('PR 23'),ready:!button.disabled};
+""", _payload(worker_reserved=False))
+    assert result == {"enabled": True, "held": True, "stale": "", "current": True, "ready": True}
 
 
 def test_pr_inspection_failure_preserves_the_channel_result():
