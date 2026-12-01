@@ -171,7 +171,8 @@ def collect(path):
 
 
 def pin(args):
-    """Save the pre-test official source snapshot after checking exact checkout."""
+    """Save the pre-test source snapshot after checking the repository and checkout."""
+    source_repository()
     target = live(args.pr, args.ref)
     if target["head"] != sha(args.expected):
         raise SourcePinError("live revision does not match the expected revision")

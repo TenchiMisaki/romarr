@@ -17,6 +17,12 @@ SPEC.loader.exec_module(ci)
 HEAD, BASE = "a" * 40, "b" * 40
 
 
+@pytest.fixture(autouse=True)
+def workflow_repository(monkeypatch):
+    """Keep fixtures independent of the repository running pytest."""
+    monkeypatch.setenv("GITHUB_REPOSITORY", ci.REPOSITORY)
+
+
 @pytest.fixture
 def args(tmp_path):
     """Give every test independent raw and public evidence destinations."""
@@ -125,12 +131,15 @@ def test_missing_runtime_is_environment_failure(args, monkeypatch):
     assert ci.read(args.private / "run.json") == dict(environment="FAIL", test="NOT_RUN", exit=None)
 
 
-def test_official_base_identity_and_full_sha_are_required():
+@pytest.mark.parametrize("repository", ["BlizzHacker/romarr", "TenchiMisaki/romarr"])
+def test_workflow_base_identity_and_full_sha_are_required(monkeypatch, repository):
+    monkeypatch.setenv("GITHUB_REPOSITORY", repository)
     data = dict(number=188, state="open", head=dict(sha=HEAD),
                 base=dict(sha=BASE, repo=dict(full_name="fork/romarr")))
     with pytest.raises(ValueError, match="source identity"):
         ci.live("188", "", fetch=lambda _: data)
-    data["base"]["repo"]["full_name"] = ci.REPOSITORY
+    data["base"]["repo"]["full_name"] = repository
+    assert ci.live("188", "", fetch=lambda _: data) == dict(head=HEAD, base=BASE)
     data["head"]["sha"] = "abc123"
     with pytest.raises(ValueError, match="commit identifier"):
         ci.live("188", "", fetch=lambda _: data)
