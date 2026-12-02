@@ -57,6 +57,8 @@ env:
 jobs:
   validate:
     name: validate tag, source and release
+    # The personal fork uses application validation and has no release assets to rehearse.
+    if: github.event_name != 'pull_request' || github.repository != 'TenchiMisaki/romarr'
     runs-on: ubuntu-latest
     # Covers waiting for docker.yml and windows.yml to finish on the tag.
     timeout-minutes: 90
@@ -474,6 +476,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
+      - name: Explain the fork rehearsal skip
+        if: github.event_name == 'pull_request' && github.repository == 'TenchiMisaki/romarr'
+        run: echo 'Skipped the release rehearsal for a pull request in the ROMarr development fork.' >> "$GITHUB_STEP_SUMMARY"
       - name: Report every job's result
         env:
           RESULTS: ${{ toJSON(needs) }}
