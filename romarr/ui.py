@@ -10009,7 +10009,7 @@ RENDER.update=async()=>{
     +'<div id="up-pr-inspection-message" role="status" aria-live="polite"></div><div id="up-pr-result" class="update-advanced-result"></div>'
     +'<div id="up-active-preview"></div><div id="up-preview-message" role="status" aria-live="polite"></div></div></details>'
     +((inst.method||inst.kind)==='docker'
-      ?'<section class="card update-container-guide"><h3>How to update this container</h3>'
+      ?'<section class="card update-container-guide"><h3>How to update ROMarr in Docker</h3>'
        +'<p class="help">Update the ROMarr image on the Docker host using the tool that deployed it.</p>'
        +'<ol><li>Find the existing deployment and record its image digest, mounts, environment, ports and restart policy. Back up its configuration.</li>'
        +'<li>Verify the replacement image. If Compose pins a version tag or digest, replace that pin with the verified image reference first. Then pull and recreate the service from the existing project. For other setups, use your original deployment tool.</li>'
