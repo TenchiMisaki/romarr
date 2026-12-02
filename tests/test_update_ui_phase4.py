@@ -366,10 +366,21 @@ pending.then(()=>console.log(JSON.stringify(root.innerHTML)))
 def test_stats_and_status_use_same_verified_build_presentation():
     """Cross-page UI should share one escaped build-identity presenter."""
     source = ui.JS
-    assert "buildIdentityLine(h.build)" in source
-    assert "const known=hasUpdateBuildIdentity(build)" in source
-    assert "if(!hasUpdateBuildIdentity(build))" in source
-    assert "up.running_version===s.version?up.build:null" in source
+    assert "buildIdentityLine(h.build,h.version)" in source
+    assert "installedBuildIdentity(build,data.running_version,nightlyRevision)" in source
+    assert "installedBuildIdentity(build,runningVersion)" in source
+    assert "up.running_version===s.version?up.build:null,s.version" in source
+    result = json.loads(_node(_helpers() + """
+const esc=String;
+const official={type:'development',source_ref:'refs/heads/main',
+  source_repository:'BlizzHacker/romarr',source_revision:'a'.repeat(40)};
+const fork={...official,source_repository:'TenchiMisaki/romarr'};
+console.log(JSON.stringify([buildIdentityLine(official,'0.0.0+unknown'),
+  buildIdentityLine(fork,'0.0.0+unknown')]));
+""", {}))
+    assert "<b>Nightly · aaaaaaaa</b>" in result[0]
+    assert "<b>Development · aaaaaaaa</b>" in result[1]
+    assert all("<code>refs/heads/main</code>" in line for line in result)
     for marker in ("RENDER.stats=async()=>", "RENDER.status=async()=>",
                    "RENDER.update=async()=>", "RENDER.queue=async()=>"):
         assert marker in source

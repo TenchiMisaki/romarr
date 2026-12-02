@@ -5343,12 +5343,24 @@ const hasUpdateBuildIdentity=build=>!!build&&['release','development'].includes(
   &&typeof build.source_ref==='string'&&build.source_ref.startsWith('refs/')
   &&typeof build.source_revision==='string'&&/^[0-9a-f]{40}$/i.test(build.source_revision)
   &&typeof build.source_repository==='string'&&/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(build.source_repository);
-const buildIdentityLine=build=>{
-  if(!hasUpdateBuildIdentity(build))return '<p class="help">Build identity: unverified</p>';
-  const {type,source_ref:ref,source_revision:sha}=build;
-  return '<p class="help">Build: <b>'+esc(type==='development'?'Development':'Release')
-    +'</b> &middot; <code>'+esc(ref)+'</code> &middot; <code>'
-    +esc(sha.slice(0,8))+'</code></p>';
+const installedBuildIdentity=(build,runningVersion='',nightlyRevision='')=>{
+  const known=hasUpdateBuildIdentity(build);
+  if(known){
+    const type=build.type==='release'?'Release'
+      :build.source_repository==='BlizzHacker/romarr'&&build.source_ref==='refs/heads/main'?'Nightly':'Development';
+    const revision=type==='Release'?build.source_ref.replace(/^refs\/tags\//,''):build.source_revision.slice(0,8);
+    return {known,type,label:type+' · '+revision};
+  }
+  const label=nightlyRevision?'Nightly · '+nightlyRevision.slice(0,8)
+    :build?.version_known!==false&&runningVersion&&runningVersion!=='0.0.0+unknown'
+      ?runningVersion+' · channel unverified':'Unverified';
+  return {known,type:'Unknown',label};
+};
+const buildIdentityLine=(build,runningVersion)=>{
+  const {known,type,label}=installedBuildIdentity(build,runningVersion);
+  return '<p class="help">Build: <b>'+esc(label)+'</b>'
+    +(known?' &middot; <code>'+esc(build.source_ref)+'</code>':'')
+    +(type==='Release'?' &middot; <code>'+esc(build.source_revision.slice(0,8))+'</code>':'')+'</p>';
 };
 const autoApplyDetail=(settings,install)=>{
   const st=settings||{},kind=(install||{}).kind;
@@ -5430,7 +5442,7 @@ RENDER.stats=async()=>{
       <div><b>${(s.events||{}).failed||0}</b><span>Failures</span></div>
       <div><b>${s.average_rating??'—'}</b><span>Avg rating (${s.rated||0} rated)</span></div>
     </div>
-    ${buildIdentityLine(up&&up.running_version===s.version?up.build:null)}
+    ${buildIdentityLine(up&&up.running_version===s.version?up.build:null,s.version)}
     <p class="help" style="margin:10px 0 0">“Total known” is the other two
       added together — every row your library server holds. Only the first
       number is bytes you have; the second is a catalogue of things that
@@ -7509,7 +7521,7 @@ RENDER.status=async()=>{
       <div id="status-dat-games"><b>${h.dat_games||0}</b><span>Known dumps</span></div>
       <div><b>${h.events}</b><span>History events</span></div>
       <div><b>${esc(h.uptime)}</b><span>Uptime</span></div>
-    </div>${buildIdentityLine(h.build)}<p class="help"><a href="https://romarr.app/privacy" target="_blank" rel="noopener noreferrer">Privacy policy</a> · <a href="mailto:me@romarr.app">Contact support</a> · <a href="https://discord.gg/ywNFceuAd" target="_blank" rel="noopener noreferrer">Discord</a> · <a href="https://opencollective.com/romarr" target="_blank" rel="noopener noreferrer">Open Collective</a> · <a href="https://github.com/BlizzHacker/romarr" target="_blank" rel="noopener noreferrer">GitHub</a></p></div>
+    </div>${buildIdentityLine(h.build,h.version)}<p class="help"><a href="https://romarr.app/privacy" target="_blank" rel="noopener noreferrer">Privacy policy</a> · <a href="mailto:me@romarr.app">Contact support</a> · <a href="https://discord.gg/ywNFceuAd" target="_blank" rel="noopener noreferrer">Discord</a> · <a href="https://opencollective.com/romarr" target="_blank" rel="noopener noreferrer">Open Collective</a> · <a href="https://github.com/BlizzHacker/romarr" target="_blank" rel="noopener noreferrer">GitHub</a></p></div>
     <details class="adv"><summary>Advanced: Backup, export, GG Requestz webhook &amp; game streaming hosts</summary>
     ${ggrequestzCard(g)}
     ${playCard(h.play_routes||{})}
@@ -9890,16 +9902,8 @@ RENDER.update=async()=>{
     const labels={available:'Update available',current:'Up to date',error:'Update check failed',
       unknown:'Update status unverified',never_checked:'Update check pending',checking:'Checking for updates'};
     const build=data.build||{};
-    const known=hasUpdateBuildIdentity(build);
-    const buildType=!known?'Unknown':build.type==='release'?'Release'
-      :build.source_repository==='BlizzHacker/romarr'&&build.source_ref==='refs/heads/main'?'Nightly':'Development';
-    const nightlyRevision=buildType==='Nightly'?build.source_revision
-      :!known&&!stale&&nightly&&validSha(check.running_revision)?check.running_revision:'';
-    const installedBuild=known
-      ?buildType+' · '+(build.type==='release'?build.source_ref.replace(/^refs\/tags\//,''):build.source_revision.slice(0,8))
-      :nightlyRevision?'Nightly · '+nightlyRevision.slice(0,8)
-      :build.version_known!==false&&data.running_version&&data.running_version!=='0.0.0+unknown'
-        ?data.running_version+' · channel unverified':'Unverified';
+    const nightlyRevision=!stale&&nightly&&validSha(check.running_revision)?check.running_revision:'';
+    const {known,type:buildType,label:installedBuild}=installedBuildIdentity(build,data.running_version,nightlyRevision);
     const lxcInstalledBuild=$('#up-lxc-installed-build');
     if(lxcInstalledBuild)lxcInstalledBuild.textContent=installedBuild;
     const verified=['available','current'].includes(verdict.state);

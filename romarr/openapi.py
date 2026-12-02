@@ -812,6 +812,22 @@ def spec(version: str = "0.0.0", *, base_url: str = "") -> dict:
     paths["/api/v1/arcade-punks/grab"]["post"]["responses"]["400"] = {
         "description": "The link is not one ROMarr accepts, no client can take it, or the client refused it.",
     }
+    paths["/api/v1/update/lxc/check"]["post"]["responses"]["409"] = {
+        "description": "No official build is available for the requested channel, or the check could not be completed.",
+        "content": {"application/json": {"schema": {
+            "type": "object",
+            "required": ["ok", "error"],
+            "properties": {
+                "ok": {"type": "boolean", "enum": [False]},
+                "error": {"type": "string"},
+                "code": {
+                    "type": "string",
+                    "enum": ["no_channel_build"],
+                    "description": "Present when the requested channel has no eligible official build.",
+                },
+            },
+        }}},
+    }
     _guide_contracts(paths)
 
     return {
