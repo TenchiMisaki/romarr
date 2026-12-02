@@ -25,6 +25,7 @@ from urllib.request import Request, urlopen
 import xml.etree.ElementTree as ET
 
 REPOSITORY = "BlizzHacker/romarr"
+TRUSTED_REPOSITORIES = frozenset((REPOSITORY, "TenchiMisaki/romarr"))
 STATES = ("passed", "failed", "error", "skipped")
 FILES = {"summary.json", "cases.json"}
 STRUCTURAL = [f"tests/test_{name}.py" for name in (
@@ -33,6 +34,14 @@ STRUCTURAL = [f"tests/test_{name}.py" for name in (
 
 class SourcePinError(ValueError):
     """A fixed, safe explanation for a rejected source pin."""
+
+
+def source_repository():
+    """Resolve an explicitly supported workflow repository."""
+    repository = os.environ.get("GITHUB_REPOSITORY", "")
+    if repository not in TRUSTED_REPOSITORIES:
+        raise SourcePinError("workflow repository does not match")
+    return repository
 
 
 def sha(value):
@@ -63,7 +72,7 @@ def api(path):
     token = os.environ.get("GH_TOKEN")
     if token:
         headers["Authorization"] = "Bearer " + token
-    request = Request("https://api.github.com/repos/" + REPOSITORY + "/" + path, headers=headers)
+    request = Request("https://api.github.com/repos/" + source_repository() + "/" + path, headers=headers)
     for attempt, delay in enumerate((2, 4, 0), start=1):
         try:
             with urlopen(request, timeout=15) as response:
@@ -83,12 +92,13 @@ def api(path):
 
 
 def live(pr, ref, fetch=api):
-    """Resolve official base identity and immutable PR head/base, or one ref."""
+    """Resolve repository identity and immutable PR head/base, or one ref."""
+    repository = source_repository()
     if pr:
         if not re.fullmatch(r"[1-9][0-9]{0,6}", pr):
             raise ValueError("invalid PR")
         data = fetch("pulls/" + pr)
-        if (data["base"]["repo"]["full_name"] != REPOSITORY
+        if (data["base"]["repo"]["full_name"] != repository
                 or data["number"] != int(pr) or data["state"] != "open"):
             raise ValueError("unexpected source identity")
         return {"head": sha(data["head"]["sha"]), "base": sha(data["base"]["sha"])}
@@ -161,9 +171,8 @@ def collect(path):
 
 
 def pin(args):
-    """Save the pre-test official source snapshot after checking exact checkout."""
-    if os.environ.get("GITHUB_REPOSITORY") != REPOSITORY:
-        raise SourcePinError("workflow repository does not match")
+    """Save the pre-test source snapshot after checking the repository and checkout."""
+    source_repository()
     target = live(args.pr, args.ref)
     if target["head"] != sha(args.expected):
         raise SourcePinError("live revision does not match the expected revision")
@@ -195,9 +204,10 @@ def run(args):
 
 def finalize(args):
     """Publish sanitized accounting and independently verify the live source."""
+    repository = source_repository()
     target = read(args.private / "pin.json")
     args.public.mkdir(parents=True, exist_ok=False)
-    summary = {"schema": 1, "repository": REPOSITORY, "tested_head": sha(target["head"]),
+    summary = {"schema": 1, "repository": repository, "tested_head": sha(target["head"]),
                "tested_base": sha(target["base"]), "scope": args.scope,
                "environment": "FAIL", "test": "NOT_RUN", "collection": "FAIL",
                "source": "STALE_OR_UNVERIFIED", "exit": None, "counts": None}
