@@ -686,7 +686,17 @@ html:not(.sidebar-ready):has(#fallback-accent-5:checked){--accent:#7bd88f;}
 .update-advanced-section{border-top:1px solid var(--line);padding:14px 20px}
 .update-advanced-section h3{margin-bottom:6px}
 .card .update-advanced-section p.help,.update-plugins>p.help{margin:0 0 10px}
-#up-release-list,#up-pr-result,#up-advanced-message,#up-plugin-msg{margin-top:10px}
+#up-plugin-msg{margin-top:10px}
+.update-advanced [hidden]{display:none}
+.update-advanced-controls{display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:8px}
+.update-advanced-controls select{min-width:0;max-width:100%}
+.update-advanced-controls input{width:8rem;max-width:100%}
+.update-advanced-result{overflow-wrap:anywhere}
+.update-advanced-result:not(:empty){margin-top:10px}
+.update-release-items,.update-pr-checks{padding-inline-start:20px;margin:8px 0}
+.update-release-items li,.update-pr-checks li{margin:4px 0}
+.update-pr-details{margin:8px 0}
+.update-pr-details summary{cursor:pointer}
 .update-plugin-header{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:8px}
 .update-plugin-header h3{margin:0}
 .update-plugin-table{overflow:auto}
@@ -9986,11 +9996,16 @@ RENDER.update=async()=>{
     +(channelManaged()
       ?'<div class="update-advanced-section"><h3>Release channels</h3><p class="help">Update checks follow the installed build: <strong>'
         +esc(updateChannelName(d.settings.update_channel))+'</strong>. Browse releases from other channels below.</p>'
-      :'<div class="update-advanced-section"><h3>Choose a release channel</h3><p class="help">Stable is the best choice for most people. Pick RC for a release that’s almost ready, Beta to try changes early, or Alpha for the earliest previews. Nightly follows the latest code on main. Prerelease channels also include stable releases. You install prerelease and Nightly updates manually.</p>')
-    +'<div class="row" style="flex-wrap:wrap"><label for="up-channel">'+(channelManaged()?'Browse channel':'Channel')+'</label><select id="up-channel">'+[['stable','Stable'],['rc','Release candidate'],['beta','Beta'],['alpha','Alpha'],['nightly','Nightly']].map(([value,label])=>'<option value="'+value+'"'+(value===(d.settings?.update_channel||'stable')?' selected':'')+'>'+label+'</option>').join('')+'</select><button class="btn ghost" id="up-channel-save"'+(channelManaged()?' hidden disabled':'')+'>Save and check</button><button class="btn ghost" id="up-releases">Browse releases</button></div><div id="up-release-list" class="help"></div><div id="up-release-message" role="status" aria-live="polite"></div></div>'
-    +'<div class="update-advanced-section"><h3>Try a pull request</h3><p class="help">Try a change before it’s released. Review the changes and test results before running it. ROMarr can apply some pull requests directly to a Git checkout. For Docker, packaged apps, or a checkout ROMarr can’t update, use a separate preview build.</p>'
-    +'<div class="row" style="flex-wrap:wrap"><button class="btn ghost" id="up-pr-list">Find open PRs</button><select id="up-pr-choices" aria-label="Open pull requests" style="max-width:100%"><option value="">Choose a PR</option></select><label for="up-pr-number">PR number</label><input id="up-pr-number" type="number" min="1" max="999999" style="max-width:130px"><button class="btn ghost" id="up-pr-inspect">Inspect PR</button></div><div id="up-pr-catalogue-message" role="status" aria-live="polite"></div><div id="up-pr-result" style="overflow-wrap:anywhere"></div><div id="up-pr-inspection-message" role="status" aria-live="polite"></div>'
-    +'<div id="up-active-preview"></div><div id="up-advanced-message" role="status" aria-live="polite"></div></div></details>'
+      :'<div class="update-advanced-section"><h3>Choose a release channel</h3><p class="help">Stable is the default. RC, Beta, and Alpha include prereleases. Nightly follows main. Install prerelease and Nightly builds manually.</p>')
+    +'<div class="update-advanced-controls"><label for="up-channel">'+(channelManaged()?'Browse channel':'Channel')+'</label><select id="up-channel">'+[['stable','Stable'],['rc','Release candidate'],['beta','Beta'],['alpha','Alpha'],['nightly','Nightly']].map(([value,label])=>'<option value="'+value+'"'+(value===(d.settings?.update_channel||'stable')?' selected':'')+'>'+label+'</option>').join('')+'</select><button class="btn ghost" id="up-channel-save"'+(channelManaged()?' hidden disabled':'')+'>Save and check</button><button class="btn ghost" id="up-releases">Browse releases</button></div><div id="up-advanced-message" role="status" aria-live="polite"></div>'
+    +'<div id="up-release-list" class="update-advanced-result"></div><div id="up-release-message" role="status" aria-live="polite"></div>'
+    +'<div id="up-release-pages" class="update-advanced-controls" hidden><button class="btn ghost" id="up-releases-newer">Newer releases</button><span id="up-releases-range" role="status"></span><button class="btn ghost" id="up-releases-older">Older releases</button></div></div>'
+    +'<div class="update-advanced-section"><h3>Pull request previews</h3><p class="help">Inspect an open PR targeting official ROMarr main. Review its changes and checks before applying a preview.</p>'
+    +'<div class="update-advanced-controls"><button class="btn ghost" id="up-pr-list">Find open PRs</button><select id="up-pr-choices" aria-label="Open pull requests" hidden><option value="">Choose a PR</option></select></div>'
+    +'<div id="up-pr-catalogue-message" role="status" aria-live="polite"></div>'
+    +'<div class="update-advanced-controls"><label for="up-pr-number">PR number</label><input id="up-pr-number" type="number" min="1" max="999999"><button class="btn ghost" id="up-pr-inspect">Inspect PR</button></div>'
+    +'<div id="up-pr-inspection-message" role="status" aria-live="polite"></div><div id="up-pr-result" class="update-advanced-result"></div>'
+    +'<div id="up-active-preview"></div><div id="up-preview-message" role="status" aria-live="polite"></div></div></details>'
     +((inst.method||inst.kind)==='docker'
       ?'<section class="card update-container-guide"><h3>How to update this container</h3>'
        +'<p class="help">Update the ROMarr image on the Docker host using the tool that deployed it.</p>'
@@ -10007,7 +10022,7 @@ RENDER.update=async()=>{
   const say=(text,bad=false,selector='#up-msg')=>{
     if(!currentUpdate())return;
     const message=$(selector);
-    if(message)message.innerHTML='<p class="'+(bad?'update-action-error':'')+'">'+esc(text)+'</p>';
+    if(message)message.innerHTML=text?'<p class="'+(bad?'update-action-error':'')+'">'+esc(text)+'</p>':'';
   };
   const cmd=(name,target,timeout,requestId)=>updateRequest('/api/v1/command',
     {method:'POST',headers:{'content-type':'application/json'},
@@ -10084,12 +10099,12 @@ RENDER.update=async()=>{
       previewRetryVerified=true;
       if(unverifiedPreviewRequest.id===d.last_preview_request_id){
         unverifiedPreviewRequest=null;
-        say('ROMarr received the previous preview request. Check the running build and self-update log to verify the result.',false,'#up-advanced-message');
+        say('ROMarr received the previous preview request. Check the running build and self-update log to verify the result.',false,'#up-preview-message');
       }else if(validPreviewGuard(d.preview_request_guard)&&d.preview_request_guard!==unverifiedPreviewRequest.guard
           &&d.preview_request_pending===false&&d.worker_reserved===false){
         if(unverifiedPreviewRequest.inspection===inspection)clearInspection();
         unverifiedPreviewRequest=null;
-        say('The previous preview outcome could not be verified. Review the running build and active preview before starting a new action.',true,'#up-advanced-message');
+        say('The previous preview outcome could not be verified. Review the running build and active preview before starting a new action.',true,'#up-preview-message');
       }
     }
     if(inventoryGeneration===pluginInventoryGeneration&&!d.plugin_update_pending){
@@ -10331,7 +10346,7 @@ RENDER.update=async()=>{
       unverifiedPreviewRequest=null;
       previewRetryVerified=false;
       statusRetryRequired=false;
-      advancedSay('Preview retry dismissed. No new request was sent.');
+      previewSay('Preview retry dismissed. No new request was sent.');
       renderSummary(d);
       bindCheck();
     };
@@ -10438,8 +10453,10 @@ RENDER.update=async()=>{
   if(waitingForCheck())void poll(!!RENDER.update.deferredChannelCheck);
   scheduleInvalidatedCheck();
   const advancedSay=(text,bad)=>say(text,bad,'#up-advanced-message');
+  const previewSay=(text,bad)=>say(text,bad,'#up-preview-message');
   $('#up-channel-save').onclick=async e=>{
     if(!currentUpdate()||channelManaged()||operationBlocked())return;
+    advancedSay('');
     channelSavePending=true;
     e.target.disabled=true;
     const select=$('#up-channel'),channel=select.value;
@@ -10530,7 +10547,9 @@ RENDER.update=async()=>{
         checkRecovery={id:freshCheckRequest,selector:'#up-advanced-message',text:'Channel saved. Update check complete.'};
       }
       const unverified='Channel saved. Could not verify its update status.'+(checkRecovery?' Use Refresh status to check again.':'');
-      advancedSay(!verified&&result.ok!==false?unverified:result.error||result.message||'Channel saved',!verified||result.ok===false);
+      const message=verified&&result.ok!==false&&result.state==='current'
+        ?'Channel saved.':result.error||result.message||'Channel saved.';
+      advancedSay(!verified&&result.ok!==false?unverified:message,!verified||result.ok===false);
     }catch(error){
       if(currentUpdate()){
         const remaining=busyDeadline===null?5000:Math.min(5000,busyDeadline-Date.now());
@@ -10634,24 +10653,46 @@ RENDER.update=async()=>{
     };
   }
   const channelSelect=$('#up-channel'), releaseButton=$('#up-releases'), releaseList=$('#up-release-list');
-  let releaseRequest=0;
+  const releasePages=$('#up-release-pages'), releaseRange=$('#up-releases-range');
+  const newerReleases=$('#up-releases-newer'), olderReleases=$('#up-releases-older');
+  const releasesPerPage=5;
+  let releaseRequest=0, releaseRows=[], releaseOffset=0;
+  const renderReleasePage=()=>{
+    const visible=releaseRows.slice(releaseOffset,releaseOffset+releasesPerPage);
+    releaseList.innerHTML=visible.length?'<ul class="update-release-items">'+visible.map(r=>
+      '<li><a href="'+esc(r.url)+'" target="_blank" rel="noopener">'+esc(r.tag)+'</a> · '+esc(r.stage)+'</li>').join('')+'</ul>':'';
+    releasePages.hidden=releaseRows.length<=releasesPerPage;
+    releaseRange.textContent=releasePages.hidden?'':(releaseOffset+1)+'–'+(releaseOffset+visible.length)+' of '+releaseRows.length;
+    newerReleases.disabled=releaseOffset===0;
+    olderReleases.disabled=releaseOffset+releasesPerPage>=releaseRows.length;
+  };
+  const turnReleasePage=(button,other,step)=>{
+    if(!currentUpdate()||button.disabled)return;
+    releaseOffset+=step*releasesPerPage;
+    renderReleasePage();
+    if(button.disabled)other.focus();
+  };
+  newerReleases.onclick=()=>turnReleasePage(newerReleases,olderReleases,-1);
+  olderReleases.onclick=()=>turnReleasePage(olderReleases,newerReleases,1);
   const releaseSay=(message,bad)=>say(message,bad,'#up-release-message');
   const resetReleaseList=()=>{
     releaseRequest++;
-    releaseList.replaceChildren();
+    releaseRows=[];
+    releaseOffset=0;
+    renderReleasePage();
     releaseSay('');
     releaseButton.disabled=false;
   };
   channelSelect.onchange=()=>{
     submittedChannel=null;
     channelEdited=channelSelect.value!==(d.settings?.update_channel||'stable');
+    advancedSay('');
     resetReleaseList();
   };
   releaseButton.onclick=async()=>{
-    const channel=channelSelect.value, generation=++releaseRequest;
-    releaseSay('');
+    resetReleaseList();
+    const channel=channelSelect.value, generation=releaseRequest;
     const isCurrent=()=>currentUpdate()&&generation===releaseRequest&&channel===channelSelect.value;
-    releaseList.replaceChildren();
     if(channel==='nightly'){
       const saved=d.settings?.update_channel||d.check_status?.channel;
       releaseSay('Nightly follows commits on main. '+(saved==='nightly'?'Use Check now.'
@@ -10663,20 +10704,29 @@ RENDER.update=async()=>{
       const result=await updateRequest('/api/v1/update/releases?channel='+encodeURIComponent(channel));
       if(!isCurrent())return;
       if(result.error)throw Error(result.error);
-      releaseList.innerHTML=(result.items||[]).map(r=>'<p><a href="'+esc(r.url)+'" target="_blank" rel="noopener">'+esc(r.tag)+'</a> · '+esc(r.stage)+'</p>').join('')||'No recent releases in this channel.';
+      releaseRows=result.items||[];
+      renderReleasePage();
+      if(!releaseRows.length)releaseSay('No published releases for this channel.');
     }catch(error){if(isCurrent())releaseSay(error.message,true);}
     finally{if(isCurrent())releaseButton.disabled=false;}
   };
+  const prChoices=$('#up-pr-choices');
   $('#up-pr-list').onclick=async e=>{
     const catalogueSay=(message,bad)=>say(message,bad,'#up-pr-catalogue-message');
     e.target.disabled=true;
+    prChoices.hidden=true;
     catalogueSay('');
     try{
-      const result=await updateRequest('/api/v1/update/prs');if(!currentUpdate())return;if(result.error)throw Error(result.error);
-      const choices=$('#up-pr-choices');choices.replaceChildren(new Option('Choose a PR',''));
-      for(const pr of result.items||[])choices.add(new Option('#'+pr.number+' · '+pr.title,String(pr.number)));
-      if(!(result.items||[]).length)catalogueSay('There are no open PRs. You can still inspect a specific open PR number.');
-    }catch(error){if(currentUpdate())catalogueSay(error.message,true);}finally{if(currentUpdate())e.target.disabled=false;}
+      const result=await updateRequest('/api/v1/update/prs');
+      if(!currentUpdate())return;
+      if(result.error)throw Error(result.error);
+      prChoices.replaceChildren(new Option('Choose a PR',''));
+      const items=result.items||[];
+      for(const pr of items)prChoices.add(new Option('#'+pr.number+' · '+pr.title,String(pr.number)));
+      prChoices.hidden=!items.length;
+      if(!items.length)catalogueSay('No open PRs found. You can still enter a PR number.');
+    }catch(error){if(currentUpdate())catalogueSay(error.message,true);}
+    finally{if(currentUpdate())e.target.disabled=false;}
   };
   const prNumber=$('#up-pr-number'),prResult=$('#up-pr-result'),inspectButton=$('#up-pr-inspect');
   let inspection=0, pendingInspection=null;
@@ -10688,8 +10738,8 @@ RENDER.update=async()=>{
     prResult.replaceChildren();
     inspectionSay('');
   };
-  prNumber.oninput=clearInspection;
-  $('#up-pr-choices').onchange=e=>{prNumber.value=e.target.value;clearInspection();};
+  prNumber.oninput=()=>{prChoices.value='';clearInspection();};
+  prChoices.onchange=e=>{prNumber.value=e.target.value;clearInspection();};
   const previewPost=(path,payload,request)=>{
     const headers={'Content-Type':'application/json'};
     if(request?.id)headers['X-ROMarr-Preview-Request']=request.id;
@@ -10716,20 +10766,20 @@ RENDER.update=async()=>{
       if(!currentUpdate())return false;
       if(result.ok===true){
         unverifiedPreviewRequest=null;
-        startWorker(result,'#up-advanced-message');
+        startWorker(result,'#up-preview-message');
         return true;
       }
       await verifyWorkerStatus(5000);
-      advancedSay(result.message||result.error||'Preview action failed.',true);
+      previewSay(result.message||result.error||'Preview action failed.',true);
       return false;
     }catch(error){
       if(currentUpdate()){
         const uncertain=request.id&&![400,401,403].includes(error.responseStatus);
         if(uncertain){
           unverifiedPreviewRequest=request;
-          advancedSay(error.message+' The preview outcome could not be verified.',true);
+          previewSay(error.message+' The preview outcome could not be verified.',true);
         }else{
-          advancedSay(error.message,true);
+          previewSay(error.message,true);
         }
         await verifyWorkerStatus(5000);
       }
@@ -10761,10 +10811,14 @@ RENDER.update=async()=>{
       const pr=await previewPost('',{number});
       if(!currentUpdate()||inspected!==inspection)return;
       if(pr.error)throw Error(pr.error);
-      $('#up-pr-result').innerHTML='<h4><a href="'+esc(pr.url)+'" target="_blank" rel="noopener">#'+pr.number+' '+esc(pr.title)+'</a></h4><p>Author: '+esc(pr.author)+' · '+(pr.draft?'Draft':pr.checks_passed?'Checks passed':'Checks not ready')+'</p><p>Exact head: <code>'+esc(pr.head)+'</code><br>Base: <code>'+esc(pr.base)+'</code></p>'
-        +(pr.checks||[]).map(c=>'<p class="help">'+esc(c.name)+': '+esc(c.conclusion||c.status)+'</p>').join('')
-        +'<p class="help">'+esc(pr.build_guidance)+'</p>'
-        +(canInstall(d.install)&&pr.checks_passed&&!pr.draft&&!d.preview?'<label for="up-pr-ack">Type APPLY PR #'+pr.number+' to confirm running this code:</label><input id="up-pr-ack" autocomplete="off" style="max-width:100%;margin:8px 0"><button class="btn" id="up-pr-apply">Back up settings and apply this revision</button>':'<p class="help">In-app application is unavailable for this install or these checks. Use an isolated build or a verified native package.</p>');
+      const checks=pr.checks||[];
+      $('#up-pr-result').innerHTML='<h4><a href="'+esc(pr.url)+'" target="_blank" rel="noopener">#'+pr.number+' '+esc(pr.title)+'</a></h4>'
+        +'<p class="help">'+esc(pr.author)+' · '+(pr.draft?'Draft':pr.checks_passed?'Checks passed':'Checks not ready')+'</p>'
+        +'<details class="update-pr-details"><summary>Revisions and checks'+(checks.length?' ('+checks.length+')':'')+'</summary>'
+        +'<p>Exact head: <code>'+esc(pr.head)+'</code><br>Base: <code>'+esc(pr.base)+'</code></p>'
+        +(checks.length?'<ul class="update-pr-checks">'+checks.map(c=>'<li>'+esc(c.name)+': '+esc(c.conclusion||c.status)+'</li>').join('')+'</ul>':'<p class="help">No check runs reported.</p>')
+        +'<p class="help">'+esc(pr.build_guidance)+'</p></details>'
+        +(canInstall(d.install)&&pr.checks_passed&&!pr.draft&&!d.preview?'<div class="update-advanced-controls"><label for="up-pr-ack">Type APPLY PR #'+pr.number+' to confirm running this code:</label><input id="up-pr-ack" autocomplete="off" style="width:12rem"><button class="btn" id="up-pr-apply">Back up settings and apply this revision</button></div>':'<p class="help">'+(pr.draft?'Draft PRs cannot be applied.':!pr.checks_passed?'Application requires passing checks.':d.preview?'Restore the active preview before applying another PR.':'In-app application is unavailable for this install. Use an isolated build or a verified native package.')+'</p>');
       if($('#up-pr-apply'))$('#up-pr-apply').onclick=async event=>{
         if(!currentUpdate()||inspected!==inspection||event.target.disabled||applyBlocked()||!canInstall(d.install)||d.preview)return;
         const launched=await runPreview(event.target,{path:'/apply',inspection:inspected,
@@ -10772,7 +10826,7 @@ RENDER.update=async()=>{
         if(launched&&currentUpdate()&&inspected===inspection)clearInspection();
       };
       syncAdvancedActions();
-    }catch(error){if(currentUpdate()&&inspected===inspection)inspectionSay(error.message,true);}
+    }catch(error){if(currentUpdate()&&inspected===inspection)inspectionSay(error.responseStatus===404?'No official ROMarr PR found for #'+number+'.':error.message,true);}
     finally{
       if(pendingInspection===inspected){
         pendingInspection=null;
