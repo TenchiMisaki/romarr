@@ -9759,6 +9759,7 @@ RENDER.update=async()=>{
         const body=await response.json().catch(()=>null);
         const error=Error(body?.error||body?.message||'HTTP '+response.status);
         error.responseStatus=response.status;
+        error.code=body?.code;
         throw error;
       }
       return await response.json();
@@ -9895,6 +9896,12 @@ RENDER.update=async()=>{
     const nightlyRevision=buildType==='Nightly'?build.source_revision
       :!known&&!stale&&nightly&&validSha(check.running_revision)?check.running_revision:'';
     const running=nightlyRevision?'Nightly · '+nightlyRevision.slice(0,8):(data.running_version||'Unknown');
+    const lxcInstalledBuild=$('#up-lxc-installed-build');
+    if(lxcInstalledBuild){
+      lxcInstalledBuild.textContent=known
+        ?(build.type==='release'?build.source_ref.replace(/^refs\/tags\//,''):buildType+' · '+build.source_revision.slice(0,8))
+        :nightlyRevision?running:build.version_known?running+' · channel unverified':'Unverified';
+    }
     const verified=['available','current'].includes(verdict.state);
     const comparable=verified||check.last_success_channel===channel;
     const release=verified?data.latest_version:check.last_success_version;
@@ -9987,7 +9994,8 @@ RENDER.update=async()=>{
       +'<h3 id="up-lxc-heading">How to update ROMarr in Proxmox LXC</h3>'
       +'<p class="help">Under <strong>Switch LXC channel</strong>, choose a channel from the <strong>Channel to install</strong> list and click <strong>Check now</strong>. When a verified build appears, click <strong>Install checked build</strong>.</p>'
       +'<p class="help">If <strong>Switch LXC channel</strong> is unavailable, use the '+upgradeGuide+'.</p>'
-      +'<h4>Switch LXC channel</h4><div class="row">'
+      +'<h4>Switch LXC channel</h4>'
+      +'<p class="help"><strong>Installed build</strong> <span id="up-lxc-installed-build"></span></p><div class="row">'
       +'<label for="up-lxc-channel">Channel to install</label><select id="up-lxc-channel">'
       +channels.map(([value,label])=>'<option value="'+value+'"'
         +(value===d.settings?.update_channel?' selected':'')+'>'+label+'</option>').join('')
@@ -10613,7 +10621,13 @@ RENDER.update=async()=>{
         offer=result;
         message(result.tag?result.tag+' · '+result.revision:result.label);
         apply.hidden=false;
-      }catch(error){if(currentUpdate())message(error.message,true);}
+      }catch(error){
+        if(currentUpdate()){
+          if(error.code==='no_channel_build'){
+            message('No official '+updateChannelName(selected)+' builds are available right now. Choose another channel to check.');
+          }else message(error.message,true);
+        }
+      }
       finally{
         manualCheckPending=false;
         if(currentUpdate()){check.disabled=channel.disabled=false;bindCheck();}

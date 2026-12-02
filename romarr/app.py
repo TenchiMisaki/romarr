@@ -13217,6 +13217,8 @@ def make_handler(service: ROMarr):
                     force=body.get("force") is True))
 
             if route.path in ("/api/v1/update/lxc/check", "/api/v1/update/lxc/apply"):
+                from . import lxc_update
+
                 cookies = parse_cookies(self.headers.get("Cookie", ""))
                 if not service.auth.enabled or not service.auth.authorised(self.headers, {}, cookies):
                     return self._json(403, {"error": "Explicit ROMarr authentication is required."})
@@ -13225,6 +13227,8 @@ def make_handler(service: ROMarr):
                 try:
                     result = (service.check_lxc_channel(body.get("channel"))
                               if route.path.endswith("/check") else service.apply_lxc_channel(body))
+                except lxc_update.NoChannelBuild as exc:
+                    return self._json(409, {"ok": False, "error": str(exc), "code": "no_channel_build"})
                 except ValueError as exc:
                     return self._json(409, {"ok": False, "error": str(exc)})
                 except (OSError, subprocess.SubprocessError):

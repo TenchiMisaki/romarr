@@ -26,6 +26,10 @@ RECOVERY = ".romarr-lxc-recovery"
 RESULT = ".romarr-lxc-last-result"
 
 
+class NoChannelBuild(ValueError):
+    """No official build is published for the requested channel."""
+
+
 class WorkerError(RuntimeError):
     """A fixed diagnostic that can be shown in the worker journal."""
 
@@ -70,7 +74,7 @@ def find_target(channel):
         rows = release_controls.releases(channel)
         tag = next((row["tag"] for row in rows if row["stage"] == channel), "")
         if not tag:
-            raise ValueError("No official release was found for that channel.")
+            raise NoChannelBuild("No official release was found for that channel.")
         if not release_controls.VERSION.fullmatch(tag) or not tag.startswith("v"):
             raise ValueError("GitHub returned an invalid release tag.")
         ref = "refs/tags/" + tag

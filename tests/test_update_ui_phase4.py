@@ -3108,6 +3108,36 @@ return {offered,cancelled,calls,running:$('#up-version-comparison').innerHTML};
     assert "1.8.1" in result["running"]
 
 
+@pytest.mark.parametrize("channel,label", [("rc", "Release candidate"), ("beta", "Beta"), ("alpha", "Alpha")])
+def test_lxc_missing_build_keeps_installed_identity_and_shows_neutral_status(channel, label):
+    """Unavailable prereleases leave the installed build and selected channel distinct."""
+    result = _update_actions("""
+const j=async url=>{
+  if(url.endsWith('/lxc/check')){
+    commandResponseStatus=409;
+    return {ok:false,code:'no_channel_build',error:'No official release was found for that channel.'};
+  }
+  return data;
+};
+""", """
+const channel=$('#up-lxc-channel');
+channel.value=data.selected_channel;
+await click('#up-lxc-check');
+return {installed:$('#up-lxc-installed-build').textContent,channel:channel.value,
+  message:$('#up-lxc-message').innerHTML,hidden:$('#up-lxc-apply').hidden};
+""", _payload(
+        lxc_channel_switch=True, worker_reserved=False, selected_channel=channel,
+        install={"kind": "none", "method": "lxc", "can_apply": False},
+        settings={"update_channel": "stable", "update_channel_managed": True},
+        build={"type": "release", "source_ref": "refs/tags/v1.8.1", "source_revision": "a" * 40,
+               "source_repository": "BlizzHacker/romarr", "version_known": True},
+    ))
+    assert result == {
+        "installed": "v1.8.1", "channel": channel, "hidden": True,
+        "message": f'<p class="">No official {label} builds are available right now. Choose another channel to check.</p>',
+    }
+
+
 def test_lxc_apply_with_unverified_status_renders_refresh_control():
     """A lost apply response leaves a way to recover current worker status."""
     result = _update_actions("""
