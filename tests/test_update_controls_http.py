@@ -421,3 +421,23 @@ def test_friend_worker_checks_lxc_import_slot(monkeypatch, tmp_path, admitted):
     assert job["state"] == ("done" if admitted else "failed")
     if not admitted:
         assert "switching builds" in job["error"]
+
+
+@pytest.mark.parametrize("github_status,message", [
+    (404, "No official ROMarr PR found for #999999."),
+    (503, "GitHub metadata unavailable (HTTP 503); try again later"),
+])
+def test_pr_inspection_reports_github_error_over_http(endpoint, monkeypatch, github_status, message):
+    """Keep missing and temporarily unavailable PR metadata distinct."""
+    from unittest.mock import MagicMock
+
+    upstream = MagicMock()
+    upstream.__enter__.return_value.status_code = github_status
+    def github_get(url, **kwargs):
+        assert url == release_controls.API + "/pulls/999999"
+        return upstream
+    monkeypatch.setattr(release_controls.requests, "get", github_get)
+    response = requests.post(endpoint + "/api/v1/update/pr", headers={"X-Api-Key": "test-update-owner"},
+                             json={"number": 999999}, timeout=5)
+    assert response.status_code == 400
+    assert response.json() == {"error": message}
