@@ -9895,13 +9895,13 @@ RENDER.update=async()=>{
       :build.source_repository==='BlizzHacker/romarr'&&build.source_ref==='refs/heads/main'?'Nightly':'Development';
     const nightlyRevision=buildType==='Nightly'?build.source_revision
       :!known&&!stale&&nightly&&validSha(check.running_revision)?check.running_revision:'';
-    const running=nightlyRevision?'Nightly · '+nightlyRevision.slice(0,8):(data.running_version||'Unknown');
+    const installedBuild=known
+      ?buildType+' · '+(build.type==='release'?build.source_ref.replace(/^refs\/tags\//,''):build.source_revision.slice(0,8))
+      :nightlyRevision?'Nightly · '+nightlyRevision.slice(0,8)
+      :build.version_known!==false&&data.running_version&&data.running_version!=='0.0.0+unknown'
+        ?data.running_version+' · channel unverified':'Unverified';
     const lxcInstalledBuild=$('#up-lxc-installed-build');
-    if(lxcInstalledBuild){
-      lxcInstalledBuild.textContent=known
-        ?(build.type==='release'?build.source_ref.replace(/^refs\/tags\//,''):buildType+' · '+build.source_revision.slice(0,8))
-        :nightlyRevision?running:build.version_known?running+' · channel unverified':'Unverified';
-    }
+    if(lxcInstalledBuild)lxcInstalledBuild.textContent=installedBuild;
     const verified=['available','current'].includes(verdict.state);
     const comparable=verified||check.last_success_channel===channel;
     const release=verified?data.latest_version:check.last_success_version;
@@ -9953,7 +9953,7 @@ RENDER.update=async()=>{
     const focusTarget=focusedAction&&[focusedAction,'#up-status-retry','#up-check']
       .map(selector=>$(selector)).find(action=>action&&!action.disabled);
     if(focusTarget)focusTarget.focus({preventScroll:true});
-    $('#up-version-comparison').innerHTML='<div class="update-comparison">'+info('Installed version',esc(running))
+    $('#up-version-comparison').innerHTML='<div class="update-comparison">'+info('Installed build',esc(installedBuild))
       +info(nightly?'Latest Nightly revision':verified?'Latest on GitHub':'Last known release',esc(latest))
       +info('Build type',esc(buildType))
       +info('Source revision',known?'<code title="'+esc(build.source_revision)+'">'+esc(build.source_revision.slice(0,8))+'</code>':'—')
