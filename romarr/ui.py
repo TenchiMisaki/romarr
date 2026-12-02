@@ -9984,7 +9984,10 @@ RENDER.update=async()=>{
     +'<div id="up-version-comparison"></div></section><div id="up-settings-card"></div>';
   $('#page').innerHTML=shell
     +(d.lxc_channel_switch?'<section class="card" id="up-lxc-section" aria-labelledby="up-lxc-heading">'
-      +'<h3 id="up-lxc-heading">Switch LXC channel</h3><div class="row">'
+      +'<h3 id="up-lxc-heading">How to update ROMarr in Proxmox LXC</h3>'
+      +'<p class="help">Under <strong>Switch LXC channel</strong>, choose a channel from the <strong>Channel to install</strong> list and click <strong>Check now</strong>. When a verified build appears, click <strong>Install checked build</strong>.</p>'
+      +'<p class="help">If <strong>Switch LXC channel</strong> is unavailable, use the '+upgradeGuide+'.</p>'
+      +'<h4>Switch LXC channel</h4><div class="row">'
       +'<label for="up-lxc-channel">Channel to install</label><select id="up-lxc-channel">'
       +channels.map(([value,label])=>'<option value="'+value+'"'
         +(value===d.settings?.update_channel?' selected':'')+'>'+label+'</option>').join('')
