@@ -9904,8 +9904,6 @@ RENDER.update=async()=>{
     const build=data.build||{};
     const nightlyRevision=!stale&&nightly&&validSha(check.running_revision)?check.running_revision:'';
     const {known,type:buildType,label:installedBuild}=installedBuildIdentity(build,data.running_version,nightlyRevision);
-    const lxcInstalledBuild=$('#up-lxc-installed-build');
-    if(lxcInstalledBuild)lxcInstalledBuild.textContent=installedBuild;
     const verified=['available','current'].includes(verdict.state);
     const comparable=verified||check.last_success_channel===channel;
     const release=verified?data.latest_version:check.last_success_version;
@@ -9996,15 +9994,14 @@ RENDER.update=async()=>{
   $('#page').innerHTML=shell
     +(d.lxc_channel_switch?'<section class="card" id="up-lxc-section" aria-labelledby="up-lxc-heading">'
       +'<h3 id="up-lxc-heading">How to update ROMarr in Proxmox LXC</h3>'
-      +'<p class="help">Under <strong>Switch LXC channel</strong>, choose a channel from the <strong>Channel to install</strong> list and click <strong>Check now</strong>. When a verified build appears, click <strong>Install checked build</strong>.</p>'
-      +'<p class="help">If <strong>Switch LXC channel</strong> is unavailable, use the '+upgradeGuide+'.</p>'
-      +'<h4>Switch LXC channel</h4>'
-      +'<p class="help"><strong>Installed build</strong> <span id="up-lxc-installed-build"></span></p><div class="row">'
-      +'<label for="up-lxc-channel">Channel to install</label><select id="up-lxc-channel">'
+      +'<p class="help">Choose a channel below and click Check now. If ROMarr finds a build, click Install this build.</p>'
+      +'<p class="help">If no build is available, use the '+upgradeGuide+'.</p>'
+      +'<h4>Switch LXC channel</h4><div class="row">'
+      +'<label for="up-lxc-channel">Channel</label><select id="up-lxc-channel">'
       +channels.map(([value,label])=>'<option value="'+value+'"'
         +(value===d.settings?.update_channel?' selected':'')+'>'+label+'</option>').join('')
       +'</select><button class="btn ghost" id="up-lxc-check">Check now</button>'
-      +'<button class="btn" id="up-lxc-apply" hidden>Install checked build</button></div>'
+      +'<button class="btn" id="up-lxc-apply" hidden>Install this build</button></div>'
       +'<div id="up-lxc-message" role="status" aria-live="polite"></div>'
       +'<div id="up-lxc-result" role="status" aria-live="polite"></div></section>':'')
     +'<details class="card adv update-advanced"><summary>Advanced: Release channels &amp; PR previews</summary>'

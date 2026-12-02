@@ -62,14 +62,12 @@ check the early refusal and verify that a supported worker preserves an existing
 
 ### Switching channels on a standard Proxmox LXC
 
-In **System → Update**, select a channel under **Switch LXC channel**, then
-click **Check now**. **Installed build** identifies the running build, while
-**Channel to install** selects what this check looks for. The result shows the
-published tag and exact commit, or the official main commit for Nightly. If
-the selected channel has no official build, the page names that channel and
-asks you to choose another. The install button appears only after a build is
-verified. To change what is installed, click **Install checked build** and
-confirm. A different channel can have a lower
+In System → Update, choose a channel under Switch LXC channel and click Check
+now. The update summary shows the build you are running. The check shows the
+published tag and commit, or the official main commit for Nightly. If ROMarr
+finds a build, click Install this build and confirm. If no build is available,
+choose another channel or use the [Official upgrade guide](INSTALL.md#upgrading).
+A different channel can have a lower
 version number. Finish manual imports and friend transfers before installing.
 ROMarr holds new transfers while the worker prepares the build and pauses
 manual imports during the switch.

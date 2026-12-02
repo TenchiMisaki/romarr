@@ -3134,9 +3134,13 @@ const j=async url=>{
 const channel=$('#up-lxc-channel');
 channel.value=data.selected_channel;
 await click('#up-lxc-check');
-const installed=$('#up-lxc-installed-build').textContent;
-return {installed,channel:channel.value,
-  matchesSummary:$('#up-version-comparison').innerHTML.includes('<span>Installed build</span><strong>'+installed+'</strong>'),
+const lxcCard=$('#page').innerHTML.split('id="up-lxc-section"')[1].split('</section>')[0];
+return {channel:channel.value,
+  showsInstalledBuild:$('#up-version-comparison').innerHTML.includes('<span>Installed build</span><strong>Release · v1.8.1</strong>'),
+  showsChannelCopy:lxcCard.includes('>Channel</label>')&&lxcCard.includes('Switch LXC channel')
+    &&lxcCard.includes('Choose a channel below and click Check now.')
+    &&lxcCard.includes('>Install this build</button>'),
+  cleanCopy:!lxcCard.includes('<strong>')&&!lxcCard.includes('Installed build'),
   message:$('#up-lxc-message').innerHTML,hidden:$('#up-lxc-apply').hidden};
 """, _payload(
         lxc_channel_switch=True, worker_reserved=False, selected_channel=channel,
@@ -3146,7 +3150,8 @@ return {installed,channel:channel.value,
                "source_repository": "BlizzHacker/romarr", "version_known": True},
     ))
     assert result == {
-        "installed": "Release · v1.8.1", "channel": channel, "matchesSummary": True, "hidden": True,
+        "channel": channel, "showsInstalledBuild": True, "showsChannelCopy": True,
+        "cleanCopy": True, "hidden": True,
         "message": f'<p class="">No official {label} builds are available right now. Choose another channel to check.</p>',
     }
 
