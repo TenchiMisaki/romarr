@@ -486,8 +486,8 @@ def test_update_page_matching_nightly_revision_keeps_installed_identity(build_ty
     assert 'id="update-heading">Up to date</h2>' in html
     assert 'id="up-apply"' not in html
     assert "<span>Latest Nightly revision</span><strong>aaaaaaaa</strong>" in html
-    installed = "1.8.1" if build_type == "release" else "Nightly · aaaaaaaa"
-    assert f"<span>Installed version</span><strong>{installed}</strong>" in html
+    installed = "Release · v1.8.1" if build_type == "release" else "Nightly · aaaaaaaa"
+    assert f"<span>Installed build</span><strong>{installed}</strong>" in html
 
 
 def test_stats_nightly_banner_reports_revisions_not_release_versions():
@@ -1471,7 +1471,7 @@ def test_stale_nightly_comparison_cannot_override_installed_build_identity():
         check_status={"state": "unknown", "reason": "nightly_build_changed",
                       "running_revision": "a" * 40},
     ))["html"]
-    assert "Installed version</span><strong>Nightly · bbbbbbbb" in html
+    assert "Installed build</span><strong>Nightly · bbbbbbbb" in html
     assert "aaaaaaaa" not in html
 
 
@@ -3123,7 +3123,9 @@ const j=async url=>{
 const channel=$('#up-lxc-channel');
 channel.value=data.selected_channel;
 await click('#up-lxc-check');
-return {installed:$('#up-lxc-installed-build').textContent,channel:channel.value,
+const installed=$('#up-lxc-installed-build').textContent;
+return {installed,channel:channel.value,
+  matchesSummary:$('#up-version-comparison').innerHTML.includes('<span>Installed build</span><strong>'+installed+'</strong>'),
   message:$('#up-lxc-message').innerHTML,hidden:$('#up-lxc-apply').hidden};
 """, _payload(
         lxc_channel_switch=True, worker_reserved=False, selected_channel=channel,
@@ -3133,7 +3135,7 @@ return {installed:$('#up-lxc-installed-build').textContent,channel:channel.value
                "source_repository": "BlizzHacker/romarr", "version_known": True},
     ))
     assert result == {
-        "installed": "v1.8.1", "channel": channel, "hidden": True,
+        "installed": "Release · v1.8.1", "channel": channel, "matchesSummary": True, "hidden": True,
         "message": f'<p class="">No official {label} builds are available right now. Choose another channel to check.</p>',
     }
 
