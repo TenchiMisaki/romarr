@@ -3212,8 +3212,8 @@ const j=async(url,options)=>{
   if(url!=='/api/v1/update/pr')return data;
   const {number}=JSON.parse(options.body);
   if(number===23){
-    commandResponseStatus=404;
-    return {error:'GitHub metadata unavailable. Try again later.'};
+    commandResponseStatus=400;
+    return {error:'No official ROMarr PR found for #23.'};
   }
   commandResponseStatus=200;
   return {number,title:'Review '+number,author:'Example',checks_passed:true};
