@@ -54,6 +54,8 @@ def _read(path):
     if token:
         headers["Authorization"] = "Bearer " + token
     with requests.get(API + path, headers=headers, timeout=10, stream=True, allow_redirects=False) as response:
+        if response.status_code == 404 and path.startswith("/pulls/"):
+            raise ValueError("No official ROMarr PR found for #" + path.rsplit("/", 1)[-1] + ".")
         if response.status_code != 200:
             raise ValueError("GitHub metadata unavailable (HTTP %s); try again later" % response.status_code)
         raw = bytearray()
@@ -129,15 +131,33 @@ def check_channel(service, channel, running, *, request_id=""):
             "message": (latest + " is available. Preview releases require manual application." if newer else "Up to date for " + channel)}
 
 
+def _pr_target_error(row):
+    """Check the source metadata required for discovery and inspection."""
+    head, base = row.get("head"), row.get("base")
+    if row.get("state") == "closed":
+        return "This PR is closed. Only open PRs can be previewed."
+    if row.get("state") != "open":
+        return "GitHub did not confirm this PR is open."
+    if (not isinstance(head, dict) or not isinstance(base, dict)
+            or not isinstance(base.get("repo"), dict)):
+        return "Invalid PR source identities."
+    if base["repo"].get("full_name") != REPO or base.get("ref") != "main":
+        return "This PR does not target official ROMarr main."
+    if not SHA.fullmatch(str(head.get("sha") or "")) or not SHA.fullmatch(str(base.get("sha") or "")):
+        return "GitHub did not return exact source identities."
+    return None
+
+
 def list_prs():
-    """List public official-repository PRs without fetching code or executing it."""
-    rows = _get("/pulls?state=open&per_page=30")
+    """List open official-main PRs eligible for inspection, without fetching code."""
+    rows = _get("/pulls?state=open&base=main&per_page=30")
     if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
         raise ValueError("Invalid pull request catalogue")
     return [{"number": r["number"], "title": str(r.get("title") or "")[:200],
              "author": str((r.get("user") or {}).get("login") or "")[:100],
              "url": "https://github.com/" + REPO + "/pull/" + str(r["number"])}
-            for r in rows[:30] if type(r.get("number")) is int and isinstance(r.get("user") or {}, dict)]
+            for r in rows[:30] if type(r.get("number")) is int and 1 <= r["number"] <= 999999
+            and isinstance(r.get("user") or {}, dict) and _pr_target_error(r) is None]
 
 
 def inspect_pr(number):
@@ -145,16 +165,12 @@ def inspect_pr(number):
     if type(number) is not int or not 1 <= number <= 999999:
         raise ValueError("Enter a valid PR number")
     row = _get("/pulls/" + str(number))
-    if not isinstance(row, dict) or row.get("number") != number:
+    if not isinstance(row, dict) or type(row.get("number")) is not int or row["number"] != number:
         raise ValueError("GitHub returned a different or invalid PR identity")
-    head, base = row.get("head") or {}, row.get("base") or {}
-    if (not isinstance(head, dict) or not isinstance(base, dict)
-            or not isinstance(base.get("repo") or {}, dict)):
-        raise ValueError("Invalid PR source identities")
-    if row.get("state") != "open" or (base.get("repo") or {}).get("full_name") != REPO or base.get("ref") != "main":
-        raise ValueError("Only open PRs targeting official ROMarr main may be previewed")
-    if not SHA.fullmatch(str(head.get("sha") or "")) or not SHA.fullmatch(str(base.get("sha") or "")):
-        raise ValueError("GitHub did not return exact source identities")
+    error = _pr_target_error(row)
+    if error:
+        raise ValueError(error)
+    head, base = row["head"], row["base"]
     response = _get("/commits/" + head["sha"] + "/check-runs?per_page=100")
     if not isinstance(response, dict):
         raise ValueError("Invalid check results")

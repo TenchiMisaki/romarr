@@ -10726,7 +10726,7 @@ RENDER.update=async()=>{
       const items=result.items||[];
       for(const pr of items)prChoices.add(new Option('#'+pr.number+' · '+pr.title,String(pr.number)));
       prChoices.hidden=!items.length;
-      if(!items.length)catalogueSay('No open PRs found. You can still enter a PR number.');
+      if(!items.length)catalogueSay('No open PRs targeting official ROMarr main were found. You can still enter a PR number.');
     }catch(error){if(currentUpdate())catalogueSay(error.message,true);}
     finally{if(currentUpdate())e.target.disabled=false;}
   };
@@ -10828,7 +10828,7 @@ RENDER.update=async()=>{
         if(launched&&currentUpdate()&&inspected===inspection)clearInspection();
       };
       syncAdvancedActions();
-    }catch(error){if(currentUpdate()&&inspected===inspection)inspectionSay(error.responseStatus===404?'No official ROMarr PR found for #'+number+'.':error.message,true);}
+    }catch(error){if(currentUpdate()&&inspected===inspection)inspectionSay(error.message,true);}
     finally{
       if(pendingInspection===inspected){
         pendingInspection=null;

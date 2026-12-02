@@ -143,3 +143,31 @@ def test_malformed_metadata_fails_with_validation_error(monkeypatch, path, value
     actual = controls._get
     monkeypatch.setattr(controls, "_get", lambda requested: value if path in requested else actual(requested))
     with pytest.raises(ValueError): controls.inspect_pr(201)
+
+
+def test_pr_catalogue_only_offers_inspectable_targets(monkeypatch):
+    """Use the official base filter and exclude unsupported catalogue rows."""
+    eligible = metadata(monkeypatch)
+    rows = [eligible, {**eligible, "number": 202, "draft": True},
+            {**eligible, "number": 203, "state": "closed"},
+            {**eligible, "number": 204, "base": {**eligible["base"], "ref": "develop"}},
+            {**eligible, "number": 205, "base": {**eligible["base"], "repo": {"full_name": "other/project"}}},
+            {**eligible, "number": 206, "head": {"sha": "invalid"}},
+            {**eligible, "number": 1000000}]
+    def read_catalogue(path):
+        assert path == "/pulls?state=open&base=main&per_page=30"
+        return rows
+    monkeypatch.setattr(controls, "_get", read_catalogue)
+    assert [row["number"] for row in controls.list_prs()] == [201, 202]
+
+
+@pytest.mark.parametrize("state,branch,message", [
+    ("closed", "main", "This PR is closed"),
+    ("open", "develop", "This PR does not target official ROMarr main"),
+])
+def test_pr_inspection_explains_ineligible_target(monkeypatch, state, branch, message):
+    """Explain why an existing PR cannot be inspected."""
+    row = metadata(monkeypatch, state=state)
+    row["base"]["ref"] = branch
+    with pytest.raises(ValueError, match=message):
+        controls.inspect_pr(201)
