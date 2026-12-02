@@ -701,8 +701,6 @@ html:not(.sidebar-ready):has(#fallback-accent-5:checked){--accent:#7bd88f;}
 .update-plugin-header h3{margin:0}
 .update-plugin-table{overflow:auto}
 .update-plugin-table td{overflow-wrap:anywhere}
-.update-container-guide ol{margin:8px 0 12px;padding-inline-start:24px}
-.update-container-guide li+li{margin-top:6px}
 @media(max-width:620px){
   .update-check-controls{justify-items:start}
   .update-comparison{grid-template-columns:repeat(2,minmax(0,1fr))}
@@ -10010,12 +10008,8 @@ RENDER.update=async()=>{
     +'<div id="up-active-preview"></div><div id="up-preview-message" role="status" aria-live="polite"></div></div></details>'
     +((inst.method||inst.kind)==='docker'
       ?'<section class="card update-container-guide"><h3>How to update ROMarr in Docker</h3>'
-       +'<p class="help">Update the ROMarr image on the Docker host using the tool that deployed it.</p>'
-       +'<ol><li>Find the existing deployment and record its image digest, mounts, environment, ports and restart policy. Back up its configuration.</li>'
-       +'<li>Verify the replacement image. If Compose pins a version tag or digest, replace that pin with the verified image reference first. Then pull and recreate the service from the existing project. For other setups, use your original deployment tool.</li>'
-       +'<li>Check that ROMarr is healthy and running the intended build. Keep the previous image and configuration for rollback.</li></ol>'
+       +'<p class="help">This page only checks for updates. Back up ROMarr’s settings, then install the update using the same tool used to set up the container.</p>'
        +upgradeGuide
-       +((d.docker_guidance||[]).length?'<ul>'+d.docker_guidance.map(line=>'<li>'+esc(line)+'</li>').join('')+'</ul>':'')
        +'</section>'
       :'')
     +'<div id="up-plugin-panel">'+pluginMarkup(d)+'</div><div id="up-plugin-msg" role="status" aria-live="polite"></div>'
