@@ -1231,7 +1231,7 @@ await click('#up-status-retry');
 await new Promise(resolve=>setImmediate(resolve));
 return {blockedWithIdleWorker,blockedWithDifferentReceipt,
   unlocked:!$('#up-channel-save').disabled,hasId:/^[0-9a-f]{32}$/.test(requestId),
-  accounted:$('#up-advanced-message').innerHTML.includes('received the previous preview request')};
+  accounted:$('#up-preview-message').innerHTML.includes('received the previous preview request')};
 """, _payload(install={"kind": "git", "can_apply": True},
               worker_reserved=False, preview_request_pending=False,
               preview={"number": 11, "head": "a" * 40, "backup_id": "backup-a"}),
@@ -1375,7 +1375,7 @@ return {checks,message:$('#up-advanced-message').innerHTML};
 """, _payload(busy_checks=busy_checks, settings={"update_channel": "stable"}),
         timer="const timers=[];const setTimeout=callback=>timers.push(callback);")
     assert result["checks"] == busy_checks + 1
-    assert "Beta checked" in result["message"]
+    assert "Channel saved." in result["message"]
 
 
 @pytest.mark.parametrize("change_selection", [False, True])
@@ -1597,7 +1597,7 @@ const launch=click('#up-pr-restore');
 expire();
 await launch;
 const retry=!!$('#up-preview-retry');
-const message=$('#up-advanced-message').innerHTML;
+const message=$('#up-preview-message').innerHTML;
 if(retry)await click('#up-preview-retry');
 return {retry,aborted:signal.aborted,attempts,message,unlocked:!$('#up-channel-save').disabled};
 """, _payload(install={"kind": "git", "can_apply": True},
@@ -2179,7 +2179,7 @@ return {puts,commands,reads,notice:$('#up-advanced-message').innerHTML};
     assert result["puts"] == 1
     assert result["commands"] == (1 if persisted == "beta" else 0)
     assert result["reads"] == (3 if persisted == "beta" else 2)
-    assert ("Beta checked" if persisted == "beta" else "Save reply lost") in result["notice"]
+    assert ("Channel saved." if persisted == "beta" else "Save reply lost") in result["notice"]
 
 
 def test_legacy_recovery_unlocks_only_check_now():
@@ -2222,7 +2222,7 @@ const j=async url=>{
 """, """
 $('#up-pr-number').value='22';
 await click('#up-pr-inspect');
-const unavailable=$('#up-pr-result').innerHTML.includes('In-app application is unavailable');
+const unavailable=$('#up-pr-result').innerHTML.includes('Restore the active preview before applying another PR');
 await click('#up-pr-restore');
 await click('#up-status-retry');
 await new Promise(resolve=>setImmediate(resolve));
@@ -2323,7 +2323,7 @@ await inspecting;
 return {channel:$('#up-advanced-message').innerHTML,
   inspection:$('#up-pr-inspection-message').innerHTML};
 """, _payload(worker_reserved=False))
-    assert "Beta check completed" in result["channel"]
+    assert "Channel saved." in result["channel"]
     assert "Inspection failed" in result["inspection"]
 
 
@@ -3137,3 +3137,101 @@ return {summary:$('#up-update-actions').innerHTML,lxcChecks};
     ))
     assert "Refresh status" in result["summary"]
     assert result["lxcChecks"] == 1
+
+
+def test_advanced_release_pages_replace_rows_and_reset_for_new_channel():
+    """Keep long release histories compact and use one result list per channel."""
+    result = _update_actions("""
+let requests=0;
+const j=async url=>{
+  if(url.startsWith('/api/v1/update/releases')){
+    requests++;
+    return {items:url.endsWith('stable')?data.rows:[]};
+  }
+  return data;
+};
+""", """
+const channel=$('#up-channel'), list=$('#up-release-list'), pages=$('#up-release-pages');
+const range=$('#up-releases-range'), newer=$('#up-releases-newer'), older=$('#up-releases-older');
+const snapshot=()=>({html:list.innerHTML,range:range.textContent,newer:newer.disabled,older:older.disabled});
+channel.value='stable';
+await click('#up-releases');
+const first=snapshot();
+await click('#up-releases-older');
+const last=snapshot();
+await click('#up-releases-newer');
+const returned=snapshot();
+channel.value='beta';
+channel.onchange();
+const cleared=pages.hidden&&!list.innerHTML;
+await click('#up-releases');
+return {first,last,returned,cleared,requests,empty:$('#up-release-message').innerHTML};
+""", _payload(rows=[{"tag": f"v2.0.{index}", "stage": "stable",
+                      "url": f"https://github.com/BlizzHacker/romarr/releases/tag/v2.0.{index}"}
+                     for index in range(7, 0, -1)]))
+    assert result["first"]["html"].count("<li>") == 5
+    assert result["first"]["range"] == "1–5 of 7"
+    assert result["first"]["newer"] and not result["first"]["older"]
+    assert result["last"]["html"].count("<li>") == 2
+    assert "v2.0.7" not in result["last"]["html"]
+    assert result["last"]["range"] == "6–7 of 7"
+    assert result["last"]["older"] and not result["last"]["newer"]
+    assert result["returned"] == result["first"]
+    assert result["cleared"] and result["requests"] == 2
+    assert "No published releases" in result["empty"]
+
+
+def test_advanced_current_channel_result_keeps_update_verdict_in_overview():
+    """Confirm the save in Advanced and display the update verdict in the overview."""
+    result = _update_actions("""
+let requestId;
+const j=async(url,options)=>{
+  if(url==='/api/v1/config')return {};
+  if(url==='/api/v1/command'){
+    requestId=JSON.parse(options.body).request_id;
+    return {ok:true,state:'current',message:'Up to date for beta'};
+  }
+  return requestId?{...data,settings:{update_channel:'beta'},latest_version:'1.8.1',
+    check_status:{state:'current',channel:'beta',last_success_channel:'beta',
+      last_success_id:'new',last_success_request_id:requestId}}:data;
+};
+""", """
+$('#up-channel').value='beta';
+await click('#up-channel-save');
+return {heading:$('#up-update-heading').innerHTML, status:$('#up-advanced-message').innerHTML};
+""", _payload())
+    assert "Up to date" in result["heading"]
+    assert "Channel saved." in result["status"]
+    assert "Up to date" not in result["status"]
+
+
+def test_advanced_inspection_replaces_previous_result_and_explains_missing_pr():
+    """Retire previous PR details when an inspection returns a missing PR."""
+    result = _update_actions("""
+const j=async(url,options)=>{
+  if(url!=='/api/v1/update/pr')return data;
+  const {number}=JSON.parse(options.body);
+  if(number===23){
+    commandResponseStatus=404;
+    return {error:'GitHub metadata unavailable. Try again later.'};
+  }
+  commandResponseStatus=200;
+  return {number,title:'Review '+number,author:'Example',checks_passed:true};
+};
+""", """
+const number=$('#up-pr-number'), result=$('#up-pr-result'), message=$('#up-pr-inspection-message');
+number.value='22';
+await click('#up-pr-inspect');
+const first=result.innerHTML;
+number.value='23';
+await click('#up-pr-inspect');
+const missing={details:result.innerHTML,notice:message.innerHTML};
+number.value='24';
+await click('#up-pr-inspect');
+return {first,missing,details:result.innerHTML,notice:message.innerHTML};
+""", _payload())
+    assert "Review 22" in result["first"]
+    assert not result["missing"]["details"]
+    assert "No official ROMarr PR found for #23." in result["missing"]["notice"]
+    assert "Review 24" in result["details"]
+    assert not result["notice"]
