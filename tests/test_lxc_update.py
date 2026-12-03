@@ -202,6 +202,32 @@ def test_manual_import_holds_slot_and_exclusive_update_refuses_new_imports(tmp_p
     assert len(observed) == 1
 
 
+def test_manual_import_releases_lock_with_an_inherited_descriptor(tmp_path, monkeypatch):
+    """A copy of the descriptor must not keep an ended import locked."""
+    fcntl = pytest.importorskip("fcntl")
+    monkeypatch.setattr(lxc_update, "ROOT", tmp_path)
+    flock = fcntl.flock
+    inherited = None
+
+    def duplicate_shared_lock(slot, mode):
+        nonlocal inherited
+        flock(slot, mode)
+        if mode == fcntl.LOCK_SH | fcntl.LOCK_NB:
+            inherited = lxc_update.os.dup(slot.fileno())
+
+    monkeypatch.setattr(fcntl, "flock", duplicate_shared_lock)
+    try:
+        with lxc_update._import_slot(exclusive=False) as admitted:
+            assert admitted and inherited is not None
+            with lxc_update._import_slot(exclusive=True) as update:
+                assert not update
+        with lxc_update._import_slot(exclusive=True) as update:
+            assert update
+    finally:
+        if inherited is not None:
+            lxc_update.os.close(inherited)
+
+
 @pytest.mark.parametrize("manual_import", [True, False])
 def test_lxc_worker_cleans_only_confirmed_pre_swap_refusals(tmp_path, monkeypatch, manual_import):
     """Release staging space when active work keeps the service running."""

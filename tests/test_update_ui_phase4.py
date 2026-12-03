@@ -3522,18 +3522,21 @@ def test_advanced_catalogue_disables_actions_for_an_unavailable_saved_channel():
     got = _update_actions("""
 let toggle;
 const stable={value:'stable'}, alpha={value:'alpha'}, beta={value:'beta'};
+const j=async url=>{
+  if(url.endsWith('channel=alpha'))return {items:[{stage:'stable'}]};
+  root.querySelector=()=>({
+    open:true,
+    addEventListener:(name,handler)=>{if(name==='toggle')toggle=handler;},
+  });
+  return data;
+};
+""", """
 const channel=$('#up-channel');
 channel.value='alpha';
 channel.options=[stable,alpha,beta];
 Object.defineProperty(channel,'selectedOptions',{
   get:()=>channel.options.filter(option=>option.value===channel.value),
 });
-root.querySelector=()=>({
-  open:true,
-  addEventListener:(name,handler)=>{if(name==='toggle')toggle=handler;},
-});
-const j=async url=>url.endsWith('channel=alpha')?{items:[{stage:'stable'}]}:data;
-""", """
 toggle();
 await new Promise(resolve=>setImmediate(resolve));
 const hidden=$('#up-releases').hidden;
@@ -3559,6 +3562,7 @@ const j=async url=>{
 };
 """, """
 await click('#up-status-retry');
+await new Promise(resolve=>setImmediate(resolve));
 return {selected:$('#up-channel').value,hidden:$('#up-releases').hidden,
   guidance:$('#up-nightly-guidance').textContent};
 """, _payload(worker_reserved=None, settings={"update_channel": "stable"}))

@@ -143,7 +143,12 @@ def _import_slot(*, exclusive):
         except OSError:
             yield False
         else:
-            yield True
+            try:
+                yield True
+            finally:
+                # Closing this descriptor alone leaves the lock held if a
+                # child process inherited the same open file description.
+                fcntl.flock(slot, fcntl.LOCK_UN)
 
 
 @contextmanager
