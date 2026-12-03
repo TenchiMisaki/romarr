@@ -9975,7 +9975,8 @@ RENDER.update=async()=>{
         return '<tr><td>'+esc(name)+'</td><td data-label="Installed version">'+esc(plugin.version||'Version not listed')
           +'</td><td class="update-plugin-status" role="status">'+icon+esc(result?.text||'—')
           +'</td><td><details><summary aria-label="Details for '+esc(name)+'">Details</summary>Source: '+esc(plugin.source||'Not listed')
-          +(plugin.ref?'<br>Pinned to '+esc(plugin.ref):'')+'</details></td></tr>';
+          +(plugin.ref?'<br>'+(/^(?:(?:main|master)$|refs\/heads\/)/.test(plugin.ref)?'Follows ':'Pinned to ')
+            +esc(plugin.ref.replace(/^refs\/(heads|tags)\//,'')):'')+'</details></td></tr>';
       }).join('')
       +'</tbody></table></div></section>';
   };
@@ -10937,7 +10938,7 @@ RENDER.update=async()=>{
       }
       releaseChannelsVerified=true;
     }catch(error){
-      if(currentUpdate()&&!$('#up-release-message').innerHTML)releaseSay(error.message,true);
+      if(currentUpdate()&&!gitHubFailureTarget&&!$('#up-release-message').innerHTML)releaseSay(error.message,true);
     }finally{checkingReleaseChannels=false;}
   };
   advanced?.addEventListener('toggle',()=>{if(advanced.open)void loadReleaseChannels();});

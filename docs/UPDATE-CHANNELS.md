@@ -7,8 +7,10 @@ can identify its channel.
 ## Release stages
 
 For an identified build, **Settings → General** and **System → Update**
-show the channel that matches the installed build. Use **Browse releases**
-to inspect other release channels. To switch channels, install the desired
+show the channel that matches the installed build. In **Advanced**, the release
+selector shows channels with published builds after ROMarr verifies the catalogue.
+Use **Browse releases** to see published tags. Nightly follows the official
+`main` revision and has no published release list. To switch channels, install the desired
 image, package, or verified source revision using your installation method.
 For builds without a managed channel, you can still set a check preference.
 
@@ -63,9 +65,10 @@ check the early refusal and verify that a supported worker preserves an existing
 ### Switching channels on a standard Proxmox LXC
 
 In System → Update, choose a channel under Switch LXC channel and click Check
-now. The update summary shows the build you are running. The check shows the
-published tag and commit, or the official main commit for Nightly. If ROMarr
-finds a build, click Install this build and confirm. If no build is available,
+now. The update summary shows the build you are running. If ROMarr finds a build,
+**Install this build** replaces **Check now**. The confirmation shows the exact
+release or Nightly revision. Changing the channel brings back **Check now**.
+If no build is available,
 choose another channel or use the [Official upgrade guide](INSTALL.md#upgrading).
 A different channel can have a lower
 version number. Finish manual imports and friend transfers before installing.
@@ -90,8 +93,9 @@ remain outside this operation.
 ## Inspecting a pull request
 
 The Update page can list open PRs from `BlizzHacker/romarr`. Inspection records
-the PR number, author, title, exact forty-character head and base commits, draft
-state and CI check results. Only an open PR targeting official `main` qualifies.
+the PR number, author, title and check status. Expand the check summary to see the
+individual checks and exact head and base revisions. Only an open PR targeting
+official `main` qualifies.
 A passing `test` check is required; pending or failed check runs and failing or
 pending commit-status contexts block application. Incomplete/truncated check
 metadata also blocks it. CI success is evidence, not a guarantee that a PR is

@@ -3114,12 +3114,19 @@ const j=async url=>url.endsWith('/lxc/check')?{
   ok:true,receipt:'b'.repeat(32),channel:data.selected,tag:data.tag,revision:'a'.repeat(40),label,
 }:data;
 """, """
-$('#up-lxc-channel').value=data.selected;
+const channel=$('#up-lxc-channel'),check=$('#up-lxc-check'),apply=$('#up-lxc-apply');
+channel.value=data.selected;
 await click('#up-lxc-check');
+const replaced=check.hidden&&!apply.hidden;
 await click('#up-lxc-apply');
-return {status:$('#up-lxc-check-status').innerHTML,extra:$('#up-lxc-message').innerHTML,prompt};
+const status=$('#up-lxc-check-status').innerHTML;
+channel.value=data.selected==='stable'?'beta':'stable';
+channel.onchange();
+return {status,extra:$('#up-lxc-message').innerHTML,prompt,replaced,
+  reset:!check.hidden&&apply.hidden&&!$('#up-lxc-check-status').innerHTML};
 """, _payload(lxc_channel_switch=True, selected=channel, tag=tag, worker_reserved=False))
     assert expected in result["status"] and not result["extra"]
+    assert result["replaced"] and result["reset"]
     if channel != "stable" and tag:
         assert tag not in result["status"]
     assert (tag or "Nightly " + "a" * 40) in result["prompt"]
@@ -3495,3 +3502,17 @@ return {first,missing,details:result.innerHTML,notice:message.innerHTML};
     assert "No official ROMarr PR found for #23." in result["missing"]["notice"]
     assert "Review 24" in result["details"]
     assert not result["notice"]
+
+def test_closed_pr_displays_plain_feedback_without_a_result_card():
+    """A closed PR should leave the results empty beside a concise explanation."""
+    got = _update_actions("""
+const j=async url=>url==='/api/v1/update/pr'?{error:'PR #377 is closed.'}:data;
+""", """
+$('#up-pr-number').value='377';
+await click('#up-pr-inspect');
+return {message:$('#up-pr-inspection-message').innerHTML,
+  result:$('#up-pr-result').innerHTML, enabled:!$('#up-pr-inspect').disabled};
+""", _payload())
+    assert "PR #377 is closed." in got["message"]
+    assert "update-check-icon" not in got["message"]
+    assert not got["result"] and got["enabled"]
