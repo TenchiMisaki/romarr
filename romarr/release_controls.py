@@ -82,7 +82,7 @@ def _read(path, *, repository=REPO):
     url = API if repository == REPO else "https://api.github.com/repos/" + repository
     with requests.get(url + path, headers=headers, timeout=10, stream=True, allow_redirects=False) as response:
         if response.status_code == 404 and path.startswith("/pulls/"):
-            raise ValueError("No official ROMarr PR found for #" + path.rsplit("/", 1)[-1] + ".")
+            raise ValueError("Couldn’t find PR #" + path.rsplit("/", 1)[-1] + " in official ROMarr.")
         if response.status_code != 200:
             raise _github_failure(path, repository, "http_error", response)
         raw = bytearray()
@@ -141,7 +141,7 @@ def releases(channel="stable"):
     for page in range(1, 4):
         batch = _get("/releases?per_page=60&page=" + str(page))
         if not isinstance(batch, list) or any(not isinstance(row, dict) for row in batch):
-            raise ValueError("Invalid release catalogue")
+            raise _github_failure("/releases", REPO, "invalid_catalogue")
         rows.extend(batch[:60])
         if len(batch) < 60:
             break
@@ -189,14 +189,15 @@ def _pr_target_error(row):
     """Check the source metadata required for discovery and inspection."""
     head, base = row.get("head"), row.get("base")
     if row.get("state") == "closed":
-        return "This PR is closed. Only open PRs can be previewed."
+        number = row.get("number")
+        return f"PR #{number} is closed. Choose an open pull request."
     if row.get("state") != "open":
         return "GitHub did not confirm this PR is open."
     if (not isinstance(head, dict) or not isinstance(base, dict)
             or not isinstance(base.get("repo"), dict)):
         return "Invalid PR source identities."
     if base["repo"].get("full_name") != REPO or base.get("ref") != "main":
-        return "This PR does not target official ROMarr main."
+        return "Choose a pull request targeting official ROMarr’s main branch."
     if not SHA.fullmatch(str(head.get("sha") or "")) or not SHA.fullmatch(str(base.get("sha") or "")):
         return "GitHub did not return exact source identities."
     return None
@@ -206,7 +207,7 @@ def list_prs():
     """List open official-main PRs eligible for inspection, without fetching code."""
     rows = _get("/pulls?state=open&base=main&per_page=30")
     if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
-        raise ValueError("Invalid pull request catalogue")
+        raise _github_failure("/pulls", REPO, "invalid_catalogue")
     return [{"number": r["number"], "title": str(r.get("title") or "")[:200],
              "author": str((r.get("user") or {}).get("login") or "")[:100],
              "url": "https://github.com/" + REPO + "/pull/" + str(r["number"])}
@@ -227,31 +228,38 @@ def inspect_pr(number):
     head, base = row["head"], row["base"]
     response = _get("/commits/" + head["sha"] + "/check-runs?per_page=100")
     if not isinstance(response, dict):
-        raise ValueError("Invalid check results")
+        raise ValueError("Couldn’t verify all checks for this PR.")
     checks = response.get("check_runs", [])
     count = response.get("total_count", 0)
     if (not isinstance(checks, list) or any(not isinstance(check, dict) for check in checks)
             or type(count) is not int or not 0 <= count <= 100 or count != len(checks)):
-        raise ValueError("Check results could not be completely evaluated")
+        raise ValueError("Couldn’t verify all checks for this PR.")
     passed = any(c.get("name") == "test" and c.get("conclusion") == "success" for c in checks)
     passed = passed and all(c.get("status") == "completed" and c.get("conclusion") in ("success", "neutral", "skipped") for c in checks)
     status = _get("/commits/" + head["sha"] + "/status?per_page=100")
     if not isinstance(status, dict):
-        raise ValueError("Invalid commit status results")
+        raise ValueError("Couldn’t verify all checks for this PR.")
     contexts = status.get("statuses")
     count = status.get("total_count", 0)
     if (not isinstance(contexts, list) or any(not isinstance(context, dict) for context in contexts)
             or type(count) is not int or not 0 <= count <= 100 or count != len(contexts)):
-        raise ValueError("Commit status results could not be completely evaluated")
+        raise ValueError("Couldn’t verify all checks for this PR.")
     passed = passed and (not contexts or status.get("state") == "success")
     passed = passed and all(c.get("state") == "success" for c in contexts)
+    failures = {"failure", "cancelled", "timed_out", "action_required", "startup_failure", "stale"}
+    failed_checks = any(c.get("conclusion") in failures for c in checks) or any(
+        c.get("state") in ("error", "failure") for c in contexts)
+    running_checks = any(c.get("status") != "completed" for c in checks) or any(
+        c.get("state") == "pending" for c in contexts)
+    checks_state = ("passed" if passed else "failed" if failed_checks else
+                    "running" if running_checks else "unverified")
     if not isinstance(row.get("user") or {}, dict):
         raise ValueError("Invalid PR author metadata")
     return {"number": number, "title": str(row.get("title") or "")[:200],
             "author": str((row.get("user") or {}).get("login") or "")[:100],
             "head": head["sha"], "base": base["sha"], "draft": bool(row.get("draft")),
             "url": "https://github.com/" + REPO + "/pull/" + str(number),
-            "checks_passed": bool(passed), "checks": [{"name": str(c.get("name") or "")[:150],
+            "checks_passed": bool(passed), "checks_state": checks_state, "checks": [{"name": str(c.get("name") or "")[:150],
                 "status": c.get("status"), "conclusion": c.get("conclusion")} for c in checks],
             "source_ref": "refs/pull/" + str(number) + "/head",
             "build_guidance": "Review the author and code. Source installs can apply only a clean fast-forward PR. Docker/native apps need a separately built and verified preview package; see docs/UPDATE-CHANNELS.md."}

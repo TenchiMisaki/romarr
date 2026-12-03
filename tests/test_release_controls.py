@@ -211,8 +211,8 @@ def test_pr_catalogue_only_offers_inspectable_targets(monkeypatch):
 
 
 @pytest.mark.parametrize("state,branch,message", [
-    ("closed", "main", "This PR is closed"),
-    ("open", "develop", "This PR does not target official ROMarr main"),
+    ("closed", "main", "PR #201 is closed"),
+    ("open", "develop", "Choose a pull request targeting official ROMarr’s main branch."),
 ])
 def test_pr_inspection_explains_ineligible_target(monkeypatch, state, branch, message):
     """Explain why an existing PR cannot be inspected."""

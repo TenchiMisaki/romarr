@@ -166,7 +166,7 @@ def test_update_page_rejects_http_error_even_with_available_status_body(status):
     )
     assert 'id="up-apply"' in _update(payload, status=200)["html"]
     result = _update(payload, status=status)
-    assert "Could not read update status." in result["html"]
+    assert "Couldn’t load update status." in result["html"]
     assert 'id="up-apply"' not in result["html"]
     assert not result["check_bound"]
 
@@ -715,11 +715,11 @@ const j=async url=>url==='/api/v1/command'
   ?{ok:true,updated:[],unchanged:['example'],message:'No plugin updates found.'}:data;
 """, """
 await click('#up-plugins');
-return {message:$('#up-plugin-msg').innerHTML};
+return {message:$('#up-plugin-msg').innerHTML,rows:$('#up-plugin-panel').innerHTML};
 """, _payload(plugins={"example": {"source": "test"}}))
-    assert "No plugin updates found." in result["message"]
-    assert 'data-state="current"' in result["message"]
-    assert "update-action-error" not in result["message"]
+    assert "Up to date" in result["rows"]
+    assert 'data-state="current"' in result["rows"]
+    assert not result["message"]
 
 
 def test_plugin_command_displays_explicit_failure_message():
@@ -730,7 +730,7 @@ const j=async url=>url==='/api/v1/command'?{ok:false,error:'Plugin service unava
 await click('#up-plugins');
 return {message:$('#up-plugin-msg').innerHTML};
 """, _payload(plugins={"Example": {"source": "test"}}))
-    assert "Plugin service unavailable" in result["message"]
+    assert "Couldn’t start plugin updates." in result["message"]
     assert "update-action-error" in result["message"]
 
 
@@ -787,7 +787,7 @@ await click('#up-check');
 return {channel:$('#up-channel').value, summary:$('#up-settings-card').innerHTML};
 """, _payload(selected=selected))
     assert result["channel"] == expected
-    assert ">Beta</td>" in result["summary"]
+    assert "Installed channel</th><td>Unverified</td>" in result["summary"]
 
 
 @pytest.mark.parametrize("action", ["#up-check", "#up-apply"])
@@ -821,7 +821,7 @@ return {aborted:signal.aborted,reads,checkDisabled:$('#up-check').disabled,
   message:$('#up-msg').innerHTML};
 """, _payload(action=action, install={"kind": "git", "can_apply": True},
               check_status={"state": "available", "last_success_id": "checked"}))
-    assert result["aborted"] and "The update request timed out." in result["message"]
+    assert result["aborted"] and "The request timed out." in result["message"]
     assert result["reads"] == 2 and result["checkDisabled"]
     assert not result["applyVisible"] and result["retry"]
 
@@ -874,7 +874,7 @@ await pending;
 return {enabled:!$('#up-pr-inspect').disabled,message:$('#up-pr-inspection-message').innerHTML};
 """, _payload())
     assert result["enabled"]
-    assert "The update request timed out." in result["message"]
+    assert "The request timed out." in result["message"]
 
 
 def test_plugin_completion_cannot_supersede_a_manual_check():
@@ -1319,9 +1319,10 @@ return {inventory:$('#up-plugin-panel').innerHTML,settings:$('#up-settings-card'
   hasButton:!!$('#up-plugins'),persistentRegion:root.innerHTML.includes('id="up-plugin-msg" role="status"'),
   message:$('#up-plugin-msg').innerHTML};
 """, _payload(plugins={"Example": {"source": "test"}}))
-    assert result["inventory"] == "" and result["persistentRegion"] and not result["hasButton"]
+    assert result["persistentRegion"] and not result["hasButton"]
     assert "No ROM Hub plugins are installed." in result["settings"]
-    assert "Failed: Example" in result["message"]
+    assert "Example" in result["inventory"] and "Update failed" in result["inventory"]
+    assert not result["message"]
 
 
 @pytest.mark.parametrize("put_ok", [True, False])
@@ -1344,7 +1345,7 @@ return {checks,summary:$('#up-settings-card').innerHTML,
   message:$('#up-advanced-message').innerHTML};
 """, _payload(put_ok=put_ok, settings={"update_channel": "stable"}))
     assert result["checks"] == int(put_ok)
-    assert (">Beta</td>" if put_ok else ">Stable</td>") in result["summary"]
+    assert "Installed channel</th><td>Unverified</td>" in result["summary"]
     assert ("Channel saved. Check offline" if put_ok else "Save rejected") in result["message"]
 
 
@@ -1604,7 +1605,8 @@ return {retry,aborted:signal.aborted,attempts,message,unlocked:!$('#up-channel-s
               preview={"number": 11, "head": "a" * 40, "backup_id": "backup-a"}))
     assert result["aborted"] and result["retry"] is same_guard
     assert result["unlocked"] is (not same_guard)
-    assert "could not be verified" in result["message"]
+    expected = "Couldn’t confirm the preview action." if same_guard else "The preview changed."
+    assert expected in result["message"]
     first = result["attempts"][0]
     assert len(first["id"]) == 32 and first["guard"] == "a" * 32
     assert result["attempts"] == ([first, first] if same_guard else [first])
@@ -1642,7 +1644,7 @@ return {batchTimeout,blocked,message,writes,unlocked:!$('#up-plugins').disabled}
 """, _payload(plugins={"Example":{"source":"fixture"}},plugin_update_pending=False))
     assert result["batchTimeout"] == 300000
     assert result["blocked"] and result["unlocked"] and result["writes"] == 1
-    assert "outcome could not be verified" in result["message"]
+    assert "Couldn’t confirm the plugin update." in result["message"]
 
 
 def test_check_now_takes_focus_when_refresh_status_disappears():
@@ -1709,8 +1711,9 @@ return {warning,oldInventory,retry,blocked,enabled:!$('#up-plugins').disabled,
     assert result["retry"] and result["cleared"] and result["writes"] == 1
     assert result["blocked"] and result["enabled"]
     assert "aaaaaaaa" in result["oldInventory"] and "bbbbbbbb" in result["inventory"]
-    expected = "outcome could not be verified" if reply_lost else "Plugin updated"
-    assert expected in result["message"]
+    expected = "Result unconfirmed" if reply_lost else "Updated"
+    assert expected in result["inventory"]
+    assert ("Couldn’t confirm the plugin update." in result["message"]) is reply_lost
 
 
 @pytest.mark.parametrize("action", ["#up-check", "#up-channel-save"])
@@ -1997,11 +2000,11 @@ resolveOldInventory();
 await check;
 await new Promise(resolve=>setImmediate(resolve));
 return {warning:$('#up-plugin-inventory-note').textContent,
-  result:$('#up-plugin-msg').innerHTML,retry:!!$('#up-status-retry'),statusReads};
+  result:$('#up-plugin-panel').innerHTML,retry:!!$('#up-status-retry'),statusReads};
 """, _payload(plugins={"Example":{"source":"fixture","commit":"a"*40}},plugin_update_pending=False))
     assert result["statusReads"] >= 3 and result["retry"]
     assert "could not be refreshed" in result["warning"]
-    assert "Plugin updated" in result["result"]
+    assert "Updated" in result["result"]
 
 
 def test_status_retry_coalesces_clicks_while_a_read_is_pending():
@@ -2076,17 +2079,17 @@ now+=46000;
 timers.shift()();
 await new Promise(resolve=>setImmediate(resolve));
 const note=$('#up-plugin-inventory-note'),warning=note.textContent;
-const before=$('#up-plugin-msg').innerHTML;
+const before=$('#up-plugin-panel').innerHTML;
 failInventory=false;
 await click('#up-status-retry');
 await new Promise(resolve=>setImmediate(resolve));
-return {release:$('#up-msg').innerHTML,warning,before,after:$('#up-plugin-msg').innerHTML,hideWarning:note.hidden};
+return {release:$('#up-msg').innerHTML,warning,before,after:$('#up-plugin-panel').innerHTML,hideWarning:note.hidden};
 """, _payload(worker_reserved=False, plugin_update_pending=False,
               plugins={"Example": {"source":"fixture","commit":"a"*40}}),
         timer="let now=Date.now();Date.now=()=>now;const timers=[];const setTimeout=cb=>timers.push(cb);")
     assert "Available · v1.8.2" in result["release"]
     assert "Plugin status is still unverified" in result["warning"]
-    assert "Failed: Example" in result["before"]
+    assert "Example" in result["before"] and "Update failed" in result["before"]
     assert result["after"] == result["before"] and result["hideWarning"]
 
 
@@ -2601,7 +2604,7 @@ return {warning,after:$('#up-poll-msg').innerHTML,command:$('#up-msg').innerHTML
   retry:!!$('#up-status-retry')};
 """, _payload(worker_reserved=None),
         timer="let now=Date.now();Date.now=()=>now;const timers=[];const setTimeout=cb=>timers.push(cb);")
-    assert "Status is still unverified" in result["warning"]
+    assert "Couldn’t confirm update status." in result["warning"]
     assert result["after"] == "" and result["command"] == "Previous command result"
     assert not result["retry"]
 
@@ -2873,7 +2876,7 @@ if(data.replacement==='moved')document.activeElement=other;
 completed=true;
 finish({ok:true,updated:[]});
 await batch;
-return {target:document.activeElement===button?'plugin':
+return {target:document.activeElement===$('#up-plugins')?'plugin':
   document.activeElement===$('#up-check')?'check':document.activeElement===other?'moved':'missing'};
 """, _payload(replacement=replacement, plugins={"Example": {"source": "test"}},
               worker_reserved=False, check_status={"state": "current"}))
@@ -3157,6 +3160,37 @@ return {calls,result:$('#up-advanced-message').innerHTML,shell:root.innerHTML};
         assert f'id="{control}"' in result["shell"]
 
 
+@pytest.mark.parametrize("ref,expected", [
+    ("refs/tags/v1.9.0", "Stable"),
+    ("refs/tags/v1.9.0-rc.1", "Release candidate"),
+    ("refs/tags/v1.9.0-alpha.1", "Alpha"),
+    ("refs/tags/v1.9.0-beta.1", "Beta"),
+    ("refs/heads/main", "Nightly"),
+    ("refs/pull/77/head", "Development preview"),
+])
+def test_installed_channel_uses_the_build_instead_of_a_saved_choice(ref, expected):
+    result = _update(_payload(
+        settings={"update_channel": "beta"},
+        build={"type":"release" if ref.startswith("refs/tags/") else "development",
+               "source_ref":ref,"source_repository":"BlizzHacker/romarr","source_revision":"a"*40},
+    ))
+    assert f"Installed channel</th><td>{expected}</td>" in result["html"]
+
+
+def test_plugin_inventory_shows_distinct_outcomes_without_a_summary():
+    result = _update_actions("""
+const j=async url=>url==='/api/v1/command'?{ok:false,updated:['fresh'],unchanged:['same'],
+    failed:{demo:'no recorded source',broken:'service failure'},unverified:['uncertain']}:data;
+""", """
+await click('#up-plugins');
+return {rows:$('#up-plugin-panel').innerHTML,summary:$('#up-plugin-msg').innerHTML};
+""", _payload(plugins={"fresh":{"source":"fixture"},"same":{"source":"fixture"},
+    "demo":{},"broken":{"source":"fixture"},"uncertain":{"source":"fixture"}}))
+    for status in ("Updated", "Up to date", "No update source", "Update failed", "Result unconfirmed"):
+        assert f"{status}</td>" in result["rows"]
+    assert not result["summary"]
+
+
 def test_lxc_channel_switch_checks_separately_and_sends_exact_confirmed_target():
     """The shipped controls send an install only after confirming the checked build."""
     result = _update_actions("""
@@ -3220,7 +3254,7 @@ return {channel:channel.value,
     &&lxcCard.includes('Choose a channel below and click Check now.')
     &&lxcCard.includes('>Install this build</button>'),
   cleanCopy:!lxcCard.includes('<strong>')&&!lxcCard.includes('Installed build'),
-  message:$('#up-lxc-message').innerHTML,hidden:$('#up-lxc-apply').hidden};
+  message:$('#up-lxc-check-status').innerHTML,extra:$('#up-lxc-message').innerHTML,hidden:$('#up-lxc-apply').hidden};
 """, _payload(
         lxc_channel_switch=True, worker_reserved=False, selected_channel=channel,
         install={"kind": "none", "method": "lxc", "can_apply": False},
@@ -3228,10 +3262,10 @@ return {channel:channel.value,
         build={"type": "release", "source_ref": "refs/tags/v1.8.1", "source_revision": "a" * 40,
                "source_repository": "BlizzHacker/romarr", "version_known": True},
     ))
+    assert f"No {label} build is available." in result.pop("message")
     assert result == {
         "channel": channel, "showsInstalledBuild": True, "showsChannelCopy": True,
-        "cleanCopy": True, "hidden": True,
-        "message": f'<p class="">No official {label} builds are available right now. Choose another channel to check.</p>',
+        "cleanCopy": True, "hidden": True, "extra": "",
     }
 
 
@@ -3306,7 +3340,7 @@ return {first,last,returned,cleared,requests,empty:$('#up-release-message').inne
     assert result["last"]["older"] and not result["last"]["newer"]
     assert result["returned"] == result["first"]
     assert result["cleared"] and result["requests"] == 2
-    assert "No published releases" in result["empty"]
+    assert "No published Beta releases are available." in result["empty"]
 
 
 def test_preview_check_uses_pull_request_endpoint_and_preserves_source_revision():

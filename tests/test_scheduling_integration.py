@@ -293,7 +293,7 @@ def test_update_check_notices_a_newer_release(tmp_path, monkeypatch):
     assert len(told) == 1
 
 
-def test_update_check_survives_github_being_down(tmp_path, monkeypatch):
+def test_update_check_survives_github_being_down(tmp_path, monkeypatch, caplog):
     s = svc(tmp_path)
     import requests as _requests
 
@@ -303,7 +303,9 @@ def test_update_check_survives_github_being_down(tmp_path, monkeypatch):
     monkeypatch.setattr(_requests, "get", down)
     out = s.check_update()
     assert not out["ok"]
-    assert "github.com" in out["message"]
+    assert out["message"] == "Couldn’t load information from GitHub. Please try again later."
+    assert "operation=/releases/latest" in caplog.text
+    assert "reason=ConnectionError" in caplog.text
 
 
 def test_grab_notifies_with_the_scorers_reasons(tmp_path, monkeypatch):
@@ -321,7 +323,7 @@ def test_grab_notifies_with_the_scorers_reasons(tmp_path, monkeypatch):
     assert told[0].reasons, "the grab message carries the scorer's reasoning"
 
 
-def test_update_check_explains_a_rate_limit_instead_of_blaming_the_network(tmp_path, monkeypatch):
+def test_update_check_keeps_rate_limit_details_in_the_log(tmp_path, monkeypatch, caplog):
     """A homelab NAT shares one GitHub IP across every container; 60
     unauthenticated calls/hour is exhausted casually, and 'could not reach
     github.com' sent operators debugging a network that worked."""
@@ -341,8 +343,9 @@ def test_update_check_explains_a_rate_limit_instead_of_blaming_the_network(tmp_p
     monkeypatch.setattr(_requests, "get", lambda *a, **kw: Limited())
     out = s.check_update()
     assert out["ok"] is False
-    assert "rate-limited" in out["message"]
-    assert "GITHUB_TOKEN" in out["message"]
+    assert out["message"] == "Couldn’t load information from GitHub. Please try again later."
+    assert "status=403 reason=rate_limited" in caplog.text
+    assert "rate_limit_reset=1791912049" in caplog.text
 
 
 def test_update_check_sends_a_token_when_one_is_configured(tmp_path, monkeypatch):

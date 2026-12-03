@@ -9792,7 +9792,8 @@ class ROMarr:
                 try:
                     target = lxc_update.find_target(channel)
                 except lxc_update.NoChannelBuild:
-                    return {**preview_status, "message": "No official build is available for this channel."}
+                    channel_name = {"rc": "Release candidate"}.get(channel, channel.title())
+                    return {**preview_status, "message": f"No {channel_name} build is available."}
                 except ValueError as exc:
                     return {**preview_status, "ok": False, "message": str(exc)}
                 with self._lock:
@@ -9866,33 +9867,26 @@ class ROMarr:
             try:
                 response = _requests.get(self.RELEASES_URL, timeout=10,
                                          headers=headers)
-                if response.status_code in (403, 429):
-                    reset = response.headers.get("X-RateLimit-Reset") or ""
-                    if response.status_code == 429 or not token:
-                        message = ("github.com rate-limited this address "
-                                   "(unauthenticated API: 60 requests/hour "
-                                   "per IP, shared across your network). "
-                                   "Set GITHUB_TOKEN in the environment to "
-                                   "lift it to 5,000/hour" if not token else
-                                   "github.com rate-limited the update check")
-                        if reset:
-                            message += f"; limit resets at {reset}"
-                        return failed("rate_limited", message)
-                    return failed("request_denied",
-                                  "github.com denied the update check (HTTP 403)")
-                response.raise_for_status()
+                if response.status_code != 200:
+                    reason = ("rate_limited" if response.status_code == 429 or
+                              (response.status_code == 403 and
+                               (not token or response.headers.get("X-RateLimit-Remaining") == "0"))
+                              else "request_denied" if response.status_code == 403 else "request_failed")
+                    return failed(reason, str(release_controls._github_failure(
+                        "/releases/latest", release_controls.REPO, reason, response)))
                 body = response.json()
             except Exception as err:
-                return failed("request_failed",
-                              f"could not reach github.com: {err.__class__.__name__}")
+                return failed("request_failed", str(release_controls._github_failure(
+                    "/releases/latest", release_controls.REPO, type(err).__name__)))
 
             if not isinstance(body, dict):
-                return failed("invalid_response", "github.com returned invalid release data")
+                return failed("invalid_response", str(release_controls._github_failure(
+                    "/releases/latest", release_controls.REPO, "invalid_response", response)))
             latest = str(body.get("tag_name") or "").lstrip("vV")
             url = str(body.get("html_url") or "")
             if not _comparable_version(latest) or release_controls.stage(latest) != "stable":
-                return failed("invalid_release",
-                              "github.com answered without a valid release tag")
+                return failed("invalid_release", str(release_controls._github_failure(
+                    "/releases/latest", release_controls.REPO, "invalid_release", response)))
 
             with self._lock:
                 active_channel = self._effective_update_channel(self.store.settings)
@@ -10021,7 +10015,7 @@ class ROMarr:
                 raise ValueError("Another update action is in progress.")
             offer = self._lxc_update_offer
             if not offer or offer[2] <= time.monotonic() or body.get("receipt") != offer[0]:
-                raise ValueError("Check the channel again before installing.")
+                raise ValueError("Run Check now again before installing.")
             target = offer[1]
             if (body.get("confirm") is not True or body.get("channel") != target.channel
                     or body.get("revision") != target.revision or body.get("tag") != target.tag):
@@ -10029,7 +10023,7 @@ class ROMarr:
             if selfupdate.queue_busy(self.queue) or any(
                     transfer["state"] in ("queued", "downloading", "importing")
                     for transfer in transfers):
-                raise ValueError("Wait for active downloads and imports to finish.")
+                raise ValueError("Wait for downloads and imports to finish, then try again.")
             if lxc_update.reserved() is not False:
                 raise ValueError("An LXC update is running or its status cannot be verified.")
             self._lxc_update_offer = None
@@ -12453,11 +12447,11 @@ def make_handler(service: ROMarr):
                 if pull_state == "closed":
                     state, message = "unavailable", "This pull request is closed."
                 elif latest is None:
-                    state, message = "unavailable", "GitHub has no verified merge build for this pull request."
+                    state, message = "unavailable", "GitHub doesn’t have a verified merge build for this PR."
                 elif latest == revision:
                     state, message = "current", "You’re up to date."
                 else:
-                    state, message = "available", "A different version is available."
+                    state, message = "available", "Different PR build on GitHub."
                 return self._json(200, {"state": state, "message": message})
             if route.path == "/api/v1/update":
                 return self._json(200, service.update_status())
@@ -13303,7 +13297,7 @@ def make_handler(service: ROMarr):
                 except ValueError as exc:
                     return self._json(409, {"ok": False, "error": str(exc)})
                 except (OSError, subprocess.SubprocessError):
-                    return self._json(409, {"ok": False, "error": "Could not verify LXC worker status. Inspect the worker journal."})
+                    return self._json(409, {"ok": False, "error": "Couldn’t confirm the install status. Use Refresh status before trying again."})
                 return self._json(200, result)
             if route.path in ("/api/v1/update/pr", "/api/v1/update/pr/apply", "/api/v1/update/pr/restore"):
                 try:

@@ -58,7 +58,7 @@ def test_preview_check_reports_the_installed_pull_request(endpoint, monkeypatch,
 @pytest.mark.parametrize("channel,tag,expected", [
     ("stable", "v1.21.0", "v1.21.0 is available."),
     ("nightly", "", "New build available."),
-    ("beta", None, "No official build is available for this channel."),
+    ("beta", None, "No Beta build is available."),
     ("stable", "rate-limited", "Couldn’t load information from GitHub. Please try again later."),
 ])
 def test_official_update_check_on_preview_reports_the_selected_channel(endpoint, monkeypatch, channel, tag, expected):
@@ -362,7 +362,7 @@ def test_lxc_check_requires_auth_and_apply_consumes_confirmed_exact_receipt(endp
     for state in ("queued", "downloading", "importing"):
         transfers[:] = [{"state": state}]
         busy = requests.post(base + "apply", headers=headers, json=confirmation, timeout=5)
-        assert busy.status_code == 409 and "active downloads" in busy.json()["error"]
+        assert busy.status_code == 409 and "downloads and imports" in busy.json()["error"]
         assert not started
     transfers[:] = [{"state": "done"}]
     for wrong in ({"confirm": False}, {"revision": "b" * 40}, {"tag": "v1.22.0"},
@@ -491,7 +491,7 @@ def test_friend_worker_checks_lxc_import_slot(monkeypatch, tmp_path, admitted):
 
 
 @pytest.mark.parametrize("github_status,message", [
-    (404, "No official ROMarr PR found for #999999."),
+    (404, "Couldn’t find PR #999999 in official ROMarr."),
     (503, "Couldn’t load information from GitHub. Please try again later."),
 ])
 def test_pr_inspection_reports_github_error_over_http(endpoint, monkeypatch, github_status, message):
