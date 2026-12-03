@@ -3092,7 +3092,7 @@ const j=async()=>data;
 return {html:$('#up-settings-card').innerHTML};
 """, _payload(lxc_channel_switch=True, install={"kind": "git", "can_apply": False}))
     assert '<td>Manual</td>' in result["html"]
-    assert result["html"].count('Use Switch LXC channel below to check for and install updates.') == 2
+    assert result["html"].count('Use Switch LXC channel below to install updates.') == 2
     assert 'Official upgrade guide' not in result["html"]
 
 
@@ -3119,6 +3119,42 @@ return {status:$('#up-lxc-check-status').innerHTML,extra:$('#up-lxc-message').in
     if channel != "stable" and tag:
         assert tag not in result["status"]
     assert (tag or "Nightly " + "a" * 40) in result["prompt"]
+
+
+def test_save_and_check_preview_keeps_every_control_and_reports_official_release():
+    result = _update_actions("""
+const calls=[];
+let channel='beta', checked=false;
+const j=async (url, options)=>{
+    if(url==='/api/v1/config'){
+      channel=JSON.parse(options.body).update_channel;
+      calls.push('save:'+channel);
+      return {ok:true};
+    }
+    if(url==='/api/v1/command'){
+      calls.push(JSON.parse(options.body).name);
+      checked=true;
+      return {ok:true,state:'unknown',reason:'pull_request_preview',message:'v1.21.0 is available.'};
+    }
+    return {...data,settings:{...data.settings, update_channel:channel},
+       check_status:checked?{state:'unknown',channel,reason:'pull_request_preview'}:data.check_status};
+};
+""", """
+$('#up-channel').value='stable';
+await click('#up-channel-save');
+return {calls,result:$('#up-advanced-message').innerHTML,shell:root.innerHTML};
+""", _payload(
+        lxc_channel_switch=True, worker_reserved=False,
+        install={"kind":"none","method":"lxc","can_apply":False},
+        settings={"update_channel":"beta"},
+        build={"type":"development","source_ref":"refs/pull/77/head",
+               "source_repository":"TenchiMisaki/romarr","source_revision":"a"*40},
+        plugins={"preview-demo-plugin":{"source":""}},
+    ))
+    assert result["calls"] == ["save:stable", "UpdateCheck"]
+    assert "Channel saved. v1.21.0 is available." in result["result"]
+    for control in ("up-channel-save", "up-releases", "up-pr-inspect", "up-lxc-check", "up-plugins"):
+        assert f'id="{control}"' in result["shell"]
 
 
 def test_lxc_channel_switch_checks_separately_and_sends_exact_confirmed_target():

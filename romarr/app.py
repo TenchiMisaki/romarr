@@ -9781,9 +9781,25 @@ class ROMarr:
             if build.get("type") == "development" and str(build.get("source_ref", "")).startswith("refs/pull/"):
                 self._record_update_check("unknown", "pull_request_preview",
                                           checked_channel=channel, request_id=request_id)
-                return {"ok": True, "state": "unknown", "reason": "pull_request_preview",
-                        "indeterminate": True, "update_available": False,
-                        "message": "This is a pull request preview. Choose an official build separately."}
+                preview_status = {"ok": True, "state": "unknown", "reason": "pull_request_preview",
+                                  "indeterminate": True, "update_available": False}
+                if not manual:
+                    return {**preview_status, "message": "This is a pull request preview. Choose an official build separately."}
+
+                # A manual channel lookup can describe an official build without
+                # treating it as an update to the installed preview.
+                from . import lxc_update
+                try:
+                    target = lxc_update.find_target(channel)
+                except lxc_update.NoChannelBuild:
+                    return {**preview_status, "message": "No official build is available for this channel."}
+                except ValueError as exc:
+                    return {**preview_status, "ok": False, "message": str(exc)}
+                with self._lock:
+                    if self._effective_update_channel(self.store.settings) != channel:
+                        return {**preview_status, "ok": False, "message": "Channel changed during the check. Try again."}
+                message = (target.tag + " is available." if channel == "stable" else "New build available.")
+                return {**preview_status, "message": message}
             if channel == "nightly":
                 from . import nightly, selfupdate
                 running = nightly.running_main_revision(

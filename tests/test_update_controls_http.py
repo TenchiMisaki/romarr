@@ -55,19 +55,45 @@ def test_preview_check_reports_the_installed_pull_request(endpoint, monkeypatch,
     assert response.json()["state"] == expected
 
 
-def test_official_update_check_records_preview_without_a_release_comparison(endpoint, monkeypatch):
-    """A release check on a preview clears any previously persisted verdict."""
+@pytest.mark.parametrize("channel,tag,expected", [
+    ("stable", "v1.21.0", "v1.21.0 is available."),
+    ("nightly", "", "New build available."),
+    ("beta", None, "No official build is available for this channel."),
+    ("stable", "rate-limited", "Couldn’t load information from GitHub. Please try again later."),
+])
+def test_official_update_check_on_preview_reports_the_selected_channel(endpoint, monkeypatch, channel, tag, expected):
+    """A manual preview check looks up the saved channel without allowing an update."""
+    from romarr import lxc_update
+
+    def find_target(selected):
+        assert selected == channel
+        if tag == "rate-limited":
+            raise release_controls.GitHubMetadataError()
+        if tag is None:
+            raise lxc_update.NoChannelBuild("No matching release was found")
+        return lxc_update.Target(selected, tag, "b" * 40)
+
+    monkeypatch.setattr(lxc_update, "find_target", find_target)
     monkeypatch.setattr(app_module, "get_build_info", lambda _: {
         "type": "development", "source_ref": "refs/pull/42/head",
         "source_repository": "Example/romarr", "source_revision": "a" * 40,
     })
     headers = {"X-Api-Key": "test-update-owner"}
+    saved = requests.put(endpoint + "/api/v1/config", headers=headers,
+                         json={"update_channel": channel}, timeout=5)
+    assert saved.status_code == 200
     reply = requests.post(endpoint + "/api/v1/command", headers=headers,
-                          json={"name": "UpdateCheck"}, timeout=5)
-    assert reply.status_code == 200 and reply.json()["reason"] == "pull_request_preview"
-    status = requests.get(endpoint + "/api/v1/update", headers=headers, timeout=5).json()["check_status"]
+                          json={"name": "UpdateCheck", "request_id": "c" * 32}, timeout=5)
+    assert reply.status_code == 200
+    result = reply.json()
+    assert result["ok"] is (tag != "rate-limited")
+    assert result["reason"] == "pull_request_preview"
+    assert result["message"] == expected and result["update_available"] is False
+    view = requests.get(endpoint + "/api/v1/update", headers=headers, timeout=5).json()
+    assert view["build"]["source_revision"] == "a" * 40
+    status = view["check_status"]
     assert status["state"] == "unknown" and status["reason"] == "pull_request_preview"
-    assert status["last_attempt_at"]
+    assert status["channel"] == channel and status["last_attempt_at"]
 
 
 def test_authenticated_catalogue_and_invalid_apply_are_bounded(endpoint, monkeypatch):

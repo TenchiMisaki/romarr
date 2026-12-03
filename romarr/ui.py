@@ -9975,7 +9975,7 @@ RENDER.update=async()=>{
     const mobilePause=auto==='Paused'?'<span class="update-pause-mobile">'+esc(autoDetail)+'</span>':'';
     const packageDetail=packageDetails[method];
     const methodDetail=packageDetail?.[0]||(method==='lxc'?(data.lxc_channel_switch
-      ?'Use Switch LXC channel below to check for and install updates.':'Run the Proxmox LXC updater.')
+      ?'Use Switch LXC channel below to install updates.':'Run the Proxmox LXC updater.')
       :canApply?'Select Update now when an update is available. The ROMarr systemd service must be active.'
       :method==='git'?'Install updates using your original setup. In-app updates require Git and systemd tools.'
       :method==='docker'?'Update the container image from your Docker host.'
@@ -10671,8 +10671,10 @@ RENDER.update=async()=>{
         checkRecovery={id:freshCheckRequest,selector:'#up-advanced-message',text:'Channel saved. Update check complete.'};
       }
       const unverified='Channel saved. Could not verify its update status.'+(checkRecovery?' Use Refresh status to check again.':'');
-      const message=verified&&result.ok!==false&&result.state==='current'
-        ?'Channel saved.':result.error||result.message||'Channel saved.';
+      const previewLookup=result.reason==='pull_request_preview'&&result.ok!==false;
+      const message=previewLookup?'Channel saved. '+result.message
+        :verified&&result.ok!==false&&result.state==='current'?'Channel saved.'
+          :result.error||result.message||'Channel saved.';
       advancedSay(!verified&&result.ok!==false?unverified:message,!verified||result.ok===false);
     }catch(error){
       if(currentUpdate()){
