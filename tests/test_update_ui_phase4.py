@@ -3516,3 +3516,51 @@ return {message:$('#up-pr-inspection-message').innerHTML,
     assert "PR #377 is closed." in got["message"]
     assert "update-check-icon" not in got["message"]
     assert not got["result"] and got["enabled"]
+
+def test_advanced_catalogue_disables_actions_for_an_unavailable_saved_channel():
+    """Keep the saved choice visible until the owner selects a published channel."""
+    got = _update_actions("""
+let toggle;
+const stable={value:'stable'}, alpha={value:'alpha'}, beta={value:'beta'};
+const channel=$('#up-channel');
+channel.value='alpha';
+channel.options=[stable,alpha,beta];
+Object.defineProperty(channel,'selectedOptions',{
+  get:()=>channel.options.filter(option=>option.value===channel.value),
+});
+root.querySelector=()=>({
+  open:true,
+  addEventListener:(name,handler)=>{if(name==='toggle')toggle=handler;},
+});
+const j=async url=>url.endsWith('channel=alpha')?{items:[{stage:'stable'}]}:data;
+""", """
+toggle();
+await new Promise(resolve=>setImmediate(resolve));
+const hidden=$('#up-releases').hidden;
+const disabled=$('#up-channel-save').disabled;
+const message=$('#up-advanced-message').innerHTML;
+channel.value='stable';
+channel.onchange();
+return {hidden,disabled,message,saved:alpha.hidden===false&&alpha.disabled,
+  omitted:beta.hidden,switched:!$('#up-channel-save').disabled&&!$('#up-releases').hidden};
+""", _payload(settings={"update_channel": "alpha"}))
+    assert got["hidden"] and got["disabled"] and got["saved"] and got["omitted"]
+    assert "Alpha is no longer available. Choose another channel." in got["message"]
+    assert got["switched"]
+
+def test_status_refresh_updates_nightly_release_controls():
+    """A channel saved elsewhere also updates the controls on this page."""
+    got = _update_actions("""
+let reads=0;
+const j=async url=>{
+  if(url==='/api/v1/update')return ++reads===1?data:{...data,worker_reserved:false,
+    settings:{...data.settings,update_channel:'nightly'}};
+  throw Error('Unexpected request '+url);
+};
+""", """
+await click('#up-status-retry');
+return {selected:$('#up-channel').value,hidden:$('#up-releases').hidden,
+  guidance:$('#up-nightly-guidance').textContent};
+""", _payload(worker_reserved=None, settings={"update_channel": "stable"}))
+    assert got["selected"] == "nightly" and got["hidden"]
+    assert "Click Check now to look for a Nightly build." == got["guidance"]

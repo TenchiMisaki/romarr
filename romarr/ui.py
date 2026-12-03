@@ -10239,11 +10239,11 @@ RENDER.update=async()=>{
       submittedChannel=null;
       if(channelSelect.value===savedChannel)channelEdited=false;
     }
+    d=data;
     if(!channelSavePending&&!channelEdited&&channelSelect.value!==savedChannel){
       channelSelect.value=savedChannel;
       resetReleaseList();
     }
-    d=data;
     const check=d.check_status;
     if(freshCheckRequired&&check?.channel===savedChannel&&check.last_success_channel===savedChannel
         &&!check.in_progress&&['available','current'].includes(check.state)&&successId(d)&&successId(d)!==freshCheckAfter
@@ -10476,7 +10476,8 @@ RENDER.update=async()=>{
     }
   };
   function syncAdvancedActions(){
-    $('#up-channel-save').disabled=channelManaged()||operationBlocked();
+    $('#up-channel-save').disabled=channelManaged()||operationBlocked()
+      ||!!$('#up-channel').selectedOptions?.[0]?.disabled;
     const restore=$('#up-pr-restore'), preview=$('#up-pr-apply');
     const previewBlocked=applyBlocked()||!validPreviewGuard(d.preview_request_guard);
     if(restore){
@@ -10911,10 +10912,12 @@ RENDER.update=async()=>{
     renderReleasePage();
     releaseSay('');
     releaseButton.disabled=false;
+    syncReleaseControl();
+    syncAdvancedActions();
   };
   const syncReleaseControl=()=>{
     const nightly=channelSelect.value==='nightly';
-    releaseButton.hidden=nightly;
+    releaseButton.hidden=nightly||!!channelSelect.selectedOptions?.[0]?.disabled;
     nightlyGuidance.hidden=!nightly;
     nightlyGuidance.textContent=d.lxc_channel_switch?'Select Nightly under Switch LXC channel, then click Check now.'
       :(d.settings?.update_channel==='nightly'?'Click Check now to look for a Nightly build.'
@@ -10937,13 +10940,16 @@ RENDER.update=async()=>{
         option.disabled=missing;
       }
       releaseChannelsVerified=true;
+      syncReleaseControl();
+      syncAdvancedActions();
+      if(channelSelect.selectedOptions?.[0]?.disabled&&!$('#up-advanced-message').innerHTML)
+        advancedSay(updateChannelName(channelSelect.value)+' is no longer available. Choose another channel.');
     }catch(error){
       if(currentUpdate()&&!gitHubFailureTarget&&!$('#up-release-message').innerHTML)releaseSay(error.message,true);
     }finally{checkingReleaseChannels=false;}
   };
   advanced?.addEventListener('toggle',()=>{if(advanced.open)void loadReleaseChannels();});
   channelSelect.onchange=()=>{
-    syncReleaseControl();
     submittedChannel=null;
     channelEdited=channelSelect.value!==(d.settings?.update_channel||'stable');
     advancedSay('');
