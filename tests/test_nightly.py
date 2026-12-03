@@ -199,7 +199,8 @@ def service(tmp_path, monkeypatch):
 def test_manual_nightly_status_uses_verified_revision_and_never_applies(
         service, monkeypatch):
     """Report a new Nightly in the existing API without launching updates."""
-    get, calls = _response_get(Reply({"sha": LATEST}), _comparison())
+    latest_commit = {"committer": {"date": "2026-12-02T19:42:00-08:00"}}
+    get, calls = _response_get(Reply({"sha": LATEST, "commit": latest_commit}), _comparison())
     owner_thread = get_ident()
 
     def request(url, **kwargs):
@@ -220,6 +221,9 @@ def test_manual_nightly_status_uses_verified_revision_and_never_applies(
     assert status["check_status"]["latest_revision"] == LATEST
     assert status["check_status"]["running_revision"] == RUNNING
     assert status["check_status"]["installed_build_date"] == "2026-12-02"
+    assert status["check_status"]["installed_build_at"] == "2026-12-02T09:00:00+00:00"
+    assert status["check_status"]["last_success_build_date"] == "2026-12-03"
+    assert status["check_status"]["last_success_build_at"] == "2026-12-03T03:42:00+00:00"
     assert status["update_available"] is True
     assert status["settings"]["auto_update_effective"] is False
     assert len(calls) == 2

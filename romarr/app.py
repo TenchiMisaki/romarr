@@ -9666,6 +9666,15 @@ class ROMarr:
             except ValueError:
                 return ""
 
+        def normalise_timestamp(value: str) -> str:
+            if not isinstance(value, str) or "T" not in value:
+                return ""
+            try:
+                stamp = datetime.fromisoformat(value.removesuffix("Z") + "+00:00" if value.endswith("Z") else value)
+                return stamp.astimezone(timezone.utc).isoformat(timespec="seconds") if stamp.tzinfo else ""
+            except (ValueError, OverflowError):
+                return ""
+
         stamp = datetime.now(timezone.utc).isoformat(timespec="seconds")
         with self._lock:
             settings = self.store.settings
@@ -9688,8 +9697,12 @@ class ROMarr:
                 settings["_update_last_success_request_id"] = request_id
                 settings["_update_last_success_channel"] = checked_channel
                 settings["_update_last_success_version"] = latest
-                settings["_update_last_success_build_date"] = normalise_date(build_date)
-                settings["_update_last_success_installed_build_date"] = normalise_date(installed_build_date)
+                build_at = normalise_timestamp(build_date) if checked_channel == "nightly" else ""
+                installed_at = normalise_timestamp(installed_build_date) if checked_channel == "nightly" else ""
+                settings["_update_last_success_build_at"] = build_at
+                settings["_update_last_success_installed_build_at"] = installed_at
+                settings["_update_last_success_build_date"] = build_at[:10] or normalise_date(build_date)
+                settings["_update_last_success_installed_build_date"] = installed_at[:10] or normalise_date(installed_build_date)
                 settings["_update_last_success_running_version"] = VERSION
                 settings["_update_last_success_running_revision"] = checked_revision
             self.store.save()
@@ -9766,8 +9779,11 @@ class ROMarr:
             "last_success_channel": settings.get("_update_last_success_channel") or "",
             "last_success_version": settings.get("_update_last_success_version") or "",
             "last_success_build_date": settings.get("_update_last_success_build_date") or "",
+            "last_success_build_at": settings.get("_update_last_success_build_at") or "",
             "installed_build_date": (settings.get("_update_last_success_installed_build_date") or ""
                                      if installed_date_matches else ""),
+            "installed_build_at": (settings.get("_update_last_success_installed_build_at") or ""
+                                   if installed_date_matches else ""),
             "last_error": (settings.get("_update_error") or ""
                            if state == "error" else ""),
             "latest_version": settings.get("_latest_version") or "",

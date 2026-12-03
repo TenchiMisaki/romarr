@@ -538,21 +538,36 @@ const j=url=>new Promise(resolve=>{
     assert json.loads(_node(script, {"phase": phase}))["ok"]
 
 
-@pytest.mark.parametrize("latest_date", ["2026-12-02", "2026-12-03"])
-def test_nightly_update_page_shows_dates_for_verified_revisions(latest_date):
-    """A verified newer revision is highlighted even on the same build date."""
+@pytest.mark.parametrize(("latest_date", "running_at", "latest_at", "installed_display", "latest_display"), [
+    ("2026-12-03", "2026-12-02T08:15:00+00:00", "2026-12-03T11:42:00+00:00",
+     "2026-12-02", "2026-12-03"),
+    ("2026-12-02", "2026-12-02T08:15:00+00:00", "2026-12-02T11:42:00+00:00",
+     "2026-12-02 · 08:15 UTC", "2026-12-02 · 11:42 UTC"),
+    ("2026-12-02", "2026-12-02T08:15:00+00:00", "2026-12-02T08:15:40+00:00",
+     "2026-12-02 · aaaaaaaa", "2026-12-02 · bbbbbbbb"),
+    ("2026-12-02", "", "2026-12-02T11:42:00+00:00",
+     "2026-12-02 · aaaaaaaa", "2026-12-02 · bbbbbbbb"),
+])
+def test_nightly_update_page_shows_dates_for_verified_revisions(
+        latest_date, running_at, latest_at, installed_display, latest_display):
+    """Show the minimum information needed to distinguish the Nightly builds."""
     running, latest = "a" * 40, "b" * 40
     html = _update(_payload(
         running_version="0.0.0+unknown", latest_version="1.8.1",
         check_status={"state": "available", "channel": "nightly",
                       "running_revision": running, "latest_revision": latest,
                       "last_success_channel": "nightly", "last_success_build_date": latest_date,
-                      "installed_build_date": "2026-12-02"},
+                      "installed_build_date": "2026-12-02",
+                      "installed_build_at": running_at, "last_success_build_at": latest_at},
         settings={"update_channel": "nightly", "auto_update": True,
                   "auto_update_effective": False},
     ))["html"]
-    assert "<span>Installed build date</span><strong>2026-12-02</strong>" in html
-    assert f'<span>Latest build date</span><strong class="update-newer">{latest_date}</strong>' in html
+    def display_markup(value):
+        build_date, separator, detail = value.partition(" · ")
+        return f"{build_date}<small>{detail}</small>" if separator else build_date
+
+    assert f"<span>Installed build date</span><strong>{display_markup(installed_display)}</strong>" in html
+    assert f'<span>Latest build date</span><strong class="update-newer">{display_markup(latest_display)}</strong>' in html
     assert 'id="update-heading">Update available</h2>' in html
     assert 'id="update-heading">Update available</h2><p' not in html
     assert "<strong>1.8.1</strong>" not in html

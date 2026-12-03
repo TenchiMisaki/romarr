@@ -704,6 +704,7 @@ html:not(.sidebar-ready):has(#fallback-accent-5:checked){--accent:#7bd88f;}
 .update-comparison>div+div{border-left:1px solid var(--line)}
 .update-comparison span{font-size:12px;line-height:1.25;color:var(--fg-2)}
 .update-comparison strong{font-size:16px;line-height:1.25}
+.update-comparison small{display:block;margin-top:2px;font-size:.875em}
 .update-comparison .update-newer{color:var(--warn)}
 .card p.update-install{margin:8px 0 0;line-height:1.4;overflow-wrap:anywhere}
 .card p.update-install+p.update-install{margin-top:4px}
@@ -10015,6 +10016,18 @@ RENDER.update=async()=>{
       &&(nightly?verified:release&&check.last_success_version===release);
     const latest=showDates?(latestDateMatches?displayDate(check.last_success_build_date):'—')
       :(!stale&&comparable&&release?release:'—');
+    let installedDetail=esc(installed), latestDetail=esc(latest);
+    if(nightly&&state==='available'&&installed===latest&&latest!=='—'){
+      const buildTime=stamp=>typeof stamp==='string'&&stamp.startsWith(latest+'T')
+        ?/T(\d{2}:\d{2}):\d{2}\+00:00$/.exec(stamp)?.[1]:'';
+      const installedTime=buildTime(check.installed_build_at);
+      const latestTime=buildTime(check.last_success_build_at);
+      const distinctTimes=installedTime&&latestTime&&installedTime!==latestTime;
+      const installedSuffix=distinctTimes?installedTime+' UTC':nightlyRevision.slice(0,8);
+      const latestSuffix=distinctTimes?latestTime+' UTC':check.latest_revision.slice(0,8);
+      installedDetail+='<small>'+esc(installedSuffix)+'</small>';
+      latestDetail+='<small>'+esc(latestSuffix)+'</small>';
+    }
     const marker=$('#page').dataset?.romarrUpdateMethod;
     const packaged=install.kind==='none'||(install.kind==='git'&&marker==='lxc')?marker:'';
     const method=install.method||(install.detail?.startsWith('Android app bundle;')?'android':packaged||install.kind);
@@ -10065,9 +10078,9 @@ RENDER.update=async()=>{
       .map(selector=>$(selector)).find(action=>action&&!action.disabled);
     if(focusTarget)focusTarget.focus({preventScroll:true});
     $('#up-version-comparison').innerHTML='<div class="update-comparison">'
-      +info(!previewBuild&&showDates?'Installed build date':'Installed build',esc(previewBuild?'Development':installed))
+      +info(!previewBuild&&showDates?'Installed build date':'Installed build',previewBuild?'Development':installedDetail)
       +(previewBuild?info('Release date','Unreleased')
-        :info(showDates?'Latest build date':verified?'Latest release':'Last known release',esc(latest),
+        :info(showDates?'Latest build date':verified?'Latest release':'Last known release',latestDetail,
           state==='available'&&latest!=='—'?'update-newer':'')
           +info('Build type',esc(buildType)))
       +info('Source revision',known?'<code title="'+esc(build.source_revision)+'">'+esc(build.source_revision.slice(0,8))+'</code>':'—')
