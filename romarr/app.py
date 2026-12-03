@@ -51,7 +51,7 @@ import threading
 import subprocess
 import uuid
 from dataclasses import asdict, dataclass, field, replace
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from http import client as http_client
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -876,6 +876,7 @@ class ROMarr:
         self._lock = threading.Lock()
         # A manual check and the daily sweep must never overlap or auto-apply twice.
         self._update_check_lock = threading.Lock()
+        self._update_worker_status_unverified = False
         self._lxc_update_offer = None
         # Preview validation can do network I/O before the detached worker claims ownership.
         self._preview_request_lock = threading.Lock()
@@ -1330,7 +1331,9 @@ class ROMarr:
             "PluginUpdate", "Update ROM Hub plugins from their sources",
             lambda: (86400 if self.store.settings.get(
                 "auto_update_plugins", False) else 0),
-            lambda: self.update_plugins()["message"])
+            lambda: (self.update_plugins()["message"]
+                     if self.store.settings.get("auto_update_plugins", False)
+                     else "Automatic plugin updates are off"))
         # Netplay is useless without hashes, and a shelf this size takes
         # minutes to read. Nobody should have to know that, or press a
         # button for it, so it runs daily and once at startup.
@@ -9631,12 +9634,28 @@ class ROMarr:
     def _record_update_check(self, state: str, reason: str, *,
                              checked_channel: str, latest: str = "",
                              error: str = "", checked_revision: str = "",
-                             latest_revision: str = "", request_id: str = "") -> None:
+                             latest_revision: str = "", request_id: str = "",
+                             build_date: str = "", installed_build_date: str = "") -> None:
         """Persist one completed check without erasing the last good comparison.
 
         The legacy Boolean is cleared for unknown/error outcomes, rather than
         presenting a cached availability flag as a new successful check.
         """
+        def normalise_date(value: str) -> str:
+            try:
+                return date.fromisoformat(value[:10]).isoformat() if isinstance(value, str) else ""
+            except ValueError:
+                return ""
+
+        def normalise_timestamp(value: str) -> str:
+            if not isinstance(value, str) or "T" not in value:
+                return ""
+            try:
+                stamp = datetime.fromisoformat(value.removesuffix("Z") + "+00:00" if value.endswith("Z") else value)
+                return stamp.astimezone(timezone.utc).isoformat(timespec="seconds") if stamp.tzinfo else ""
+            except (ValueError, OverflowError):
+                return ""
+
         stamp = datetime.now(timezone.utc).isoformat(timespec="seconds")
         with self._lock:
             settings = self.store.settings
@@ -9659,6 +9678,14 @@ class ROMarr:
                 settings["_update_last_success_request_id"] = request_id
                 settings["_update_last_success_channel"] = checked_channel
                 settings["_update_last_success_version"] = latest
+                build_at = normalise_timestamp(build_date) if checked_channel == "nightly" else ""
+                installed_at = normalise_timestamp(installed_build_date) if checked_channel == "nightly" else ""
+                settings["_update_last_success_build_at"] = build_at
+                settings["_update_last_success_installed_build_at"] = installed_at
+                settings["_update_last_success_build_date"] = build_at[:10] or normalise_date(build_date)
+                settings["_update_last_success_installed_build_date"] = installed_at[:10] or normalise_date(installed_build_date)
+                settings["_update_last_success_running_version"] = VERSION
+                settings["_update_last_success_running_revision"] = checked_revision
             self.store.save()
 
     def _installed_update_channel(self) -> str | None:
@@ -9715,6 +9742,11 @@ class ROMarr:
                 get_build_info(VERSION).get("type") == "development"):
             state, reason = "unknown", "development_build"
         success_id = settings.get("_update_last_success_id") or ""
+        installed_date_matches = (
+            settings.get("_update_last_success_channel") == channel
+            and settings.get("_update_last_success_running_version") == VERSION
+            and (channel != "nightly" or (running_revision
+                 and settings.get("_update_last_success_running_revision") == running_revision)))
         return {
             "state": state,
             "reason": reason,
@@ -9727,6 +9759,12 @@ class ROMarr:
             "apply_check_consumed": bool(success_id and success_id == settings.get("_update_consumed_check_id")),
             "last_success_channel": settings.get("_update_last_success_channel") or "",
             "last_success_version": settings.get("_update_last_success_version") or "",
+            "last_success_build_date": settings.get("_update_last_success_build_date") or "",
+            "last_success_build_at": settings.get("_update_last_success_build_at") or "",
+            "installed_build_date": (settings.get("_update_last_success_installed_build_date") or ""
+                                     if installed_date_matches else ""),
+            "installed_build_at": (settings.get("_update_last_success_installed_build_at") or ""
+                                   if installed_date_matches else ""),
             "last_error": (settings.get("_update_error") or ""
                            if state == "error" else ""),
             "latest_version": settings.get("_latest_version") or "",
@@ -9755,10 +9793,36 @@ class ROMarr:
                     "message": "an update check is already in progress"}
         try:
             with self._lock:
+                if not manual and not self.store.settings.get("update_check", True):
+                    return {"ok": True, "state": "skipped", "reason": "update_check_disabled",
+                            "update_available": False, "message": "Daily update checks are off"}
                 channel = self._effective_update_channel(self.store.settings)
+            build = get_build_info(VERSION)
+            if build.get("type") == "development" and str(build.get("source_ref", "")).startswith("refs/pull/"):
+                self._record_update_check("unknown", "pull_request_preview",
+                                          checked_channel=channel, request_id=request_id)
+                preview_status = {"ok": True, "state": "unknown", "reason": "pull_request_preview",
+                                  "indeterminate": True, "update_available": False}
+                if not manual:
+                    return {**preview_status, "message": "This is a pull request preview. Choose an official build separately."}
+
+                # A manual channel lookup can describe an official build without
+                # treating it as an update to the installed preview.
+                from . import lxc_update
+                try:
+                    target = lxc_update.find_target(channel)
+                except lxc_update.NoChannelBuild:
+                    channel_name = {"rc": "Release candidate"}.get(channel, channel.title())
+                    return {**preview_status, "message": f"No {channel_name} build is available."}
+                except ValueError as exc:
+                    return {**preview_status, "ok": False, "message": str(exc)}
+                with self._lock:
+                    if self._effective_update_channel(self.store.settings) != channel:
+                        return {**preview_status, "ok": False, "message": "Channel changed during the check. Try again."}
+                message = (target.tag + " is available." if channel == "stable" else "New build available.")
+                return {**preview_status, "message": message}
             if channel == "nightly":
                 from . import nightly, selfupdate
-                build = get_build_info(VERSION)
                 running = nightly.running_main_revision(
                     build, selfupdate.detect(),
                     startup_git_revision=self._nightly_git_start_revision)
@@ -9786,11 +9850,15 @@ class ROMarr:
                             "indeterminate": True, "update_available": False,
                             "message": "build or channel changed during the Nightly check; no action taken"}
                 state, reason = verdict["state"], verdict["reason"]
+                if verdict.get("error"):
+                    log.warning("Nightly update check failed: %s (%s)", verdict["error"], reason)
                 self._record_update_check(
                     state, reason, checked_channel=channel,
                     checked_revision=running,
                     latest_revision=verdict.get("latest_revision", ""),
-                    error=verdict.get("error", ""), request_id=request_id)
+                    error=verdict.get("error", ""), request_id=request_id,
+                    build_date=verdict.get("build_date", ""),
+                    installed_build_date=verdict.get("installed_build_date", ""))
                 message = ("new Nightly available" if state == "available" else
                            "Nightly is up to date" if state == "current" else
                            verdict.get("error") or "could not verify Nightly update availability")
@@ -9823,33 +9891,26 @@ class ROMarr:
             try:
                 response = _requests.get(self.RELEASES_URL, timeout=10,
                                          headers=headers)
-                if response.status_code in (403, 429):
-                    reset = response.headers.get("X-RateLimit-Reset") or ""
-                    if response.status_code == 429 or not token:
-                        message = ("github.com rate-limited this address "
-                                   "(unauthenticated API: 60 requests/hour "
-                                   "per IP, shared across your network). "
-                                   "Set GITHUB_TOKEN in the environment to "
-                                   "lift it to 5,000/hour" if not token else
-                                   "github.com rate-limited the update check")
-                        if reset:
-                            message += f"; limit resets at {reset}"
-                        return failed("rate_limited", message)
-                    return failed("request_denied",
-                                  "github.com denied the update check (HTTP 403)")
-                response.raise_for_status()
+                if response.status_code != 200:
+                    reason = ("rate_limited" if response.status_code == 429 or
+                              (response.status_code == 403 and
+                               (not token or response.headers.get("X-RateLimit-Remaining") == "0"))
+                              else "request_denied" if response.status_code == 403 else "request_failed")
+                    return failed(reason, str(release_controls._github_failure(
+                        "/releases/latest", release_controls.REPO, reason, response)))
                 body = response.json()
             except Exception as err:
-                return failed("request_failed",
-                              f"could not reach github.com: {err.__class__.__name__}")
+                return failed("request_failed", str(release_controls._github_failure(
+                    "/releases/latest", release_controls.REPO, type(err).__name__)))
 
             if not isinstance(body, dict):
-                return failed("invalid_response", "github.com returned invalid release data")
+                return failed("invalid_response", str(release_controls._github_failure(
+                    "/releases/latest", release_controls.REPO, "invalid_response", response)))
             latest = str(body.get("tag_name") or "").lstrip("vV")
             url = str(body.get("html_url") or "")
             if not _comparable_version(latest) or release_controls.stage(latest) != "stable":
-                return failed("invalid_release",
-                              "github.com answered without a valid release tag")
+                return failed("invalid_release", str(release_controls._github_failure(
+                    "/releases/latest", release_controls.REPO, "invalid_release", response)))
 
             with self._lock:
                 active_channel = self._effective_update_channel(self.store.settings)
@@ -9865,9 +9926,7 @@ class ROMarr:
                           else "running_version_unknown")
                 self._record_update_check("unknown", reason,
                                           latest=latest, checked_channel=channel)
-                message = (f"latest stable release is {latest}; this is a "
-                           "development build, so stable update availability "
-                           "is unknown and nothing was changed" if development else
+                message = (f"Latest stable release: {latest}. You’re running a development build." if development else
                            f"latest is {latest}; this build does not know its "
                            "own version, so it cannot say whether it is "
                            "behind, and nothing was changed")
@@ -9878,7 +9937,8 @@ class ROMarr:
             newer = compare_key(latest) > compare_key(VERSION)
             state = "available" if newer else "current"
             self._record_update_check(state, "stable_release_version",
-                                      latest=latest, checked_channel=channel, request_id=request_id)
+                                      latest=latest, checked_channel=channel, request_id=request_id,
+                                      build_date=body.get("published_at") or "")
 
             if newer and not manual:
                 with self._lock:
@@ -9958,12 +10018,14 @@ class ROMarr:
                 self._lxc_update_offer = None
             if lxc_update.reserved() is not False:
                 raise ValueError("An LXC update is running or its status cannot be verified.")
-            target = lxc_update.find_target(channel)
+            target, build_date = lxc_update.find_target_details(channel)
             receipt = uuid.uuid4().hex
+            expires_in = 300
             with self._lock:
-                self._lxc_update_offer = (receipt, target, time.monotonic() + 300)
+                self._lxc_update_offer = (receipt, target, time.monotonic() + expires_in)
             return {"ok": True, "receipt": receipt, "channel": channel,
-                    "tag": target.tag, "revision": target.revision, "label": target.label}
+                    "tag": target.tag, "revision": target.revision, "label": target.label,
+                    "date": build_date, "expires_in": expires_in}
         finally:
             self._update_check_lock.release()
 
@@ -9980,7 +10042,7 @@ class ROMarr:
                 raise ValueError("Another update action is in progress.")
             offer = self._lxc_update_offer
             if not offer or offer[2] <= time.monotonic() or body.get("receipt") != offer[0]:
-                raise ValueError("Check the channel again before installing.")
+                raise ValueError("Run Check now again before installing.")
             target = offer[1]
             if (body.get("confirm") is not True or body.get("channel") != target.channel
                     or body.get("revision") != target.revision or body.get("tag") != target.tag):
@@ -9988,11 +10050,15 @@ class ROMarr:
             if selfupdate.queue_busy(self.queue) or any(
                     transfer["state"] in ("queued", "downloading", "importing")
                     for transfer in transfers):
-                raise ValueError("Wait for active downloads and imports to finish.")
+                raise ValueError("Wait for downloads and imports to finish, then try again.")
             if lxc_update.reserved() is not False:
                 raise ValueError("An LXC update is running or its status cannot be verified.")
             self._lxc_update_offer = None
-            lxc_update.launch(target)
+            try:
+                lxc_update.launch(target)
+            except (ValueError, OSError, subprocess.SubprocessError) as exc:
+                log.warning("LXC update launch failed (%s)", type(exc).__name__)
+                raise
             return {"ok": True, "message": "Installing " + target.label + ". ROMarr will restart."}
 
     def update_plugins(self) -> dict:
@@ -10023,12 +10089,15 @@ class ROMarr:
             check_id = None
             if channel not in release_controls.CHANNELS:
                 return {"ok": False, "error": f"unknown update channel {channel!r}"}
+            build = get_build_info(VERSION)
+            if (release_controls.active_preview(env)
+                    or (build.get("type") == "development"
+                        and str(build.get("source_ref", "")).startswith("refs/pull/"))):
+                return {"ok": False, "stale": True,
+                        "error": "A pull request preview is active. Restore your previous build before installing an update."}
             if displayed_target is not None:
                 if not isinstance(displayed_target, dict):
                     return {"ok": False, "error": "Invalid update target"}
-                if release_controls.active_preview(env):
-                    return {"ok": False, "stale": True,
-                            "error": "A pull request preview is active. Restore your previous build before installing an update."}
                 check = self._update_check_from_settings(
                     self.store.settings, in_progress=self._update_check_lock.locked())
                 candidate = check["latest_revision"] if channel == "nightly" else check["latest_version"]
@@ -10088,6 +10157,7 @@ class ROMarr:
                         settings.pop("_update_consumed_check_id", None)
                     else:
                         settings["_update_consumed_check_id"] = previous
+                    log.warning("Could not save the update receipt. No update was started.")
                     return {"ok": False, "error": "Could not save the update receipt. No update was started."}
             result = (selfupdate.launch(env, target, expected_revision=revision)
                       if revision else selfupdate.launch(env, target))
@@ -10131,7 +10201,11 @@ class ROMarr:
             capability_reason = "development_build"
         else:
             capability_reason = "enabled"
+        worker_reserved = lxc_update.reserved() if lxc_switch else selfupdate.worker_reserved(env)
         with self._lock:
+            if worker_reserved is None and not self._update_worker_status_unverified:
+                log.warning("Could not verify %s updater status", "LXC" if lxc_switch else "Git")
+            self._update_worker_status_unverified = worker_reserved is None
             preview_pending = self._preview_request_lock.locked()
             last_preview_request_id = self._last_preview_request_id
             preview_request_guard = self._preview_request_guard
@@ -10141,7 +10215,7 @@ class ROMarr:
             "preview_request_pending": preview_pending,
             "last_preview_request_id": last_preview_request_id,
             "preview_request_guard": preview_request_guard,
-            "worker_reserved": lxc_update.reserved() if lxc_switch else selfupdate.worker_reserved(env),
+            "worker_reserved": worker_reserved,
             "lxc_channel_switch": lxc_switch,
             "lxc_update_result": lxc_update.last_result() if lxc_switch else "",
             "channels": list(release_controls.CHANNELS),
@@ -10165,7 +10239,7 @@ class ROMarr:
                     self.store.settings.get("auto_update_plugins", False)),
             },
             "plugin_update_pending": hub.plugin_update_pending(),
-            "plugins": hub.plugin_sources(),
+            "plugins": hub.installed_plugin_details(),
             "docker_guidance": (selfupdate.docker_guidance()["guidance"]
                                 if env.kind == "docker" else []),
             "update_log": selfupdate.read_log(env),
@@ -12403,6 +12477,30 @@ def make_handler(service: ROMarr):
                     return self._json(200, {"items": items})
                 except (ValueError, requests.RequestException) as exc:
                     return self._json(400, {"error": str(exc)})
+            if route.path == "/api/v1/update/pr-preview/check":
+                build = get_build_info(VERSION)
+                ref = re.fullmatch(r"refs/pull/([1-9][0-9]{0,8})/(head|merge)", build.get("source_ref", ""))
+                repository = build.get("source_repository", "")
+                revision = build.get("source_revision", "")
+                if (build.get("type") != "development" or not ref
+                        or not re.fullmatch(r"[A-Za-z0-9_-]+/[A-Za-z0-9_-][A-Za-z0-9_.-]*", repository)
+                        or not re.fullmatch(r"[0-9a-f]{40}", revision)):
+                    return self._json(409, {"error": "Update status is unavailable."})
+                try:
+                    pull_state, latest = release_controls.preview_revision(repository, int(ref[1]), ref[2])
+                except release_controls.GitHubMetadataError as exc:
+                    return self._json(502, {"error": str(exc)})
+                except ValueError:
+                    return self._json(502, {"error": "Couldn’t check for updates."})
+                if pull_state == "closed":
+                    state, message = "unavailable", "This pull request is closed."
+                elif latest is None:
+                    state, message = "unavailable", "GitHub doesn’t have a verified merge build for this PR."
+                elif latest == revision:
+                    state, message = "current", "You’re up to date."
+                else:
+                    state, message = "available", "Different PR build on GitHub."
+                return self._json(200, {"state": state, "message": message})
             if route.path == "/api/v1/update":
                 return self._json(200, service.update_status())
             if route.path == "/api/v1/asset":
@@ -13232,6 +13330,8 @@ def make_handler(service: ROMarr):
                     force=body.get("force") is True))
 
             if route.path in ("/api/v1/update/lxc/check", "/api/v1/update/lxc/apply"):
+                from . import lxc_update
+
                 cookies = parse_cookies(self.headers.get("Cookie", ""))
                 if not service.auth.enabled or not service.auth.authorised(self.headers, {}, cookies):
                     return self._json(403, {"error": "Explicit ROMarr authentication is required."})
@@ -13240,10 +13340,12 @@ def make_handler(service: ROMarr):
                 try:
                     result = (service.check_lxc_channel(body.get("channel"))
                               if route.path.endswith("/check") else service.apply_lxc_channel(body))
+                except lxc_update.NoChannelBuild as exc:
+                    return self._json(409, {"ok": False, "error": str(exc), "code": "no_channel_build"})
                 except ValueError as exc:
                     return self._json(409, {"ok": False, "error": str(exc)})
                 except (OSError, subprocess.SubprocessError):
-                    return self._json(409, {"ok": False, "error": "Could not verify LXC worker status. Inspect the worker journal."})
+                    return self._json(409, {"ok": False, "error": "Couldn’t confirm the install status. Use Refresh status before trying again."})
                 return self._json(200, result)
             if route.path in ("/api/v1/update/pr", "/api/v1/update/pr/apply", "/api/v1/update/pr/restore"):
                 try:
@@ -13329,9 +13431,11 @@ def make_handler(service: ROMarr):
                     return self._json(400, {"error": str(exc)})
                 with service._metadata_lock:
                     # Keep restore preferences serialized with update launch.
-                    with service._lock:
-                        service.store.settings.update(settings)
-                        service.store.save()
+                    try:
+                        with service._lock:
+                            service.store.restore_settings(settings)
+                    except ValueError as exc:
+                        return self._json(400, {"error": str(exc)})
                     service.reload_metadata()
                     service.reload_clients()
                     service.reload_libraries()

@@ -45,6 +45,15 @@ def test_pr_identity_and_ci_are_explicit(monkeypatch):
     assert result["checks_passed"] and result["source_ref"] == "refs/pull/201/head"
 
 
+@pytest.mark.parametrize("field", ["head", "base"])
+def test_pr_rejects_numeric_sha_even_when_it_has_forty_digits(monkeypatch, field):
+    """Reject malformed GitHub data before requesting checks or using a revision."""
+    row = metadata(monkeypatch)
+    row[field]["sha"] = 10**39
+    with pytest.raises(ValueError, match="GitHub did not return exact source identities"):
+        controls.inspect_pr(201)
+
+
 @pytest.mark.parametrize("checks", [[], [{"name": "CodeRabbit", "status": "completed", "conclusion": "success"}],
     [{"name": "test", "status": "completed", "conclusion": "failure"}],
     [{"name": "test", "status": "in_progress", "conclusion": None}]])
@@ -119,12 +128,61 @@ def test_busy_worker_cannot_remove_existing_preview_marker(tmp_path, monkeypatch
 
 
 def test_transport_errors_never_echo_authentication_values(monkeypatch):
-    def denied(path):
+    def denied(path, *, repository):
         raise controls.requests.exceptions.InvalidHeader("invalid private-fixture-key")
     monkeypatch.setattr(controls, "_read", denied)
     with pytest.raises(ValueError) as caught:
         controls._get("/releases?per_page=60&page=1")
     assert "private-fixture-key" not in str(caught.value)
+
+
+@pytest.mark.parametrize("status", [200, 302, 403])
+def test_preview_revision_checks_the_named_github_repository(monkeypatch, status, caplog):
+    """Reuse the bounded GitHub reader and deny redirects for authenticated requests."""
+    monkeypatch.setenv("GITHUB_TOKEN", "synthetic-secret-marker")
+    payload = {"number": 42, "state": "open", "head": {"sha": "a" * 40}}
+
+    class GitHubReply:
+        status_code = status
+        headers = {"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": "1234567890",
+                   "Retry-After": "60"} if status == 403 else {}
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return None
+
+        def iter_content(self, chunk_size):
+            assert chunk_size == 65536
+            yield json.dumps(payload).encode()
+
+    def get(url, *, headers, timeout, stream, allow_redirects):
+        assert url == "https://api.github.com/repos/Example/romarr/pulls/42"
+        assert headers["Authorization"] == "Bearer synthetic-secret-marker"
+        assert timeout == 10 and stream and not allow_redirects
+        return GitHubReply()
+
+    monkeypatch.setattr(controls.requests, "get", get)
+    if status == 200:
+        assert controls.preview_revision("Example/romarr", 42, "head") == ("open", "a" * 40)
+    else:
+        with pytest.raises(controls.GitHubMetadataError, match="Couldn’t load information from GitHub"):
+            controls.preview_revision("Example/romarr", 42, "head")
+        assert f"repository=Example/romarr operation=/pulls/42 status={status}" in caplog.text
+        if status == 403:
+            assert "rate_limit_remaining=0 rate_limit_reset=1234567890 retry_after=60" in caplog.text
+        assert "synthetic-secret-marker" not in caplog.text
+
+
+@pytest.mark.parametrize("mergeable,expected", [(True, "b" * 40), (False, None), (None, None)])
+def test_preview_merge_does_not_fall_back_to_the_pr_head(monkeypatch, mergeable, expected):
+    """Use GitHub's generated merge revision only after GitHub verifies it."""
+    monkeypatch.setattr(controls, "_get", lambda path, *, repository: {
+        "number": 42, "state": "open", "head": {"sha": "a" * 40},
+        "mergeable": mergeable, "merge_commit_sha": "b" * 40,
+    })
+    assert controls.preview_revision("Example/romarr", 42, "merge") == ("open", expected)
 
 
 @pytest.mark.parametrize("value", [[], None, 42, {"head": 1},
@@ -143,3 +201,31 @@ def test_malformed_metadata_fails_with_validation_error(monkeypatch, path, value
     actual = controls._get
     monkeypatch.setattr(controls, "_get", lambda requested: value if path in requested else actual(requested))
     with pytest.raises(ValueError): controls.inspect_pr(201)
+
+
+def test_pr_catalogue_only_offers_inspectable_targets(monkeypatch):
+    """Use the official base filter and exclude unsupported catalogue rows."""
+    eligible = metadata(monkeypatch)
+    rows = [eligible, {**eligible, "number": 202, "draft": True},
+            {**eligible, "number": 203, "state": "closed"},
+            {**eligible, "number": 204, "base": {**eligible["base"], "ref": "develop"}},
+            {**eligible, "number": 205, "base": {**eligible["base"], "repo": {"full_name": "other/project"}}},
+            {**eligible, "number": 206, "head": {"sha": "invalid"}},
+            {**eligible, "number": 1000000}]
+    def read_catalogue(path):
+        assert path == "/pulls?state=open&base=main&per_page=30"
+        return rows
+    monkeypatch.setattr(controls, "_get", read_catalogue)
+    assert [row["number"] for row in controls.list_prs()] == [201, 202]
+
+
+@pytest.mark.parametrize("state,branch,message", [
+    ("closed", "main", "PR #201 is closed"),
+    ("open", "develop", "Choose a pull request targeting official ROMarr’s main branch."),
+])
+def test_pr_inspection_explains_ineligible_target(monkeypatch, state, branch, message):
+    """Explain why an existing PR cannot be inspected."""
+    row = metadata(monkeypatch, state=state)
+    row["base"]["ref"] = branch
+    with pytest.raises(ValueError, match=message):
+        controls.inspect_pr(201)

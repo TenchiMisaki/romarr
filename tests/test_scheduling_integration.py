@@ -39,17 +39,28 @@ def test_collection_sets_job_is_off_until_a_set_is_queued(tmp_path):
     assert jobs["CollectionSets"]["interval_seconds"] == 600
 
 
-def test_plugin_update_job_is_off_until_asked_and_toggles_live(tmp_path):
-    """Auto-updating plugins is opt-in: the job exists but is disabled by
-    default, and flipping the setting arms it at the next tick without a
-    restart -- the same contract every other interval job has."""
+def test_plugin_update_job_is_off_until_asked_and_toggles_live(tmp_path, monkeypatch):
+    """Plugin scheduling is independent from ROMarr checks and manual runs."""
+    monkeypatch.setattr("romarr.scheduler.Scheduler.start", lambda self: None)
     s = svc(tmp_path)
+    runs = []
+    monkeypatch.setattr(s, "update_plugins", lambda: runs.append(True) or {"message": "updated"})
     jobs = {j["name"]: j for j in s.scheduler.status()}
     assert not jobs["PluginUpdate"]["enabled"]
-    s.store.update_settings({"auto_update_plugins": True})
+    assert jobs["UpdateCheck"]["enabled"]
+
+    s.store.update_settings({"auto_update_plugins": True, "update_check": False})
     jobs = {j["name"]: j for j in s.scheduler.status()}
     assert jobs["PluginUpdate"]["enabled"]
     assert jobs["PluginUpdate"]["interval_seconds"] == 86400
+    assert not jobs["UpdateCheck"]["enabled"]
+    assert s.scheduler.run_now("PluginUpdate")["last_result"] == "updated"
+
+    s.store.update_settings({"auto_update_plugins": False})
+    assert s.scheduler.run_now("PluginUpdate")["last_result"] == "Automatic plugin updates are off"
+    assert runs == [True]
+    assert s.run_command("PluginUpdate")["message"] == "updated"
+    assert runs == [True, True]
 
 
 def test_turning_off_failed_download_handling_disables_its_job_live(tmp_path):
@@ -253,7 +264,7 @@ def test_update_check_notices_a_newer_release(tmp_path, monkeypatch):
     assert len(told) == 1
 
 
-def test_update_check_survives_github_being_down(tmp_path, monkeypatch):
+def test_update_check_survives_github_being_down(tmp_path, monkeypatch, caplog):
     s = svc(tmp_path)
     import requests as _requests
 
@@ -263,7 +274,9 @@ def test_update_check_survives_github_being_down(tmp_path, monkeypatch):
     monkeypatch.setattr(_requests, "get", down)
     out = s.check_update()
     assert not out["ok"]
-    assert "github.com" in out["message"]
+    assert out["message"] == "Couldn’t load information from GitHub. Please try again later."
+    assert "operation=/releases/latest" in caplog.text
+    assert "reason=ConnectionError" in caplog.text
 
 
 def test_grab_notifies_with_the_scorers_reasons(tmp_path, monkeypatch):
@@ -281,7 +294,7 @@ def test_grab_notifies_with_the_scorers_reasons(tmp_path, monkeypatch):
     assert told[0].reasons, "the grab message carries the scorer's reasoning"
 
 
-def test_update_check_explains_a_rate_limit_instead_of_blaming_the_network(tmp_path, monkeypatch):
+def test_update_check_keeps_rate_limit_details_in_the_log(tmp_path, monkeypatch, caplog):
     """A homelab NAT shares one GitHub IP across every container; 60
     unauthenticated calls/hour is exhausted casually, and 'could not reach
     github.com' sent operators debugging a network that worked."""
@@ -301,8 +314,9 @@ def test_update_check_explains_a_rate_limit_instead_of_blaming_the_network(tmp_p
     monkeypatch.setattr(_requests, "get", lambda *a, **kw: Limited())
     out = s.check_update()
     assert out["ok"] is False
-    assert "rate-limited" in out["message"]
-    assert "GITHUB_TOKEN" in out["message"]
+    assert out["message"] == "Couldn’t load information from GitHub. Please try again later."
+    assert "status=403 reason=rate_limited" in caplog.text
+    assert "rate_limit_reset=1791912049" in caplog.text
 
 
 def test_update_check_sends_a_token_when_one_is_configured(tmp_path, monkeypatch):
