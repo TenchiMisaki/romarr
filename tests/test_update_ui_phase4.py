@@ -4,6 +4,7 @@ The Node fixture executes the shipped renderer with a small DOM stub. It does
 not claim screenshot, layout, browser-engine, Docker or live-service coverage.
 """
 import json
+import re
 import shutil
 import subprocess
 
@@ -997,9 +998,11 @@ const j=async url=>{
 """, """
 document.activeElement=$('#up-check');
 await click('#up-check');
-return {focused:['#up-check','#up-status-retry'].find(id=>document.activeElement===$(id))};
+return {focused:['#up-check','#up-status-retry'].find(id=>document.activeElement===$(id)),
+  enabled:document.activeElement?.disabled===false};
 """, _payload(busy=busy, check_status={"state": "current"}))
     assert result["focused"] == ("#up-status-retry" if busy else "#up-check")
+    assert result["enabled"]
 
 
 def test_stale_manual_status_cannot_unlock_an_unverified_plugin_batch():
@@ -3135,25 +3138,37 @@ return {status,extra:$('#up-lxc-message').innerHTML,prompt,replaced,
 def test_save_and_check_preview_keeps_every_control_and_reports_official_release():
     result = _update_actions("""
 const calls=[];
-let channel='beta', checked=false;
+let channel='beta', checked=false, finishSave, finishCheck;
+const saved=new Promise(resolve=>{finishSave=resolve;});
+const check=new Promise(resolve=>{finishCheck=resolve;});
 const j=async (url, options)=>{
     if(url==='/api/v1/config'){
       channel=JSON.parse(options.body).update_channel;
       calls.push('save:'+channel);
-      return {ok:true};
+      return saved;
     }
     if(url==='/api/v1/command'){
       calls.push(JSON.parse(options.body).name);
       checked=true;
-      return {ok:true,state:'unknown',reason:'pull_request_preview',message:'v1.21.0 is available.'};
+      return check;
     }
     return {...data,settings:{...data.settings, update_channel:channel},
        check_status:checked?{state:'unknown',channel,reason:'pull_request_preview'}:data.check_status};
 };
 """, """
 $('#up-channel').value='stable';
-await click('#up-channel-save');
-return {calls,result:$('#up-advanced-message').innerHTML,shell:root.innerHTML};
+const pending=click('#up-channel-save');
+await new Promise(resolve=>setImmediate(resolve));
+const saving=root.innerHTML;
+const savingCalls=[...calls];
+finishSave({ok:true});
+await new Promise(resolve=>setImmediate(resolve));
+const checking=root.innerHTML;
+const checkingCalls=[...calls];
+finishCheck({ok:true,state:'unknown',reason:'pull_request_preview',message:'v1.21.0 is available.'});
+await pending;
+return {calls,savingCalls,checkingCalls,result:$('#up-advanced-message').innerHTML,
+  shells:[saving,checking,root.innerHTML]};
 """, _payload(
         lxc_channel_switch=True, worker_reserved=False,
         install={"kind":"none","method":"lxc","can_apply":False},
@@ -3162,10 +3177,12 @@ return {calls,result:$('#up-advanced-message').innerHTML,shell:root.innerHTML};
                "source_repository":"TenchiMisaki/romarr","source_revision":"a"*40},
         plugins={"preview-demo-plugin":{"source":""}},
     ))
-    assert result["calls"] == ["save:stable", "UpdateCheck"]
+    assert result["savingCalls"] == ["save:stable"]
+    assert result["checkingCalls"] == result["calls"] == ["save:stable", "UpdateCheck"]
     assert "Channel saved. v1.21.0 is available." in result["result"]
-    for control in ("up-channel-save", "up-releases", "up-pr-inspect", "up-lxc-check", "up-plugins"):
-        assert f'id="{control}"' in result["shell"]
+    for shell in result["shells"]:
+        for control in ("up-channel-save", "up-releases", "up-pr-inspect", "up-lxc-check", "up-plugins"):
+            assert f'id="{control}"' in shell
 
 
 @pytest.mark.parametrize("ref,expected", [
@@ -3194,8 +3211,11 @@ await click('#up-plugins');
 return {rows:$('#up-plugin-panel').innerHTML,summary:$('#up-plugin-msg').innerHTML};
 """, _payload(plugins={"fresh":{"source":"fixture"},"same":{"source":"fixture"},
     "demo":{},"broken":{"source":"fixture"},"uncertain":{"source":"fixture"}}))
-    for status in ("Updated", "Up to date", "No update source", "Update failed", "Result unconfirmed"):
-        assert f"{status}</td>" in result["rows"]
+    outcomes = {"fresh": "Updated", "same": "Up to date", "demo": "No update source",
+                "broken": "Update failed", "uncertain": "Result unconfirmed"}
+    for plugin, status in outcomes.items():
+        row = next(row for row in result["rows"].split("</tr>") if f"<td>{plugin}</td>" in row)
+        assert f"{status}</td>" in row
     assert not result["summary"]
 
 
@@ -3339,11 +3359,13 @@ return {first,last,returned,cleared,requests,empty:$('#up-release-message').inne
                       "url": f"https://github.com/BlizzHacker/romarr/releases/tag/v2.0.{index}"}
                      for index in range(7, 0, -1)]))
     assert result["first"]["html"].count("<li>") == 5
-    assert "v2.0.7" in result["first"]["html"].split("</li>", 1)[0]
+    assert re.findall(r'<a[^>]*>(v[\d.]+)', result["first"]["html"]) == [
+        "v2.0.7", "v2.0.6", "v2.0.5", "v2.0.4", "v2.0.3",
+    ]
     assert result["first"]["range"] == "1–5 of 7"
     assert result["first"]["newer"] and not result["first"]["older"]
     assert result["last"]["html"].count("<li>") == 2
-    assert "v2.0.7" not in result["last"]["html"]
+    assert re.findall(r'<a[^>]*>(v[\d.]+)', result["last"]["html"]) == ["v2.0.2", "v2.0.1"]
     assert result["last"]["range"] == "6–7 of 7"
     assert result["last"]["older"] and not result["last"]["newer"]
     assert result["returned"] == result["first"]
@@ -3625,3 +3647,27 @@ return {shown,scheduled:!!expiry,restored:!check.hidden&&apply.hidden,applies,
     assert got["shown"] and got["scheduled"] and got["restored"]
     assert not got["applies"]
     assert "This check expired. Click Check now again." in got["status"]
+
+
+@pytest.mark.parametrize("move_focus", [False, True])
+def test_preview_check_only_restores_keyboard_focus_if_it_was_lost(move_focus):
+    """Keep keyboard focus on Check now unless the user has moved elsewhere."""
+    got = _update_actions("""
+const document={activeElement:null,body:{}};
+let finish;
+const pending=new Promise(resolve=>{finish=resolve;});
+const j=async url=>url.endsWith('/pr-preview/check')?pending:data;
+""", """
+const previous=$('#up-check'), other=$('#up-pr-inspect');
+document.activeElement=previous;
+const checking=click('#up-check');
+const wasDisabled=previous.disabled;
+document.activeElement=data.move_focus?other:document.body;
+finish({state:'current',message:'Up to date.'});
+await checking;
+const focused=data.move_focus?other:$('#up-check');
+return {wasDisabled,enabled:!focused.disabled,focused:document.activeElement===focused};
+""", _payload(move_focus=move_focus, worker_reserved=False,
+              build={"type":"development", "source_ref":"refs/pull/77/head",
+                     "source_repository":"TenchiMisaki/romarr", "source_revision":"a"*40}))
+    assert got == {"wasDisabled": True, "enabled": True, "focused": True}

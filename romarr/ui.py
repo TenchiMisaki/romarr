@@ -10455,11 +10455,7 @@ RENDER.update=async()=>{
           const focused=document.activeElement;
           renderSummary(d);
           bindCheck();
-          const check=$('#up-check');
-          if(restoreFocus&&(focused===document.body||focused===button)){
-            const focusTarget=check.disabled?$('#up-status-retry'):check;
-            if(focusTarget&&focusTarget!==document.activeElement)focusTarget.focus({preventScroll:true});
-          }
+          if(restoreFocus)restoreCheckFocus(button,focused);
           if(d.check_status?.in_progress||checkRecovery)void poll();
         }
       }else{
@@ -10495,6 +10491,11 @@ RENDER.update=async()=>{
     const plugins=$('#up-plugins');
     if(plugins)plugins.disabled=pluginBlocked();
   }
+  function restoreCheckFocus(button,focused){
+    if(focused!==document.body&&focused!==button)return;
+    const check=$('#up-check'), target=check.disabled?$('#up-status-retry'):check;
+    if(target&&!target.disabled&&target!==document.activeElement)target.focus({preventScroll:true});
+  }
   function bindCheck(){
     syncAdvancedActions();
     const topCheck=$('#up-check');
@@ -10506,6 +10507,7 @@ RENDER.update=async()=>{
       if(!currentUpdate()||operationBlocked(true))return;
       const action=beginGitHubAction();
       if(!preview)return run(button,'UpdateCheck',null,'#up-msg',null,action);
+      const restoreFocus=typeof document!=='undefined'&&document.activeElement===button;
       manualCheckPending=true;
       bindCheck();
       say('Checking for updates…',false,'#up-msg','checking');
@@ -10519,8 +10521,10 @@ RENDER.update=async()=>{
       }finally{
         manualCheckPending=false;
         if(currentUpdate()){
+          const focused=restoreFocus?document.activeElement:null;
           renderSummary(d);
           bindCheck();
+          if(restoreFocus)restoreCheckFocus(button,focused);
           flushPluginRefresh();
         }
       }
