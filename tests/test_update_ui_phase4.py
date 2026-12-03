@@ -3568,3 +3568,60 @@ return {selected:$('#up-channel').value,hidden:$('#up-releases').hidden,
 """, _payload(worker_reserved=None, settings={"update_channel": "stable"}))
     assert got["selected"] == "nightly" and got["hidden"]
     assert "Click Check now to look for a Nightly build." == got["guidance"]
+
+
+def test_late_release_failure_keeps_the_newer_inspection_error():
+    """A slow GitHub reply must leave the latest clicked action's warning in place."""
+    got = _update_actions("""
+const failure='Couldn’t load information from GitHub. Please try again later.';
+let release;
+const pending=new Promise(resolve=>{release=resolve;});
+const j=async url=>{
+  if(url.startsWith('/api/v1/update/releases?'))return pending;
+  if(url==='/api/v1/update/pr')return {error:failure};
+  return data;
+};
+""", """
+const loading=click('#up-releases');
+$('#up-pr-number').value='77';
+await click('#up-pr-inspect');
+release({error:failure});
+await loading;
+return {inspect:$('#up-pr-inspection-message').innerHTML,release:$('#up-release-message').innerHTML};
+""", _payload())
+    assert "Couldn’t load information from GitHub." in got["inspect"]
+    assert not got["release"]
+
+
+@pytest.mark.parametrize("expiry", ["timer", "in_confirmation"])
+def test_lxc_offer_expires_without_submitting_the_receipt(expiry):
+    """An expired offer restores Check now, including during a confirmation."""
+    got = _update_actions("""
+let time=1000, applies=0;
+Date.now=()=>time;
+globalThis.confirm=()=>{time+=2000;return true;};
+const j=async url=>{
+  if(url.endsWith('/lxc/check'))return {ok:true,channel:'stable',tag:'v1.21.0',
+    label:'v1.21.0',revision:'a'.repeat(40),receipt:'b'.repeat(32),expires_in:2};
+  if(url.endsWith('/lxc/apply'))applies++;
+  return data;
+};
+""", """
+const check=$('#up-lxc-check'), apply=$('#up-lxc-apply');
+$('#up-lxc-channel').value='stable';
+await click('#up-lxc-check');
+const shown=check.hidden&&!apply.hidden;
+const expiry=timers.find(timer=>timer.delay===2000);
+if(data.expiry==='timer'){
+  time+=2000;
+  expiry.callback();
+}else{
+  await click('#up-lxc-apply');
+}
+return {shown,scheduled:!!expiry,restored:!check.hidden&&apply.hidden,applies,
+  status:$('#up-lxc-check-status').innerHTML};
+""", _payload(lxc_channel_switch=True, worker_reserved=False, expiry=expiry),
+        timer="const timers=[];const setTimeout=(callback,delay)=>{timers.push({callback,delay});};")
+    assert got["shown"] and got["scheduled"] and got["restored"]
+    assert not got["applies"]
+    assert "This check expired. Click Check now again." in got["status"]

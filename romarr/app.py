@@ -9995,10 +9995,12 @@ class ROMarr:
                 raise ValueError("An LXC update is running or its status cannot be verified.")
             target, build_date = lxc_update.find_target_details(channel)
             receipt = uuid.uuid4().hex
+            expires_in = 300
             with self._lock:
-                self._lxc_update_offer = (receipt, target, time.monotonic() + 300)
+                self._lxc_update_offer = (receipt, target, time.monotonic() + expires_in)
             return {"ok": True, "receipt": receipt, "channel": channel,
-                    "tag": target.tag, "revision": target.revision, "label": target.label, "date": build_date}
+                    "tag": target.tag, "revision": target.revision, "label": target.label,
+                    "date": build_date, "expires_in": expires_in}
         finally:
             self._update_check_lock.release()
 

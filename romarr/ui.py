@@ -10123,7 +10123,7 @@ RENDER.update=async()=>{
     +(channelManaged()
       ?'<div class="update-advanced-section"><h3>Release channels</h3><p class="help">Update checks follow the installed build: <strong>'
         +esc(updateChannelName(d.settings.update_channel))+'</strong>. Browse releases from other channels below.</p>'
-      :'<div class="update-advanced-section"><h3>Choose a release channel</h3><p class="help">Stable is the default. RC, Beta, and Alpha include prereleases. Nightly follows main. Install prerelease and Nightly builds manually.</p>')
+      :'<div class="update-advanced-section"><h3>Choose a release channel</h3><p class="help">Stable is the default. Prerelease channels appear when builds are published. Nightly follows main. Install prerelease and Nightly builds manually.</p>')
     +'<div class="update-advanced-controls">'+(channelManaged()?'<label for="up-channel">Browse channel</label>':'')
       +'<select id="up-channel" aria-label="'+(channelManaged()?'Browse channel':'Channel')+'">'+[['stable','Stable'],['rc','Release candidate'],['beta','Beta'],['alpha','Alpha'],['nightly','Nightly']].map(([value,label])=>'<option value="'+value+'"'+(value===(d.settings?.update_channel||'stable')?' selected':'')+'>'+label+'</option>').join('')+'</select><button class="btn ghost" id="up-channel-save"'+(channelManaged()?' hidden disabled':'')+'>Save and check</button><button class="btn ghost" id="up-releases">Browse releases</button></div>'
     +'<div class="update-advanced-feedback"><div id="up-advanced-message" role="status" aria-live="polite"></div>'
@@ -10148,20 +10148,25 @@ RENDER.update=async()=>{
     +'<p id="up-plugin-inventory-note" class="help" role="status" hidden></p>'
     +'<div id="up-update-log"></div>';
   const gitHubFailure='Couldn’t load information from GitHub. Please try again later.';
-  let gitHubFailureTarget='';
+  let gitHubFailureTarget='', gitHubAction=0;
   const clearGitHubFailure=()=>{
     if(!gitHubFailureTarget)return;
     const previous=$(gitHubFailureTarget);
     if(previous)previous.innerHTML='';
     gitHubFailureTarget='';
   };
+  const beginGitHubAction=()=>{
+    clearGitHubFailure();
+    return ++gitHubAction;
+  };
   const availableBuildText=(channel,version)=>channel==='stable'&&/^v?\d+\.\d+\.\d+$/.test(version||'')
     ?'Available · v'+version.replace(/^v/,''):'New build available';
-  const say=(text,bad=false,selector='#up-msg',state='',showDetail=false)=>{
+  const say=(text,bad=false,selector='#up-msg',state='',showDetail=false,action=gitHubAction)=>{
     if(!currentUpdate())return;
     const message=$(selector);
     if(!message)return;
     if(typeof text==='string'&&text.includes(gitHubFailure)){
+      if(action!==gitHubAction)return;
       if(gitHubFailureTarget!==selector)clearGitHubFailure();
       gitHubFailureTarget=selector;
     }else if(gitHubFailureTarget===selector)gitHubFailureTarget='';
@@ -10358,7 +10363,7 @@ RENDER.update=async()=>{
     if(result.busy||result.ok===false||result.error)freshCheckRequest='';
     return result;
   };
-  const run=async(button,name,target=null,selector='#up-msg',deferred=null)=>{
+  const run=async(button,name,target=null,selector='#up-msg',deferred=null,action=gitHubAction)=>{
     const manualCheck=name==='UpdateCheck';
     if(!currentUpdate()||operationBlocked(manualCheck))return;
     const checkChannel=d.settings?.update_channel||d.check_status?.channel||'stable';
@@ -10419,7 +10424,7 @@ RENDER.update=async()=>{
       const available=inlineResult&&result.state==='available';
       const text=inlineResult?(available?availableBuildText(checkChannel,d.check_status?.last_success_version||d.latest_version):'You’re up to date.')
         :completed?'Update check complete.':result.error||result.message||'Done.';
-      say(text,result.ok===false&&!result.busy,selector,inlineResult?result.state:'',available);
+      say(text,result.ok===false&&!result.busy,selector,inlineResult?result.state:'',available,action);
     }catch(error){
       if(!currentUpdate())return;
       if(manualCheck){
@@ -10435,7 +10440,7 @@ RENDER.update=async()=>{
         if(recovered)say('Update check complete.',false,selector);
         else{
           if(recoveringRequest)checkRecovery={id:recoveringRequest,selector,text:'Update check complete.'};
-          say(error.message+(!refreshed?' Use Refresh status to check again.':''),true,selector);
+          say(error.message+(!refreshed?' Use Refresh status to check again.':''),true,selector,'',false,action);
         }
       }else{
         if(![400,401,403].includes(error.responseStatus))requireFreshCheck();
@@ -10498,19 +10503,19 @@ RENDER.update=async()=>{
     if(preview)topCheck.disabled=operationBlocked(true);
     topCheck.onclick=async event=>{
       const button=event.currentTarget||event.target;
-      if(!preview)return run(button,'UpdateCheck');
       if(!currentUpdate()||operationBlocked(true))return;
+      const action=beginGitHubAction();
+      if(!preview)return run(button,'UpdateCheck',null,'#up-msg',null,action);
       manualCheckPending=true;
       bindCheck();
       say('Checking for updates…',false,'#up-msg','checking');
       try{
-        clearGitHubFailure();
         const result=await updateRequest('/api/v1/update/pr-preview/check',{cache:'no-store'},12000);
         say(result.message,false,'#up-msg',result.state==='available'?'info':result.state,
           result.state==='available'||result.state==='unavailable');
       }catch(error){
         if(error.responseStatus===409)say(error.message,false,'#up-msg','unavailable',true);
-        else say(error.message===gitHubFailure?gitHubFailure:'Couldn’t check for updates.',true);
+        else say(error.message===gitHubFailure?gitHubFailure:'Couldn’t check for updates.',true,'#up-msg','',false,action);
       }finally{
         manualCheckPending=false;
         if(currentUpdate()){
@@ -10660,12 +10665,12 @@ RENDER.update=async()=>{
   }
   if(waitingForCheck())void poll(!!RENDER.update.deferredChannelCheck);
   scheduleInvalidatedCheck();
-  const advancedSay=(text,bad)=>say(text,bad,'#up-advanced-message');
+  const advancedSay=(text,bad,action)=>say(text,bad,'#up-advanced-message','',false,action);
   const previewSay=(text,bad)=>say(text,bad,'#up-preview-message');
   $('#up-channel-save').onclick=async e=>{
-    clearGitHubFailure();
     if(!currentUpdate()||channelManaged()||operationBlocked())return;
     if($('#up-channel').selectedOptions?.[0]?.disabled)return;
+    const action=beginGitHubAction();
     advancedSay('');
     channelSavePending=true;
     e.target.disabled=true;
@@ -10762,7 +10767,7 @@ RENDER.update=async()=>{
       const message=previewLookup?'Channel saved. '+result.message
         :verified&&result.ok!==false&&result.state==='current'?'Channel saved.'
           :result.error||result.message||'Channel saved.';
-      advancedSay(!verified&&result.ok!==false?unverified:message,!verified||result.ok===false);
+      advancedSay(!verified&&result.ok!==false?unverified:message,!verified||result.ok===false,action);
     }catch(error){
       if(currentUpdate()){
         const remaining=busyDeadline===null?5000:Math.min(5000,busyDeadline-Date.now());
@@ -10788,7 +10793,7 @@ RENDER.update=async()=>{
           if(confirmed&&freshCheckRequest){
             checkRecovery={id:freshCheckRequest,selector:'#up-advanced-message',text:'Channel saved. Update check complete.'};
           }
-          advancedSay((confirmed?'Channel saved. ':'')+error.message,true);
+          advancedSay((confirmed?'Channel saved. ':'')+error.message,true,action);
         }
       }
     }finally{
@@ -10807,15 +10812,27 @@ RENDER.update=async()=>{
     const channel=$('#up-lxc-channel'), check=$('#up-lxc-check'), apply=$('#up-lxc-apply');
     const message=(text,bad)=>say(text,bad,'#up-lxc-message');
     const checkState=(text,state)=>say(text,false,'#up-lxc-check-status',state);
-    let offer=null;
+    let offer=null, offerTimer=null;
     const lxcRequest=(path,body)=>updateRequest('/api/v1/update/lxc/'+path,
       {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
-    const reset=()=>{offer=null;apply.hidden=true;check.hidden=false;checkState('');};
+    const reset=()=>{
+      if(offerTimer!==null){clearTimeout(offerTimer);offerTimer=null;}
+      offer=null;
+      apply.hidden=true;
+      check.hidden=false;
+      checkState('');
+    };
+    const expire=target=>{
+      if(!currentUpdate()||offer!==target)return;
+      const restoreFocus=typeof document!=='undefined'&&document.activeElement===apply;
+      reset();
+      say('This check expired. Click Check now again.',false,'#up-lxc-check-status','info',true);
+      if(restoreFocus)check.focus({preventScroll:true});
+    };
     channel.onchange=()=>{reset();message('');};
     check.onclick=async()=>{
       if(!currentUpdate()||!d.lxc_channel_switch||operationBlocked(true))return;
-      const selected=channel.value;
-      clearGitHubFailure();
+      const selected=channel.value, action=beginGitHubAction(), started=Date.now();
       reset();
       const restoreFocus=typeof document!=='undefined'&&document.activeElement===check;
       manualCheckPending=true;
@@ -10828,7 +10845,12 @@ RENDER.update=async()=>{
         if(!currentUpdate()||channel.value!==selected)return;
         if(!result.ok||result.channel!==selected||!validSha(result.revision)
             ||!validPreviewGuard(result.receipt))throw Error(result.error||'Could not verify the checked build.');
-        offer=result;
+        const ttl=Number.isFinite(result.expires_in)&&result.expires_in>0?result.expires_in:300;
+        const checked={...result,expiresAt:started+ttl*1000};
+        offer=checked;
+        const remaining=checked.expiresAt-Date.now();
+        if(remaining<=0){expire(checked);return;}
+        offerTimer=setTimeout(()=>expire(checked),remaining);
         say(availableBuildText(selected,result.tag),false,'#up-lxc-check-status','available',true);
         apply.hidden=false;
         check.hidden=true;
@@ -10839,7 +10861,7 @@ RENDER.update=async()=>{
           if(error.code==='no_channel_build'){
             say('No '+updateChannelName(selected)+' build is available.',false,'#up-lxc-check-status','unavailable',true);
           }else{
-            say(error.message,true,'#up-lxc-check-status');
+            say(error.message,true,'#up-lxc-check-status','',false,action);
           }
         }
       }
@@ -10851,7 +10873,9 @@ RENDER.update=async()=>{
     apply.onclick=async()=>{
       const target=offer;
       if(!currentUpdate()||!d.lxc_channel_switch||!target||applyBlocked())return;
+      if(Date.now()>=target.expiresAt){expire(target);return;}
       if(!globalThis.confirm('Install '+target.label+'? ROMarr will restart.'))return;
+      if(Date.now()>=target.expiresAt){expire(target);return;}
       applyPending=true;
       reset();
       check.disabled=channel.disabled=true;
@@ -10904,7 +10928,7 @@ RENDER.update=async()=>{
   };
   newerReleases.onclick=()=>turnReleasePage(newerReleases,olderReleases,-1);
   olderReleases.onclick=()=>turnReleasePage(olderReleases,newerReleases,1);
-  const releaseSay=(message,bad)=>say(message,bad,'#up-release-message');
+  const releaseSay=(message,bad,action)=>say(message,bad,'#up-release-message','',false,action);
   const resetReleaseList=()=>{
     releaseRequest++;
     releaseRows=[];
@@ -10929,6 +10953,7 @@ RENDER.update=async()=>{
   const loadReleaseChannels=async()=>{
     if(!currentUpdate()||releaseChannelsVerified||checkingReleaseChannels)return;
     checkingReleaseChannels=true;
+    const action=gitHubAction;
     try{
       const catalogue=await updateRequest('/api/v1/update/releases?channel=alpha');
       if(!currentUpdate()||!Array.isArray(catalogue.items))return;
@@ -10945,7 +10970,7 @@ RENDER.update=async()=>{
       if(channelSelect.selectedOptions?.[0]?.disabled&&!$('#up-advanced-message').innerHTML)
         advancedSay(updateChannelName(channelSelect.value)+' is no longer available. Choose another channel.');
     }catch(error){
-      if(currentUpdate()&&!gitHubFailureTarget&&!$('#up-release-message').innerHTML)releaseSay(error.message,true);
+      if(currentUpdate()&&!gitHubFailureTarget&&!$('#up-release-message').innerHTML)releaseSay(error.message,true,action);
     }finally{checkingReleaseChannels=false;}
   };
   advanced?.addEventListener('toggle',()=>{if(advanced.open)void loadReleaseChannels();});
@@ -10956,7 +10981,7 @@ RENDER.update=async()=>{
     resetReleaseList();
   };
   releaseButton.onclick=async()=>{
-    clearGitHubFailure();
+    const action=beginGitHubAction();
     resetReleaseList();
     const channel=channelSelect.value, generation=releaseRequest;
     const isCurrent=()=>currentUpdate()&&generation===releaseRequest&&channel===channelSelect.value;
@@ -10973,13 +10998,13 @@ RENDER.update=async()=>{
         releaseSay(updateChannelName(channel)+' is no longer available.');
         void loadReleaseChannels();
       }
-    }catch(error){if(isCurrent())releaseSay(error.message,true);}
+    }catch(error){if(isCurrent())releaseSay(error.message,true,action);}
     finally{if(isCurrent())releaseButton.disabled=false;}
   };
   const prChoices=$('#up-pr-choices');
   $('#up-pr-list').onclick=async e=>{
-    clearGitHubFailure();
-    const catalogueSay=(message,bad)=>say(message,bad,'#up-pr-catalogue-message');
+    const action=beginGitHubAction();
+    const catalogueSay=(message,bad)=>say(message,bad,'#up-pr-catalogue-message','',false,action);
     e.target.disabled=true;
     prChoices.hidden=true;
     catalogueSay('');
@@ -10997,7 +11022,7 @@ RENDER.update=async()=>{
   };
   const prNumber=$('#up-pr-number'),prResult=$('#up-pr-result'),inspectButton=$('#up-pr-inspect');
   let inspection=0, pendingInspection=null;
-  const inspectionSay=(message,bad)=>say(message,bad,'#up-pr-inspection-message');
+  const inspectionSay=(message,bad,action)=>say(message,bad,'#up-pr-inspection-message','',false,action);
   const clearInspection=()=>{
     inspection++;
     pendingInspection=null;
@@ -11076,7 +11101,7 @@ RENDER.update=async()=>{
     }
   };
   inspectButton.onclick=async e=>{
-    clearGitHubFailure();
+    const action=beginGitHubAction();
     clearInspection();
     const inspected=inspection,number=Number(prNumber.value);
     if(!Number.isInteger(number)||number<1||number>999999){inspectionSay('Enter a valid PR number.',true);return;}
@@ -11106,7 +11131,7 @@ RENDER.update=async()=>{
       syncAdvancedActions();
     }catch(error){
       if(currentUpdate()&&inspected===inspection)
-        inspectionSay(error.message,error.message!=='PR #'+number+' is closed.');
+        inspectionSay(error.message,error.message!=='PR #'+number+' is closed.',action);
     }
     finally{
       if(pendingInspection===inspected){

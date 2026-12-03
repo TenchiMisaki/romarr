@@ -353,6 +353,7 @@ def test_lxc_check_requires_auth_and_apply_consumes_confirmed_exact_receipt(endp
     assert actual.status_code == 200
     result = actual.json()
     assert result["tag"] == "v1.21.0" and result["revision"] == target.revision and not started
+    assert result["expires_in"] == 300
     installed = requests.get(base.removesuffix("/lxc/"), headers=headers, timeout=5).json()
     assert installed["running_version"] == "1.22.0"
     assert installed["check_status"]["channel"] == "nightly"
