@@ -10051,10 +10051,15 @@ RENDER.update=async()=>{
     const methodLinks=packageDetail?.[1]||(kind==='Unknown installation'?' '+upgradeGuide:'');
     const mobileMethod=packageDetail||methodLinks||method==='git'||method==='lxc'
       ?'<span class="update-package-mobile">'+esc(methodDetail)+methodLinks+'</span>':'';
-    $('#up-update-heading').innerHTML='<h2 id="update-heading">'+(previewBuild?'Updates':labels[state])+'</h2>'+(previewBuild?'':'<p class="help">'+esc(note)+'</p>');
-    if(!$('#up-msg').innerHTML)paintCheckIndicator({
-      checking:'checking',available:'current',current:'current',error:'warning'
-    }[state]);
+    const candidate=state==='available'&&latest!=='—'?latest:'';
+    const candidateDate=candidate&&check.last_success_channel===channel
+      &&(nightly||check.last_success_version===release)
+      &&/^\d{4}-\d{2}-\d{2}$/.test(check.last_success_build_date||'')
+      ?check.last_success_build_date:'';
+    const candidateDetail=candidate?'<p class="help"><strong>'+esc(nightly?'Nightly · '+candidate:candidate)+'</strong>'
+      +(candidateDate?' · <time datetime="'+esc(candidateDate)+'">'+esc(candidateDate)+'</time>':'')+'</p>':'';
+    $('#up-update-heading').innerHTML='<h2 id="update-heading">'+(previewBuild?'Updates':labels[state])+'</h2>'
+      +(previewBuild?'':candidateDetail+'<p class="help">'+esc(note)+'</p>');
     const focusedAction=typeof document==='undefined'?null:
       ['#up-check','#up-apply','#up-status-retry','#up-preview-retry','#up-preview-dismiss'].find(selector=>{
         const action=$(selector);
@@ -10244,7 +10249,7 @@ RENDER.update=async()=>{
   const checkResultVerified=(result,refreshed,channel)=>refreshed&&(result.state==='unknown'
     ?d.check_status?.state==='unknown'&&!d.check_status.in_progress&&d.check_status.channel===channel
     :!freshCheckRequired);
-  const refresh=async(background=false,timeout)=>{
+  const refresh=async(background=false,timeout,readOnly=false)=>{
     const generation=++request, inventoryGeneration=pluginInventoryGeneration;
     const data=await readUpdateStatus(timeout);
     if(!currentUpdate()||generation!==request||(background&&actionPending())
@@ -10297,6 +10302,7 @@ RENDER.update=async()=>{
     bindCheck();
     renderPreview();
     renderPlugins(d);
+    if(readOnly)return true;
     const deferred=RENDER.update.deferredChannelCheck;
     if(deferred?.channel===savedChannel){
       if(!operationBlocked(true))void run($('#up-check'),'UpdateCheck',null,'#up-advanced-message',deferred);
@@ -11178,6 +11184,13 @@ RENDER.update=async()=>{
     };
   }
   renderPreview();
+  if(typeof window!=='undefined'&&typeof window.setInterval==='function'){
+    const timer=window.setInterval(()=>{
+      if(!currentUpdate()){window.clearInterval(timer);return;}
+      if(!document.hidden&&d.settings?.update_check===true&&!actionPending()&&!polling)
+        void refresh(true,5000,true);
+    },60000);
+  }
 
 };
 

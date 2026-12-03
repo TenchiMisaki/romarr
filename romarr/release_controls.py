@@ -180,7 +180,8 @@ def check_channel(service, channel, running, *, request_id=""):
     state = "available" if newer else "current"
     service._record_update_check(
         state, "newer_release" if newer else "current_release",
-        checked_channel=channel, latest=latest, request_id=request_id)
+        checked_channel=channel, latest=latest, request_id=request_id,
+        build_date=rows[0].get("published", ""))
     return {"ok": True, "state": state, "latest": latest, "update_available": newer,
             "message": (latest + " is available. Preview releases require manual application." if newer else "Up to date for " + channel)}
 

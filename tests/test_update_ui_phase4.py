@@ -232,6 +232,33 @@ return {spinner,runningText,icon:$('#up-check-indicator').innerHTML,
     assert message not in rendered["icon"]
 
 
+def test_background_update_changes_heading_without_painting_a_button_indicator():
+    rendered = _update_actions("""
+const document={hidden:false,activeElement:null,body:{}};
+let tick,after=false;
+const window={setInterval(callback){tick=callback;return 1;},clearInterval(){}};
+const j=async url=>{
+  if(url!=='/api/v1/update')throw Error('Background refresh must read status only');
+  if(!after)return data;
+  return {...data,latest_version:'1.8.2',check_status:{
+    state:'available',channel:'stable',last_success_channel:'stable',
+    last_success_version:'1.8.2',last_success_build_date:'2026-12-03'}};
+};
+""", """
+const before=$('#up-check-indicator').innerHTML;
+after=true;
+tick();
+await new Promise(resolve=>setImmediate(resolve));
+return {before,after:$('#up-check-indicator').innerHTML,heading:$('#up-update-heading').innerHTML};
+""", _payload(check_status={"state": "current", "channel": "stable"}))
+    assert not rendered["before"] and not rendered["after"]
+    assert 'id="update-heading">Update available</h2>' in rendered["heading"]
+    assert "<strong>1.8.2</strong>" in rendered["heading"]
+    assert '<time datetime="2026-12-03">2026-12-03</time>' in rendered["heading"]
+    checking = _update(_payload(check_status={"state": "current", "in_progress": True}))["html"]
+    assert 'data-state="checking"' not in checking
+
+
 @pytest.mark.parametrize("enabled, label", [(True, "Paused"), (False, "OFF")])
 @pytest.mark.parametrize("kind", ["none", "git", "docker"])
 def test_pr_build_auto_install_status_reflects_the_saved_preference(kind, enabled, label):

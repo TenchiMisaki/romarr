@@ -143,12 +143,17 @@ def compare_main_revision(running: str, request_get, headers: dict) -> dict:
         return {"state": "unknown", "reason": "nightly_build_unverified",
                 "latest_revision": ""}
     try:
-        latest = str(_github_json(request_get, MAIN_URL, headers).get("sha") or "").lower()
+        main = _github_json(request_get, MAIN_URL, headers)
+        latest = str(main.get("sha") or "").lower()
+        commit = main.get("commit")
+        committer = commit.get("committer") if isinstance(commit, dict) else None
+        build_date = committer.get("date") if isinstance(committer, dict) else None
+        date_fields = {"build_date": build_date} if isinstance(build_date, str) else {}
         if not _SHA.fullmatch(latest):
             raise NightlyCheckError("invalid_revision", "invalid official main revision")
         if latest == running:
             return {"state": "current", "reason": "nightly_revision_equal",
-                    "latest_revision": latest}
+                    "latest_revision": latest, **date_fields}
         compared = _github_json(request_get, COMPARE_URL + running + "..." + latest,
                                 headers)
         base = compared.get("base_commit") or {}
@@ -164,7 +169,7 @@ def compare_main_revision(running: str, request_get, headers: dict) -> dict:
         if (compared.get("status") == "ahead" and ahead > 0
                 and behind == 0 and ancestor.get("sha") == running):
             return {"state": "available", "reason": "nightly_newer_main",
-                    "latest_revision": latest}
+                    "latest_revision": latest, **date_fields}
         return {"state": "unknown", "reason": "nightly_history_inconclusive",
                 "latest_revision": latest}
     except NightlyCheckError as err:

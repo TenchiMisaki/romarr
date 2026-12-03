@@ -51,7 +51,7 @@ import threading
 import subprocess
 import uuid
 from dataclasses import asdict, dataclass, field, replace
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from http import client as http_client
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -9652,7 +9652,8 @@ class ROMarr:
     def _record_update_check(self, state: str, reason: str, *,
                              checked_channel: str, latest: str = "",
                              error: str = "", checked_revision: str = "",
-                             latest_revision: str = "", request_id: str = "") -> None:
+                             latest_revision: str = "", request_id: str = "",
+                             build_date: str = "") -> None:
         """Persist one completed check without erasing the last good comparison.
 
         The legacy Boolean is cleared for unknown/error outcomes, rather than
@@ -9680,6 +9681,11 @@ class ROMarr:
                 settings["_update_last_success_request_id"] = request_id
                 settings["_update_last_success_channel"] = checked_channel
                 settings["_update_last_success_version"] = latest
+                try:
+                    settings["_update_last_success_build_date"] = date.fromisoformat(
+                        build_date[:10]).isoformat() if isinstance(build_date, str) else ""
+                except ValueError:
+                    settings["_update_last_success_build_date"] = ""
             self.store.save()
 
     def _installed_update_channel(self) -> str | None:
@@ -9748,6 +9754,7 @@ class ROMarr:
             "apply_check_consumed": bool(success_id and success_id == settings.get("_update_consumed_check_id")),
             "last_success_channel": settings.get("_update_last_success_channel") or "",
             "last_success_version": settings.get("_update_last_success_version") or "",
+            "last_success_build_date": settings.get("_update_last_success_build_date") or "",
             "last_error": (settings.get("_update_error") or ""
                            if state == "error" else ""),
             "latest_version": settings.get("_latest_version") or "",
@@ -9834,7 +9841,8 @@ class ROMarr:
                     state, reason, checked_channel=channel,
                     checked_revision=running,
                     latest_revision=verdict.get("latest_revision", ""),
-                    error=verdict.get("error", ""), request_id=request_id)
+                    error=verdict.get("error", ""), request_id=request_id,
+                    build_date=verdict.get("build_date", ""))
                 message = ("new Nightly available" if state == "available" else
                            "Nightly is up to date" if state == "current" else
                            verdict.get("error") or "could not verify Nightly update availability")
@@ -9913,7 +9921,8 @@ class ROMarr:
             newer = compare_key(latest) > compare_key(VERSION)
             state = "available" if newer else "current"
             self._record_update_check(state, "stable_release_version",
-                                      latest=latest, checked_channel=channel, request_id=request_id)
+                                      latest=latest, checked_channel=channel, request_id=request_id,
+                                      build_date=body.get("published_at") or "")
 
             if newer and not manual:
                 with self._lock:

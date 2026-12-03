@@ -159,7 +159,7 @@ DESCRIPTIONS: dict[str, tuple[str, str]] = {
                                  "reason each was blocked."),
     "/api/v1/tag": ("GET", "Tags, by library item."),
     "/api/v1/update": ("GET", "Update status: install shape, channel, the "
-                              "latest version on GitHub, ROM Hub plugin "
+                              "latest verified version and build date when available, ROM Hub plugin "
                               "sources, and the tail of the last self-update."),
     "/api/v1/asset": ("GET", "Relay one image from a configured library "
                              "server, for pages served over https that "
