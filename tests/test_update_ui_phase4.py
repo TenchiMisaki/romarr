@@ -545,6 +545,15 @@ const j=url=>new Promise(resolve=>{
     assert json.loads(_node(script, {"phase": phase}))["ok"]
 
 
+def _build_detail_markup(value):
+    """Express a same-day clock as one wrapping unit in the expected HTML."""
+    day, separator, clock = value.partition(" · ")
+    if not separator:
+        return value
+    return (day + '<span class="update-build-separator"> ·</span> '
+            + f'<span class="update-build-clock">{clock}</span>')
+
+
 @pytest.mark.parametrize(("latest_date", "running_at", "latest_at", "installed_display", "latest_display"), [
     ("2026-12-03", "2026-12-02T08:15:00+00:00", "2026-12-03T11:42:00+00:00",
      "12/2/2026", "12/3/2026"),
@@ -571,8 +580,8 @@ def test_nightly_update_page_shows_dates_for_verified_revisions(
         settings={"update_channel": "nightly", "auto_update": True,
                   "auto_update_effective": False},
     ))["html"]
-    assert f"<span>Installed build date</span><strong>{installed_display}</strong>" in html
-    assert f'<span>Latest build date</span><strong class="update-newer">{latest_display}</strong>' in html
+    assert f"<span>Installed build date</span><strong>{_build_detail_markup(installed_display)}</strong>" in html
+    assert f'<span>Latest build date</span><strong class="update-newer">{_build_detail_markup(latest_display)}</strong>' in html
     assert 'id="update-heading">Update available</h2>' in html
     assert 'id="update-heading">Update available</h2><p' not in html
     assert "<strong>1.8.1</strong>" not in html
@@ -596,8 +605,8 @@ def test_nightly_comparison_uses_the_browser_calendar_day(monkeypatch, locale, z
                       "last_success_channel": "nightly", "last_success_at": "2026-12-03T13:18:00Z"},
         settings={"update_channel": "nightly"},
     ))["html"]
-    assert f"<span>Installed build date</span><strong>{installed}</strong>" in html
-    assert f'<span>Latest build date</span><strong class="update-newer">{latest}</strong>' in html
+    assert f"<span>Installed build date</span><strong>{_build_detail_markup(installed)}</strong>" in html
+    assert f'<span>Latest build date</span><strong class="update-newer">{_build_detail_markup(latest)}</strong>' in html
     assert f">{last_check}</time>" in html
 
 

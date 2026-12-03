@@ -702,10 +702,12 @@ html:not(.sidebar-ready):has(#fallback-accent-5:checked){--accent:#7bd88f;}
 .update-comparison{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));margin-top:12px;border:1px solid var(--line);border-radius:var(--r-sm);background:var(--surface-2)}
 .update-comparison>div{display:grid;align-content:start;gap:4px;padding:10px 12px;overflow-wrap:anywhere}
 .update-comparison>div+div{border-left:1px solid var(--line)}
-.update-comparison span{font-size:12px;line-height:1.25;color:var(--fg-2)}
+.update-comparison>div>span{font-size:12px;line-height:1.25;color:var(--fg-2)}
 .update-comparison strong{font-size:16px;line-height:1.25}
 .update-comparison.has-build-dates{grid-template-columns:minmax(0,1.55fr) minmax(0,1.55fr) minmax(0,.9fr) minmax(0,1fr)}
 .update-comparison .update-build-revision{white-space:nowrap;font-size:.85em}
+.update-comparison .update-build-clock{white-space:nowrap}
+@media(max-width:420px){.update-comparison .update-build-separator{visibility:hidden}}
 .update-comparison .update-newer{color:var(--warn)}
 .card p.update-install{margin:8px 0 0;line-height:1.4;overflow-wrap:anywhere}
 .card p.update-install+p.update-install{margin-top:4px}
@@ -10031,11 +10033,13 @@ RENDER.update=async()=>{
     const latest=showDates?latestDate.label:(!stale&&comparable&&release?release:'—');
     let installedDetail=esc(installed), latestDetail=esc(latest);
     if(nightly&&state==='available'&&installed===latest&&latest!=='—'){
-      const installedTime=installedDate.instant&&localDateTime(installedDate.instant);
-      const latestTime=latestDate.instant&&localDateTime(latestDate.instant);
+      const installedTime=installedDate.instant&&localClock.format(installedDate.instant);
+      const latestTime=latestDate.instant&&localClock.format(latestDate.instant);
       if(installedTime&&latestTime&&installedTime!==latestTime){
-        installedDetail=esc(installedTime);
-        latestDetail=esc(latestTime);
+        const clockMarkup=time=>'<span class="update-build-separator"> ·</span> <span class="update-build-clock">'
+          +esc(time)+'</span>';
+        installedDetail+=clockMarkup(installedTime);
+        latestDetail+=clockMarkup(latestTime);
       }else{
         installedDetail+=' <code class="update-build-revision">'+esc(nightlyRevision.slice(0,8))+'</code>';
         latestDetail+=' <code class="update-build-revision">'+esc(check.latest_revision.slice(0,8))+'</code>';
