@@ -58,7 +58,6 @@ const fetch=async(url,options)=>{
 const setTimeout=()=>{};
 const controlOwners={
     '#up-check':'#up-check-button','#up-apply':'#up-update-actions',
-    '#up-apply-confirm':'#up-update-actions','#up-apply-cancel':'#up-update-actions',
     '#up-status-retry':'#up-update-actions','#up-preview-retry':'#up-update-actions','#up-preview-dismiss':'#up-update-actions',
     '#up-plugins':'#up-plugin-panel','#up-pr-restore':'#up-active-preview','#up-pr-apply':'#up-pr-result','#up-pr-ack':'#up-pr-result'
 };
@@ -312,27 +311,17 @@ def test_pr_build_auto_install_status_reflects_the_saved_preference(kind, enable
     assert 'id="up-apply"' not in html
 
 
-def test_inline_update_confirmation_can_be_cancelled_without_installing():
-    """Open the confirmation in place and return focus on cancellation."""
-    result = _update_actions("""
-const document={activeElement:null,body:{}};
-let writes=0;
-const j=async url=>{
-  if(url==='/api/v1/command')writes++;
-  return data;
-};
-""", """
-await click('#up-apply');
-const heading=$('#up-update-heading').innerHTML;
-const cancelFocused=document.activeElement===$('#up-apply-cancel');
-await click('#up-apply-cancel');
-return {heading,cancelFocused,writes,applyFocused:document.activeElement===$('#up-apply')};
-""", _payload(latest_version="1.21.0",
-              install={"kind": "git", "can_apply": True},
-              check_status={"state": "available", "channel": "stable", "last_success_id": "checked"}))
-    assert "Update to 1.21?" in result["heading"]
-    assert "ROMarr will restart briefly." in result["heading"]
-    assert result["cancelFocused"] and result["applyFocused"] and result["writes"] == 0
+def test_update_offer_displays_restart_notice_alongside_heading():
+    """Display the restart notice only with an actionable install offer."""
+    payload = _payload(latest_version="1.21.0",
+                       install={"kind": "git", "can_apply": True},
+                       check_status={"state": "available", "channel": "stable", "last_success_id": "checked"})
+    html = _update(payload)["html"]
+    assert ('<h2 id="update-heading">Update available</h2>'
+            '<span class="update-restart-note">ROMarr will restart briefly.</span>') in html
+    assert '>Install now</button>' in html
+    payload["check_status"]["state"] = "current"
+    assert "ROMarr will restart briefly." not in _update(payload)["html"]
 
 
 @pytest.mark.parametrize("channel,candidate", [("stable", "1.21.0"), ("nightly", "b" * 40)])
@@ -349,7 +338,7 @@ const j=async(url,options)=>{
   return data;
 };
 """, """
-await install();
+await click('#up-apply');
 return {command};
 """, _payload(
         latest_version=candidate if channel == "stable" else "1.8.2",
@@ -771,10 +760,6 @@ def _update_actions(setup: str, exercise: str, payload: dict, *, timer=None, exp
     const button=$(selector);
     return button.onclick({target:button,currentTarget:button});
   };
-  const install=()=>{
-    click('#up-apply');
-    if($('#up-apply-confirm'))return click('#up-apply-confirm');
-  };
   await RENDER.update();
 """ + exercise + """
 })().then(result=>console.log(JSON.stringify(result)))
@@ -1005,7 +990,7 @@ const j=async(url,options)=>{
   return data;
 };
 """, """
-const pending=data.action==='#up-apply'?install():click(data.action);
+const pending=click(data.action);
 if(!signal||!expire)throw Error('No pending deadline');
 expire();
 await pending;
@@ -1035,28 +1020,35 @@ const j=async url=>{
   return started?update:data;
 };
 """, """
-await install();
+await click('#up-apply');
 const restarting=$('#up-update-heading').innerHTML;
 update={...running,update_log:'START: different; target=refs/tags/v1.21.0\\n'
   +'STATUS: APPLIED; two health passes succeeded'};
 await globalThis.pollUpdateStatus(true);
+update={...running,latest_version:'',check_status:{state:'unknown',channel:'stable',reason:'build_or_channel_changed'}};
+await globalThis.pollUpdateStatus(true);
 const unrelated=$('#up-update-heading').innerHTML;
+const duringComparison=$('#up-version-comparison').innerHTML;
 update={...running,running_version:'1.21.0',worker_reserved:false,
   check_status:{state:'unknown',channel:'stable',reason:'build_or_channel_changed'},
   update_log:'START: test-update; target=refs/tags/v1.21.0\\nSTATUS: APPLIED; two health passes succeeded'};
 await globalThis.pollUpdateStatus(true);
 const finished=$('#up-update-heading').innerHTML;
+const comparison=$('#up-version-comparison').innerHTML;
 update={...update,install:{...update.install,commit:'different-build'}};
 await globalThis.pollUpdateStatus(true);
-return {restarting,unrelated,finished,changed:$('#up-update-heading').innerHTML};
+return {restarting,unrelated,duringComparison,finished,comparison,changed:$('#up-update-heading').innerHTML};
 """, _payload(latest_version="1.21.0", worker_reserved=False,
               install={"kind":"git", "can_apply":True},
               check_status={"state":"available","channel":"stable","last_success_id":"checked"}),
         expose_poll=True,
         timer="const setTimeout=(fn,delay)=>delay===1000?globalThis.setTimeout(fn,0):0;")
-    assert "Updating ROMarr" in result["restarting"]
-    assert "Updating ROMarr" in result["unrelated"]
-    assert '<h2 id="update-heading">Updated to 1.21</h2>' == result["finished"]
+    assert '<h2 id="update-heading" data-installing>Updating ROMarr</h2>' in result["restarting"]
+    assert 'class="update-check-icon update-install-spinner" data-state="checking"' in result["restarting"]
+    assert result["unrelated"] == result["restarting"]
+    assert '<span>Latest release</span><strong class="update-newer">1.21</strong>' in result["duringComparison"]
+    assert '<h2 id="update-heading">Up to date</h2>' == result["finished"]
+    assert '<span>Latest release</span><strong>1.21</strong>' in result["comparison"]
     assert '<h2 id="update-heading">Update status unverified</h2>' == result["changed"]
 
 
@@ -1076,7 +1068,7 @@ const j=async url=>{
 void globalThis.pollUpdateStatus(true);
 await new Promise(resolve=>setImmediate(resolve));
 if(!finishOldRead)throw Error('Pre-launch status request did not start');
-await install();
+await click('#up-apply');
 finishOldRead({...data,worker_reserved:false});
 await new Promise(resolve=>setImmediate(resolve));
 return {blocked:$('#up-channel-save').disabled,message:$('#up-update-heading').innerHTML};
@@ -1145,7 +1137,7 @@ return {readsBeforeCheckCompletes,reads,applyVisible:!!$('#up-apply'),message:$(
               check_status={"state": "current", "channel": "stable"}))
     assert result["readsBeforeCheckCompletes"] == 2
     assert result["reads"] == 3 and result["applyVisible"]
-    assert "Available · v1.8.2" in result["message"]
+    assert 'class="update-check-status-text">Update available.</p>' in result["message"]
 
 
 def test_exhausted_channel_wait_keeps_the_running_check_visible():
@@ -1321,7 +1313,7 @@ return {reads,applyVisible:!!$('#up-apply'),message:$('#up-msg').innerHTML};
 """, _payload(install={"kind": "git", "can_apply": True}),
         timer="const timers=[];const setTimeout=callback=>timers.push(callback);")
     assert result["reads"] == 2 and result["applyVisible"]
-    assert "Available · v1.8.2" in result["message"]
+    assert 'class="update-check-status-text">Update available.</p>' in result["message"]
 
 
 @pytest.mark.parametrize("active_preview", [False, True])
@@ -1427,7 +1419,7 @@ await click('#up-pr-inspect');
 $('#up-pr-ack').value='APPLY PR #22';
 const launch=click('#up-pr-apply');
 while(!resumePreview)await Promise.resolve();
-await install();
+await click('#up-apply');
 await click('#up-check');
 await click('#up-channel-save');
 resumePreview({ok:true});
@@ -1523,7 +1515,7 @@ const j=async url=>{
   return data;
 };
 """, """
-await install();
+await click('#up-apply');
 for(let i=0;i<3;i++){
   timers.shift()();
   while(!timers.length)await Promise.resolve();
@@ -1685,7 +1677,7 @@ const j=async(url,options)=>{
     check_status:{...data.check_status,last_success_id:requestId?'fresh-check':'first-check',last_success_request_id:requestId}};
 };
 """, """
-await install();
+await click('#up-apply');
 const afterLoss=$('#up-update-actions').innerHTML;
 if(data.worker_status==='idle')await click('#up-check');
 return {applies,reads,afterLoss,afterCheck:!!$('#up-apply')};
@@ -2141,7 +2133,7 @@ const j=async (url,options)=>{
   return {...data,check_status:{...data.check_status,last_success_id:requestId?'new':'old',last_success_request_id:requestId}};
 };
 """, """
-await install();
+await click('#up-apply');
 timers.shift()();
 await new Promise(resolve=>setImmediate(resolve));
 const afterWorker=!!$('#up-apply');
@@ -2171,7 +2163,7 @@ def test_compact_git_update_method_keeps_the_service_prerequisite():
     """An eligible Git installation still explains the service prerequisite on mobile."""
     html = _update(_payload(install={"kind": "git", "can_apply": True}))["html"]
     assert ('Update method<span class="update-package-mobile">'
-            'Select Update now when an update is available. The ROMarr systemd service must be active.'
+            'Select Install now when an update is available. The ROMarr systemd service must be active.'
             '</span></th><td>In-app</td>') in html
 
 
@@ -2327,7 +2319,7 @@ return {release:$('#up-msg').innerHTML,warning,before,after:$('#up-plugin-panel'
 """, _payload(worker_reserved=False, plugin_update_pending=False,
               plugins={"Example": {"source":"fixture","commit":"a"*40}}),
         timer="let now=Date.now();Date.now=()=>now;const timers=[];const setTimeout=cb=>timers.push(cb);")
-    assert "Available · v1.8.2" in result["release"]
+    assert 'class="update-check-status-text">Update available.</p>' in result["release"]
     assert "Plugin status is still unverified" in result["warning"]
     assert "Example" in result["before"] and "Update failed" in result["before"]
     assert result["after"] == result["before"] and result["hideWarning"]
@@ -2736,7 +2728,7 @@ const j=async(url,options)=>{
   return data;
 };
 """, """
-await install();
+await click('#up-apply');
 const blocked=$('#up-plugins').disabled;
 await click('#up-plugins');
 const beforeRecovery=writes;
@@ -2934,10 +2926,8 @@ let finish;
 const j=async url=>url==='/api/v1/command'?new Promise(resolve=>{finish=resolve;}):data;
 """, """
 const other=$('#up-channel');
-await click('#up-apply');
-const confirmButton=$('#up-apply-confirm');
-confirmButton.focus();
-const pending=click('#up-apply-confirm');
+$('#up-apply').focus();
+const pending=click('#up-apply');
 if(data.movedFocus)document.activeElement=other;
 finish(data.launched?{ok:true,state:'launched',run_id:'run'}:{ok:false,error:'Update was declined'});
 await pending;
@@ -3228,7 +3218,7 @@ const j=async(url,options)=>{
 """, """
 await click('#up-plugins');
 const disabled=$('#up-apply').disabled, checkEnabled=!$('#up-check').disabled;
-await install();
+await click('#up-apply');
 await click('#up-status-retry');
 await new Promise(resolve=>setImmediate(resolve));
 return {disabled,checkEnabled,applies,enabled:!$('#up-apply').disabled};
@@ -3679,10 +3669,10 @@ const j=async(url,options)=>{
 };
 """, """
 await click('#up-check');
-const before=$('#up-msg').innerHTML;
+const before=$('#up-check-indicator').innerHTML;
 $('#up-channel').value='beta';
 await click('#up-channel-save');
-return {before,after:$('#up-msg').innerHTML,heading:$('#up-update-heading').innerHTML,
+return {before,after:$('#up-check-indicator').innerHTML,heading:$('#up-update-heading').innerHTML,
   confirmation:$('#up-advanced-message').innerHTML};
 """, _payload())
     assert 'data-state="current"' in result["before"]

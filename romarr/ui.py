@@ -649,6 +649,7 @@ html:not(.sidebar-ready):has(#fallback-accent-5:checked){--accent:#7bd88f;}
 #up-check-indicator{display:flex;align-items:center;justify-content:center;width:1em}
 #up-check-indicator .update-check-icon[data-state="warning"]{color:var(--bad)}
 #up-msg p{margin:0;overflow-wrap:anywhere}
+#up-msg:has(>.update-check-status-text){position:absolute}
 .update-lxc-controls{display:flex;align-items:center;flex-wrap:wrap;gap:8px}
 .update-lxc-controls select{max-width:100%}
 #up-lxc-check-status{flex:1 1 12rem}
@@ -660,11 +661,11 @@ html:not(.sidebar-ready):has(#fallback-accent-5:checked){--accent:#7bd88f;}
 .update-head h2{font-size:24px;line-height:1.2}
 .card .update-head p.help{margin:6px 0 0;line-height:1.45}
 #up-update-actions{grid-column:1/-1}
-#up-update-actions:has(#up-apply:not(:disabled),#up-apply-confirm){grid-area:1/2;justify-content:flex-end;margin-top:0}
-@media(max-width:480px){
-  .update-head:has(#up-apply-confirm){row-gap:8px}
-  #up-update-actions:has(#up-apply-confirm){grid-area:auto/1/auto/-1}
-}
+#up-update-heading{display:flex;align-items:baseline;flex-wrap:wrap;gap:4px 12px}
+.update-restart-note{color:var(--fg-2);font-size:.8125rem}
+.update-install-spinner{align-self:center}
+#up-update-actions:has(#up-apply:not(:disabled)),
+.update-head:has(#update-heading[data-installing]) #up-update-actions{grid-area:1/2;justify-content:flex-end;margin-top:0}
 #up-poll-msg:not(:empty){grid-column:1/-1}
 .update-heading-group{display:grid;gap:6px;min-width:0}
 .update-heading-group #up-poll-msg:not(:empty){margin:0}
@@ -673,7 +674,7 @@ html:not(.sidebar-ready):has(#fallback-accent-5:checked){--accent:#7bd88f;}
 #up-update-actions{justify-self:end;margin-top:4px}
 #up-poll-msg:not(:empty){margin-top:4px}
 .update-check-row{display:flex;align-items:center;align-self:start;justify-content:flex-end;gap:10px;min-width:0;max-width:100%}
-.update-head:has(#up-apply:not(:disabled),#up-apply-confirm) .update-check-row{display:none}
+.update-head:has(#up-apply:not(:disabled),#update-heading[data-installing]) .update-check-row{display:none}
 .update-check-row .btn{white-space:nowrap}
 #up-lxc-section h4{margin-bottom:10px}
 #up-lxc-message:not(:empty){margin-top:10px}
@@ -759,7 +760,8 @@ html:not(.sidebar-ready):has(#fallback-accent-5:checked){--accent:#7bd88f;}
 .update-advanced select,.update-advanced code{max-width:100%;overflow-wrap:anywhere}
 .update-advanced-controls select{min-width:0;max-width:100%}
 .update-advanced-controls input{width:8rem;max-width:100%}
-.update-advanced-controls label[for="up-pr-number"]{margin:0;align-self:center}
+.update-pr-lookup{display:grid;gap:6px;margin-block:12px 8px}
+.update-pr-lookup .update-advanced-controls{margin:0}
 .update-advanced-result{overflow-wrap:anywhere}
 .update-advanced-result:not(:empty){margin-top:10px}
 .update-result-box{background:var(--surface-2);border:1px solid var(--line);border-radius:var(--r-sm);padding:8px 12px;margin:8px 0;min-width:0}
@@ -769,10 +771,12 @@ html:not(.sidebar-ready):has(#fallback-accent-5:checked){--accent:#7bd88f;}
 .update-result-options :is(a,button):hover{background:var(--surface)}
 .update-result-options :is(a,button):focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
 .update-result-options span{color:var(--fg-2)}
-.update-pr-card{display:flex;align-items:start;justify-content:space-between;flex-wrap:wrap;gap:10px}
-.update-pr-card>div{min-width:0}
-.update-pr-card>div:first-child{flex:1 1 20rem}
+.update-pr-card{display:grid;grid-template-columns:minmax(0,1fr);gap:6px;padding:12px}
 .update-pr-card h4{margin:0 0 4px}
+.update-pr-install{padding-block-start:8px}
+.update-pr-install summary.btn{display:inline-flex;align-items:center;gap:6px;max-width:100%}
+.update-pr-confirmation{display:grid;justify-items:start;gap:8px;margin-block-start:10px}
+.update-pr-confirmation .update-advanced-controls{margin:0}
 .update-action-status{min-width:0;flex:1 1 10rem;overflow-wrap:anywhere}
 .update-action-status:empty{display:none}
 .update-status-inline{display:flex;align-items:center;gap:6px}
@@ -782,7 +786,6 @@ html:not(.sidebar-ready):has(#fallback-accent-5:checked){--accent:#7bd88f;}
 .update-plugin-table table{max-width:54rem}
 .update-plugin-table details{overflow-wrap:anywhere}
 @media(max-width:620px){
-  .update-pr-card>div:first-child{flex-basis:100%}
   .update-lxc-controls #up-lxc-check-status{flex-basis:10rem}
 }
 .update-release-items,.update-pr-checks{padding-inline-start:20px;margin:8px 0}
@@ -9894,7 +9897,7 @@ RENDER.update=async()=>{
     return;
   }
   let manualCheckPending=false, channelSavePending=false, applyPending=false, previewPending=false;
-  let applyConfirmation=null, updatedTarget=null;
+  let pendingInstallTarget=null, updatedTarget=null;
   let freshCheckRequired=false, freshCheckAfter='', freshCheckRequest='', checkRecovery=null;
   let pendingWorker=null, statusRetryRequired=false, channelEdited=false, submittedChannel=null;
   let unverifiedPreviewRequest=null, previewRetryVerified=false, legacyCheckReady=false, verifiedWorkerLog=null;
@@ -9917,10 +9920,6 @@ RENDER.update=async()=>{
   const channels=[['stable','Stable'],['rc','Release candidate'],['beta','Beta'],['alpha','Alpha'],['nightly','Nightly']];
   const validSha=value=>typeof value==='string'&&/^[0-9a-f]{40}$/i.test(value);
   const displayStableVersion=version=>version.replace(/^v(?=\d)/i,'').replace(/^(\d+\.\d+)\.0$/,'$1');
-  const displayApplyTarget=({channel,candidate})=>channel==='nightly'?candidate.slice(0,8)
-    :channel==='stable'?displayStableVersion(candidate):candidate;
-  const sameApplyTarget=(left,right)=>!!left&&!!right&&left.channel===right.channel
-    &&left.candidate===right.candidate&&left.check_id===right.check_id;
   const runningBuildRevision=data=>data.build?.source_revision||data.install?.commit||'';
   const numericDate={year:'numeric',month:'numeric',day:'numeric'};
   const localDay=new Intl.DateTimeFormat(undefined,numericDate);
@@ -10029,6 +10028,13 @@ RENDER.update=async()=>{
       unknown:'Update status unverified',never_checked:'Update check pending',checking:'Checking for updates'};
     const build=data.build||{};
     const previewBuild=hasUpdateBuildIdentity(build)&&build.type==='development'&&build.source_ref.startsWith('refs/pull/');
+    if(updatedTarget&&(updatedTarget.channel!==channel||updatedTarget.runningVersion!==data.running_version
+        ||updatedTarget.runningRevision!==runningBuildRevision(data)))updatedTarget=null;
+    const completedTarget=state==='unknown'&&stale&&!previewBuild&&!data.preview?updatedTarget:null;
+    const updateTarget=pendingInstallTarget||pendingWorker?.target;
+    const updateRunning=!!updateTarget;
+    const verifiedInstallTarget=updateTarget||completedTarget;
+    const verifiedStableRelease=channel==='stable'&&verifiedInstallTarget?.channel==='stable'?verifiedInstallTarget.candidate:'';
 
     const nightlyRevision=!stale&&nightly&&validSha(check.running_revision)?check.running_revision:'';
     const {known,type:buildType,revision:installedVersion}=installedBuildIdentity(build,data.running_version,nightlyRevision);
@@ -10043,7 +10049,8 @@ RENDER.update=async()=>{
     const installedDate=buildDate(check.installed_build_date,check.installed_build_at);
     const latestDate=buildDate(latestDateMatches?check.last_success_build_date:'',check.last_success_build_at);
     const installed=showDates?installedDate.label:displayStableVersion(installedVersion)||'—';
-    const latest=showDates?latestDate.label:(!stale&&comparable&&release?displayStableVersion(release):'—');
+    const latest=showDates?latestDate.label:verifiedStableRelease?displayStableVersion(verifiedStableRelease)
+      :!stale&&comparable&&release?displayStableVersion(release):'—';
     let installedDetail=esc(installed), latestDetail=esc(latest);
     if(nightly&&state==='available'&&installed===latest&&latest!=='—'){
       const installedTime=installedDate.instant&&localClock.format(installedDate.instant);
@@ -10083,37 +10090,29 @@ RENDER.update=async()=>{
     const packageDetail=packageDetails[method];
     const methodDetail=packageDetail?.[0]||(method==='lxc'?(data.lxc_channel_switch
       ?'Use Switch LXC channel below to install updates.':'Run the Proxmox LXC updater.')
-      :canApply?'Select Update now when an update is available. The ROMarr systemd service must be active.'
+      :canApply?'Select Install now when an update is available. The ROMarr systemd service must be active.'
       :method==='git'?'Install updates using your original setup. In-app updates require Git and systemd tools.'
       :method==='docker'?'Update the container image from your Docker host.'
       :install.detail)||'ROMarr couldn’t identify the update method.';
     const methodLinks=packageDetail?.[1]||(kind==='Unknown installation'?' '+upgradeGuide:'');
     const mobileMethod=packageDetail||methodLinks||method==='git'||method==='lxc'
       ?'<span class="update-package-mobile">'+esc(methodDetail)+methodLinks+'</span>':'';
-    const offeredTarget=!previewBuild&&canApply&&!freshCheckRequired&&verdict.state==='available'
+    const offeredTarget=!updateRunning&&!previewBuild&&canApply&&!freshCheckRequired&&verdict.state==='available'
       &&!check.in_progress&&!data.preview?displayedTarget(data):null;
-    if(!sameApplyTarget(applyConfirmation,offeredTarget)||applyBlocked())applyConfirmation=null;
-    const updateRunning=!!pendingWorker?.target;
-    if(updatedTarget&&(updatedTarget.channel!==channel||updatedTarget.runningVersion!==data.running_version
-        ||updatedTarget.runningRevision!==runningBuildRevision(data)))updatedTarget=null;
-    const completedTarget=!offeredTarget&&!previewBuild&&!data.preview?updatedTarget:null;
-    const heading=applyConfirmation?'Update to '+displayApplyTarget(applyConfirmation)+'?'
-      :updateRunning?'Updating ROMarr'
-      :completedTarget?'Updated to '+displayApplyTarget(completedTarget)
-      :previewBuild?'Updates':labels[state];
-    const detail=applyConfirmation?'ROMarr will restart briefly.'
-      :updateRunning?'This page will reconnect automatically.':'';
-    $('#up-update-heading').innerHTML='<h2 id="update-heading">'+esc(heading)+'</h2>'
-      +(detail?'<p class="help">'+esc(detail)+'</p>':'');
+    const installReady=offeredTarget&&!applyBlocked();
+    const heading=updateRunning?'Updating ROMarr':completedTarget?'Up to date':previewBuild?'Updates':labels[state];
+    $('#up-update-heading').innerHTML='<h2 id="update-heading"'+(updateRunning?' data-installing':'')+'>'
+      +esc(heading)+'</h2>'
+      +(updateRunning?'<span class="update-check-icon update-install-spinner" data-state="checking" aria-hidden="true"></span>':'')
+      +(installReady?'<span class="update-restart-note">ROMarr will restart briefly.</span>':'');
     const focusedAction=typeof document==='undefined'?null:
-      ['#up-check','#up-apply','#up-apply-confirm','#up-apply-cancel','#up-status-retry','#up-preview-retry','#up-preview-dismiss'].find(selector=>{
+      ['#up-check','#up-apply','#up-status-retry','#up-preview-retry','#up-preview-dismiss'].find(selector=>{
         const action=$(selector);
         return action&&action===document.activeElement;
       });
     $('#up-check-button').innerHTML='<button class="btn ghost" id="up-check"'+(check.in_progress||operationBlocked(true)?' disabled':'')+'>Check now</button>';
-    $('#up-update-actions').innerHTML=(applyConfirmation
-      ?'<button class="btn ghost" id="up-apply-cancel">Cancel</button> <button class="btn" id="up-apply-confirm">Install update</button>'
-      :offeredTarget?'<button class="btn" id="up-apply"'+(applyBlocked()?' disabled':'')+'>Install now</button>':'')
+    $('#up-update-actions').innerHTML=(offeredTarget
+      ?'<button class="btn" id="up-apply"'+(installReady?'':' disabled')+'>Install now</button>':'')
       +((pendingWorker||statusRetryRequired||workerStatusBlocks(data)||data.plugin_update_pending===true||pluginStatusUnverified||pluginInventoryStale||check.in_progress||checkRecovery)&&!actionPending()
         ?'<button class="btn ghost" id="up-status-retry">Refresh status</button>':'')
       +(canRetryPreview(data)&&!actionPending()
@@ -10125,8 +10124,8 @@ RENDER.update=async()=>{
     $('#up-version-comparison').innerHTML='<div class="update-comparison'+(!previewBuild&&showDates?' has-build-dates':'')+'">'
       +info(!previewBuild&&showDates?'Installed build date':'Installed build',previewBuild?'Development':installedDetail)
       +(previewBuild?info('Release date','Unreleased')
-        :info(showDates?'Latest build date':verified?'Latest release':'Last known release',latestDetail,
-          state==='available'&&latest!=='—'?'update-newer':'')
+        :info(showDates?'Latest build date':verified||verifiedStableRelease?'Latest release':'Last known release',latestDetail,
+          (state==='available'||updateTarget?.channel===channel)&&latest!=='—'?'update-newer':'')
           +info('Build type',esc(buildType)))
       +info('Source revision',known?'<code title="'+esc(build.source_revision)+'">'+esc(build.source_revision.slice(0,8))+'</code>':'—')
       +'</div>'
@@ -10192,7 +10191,8 @@ RENDER.update=async()=>{
     +'<div class="update-advanced-section"><h3>Pull request previews</h3><p class="help">Inspect an open PR targeting official ROMarr main. Review its changes and checks before applying a preview.</p>'
     +'<div class="update-advanced-controls"><button class="btn ghost" id="up-pr-list">Find open PRs</button><div class="update-action-status" id="up-pr-catalogue-message" role="status" aria-live="polite"></div></div>'
     +'<div id="up-pr-choices" class="update-result-box" aria-label="Open pull requests" hidden></div>'
-    +'<div class="update-advanced-controls"><label for="up-pr-number">PR number</label><input id="up-pr-number" type="number" min="1" max="999999"><button class="btn ghost" id="up-pr-inspect">Inspect PR</button>'
+    +'<div class="update-pr-lookup"><label for="up-pr-number">PR number</label>'
+    +'<div class="update-advanced-controls"><input id="up-pr-number" type="number" min="1" max="999999"><button class="btn ghost" id="up-pr-inspect">Inspect PR</button></div>'
     +'<div class="update-action-status" id="up-pr-inspection-message" role="status" aria-live="polite"></div></div>'
     +'<div id="up-pr-result" class="update-advanced-result"></div>'
     +'<div id="up-active-preview"></div><div id="up-preview-message" role="status" aria-live="polite"></div></div></details>'
@@ -10220,7 +10220,7 @@ RENDER.update=async()=>{
   };
   const availableBuildText=(channel,version)=>channel==='stable'&&/^v?\d+\.\d+\.\d+$/.test(version||'')
     ?'Available · v'+version.replace(/^v/,''):'New build available';
-  const say=(text,bad=false,selector='#up-msg',state='',showDetail=false,action=gitHubAction)=>{
+  const say=(text,bad=false,selector='#up-msg',state='',showDetail=false,action=gitHubAction,screenReaderOnly=false)=>{
     if(!currentUpdate())return;
     const message=$(selector);
     if(!message)return;
@@ -10231,9 +10231,10 @@ RENDER.update=async()=>{
     }else if(gitHubFailureTarget===selector)gitHubFailureTarget='';
     message.removeAttribute?.('title');
     if(selector==='#up-msg'){
-      const tone=bad?'warning':state==='checking'?'checking':state&&text?'current':'';
+      const tone=bad?'warning':state==='checking'?'checking':['available','current'].includes(state)||state&&text?'current':'';
       paintCheckIndicator(tone);
-      message.innerHTML=text?'<p data-state="'+tone+'"'+(bad?' class="update-action-error"':'')+'>'+esc(text)+'</p>':'';
+      const messageClass=bad?'update-action-error':screenReaderOnly?'update-check-status-text':'';
+      message.innerHTML=text?'<p data-state="'+tone+'"'+(messageClass?' class="'+messageClass+'"':'')+'>'+esc(text)+'</p>':'';
     }else if(bad&&['#up-lxc-check-status','#up-plugin-msg','#up-poll-msg','#up-pr-catalogue-message','#up-pr-inspection-message'].includes(selector)){
       message.innerHTML='<p class="update-status-inline update-action-error"><span class="update-check-icon" data-state="warning" aria-hidden="true">⚠</span>'+esc(text)+'</p>';
     }else if(state==='info'&&selector==='#up-pr-catalogue-message'){
@@ -10450,7 +10451,12 @@ RENDER.update=async()=>{
     }
     syncAdvancedActions();
     button.disabled=true;
-    say(manualCheck?'Checking for updates…':'Working…',false,selector,manualCheck?'checking':'');
+    say(manualCheck?'Checking for updates…':'',false,selector,manualCheck?'checking':'');
+    if(target){
+      pendingInstallTarget=target;
+      renderSummary(d);
+      bindCheck();
+    }
     try{
       const result=await (manualCheck?checkCommand():cmd(name,target));
       if(result.busy&&deferred&&RENDER.update.channelSave===deferred&&!RENDER.update.deferredChannelCheck){
@@ -10489,10 +10495,9 @@ RENDER.update=async()=>{
       }
       const completed=name==='UpdateCheck'&&result.ok!==false&&['available','current'].includes(result.state);
       const inlineResult=completed&&selector==='#up-msg';
-      const available=inlineResult&&result.state==='available';
-      const text=inlineResult?(available?availableBuildText(checkChannel,d.check_status?.last_success_version||d.latest_version):'You’re up to date.')
+      const text=inlineResult?(result.state==='available'?'Update available.':'ROMarr is up to date.')
         :completed?'Update check complete.':result.error||result.message||'Done.';
-      say(text,result.ok===false&&!result.busy,selector,inlineResult?result.state:'',available,action);
+      say(text,result.ok===false&&!result.busy,selector,inlineResult?result.state:'',false,action,inlineResult);
     }catch(error){
       if(!currentUpdate())return;
       if(manualCheck){
@@ -10527,6 +10532,7 @@ RENDER.update=async()=>{
           if(d.check_status?.in_progress||checkRecovery)void poll();
         }
       }else{
+        pendingInstallTarget=null;
         applyPending=false;
         if(currentUpdate()){
           const focused=restoreFocus?document.activeElement:null;
@@ -10620,25 +10626,9 @@ RENDER.update=async()=>{
       renderSummary(d);
       bindCheck();
     };
-    const apply=$('#up-apply'), confirmApply=$('#up-apply-confirm'), cancelApply=$('#up-apply-cancel');
-    if(apply)apply.onclick=()=>{
-      if(!currentUpdate()||applyBlocked()||freshCheckRequired)return;
-      applyConfirmation=displayedTarget(d);
-      renderSummary(d);
-      bindCheck();
-      $('#up-apply-cancel')?.focus({preventScroll:true});
-    };
-    if(cancelApply)cancelApply.onclick=()=>{
-      if(!currentUpdate())return;
-      applyConfirmation=null;
-      renderSummary(d);
-      bindCheck();
-      $('#up-apply')?.focus({preventScroll:true});
-    };
-    if(confirmApply)confirmApply.onclick=async event=>{
-      const target=applyConfirmation;
-      if(!currentUpdate()||applyBlocked()||freshCheckRequired||!sameApplyTarget(target,displayedTarget(d)))return;
-      applyConfirmation=null;
+    const apply=$('#up-apply'), target=displayedTarget(d);
+    if(apply)apply.onclick=async event=>{
+      if(!currentUpdate()||applyBlocked()||freshCheckRequired||!target)return;
       await run(event.currentTarget||event.target,'ApplyUpdate',target,'#up-msg',null,beginGitHubAction());
     };
   }
@@ -11208,7 +11198,11 @@ RENDER.update=async()=>{
         +'<p>Exact head: <code>'+esc(pr.head)+'</code><br>Base: <code>'+esc(pr.base)+'</code></p>'
         +(checks.length?'<ul class="update-pr-checks">'+checks.map(c=>'<li>'+esc(c.name)+': '+esc(c.conclusion||c.status)+'</li>').join('')+'</ul>':'<p class="help">No check runs reported.</p>')
         +'</details></div>'
-        +(canInstall(d.install)&&pr.checks_passed&&!pr.draft&&!d.preview?'<div><details><summary class="btn">Install this build</summary><div class="update-advanced-controls"><label for="up-pr-ack">Type APPLY PR #'+pr.number+' to confirm running this code:</label><p class="help">Revision <code>'+esc(pr.head)+'</code></p><input id="up-pr-ack" autocomplete="off" style="width:12rem"><button class="btn" id="up-pr-apply">Back up settings and apply this revision</button></div></details></div>'
+        +(canInstall(d.install)&&pr.checks_passed&&!pr.draft&&!d.preview?'<div class="update-pr-install"><details><summary class="btn ghost">Preview PR</summary>'
+          +'<div class="update-pr-confirmation"><p class="help">Revision <code>'+esc(pr.head)+'</code></p>'
+          +'<label for="up-pr-ack">Type <code>APPLY PR #'+esc(String(pr.number))+'</code> to confirm.</label>'
+          +'<div class="update-advanced-controls"><input id="up-pr-ack" autocomplete="off" style="width:12rem">'
+          +'<button class="btn" id="up-pr-apply">Apply preview</button></div></div></details></div>'
           :d.preview&&pr.checks_passed&&!pr.draft?'<p class="help">Restore the active preview before applying another PR.</p>':'')+'</div>';
       if($('#up-pr-apply'))$('#up-pr-apply').onclick=async event=>{
         if(!currentUpdate()||inspected!==inspection||event.target.disabled||applyBlocked()||!canInstall(d.install)||d.preview)return;
