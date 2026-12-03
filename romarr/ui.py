@@ -664,6 +664,11 @@ html:not(.sidebar-ready):has(#fallback-accent-5:checked){--accent:#7bd88f;}
 }
 #up-update-actions:empty{display:none}
 #up-msg,#up-lxc-check-status{position:relative}
+.update-check-row>:is(#up-msg,#up-plugin-status-slot){min-width:0;overflow-wrap:anywhere}
+.update-check-row .btn,.update-advanced-controls .btn,#up-lxc-check{flex-shrink:0}
+#up-plugin-status-slot:empty,#up-plugin-status-slot:has(#up-plugin-msg:empty),#up-release-message:empty,#up-pr-catalogue-message:empty,#up-pr-inspection-message:empty{display:none}
+.update-advanced-controls [role=status],#up-lxc-check-status{min-width:0;overflow-wrap:anywhere}
+.update-advanced-controls [role=status] p,#up-plugin-msg p,#up-lxc-check-status p{margin:0}
 .update-check-status-text{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
 #up-msg .update-check-status,#up-lxc-check-status .update-check-status{display:flex;align-items:center;gap:6px;margin:0;line-height:1.25;overflow-wrap:anywhere}
 .update-check-icon{flex:none;width:1em;height:1em;text-align:center;font-size:14px;font-weight:700;line-height:1}
@@ -723,7 +728,8 @@ html:not(.sidebar-ready):has(#fallback-accent-5:checked){--accent:#7bd88f;}
 .update-release-items li,.update-pr-checks li{margin:4px 0}
 .update-pr-details{margin:8px 0}
 .update-pr-details summary{cursor:pointer}
-.update-plugin-header{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:8px}
+.update-plugin-header{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,65%);align-items:start;gap:8px;margin-bottom:8px}
+.update-plugin-header .update-check-row{align-items:start;width:100%;box-sizing:border-box}
 .update-plugin-header h3{margin:0}
 .update-plugin-table{overflow:auto}
 .update-plugin-table td{overflow-wrap:anywhere}
@@ -9900,8 +9906,9 @@ RENDER.update=async()=>{
     if(!plugins.length)return '';
     return '<section class="card update-plugins" aria-labelledby="up-plugin-heading">'
       +'<div class="update-plugin-header"><h3 id="up-plugin-heading">ROM Hub plugins</h3>'
-      +'<button class="btn ghost" id="up-plugins">Update plugins now</button></div>'
-      +'<p class="help">Select Update plugins now to refresh your installed plugins. If you pinned a plugin to a version, it stays on that version.</p>'
+      +'<div class="update-check-row"><div id="up-plugin-status-slot"></div>'
+      +'<button class="btn ghost" id="up-plugins">Update Plugins</button></div></div>'
+      +'<p class="help">Select Update Plugins to refresh your installed plugins. If you pinned a plugin to a version, it stays on that version.</p>'
       +'<div class="update-plugin-table" role="region" tabindex="0" aria-label="Installed plugin details"><table><thead><tr>'
       +'<th scope="col">Plugin</th><th scope="col">Source</th><th scope="col">Branch or tag</th><th scope="col">Installed commit</th></tr></thead><tbody>'
       +plugins.map(([name,plugin])=>'<tr><td>'+esc(name)+'</td><td>'+esc(plugin.source||'—')+'</td><td>'
@@ -9960,7 +9967,8 @@ RENDER.update=async()=>{
     const autoDetail=automaticDetail(auto,settings,detected,data.preview);
     const mobilePause=auto==='Paused'?'<span class="update-pause-mobile">'+esc(autoDetail)+'</span>':'';
     const packageDetail=packageDetails[method];
-    const methodDetail=packageDetail?.[0]||(method==='lxc'?'Run the Proxmox LXC updater.'
+    const methodDetail=packageDetail?.[0]||(method==='lxc'?(data.lxc_channel_switch
+      ?'Use Switch LXC channel below to check for and install updates.':'Run the Proxmox LXC updater.')
       :canApply?'Select Update now when an update is available. The ROMarr systemd service must be active.'
       :method==='git'?'Install updates using your original setup. In-app updates require Git and systemd tools.'
       :method==='docker'?'Update the container image from your Docker host.'
@@ -9998,15 +10006,15 @@ RENDER.update=async()=>{
       +'<p class="help">Manage automatic updates in <a href="#general">Settings → General</a>.</p>'
       +'<table class="update-settings"><thead><tr><th scope="col">Setting</th>'
       +'<th scope="col">Status</th><th scope="col">Details</th></tr></thead><tbody>'
-      +'<tr><th scope="row">Update method'+(method==='lxc'&&!canApply?'':mobileMethod)+'</th>'
-      +(method==='lxc'&&!canApply?cell('Manual',''):cell(canApply?'In-app':kind==='Unknown installation'?'Unknown':'External',methodDetail,methodLinks))
+      +'<tr><th scope="row">Update method'+mobileMethod+'</th>'
+      +cell(canApply?'In-app':method==='lxc'?'Manual':kind==='Unknown installation'?'Unknown':'External',methodDetail,methodLinks)
       +'<tr><th scope="row">Daily update check</th>'+cell(badge(boolLabel(settings.update_check)),settings.update_check===true?'Checks in the background while ROMarr is running.'
         :settings.update_check===false?'Use Check now to check manually.':'Schedule could not be verified.')
       +'<tr><th scope="row">Install ROMarr updates automatically</th>'+cell(badge(auto)+mobilePause,autoDetail)
       +'<tr><th scope="row">Channel</th>'+cell(esc(channels.find(([value])=>value===channel)?.[1]||channel),channelDetails[channel]||'Channel could not be verified.')
       +'<tr><th scope="row">Update ROM Hub plugins automatically</th>'+cell(badge(hasPlugins?boolLabel(settings.auto_update_plugins):'N/A'),hasPlugins
         ?(settings.auto_update_plugins===true?'Updates installed plugins while ROMarr is running.'
-        :settings.auto_update_plugins===false?'Use Update plugins now to update manually.':'Schedule could not be verified.'): 'No ROM Hub plugins are installed.')
+        :settings.auto_update_plugins===false?'Use Update Plugins to update manually.':'Schedule could not be verified.'): 'No ROM Hub plugins are installed.')
       +'</tbody></table></section>';
     if(installationMarkup!==settingsMarkup){
       $('#up-settings-card').innerHTML=installationMarkup;
@@ -10044,14 +10052,13 @@ RENDER.update=async()=>{
       ?'<div class="update-advanced-section"><h3>Release channels</h3><p class="help">Update checks follow the installed build: <strong>'
         +esc(updateChannelName(d.settings.update_channel))+'</strong>. Browse releases from other channels below.</p>'
       :'<div class="update-advanced-section"><h3>Choose a release channel</h3><p class="help">Stable is the default. RC, Beta, and Alpha include prereleases. Nightly follows main. Install prerelease and Nightly builds manually.</p>')
-    +'<div class="update-advanced-controls"><label for="up-channel">'+(channelManaged()?'Browse channel':'Channel')+'</label><select id="up-channel">'+[['stable','Stable'],['rc','Release candidate'],['beta','Beta'],['alpha','Alpha'],['nightly','Nightly']].map(([value,label])=>'<option value="'+value+'"'+(value===(d.settings?.update_channel||'stable')?' selected':'')+'>'+label+'</option>').join('')+'</select><button class="btn ghost" id="up-channel-save"'+(channelManaged()?' hidden disabled':'')+'>Save and check</button><button class="btn ghost" id="up-releases">Browse releases</button></div><div id="up-advanced-message" role="status" aria-live="polite"></div>'
-    +'<div id="up-release-list" class="update-advanced-result"></div><div id="up-release-message" role="status" aria-live="polite"></div>'
+    +'<div class="update-advanced-controls"><label for="up-channel">'+(channelManaged()?'Browse channel':'Channel')+'</label><select id="up-channel">'+[['stable','Stable'],['rc','Release candidate'],['beta','Beta'],['alpha','Alpha'],['nightly','Nightly']].map(([value,label])=>'<option value="'+value+'"'+(value===(d.settings?.update_channel||'stable')?' selected':'')+'>'+label+'</option>').join('')+'</select><button class="btn ghost" id="up-channel-save"'+(channelManaged()?' hidden disabled':'')+'>Save and check</button><div id="up-advanced-message" role="status" aria-live="polite"></div><button class="btn ghost" id="up-releases">Browse releases</button><div id="up-release-message" role="status" aria-live="polite"></div></div>'
+    +'<div id="up-release-list" class="update-advanced-result"></div>'
     +'<div id="up-release-pages" class="update-advanced-controls" hidden><button class="btn ghost" id="up-releases-newer">Newer releases</button><span id="up-releases-range" role="status"></span><button class="btn ghost" id="up-releases-older">Older releases</button></div></div>'
     +'<div class="update-advanced-section"><h3>Pull request previews</h3><p class="help">Inspect an open PR targeting official ROMarr main. Review its changes and checks before applying a preview.</p>'
-    +'<div class="update-advanced-controls"><button class="btn ghost" id="up-pr-list">Find open PRs</button><select id="up-pr-choices" aria-label="Open pull requests" hidden><option value="">Choose a PR</option></select></div>'
-    +'<div id="up-pr-catalogue-message" role="status" aria-live="polite"></div>'
-    +'<div class="update-advanced-controls"><label for="up-pr-number">PR number</label><input id="up-pr-number" type="number" min="1" max="999999"><button class="btn ghost" id="up-pr-inspect">Inspect PR</button></div>'
-    +'<div id="up-pr-inspection-message" role="status" aria-live="polite"></div><div id="up-pr-result" class="update-advanced-result"></div>'
+    +'<div class="update-advanced-controls"><button class="btn ghost" id="up-pr-list">Find open PRs</button><div id="up-pr-catalogue-message" role="status" aria-live="polite"></div><select id="up-pr-choices" aria-label="Open pull requests" hidden><option value="">Choose a PR</option></select></div>'
+    +'<div class="update-advanced-controls"><label for="up-pr-number">PR number</label><input id="up-pr-number" type="number" min="1" max="999999"><button class="btn ghost" id="up-pr-inspect">Inspect PR</button><div id="up-pr-inspection-message" role="status" aria-live="polite"></div></div>'
+    +'<div id="up-pr-result" class="update-advanced-result"></div>'
     +'<div id="up-active-preview"></div><div id="up-preview-message" role="status" aria-live="polite"></div></div></details>'
     +((inst.method||inst.kind)==='docker'
       ?'<section class="card update-container-guide"><h3>How to update ROMarr in Docker</h3>'
@@ -10062,10 +10069,23 @@ RENDER.update=async()=>{
     +'<div id="up-plugin-panel">'+pluginMarkup(d)+'</div><div id="up-plugin-msg" role="status" aria-live="polite"></div>'
     +'<p id="up-plugin-inventory-note" class="help" role="status" hidden></p>'
     +'<div id="up-update-log"></div>';
+  const gitHubFailure='Couldn’t load information from GitHub. Please try again later.';
+  let gitHubFailureTarget='';
+  const clearGitHubFailure=()=>{
+    if(!gitHubFailureTarget)return;
+    const previous=$(gitHubFailureTarget);
+    if(previous)previous.innerHTML='';
+    gitHubFailureTarget='';
+  };
   const say=(text,bad=false,selector='#up-msg',state='')=>{
     if(!currentUpdate())return;
     const message=$(selector);
     if(!message)return;
+    if(text===gitHubFailure){
+      if(gitHubFailureTarget!==selector)clearGitHubFailure();
+      gitHubFailureTarget=selector;
+    }else if(gitHubFailureTarget===selector)gitHubFailureTarget='';
+    message.removeAttribute?.('title');
     if(state&&(selector==='#up-msg'||selector==='#up-lxc-check-status')){
       const icons={checking:'',current:'✓',available:'↑',warning:'⚠',unavailable:'ⓘ',info:'ⓘ'};
       const tone=bad?'warning':Object.hasOwn(icons,state)?state:'info';
@@ -10396,11 +10416,12 @@ RENDER.update=async()=>{
       bindCheck();
       say('Checking for updates…',false,'#up-msg','checking');
       try{
+        clearGitHubFailure();
         const result=await updateRequest('/api/v1/update/pr-preview/check',{cache:'no-store'},12000);
         say(result.message,false,'#up-msg',result.state);
       }catch(error){
         if(error.responseStatus===409)say(error.message,false,'#up-msg','unavailable');
-        else say('Couldn’t check for updates.',true);
+        else say(error.message===gitHubFailure?gitHubFailure:'Couldn’t check for updates.',true);
       }finally{
         manualCheckPending=false;
         if(currentUpdate()){
@@ -10441,6 +10462,7 @@ RENDER.update=async()=>{
     };
   }
   let pluginPanelMarkup=pluginMarkup(d);
+  const positionPluginStatus=()=>$('#up-plugin-status-slot')?.append?.($('#up-plugin-msg'));
   function renderPlugins(data){
     const panel=$('#up-plugin-panel'), markup=pluginMarkup(data);
     const inventoryNote=$('#up-plugin-inventory-note');
@@ -10450,7 +10472,9 @@ RENDER.update=async()=>{
     const button=$('#up-plugins');
     if(markup!==pluginPanelMarkup){
       const restoreFocus=button&&document.activeElement===button;
+      panel.after?.($('#up-plugin-msg'));
       panel.innerHTML=pluginPanelMarkup=markup;
+      positionPluginStatus();
       if(restoreFocus)$('#up-plugins')?.focus?.({preventScroll:true});
     }
     bindPlugins();
@@ -10511,6 +10535,7 @@ RENDER.update=async()=>{
   }
   renderSummary(d);
   bindCheck();
+  positionPluginStatus();
   bindPlugins();
   let invalidatedCheckScheduled=false;
   const canRecheck=()=>currentUpdate()&&d.settings?.update_check===true&&!operationBlocked(true)
@@ -10537,6 +10562,7 @@ RENDER.update=async()=>{
   const advancedSay=(text,bad)=>say(text,bad,'#up-advanced-message');
   const previewSay=(text,bad)=>say(text,bad,'#up-preview-message');
   $('#up-channel-save').onclick=async e=>{
+    clearGitHubFailure();
     if(!currentUpdate()||channelManaged()||operationBlocked())return;
     advancedSay('');
     channelSavePending=true;
@@ -10685,6 +10711,7 @@ RENDER.update=async()=>{
     check.onclick=async()=>{
       if(!currentUpdate()||!d.lxc_channel_switch||operationBlocked(true))return;
       const selected=channel.value;
+      clearGitHubFailure();
       reset();
       manualCheckPending=true;
       check.disabled=channel.disabled=true;
@@ -10707,8 +10734,7 @@ RENDER.update=async()=>{
             checkState('No build','unavailable');
             message('No official '+updateChannelName(selected)+' builds are available right now. Choose another channel to check.');
           }else{
-            checkState('Check failed','warning');
-            message(error.message,true);
+            say(error.message,true,'#up-lxc-check-status');
           }
         }
       }
@@ -10787,6 +10813,7 @@ RENDER.update=async()=>{
     resetReleaseList();
   };
   releaseButton.onclick=async()=>{
+    clearGitHubFailure();
     resetReleaseList();
     const channel=channelSelect.value, generation=releaseRequest;
     const isCurrent=()=>currentUpdate()&&generation===releaseRequest&&channel===channelSelect.value;
@@ -10809,6 +10836,7 @@ RENDER.update=async()=>{
   };
   const prChoices=$('#up-pr-choices');
   $('#up-pr-list').onclick=async e=>{
+    clearGitHubFailure();
     const catalogueSay=(message,bad)=>say(message,bad,'#up-pr-catalogue-message');
     e.target.disabled=true;
     prChoices.hidden=true;
@@ -10899,6 +10927,7 @@ RENDER.update=async()=>{
     }
   };
   inspectButton.onclick=async e=>{
+    clearGitHubFailure();
     clearInspection();
     const inspected=inspection,number=Number(prNumber.value);
     if(!Number.isInteger(number)||number<1||number>999999){inspectionSay('Enter a valid PR number.',true);return;}

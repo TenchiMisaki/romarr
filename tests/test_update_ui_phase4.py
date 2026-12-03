@@ -261,7 +261,8 @@ def test_update_page_escapes_identity_and_preserves_optional_sections():
     assert "&lt;img src=x&gt;" in html and "<img src=x>" not in html
     assert "&lt;script&gt;" in html and "<script>" not in html
     assert "ROM Hub plugins" in html and "Last self-update log" in html
-    assert 'id="up-plugins"' in html
+    assert 'id="up-plugins">Update Plugins</button>' in html
+    assert 'id="up-plugin-status-slot"' in html
 
 
 def test_stats_banner_requires_real_availability_and_effective_capability():
@@ -3061,6 +3062,37 @@ return {initiallyHidden,writes,hidden:!$('#up-preview-dismiss'),
               preview={"number": 11, "head": "a" * 40, "backup_id": "backup-a"}))
     assert result == {"initiallyHidden": True, "writes": 1, "hidden": True,
                       "checkEnabled": True, "saveEnabled": True, "checkFocused": True}
+
+def test_github_error_moves_to_the_most_recent_update_action():
+    """Show the failed lookup once and keep its status with the clicked control."""
+    result = _update_actions("""
+const failure='Couldn’t load information from GitHub. Please try again later.';
+const j=async url=>url==='/api/v1/update'?data:{error:failure};
+""", """
+await click('#up-lxc-check');
+const lxcOnly=$('#up-lxc-check-status').innerHTML.includes(failure)&&!$('#up-lxc-message').innerHTML;
+await click('#up-releases');
+const releaseOnly=$('#up-release-message').innerHTML.includes(failure)&&!$('#up-lxc-check-status').innerHTML;
+await click('#up-pr-list');
+const prOnly=$('#up-pr-catalogue-message').innerHTML.includes(failure)&&!$('#up-release-message').innerHTML;
+$('#up-pr-number').value='77';
+await click('#up-pr-inspect');
+return {lxcOnly,releaseOnly,prOnly,inspectOnly:$('#up-pr-inspection-message').innerHTML.includes(failure)
+  &&!$('#up-pr-catalogue-message').innerHTML};
+""", _payload(lxc_channel_switch=True))
+    assert result == {"lxcOnly": True, "releaseOnly": True, "prOnly": True, "inspectOnly": True}
+
+
+def test_manual_lxc_details_point_to_the_available_channel_controls():
+    result = _update_actions("""
+root.dataset={romarrUpdateMethod:'lxc'};
+const j=async()=>data;
+""", """
+return {html:$('#up-settings-card').innerHTML};
+""", _payload(lxc_channel_switch=True, install={"kind": "git", "can_apply": False}))
+    assert '<td>Manual</td>' in result["html"]
+    assert result["html"].count('Use Switch LXC channel below to check for and install updates.') == 2
+
 
 def test_lxc_channel_switch_checks_separately_and_sends_exact_confirmed_target():
     """The shipped controls send an install only after confirming the checked build."""

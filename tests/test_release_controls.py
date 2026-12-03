@@ -127,14 +127,16 @@ def test_transport_errors_never_echo_authentication_values(monkeypatch):
     assert "private-fixture-key" not in str(caught.value)
 
 
-@pytest.mark.parametrize("status", [200, 302])
-def test_preview_revision_checks_the_named_github_repository(monkeypatch, status):
+@pytest.mark.parametrize("status", [200, 302, 403])
+def test_preview_revision_checks_the_named_github_repository(monkeypatch, status, caplog):
     """Reuse the bounded GitHub reader and deny redirects for authenticated requests."""
-    monkeypatch.setenv("GITHUB_TOKEN", "fixture")
+    monkeypatch.setenv("GITHUB_TOKEN", "synthetic-secret-marker")
     payload = {"number": 42, "state": "open", "head": {"sha": "a" * 40}}
 
     class GitHubReply:
         status_code = status
+        headers = {"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": "1234567890",
+                   "Retry-After": "60"} if status == 403 else {}
 
         def __enter__(self):
             return self
@@ -148,7 +150,7 @@ def test_preview_revision_checks_the_named_github_repository(monkeypatch, status
 
     def get(url, *, headers, timeout, stream, allow_redirects):
         assert url == "https://api.github.com/repos/Example/romarr/pulls/42"
-        assert headers["Authorization"] == "Bearer fixture"
+        assert headers["Authorization"] == "Bearer synthetic-secret-marker"
         assert timeout == 10 and stream and not allow_redirects
         return GitHubReply()
 
@@ -156,8 +158,12 @@ def test_preview_revision_checks_the_named_github_repository(monkeypatch, status
     if status == 200:
         assert controls.preview_revision("Example/romarr", 42, "head") == ("open", "a" * 40)
     else:
-        with pytest.raises(ValueError, match="metadata unavailable"):
+        with pytest.raises(controls.GitHubMetadataError, match="Couldn’t load information from GitHub"):
             controls.preview_revision("Example/romarr", 42, "head")
+        assert f"repository=Example/romarr operation=/pulls/42 status={status}" in caplog.text
+        if status == 403:
+            assert "rate_limit_remaining=0 rate_limit_reset=1234567890 retry_after=60" in caplog.text
+        assert "synthetic-secret-marker" not in caplog.text
 
 
 @pytest.mark.parametrize("mergeable,expected", [(True, "b" * 40), (False, None), (None, None)])

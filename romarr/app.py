@@ -12430,6 +12430,8 @@ def make_handler(service: ROMarr):
                     return self._json(409, {"error": "Update status is unavailable."})
                 try:
                     pull_state, latest = release_controls.preview_revision(repository, int(ref[1]), ref[2])
+                except release_controls.GitHubMetadataError as exc:
+                    return self._json(502, {"error": str(exc)})
                 except ValueError:
                     return self._json(502, {"error": "Couldn’t check for updates."})
                 if pull_state == "closed":

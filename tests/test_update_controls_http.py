@@ -466,7 +466,7 @@ def test_friend_worker_checks_lxc_import_slot(monkeypatch, tmp_path, admitted):
 
 @pytest.mark.parametrize("github_status,message", [
     (404, "No official ROMarr PR found for #999999."),
-    (503, "GitHub metadata unavailable (HTTP 503); try again later"),
+    (503, "Couldn’t load information from GitHub. Please try again later."),
 ])
 def test_pr_inspection_reports_github_error_over_http(endpoint, monkeypatch, github_status, message):
     """Keep missing and temporarily unavailable PR metadata distinct."""

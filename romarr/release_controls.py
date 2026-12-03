@@ -2,6 +2,7 @@
 from __future__ import annotations
 import hashlib
 import json
+import logging
 import os
 import re
 import subprocess
@@ -20,6 +21,31 @@ VERSION = re.compile(r"v?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-(alpha|beta
 SHA = re.compile(r"[0-9a-f]{40}\Z")
 IDENT = re.compile(r"[0-9a-f]{32}\Z")
 _FETCH_SLOTS = threading.BoundedSemaphore(2)
+_LOG = logging.getLogger(__name__)
+
+
+class GitHubMetadataError(ValueError):
+    """An upstream metadata failure with a user-facing message."""
+
+    def __init__(self):
+        super().__init__("Couldn’t load information from GitHub. Please try again later.")
+
+
+def _github_failure(path, repository, reason, response=None):
+    headers = getattr(response, "headers", {})
+
+    def rate_field(name):
+        value = headers.get(name, "")
+        return value if isinstance(value, str) and re.fullmatch(r"[0-9]{1,20}", value) else "-"
+
+    _LOG.warning(
+        "GitHub metadata lookup failed repository=%s operation=%s status=%s reason=%s "
+        "rate_limit_remaining=%s rate_limit_reset=%s retry_after=%s",
+        repository, path.split("?", 1)[0], getattr(response, "status_code", "-"), reason,
+        rate_field("X-RateLimit-Remaining"), rate_field("X-RateLimit-Reset"),
+        rate_field("Retry-After"),
+    )
+    return GitHubMetadataError()
 
 
 def version_key(value):
@@ -58,13 +84,16 @@ def _read(path, *, repository=REPO):
         if response.status_code == 404 and path.startswith("/pulls/"):
             raise ValueError("No official ROMarr PR found for #" + path.rsplit("/", 1)[-1] + ".")
         if response.status_code != 200:
-            raise ValueError("GitHub metadata unavailable (HTTP %s); try again later" % response.status_code)
+            raise _github_failure(path, repository, "http_error", response)
         raw = bytearray()
         for chunk in response.iter_content(65536):
             raw.extend(chunk)
             if len(raw) > 2 * 1024 * 1024:
-                raise ValueError("GitHub metadata exceeded its size budget")
-        return json.loads(raw)
+                raise _github_failure(path, repository, "response_too_large", response)
+        try:
+            return json.loads(raw)
+        except (ValueError, UnicodeError) as exc:
+            raise _github_failure(path, repository, type(exc).__name__, response) from None
 
 
 def _get(path, *, repository=REPO):
@@ -73,9 +102,9 @@ def _get(path, *, repository=REPO):
         raise ValueError("Another update metadata check is running; retry shortly")
     try:
         return _read(path, repository=repository)
-    except (requests.RequestException, UnicodeError) as exc:
-        # Transport exceptions may echo a malformed Authorization header.
-        raise ValueError("GitHub metadata request failed; check connectivity and credentials") from exc
+    except requests.RequestException as exc:
+        # Do not log exception text, which can contain credentials.
+        raise _github_failure(path, repository, type(exc).__name__) from None
     finally:
         _FETCH_SLOTS.release()
 
