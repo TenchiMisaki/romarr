@@ -38,6 +38,7 @@ DESCRIPTIONS: dict[str, tuple[str, str]] = {
     "/api/v1/soundtracks/targets": ("GET", "Configured RomM libraries and explicit soundtrack game selectors."),
     "/api/v1/update/prs": ("GET", "List official open ROMarr pull requests for optional owner-reviewed previews."),
     "/api/v1/update/releases": ("GET", "Published release catalogue filtered by stable, RC, beta or alpha eligibility."),
+    "/api/v1/update/pr-preview/check": ("GET", "Compare the installed pull request preview with the current pull request head."),
     "/api/v1/update/lxc/check": ("POST", "Check an official LXC channel and return a short-lived exact-build receipt."),
     "/api/v1/update/lxc/apply": ("POST", "Confirm the exact checked LXC build and start installation in the background."),
     "/api/v1/update/pr": ("POST", "Inspect an official PR author, exact head/base and completed check results without applying code."),
@@ -812,6 +813,9 @@ def spec(version: str = "0.0.0", *, base_url: str = "") -> dict:
     paths["/api/v1/arcade-punks/grab"]["post"]["responses"]["400"] = {
         "description": "The link is not one ROMarr accepts, no client can take it, or the client refused it.",
     }
+    preview_responses = paths["/api/v1/update/pr-preview/check"]["get"]["responses"]
+    preview_responses["409"] = {"description": "The installed build has no comparable pull request head."}
+    preview_responses["502"] = {"description": "GitHub did not return usable pull request metadata."}
     paths["/api/v1/update/lxc/check"]["post"]["responses"]["409"] = {
         "description": "No official build is available for the requested channel, or the check could not be completed.",
         "content": {"application/json": {"schema": {

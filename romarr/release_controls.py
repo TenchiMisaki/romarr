@@ -47,13 +47,14 @@ def installed_release_version(value):
     return value
 
 
-def _read(path):
-    """Read bounded official metadata without forwarding credentials to redirects."""
+def _read(path, *, repository=REPO):
+    """Read bounded GitHub metadata without forwarding credentials to redirects."""
     headers = {"Accept": "application/vnd.github+json", "User-Agent": "ROMarr-updates"}
     token = os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN")
     if token:
         headers["Authorization"] = "Bearer " + token
-    with requests.get(API + path, headers=headers, timeout=10, stream=True, allow_redirects=False) as response:
+    url = API if repository == REPO else "https://api.github.com/repos/" + repository
+    with requests.get(url + path, headers=headers, timeout=10, stream=True, allow_redirects=False) as response:
         if response.status_code == 404 and path.startswith("/pulls/"):
             raise ValueError("No official ROMarr PR found for #" + path.rsplit("/", 1)[-1] + ".")
         if response.status_code != 200:
@@ -66,17 +67,32 @@ def _read(path):
         return json.loads(raw)
 
 
-def _get(path):
+def _get(path, *, repository=REPO):
     """Limit concurrent metadata probes without waiting indefinitely."""
     if not _FETCH_SLOTS.acquire(blocking=False):
         raise ValueError("Another update metadata check is running; retry shortly")
     try:
-        return _read(path)
+        return _read(path, repository=repository)
     except (requests.RequestException, UnicodeError) as exc:
         # Transport exceptions may echo a malformed Authorization header.
         raise ValueError("GitHub metadata request failed; check connectivity and credentials") from exc
     finally:
         _FETCH_SLOTS.release()
+
+
+def preview_head(repository, number):
+    """Return the state and head of the PR named by the installed preview."""
+    if not re.fullmatch(r"[A-Za-z0-9_-]+/[A-Za-z0-9_-][A-Za-z0-9_.-]*", repository):
+        raise ValueError("Invalid preview repository")
+    pull = _get(f"/pulls/{number}", repository=repository)
+    if not isinstance(pull, dict) or pull.get("number") != number:
+        raise ValueError("Invalid preview pull request")
+    state = pull.get("state")
+    head = pull.get("head")
+    latest = head.get("sha") if isinstance(head, dict) else None
+    if state not in ("open", "closed") or not isinstance(latest, str) or not SHA.fullmatch(latest):
+        raise ValueError("Invalid preview head")
+    return state, latest
 
 
 def releases(channel="stable"):

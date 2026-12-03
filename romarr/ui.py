@@ -9931,8 +9931,6 @@ RENDER.update=async()=>{
 
     const nightlyRevision=!stale&&nightly&&validSha(check.running_revision)?check.running_revision:'';
     const {known,type:buildType,label:installedBuild}=installedBuildIdentity(build,data.running_version,nightlyRevision);
-    const installedBuildType=buildType==='Release'&&settings.update_channel_managed
-      ?updateChannelName(channel):known?buildType:nightlyRevision?'Nightly':installedBuild;
     const verified=['available','current'].includes(verdict.state);
     const stableReleaseFound=channel==='stable'&&check.channel===channel&&check.state==='unknown'
       &&['development_build','running_version_unknown'].includes(check.reason);
@@ -9987,11 +9985,14 @@ RENDER.update=async()=>{
     const focusTarget=focusedAction&&[focusedAction,'#up-status-retry','#up-check']
       .map(selector=>$(selector)).find(action=>action&&!action.disabled);
     if(focusTarget)focusTarget.focus({preventScroll:true});
-    $('#up-version-comparison').innerHTML='<div class="update-comparison">'+info('Installed build',esc(installedBuildType))
-      +(previewBuild?'':info(nightly?'Latest Nightly revision':'Latest release',esc(latest)))
-      +info('Release date',build.type==='development'?'Unreleased':'—')
+    $('#up-version-comparison').innerHTML='<div class="update-comparison">'+info('Installed build',esc(previewBuild?'Development':installedBuild))
+      +(previewBuild?info('Release date','Unreleased')
+        :info(nightly?'Latest Nightly revision':verified?'Latest on GitHub':'Last known release',esc(latest))
+          +info('Build type',esc(buildType)))
       +info('Source revision',known?'<code title="'+esc(build.source_revision)+'">'+esc(build.source_revision.slice(0,8))+'</code>':'—')
       +'</div>'
+      +(previewBuild?'':'<p class="help update-install">'+esc(kind)
+        +(known?' · <code>'+esc(build.source_ref)+'</code>':'')+'</p>')
       +(lastSuccess?'<p class="help update-install">Last successful check · '+lastSuccess+'</p>':'');
     const installationMarkup='<section class="card update-installation-card"><h3>About this installation</h3>'
       +'<p class="help">Manage automatic updates in <a href="#general">Settings → General</a>.</p>'
@@ -10065,13 +10066,14 @@ RENDER.update=async()=>{
     if(!currentUpdate())return;
     const message=$(selector);
     if(!message)return;
-    if(selector==='#up-msg'||selector==='#up-lxc-check-status'){
+    if(state&&(selector==='#up-msg'||selector==='#up-lxc-check-status')){
       const icons={checking:'',current:'✓',available:'↑',warning:'⚠',unavailable:'ⓘ',info:'ⓘ'};
       const tone=bad?'warning':Object.hasOwn(icons,state)?state:'info';
       message.title=text;
       const icon=Object.hasOwn(icons,tone)
         ?'<span class="update-check-icon" aria-hidden="true" data-state="'+tone+'">'+icons[tone]+'</span>':'';
-      const shortLabel={checking:'Checking…',current:'Up to date',available:'Available',warning:'Failed',unavailable:'No build'}[tone];
+      const shortLabel={checking:'Checking…',current:'Up to date',available:'Available',warning:'Failed',
+        unavailable:selector==='#up-msg'?'Unavailable':'No build'}[tone];
       const label=shortLabel?'<span class="update-check-label" aria-hidden="true">'+shortLabel+'</span>':'';
       message.innerHTML=text?'<p class="update-check-status">'+icon+label+'<span class="update-check-status-text">'+esc(text)+'</span></p>':'';
     }else message.innerHTML=text?'<p class="'+(bad?'update-action-error':'')+'">'+esc(text)+'</p>':'';
@@ -10394,10 +10396,11 @@ RENDER.update=async()=>{
       bindCheck();
       say('Checking for updates…',false,'#up-msg','checking');
       try{
-        const result=await updateRequest('/api/v1/update/pr-preview/check',undefined,12000);
-        say(result.message,result.state==='warning','#up-msg',result.state);
+        const result=await updateRequest('/api/v1/update/pr-preview/check',{cache:'no-store'},12000);
+        say(result.message,false,'#up-msg',result.state);
       }catch(error){
-        say('Couldn’t check for updates.',true);
+        if(error.responseStatus===409)say(error.message,false,'#up-msg','unavailable');
+        else say('Couldn’t check for updates.',true);
       }finally{
         manualCheckPending=false;
         if(currentUpdate())bindCheck();

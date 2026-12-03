@@ -9779,6 +9779,8 @@ class ROMarr:
                 channel = self._effective_update_channel(self.store.settings)
             build = get_build_info(VERSION)
             if build.get("type") == "development" and str(build.get("source_ref", "")).startswith("refs/pull/"):
+                self._record_update_check("unknown", "pull_request_preview",
+                                          checked_channel=channel, request_id=request_id)
                 return {"ok": True, "state": "unknown", "reason": "pull_request_preview",
                         "indeterminate": True, "update_available": False,
                         "message": "This is a pull request preview. Choose an official build separately."}
@@ -9890,7 +9892,7 @@ class ROMarr:
                           else "running_version_unknown")
                 self._record_update_check("unknown", reason,
                                           latest=latest, checked_channel=channel)
-                message = (f"Latest stable release: {latest}. You’re running a preview build." if development else
+                message = (f"Latest stable release: {latest}. You’re running a development build." if development else
                            f"latest is {latest}; this build does not know its "
                            "own version, so it cannot say whether it is "
                            "behind, and nothing was changed")
@@ -12426,23 +12428,12 @@ def make_handler(service: ROMarr):
                         or not re.fullmatch(r"[A-Za-z0-9_-]+/[A-Za-z0-9_-][A-Za-z0-9_.-]*", repository)
                         or not re.fullmatch(r"[0-9a-f]{40}", revision)):
                     return self._json(409, {"error": "Update status is unavailable."})
-                number = int(ref[1])
                 try:
-                    response = requests.get(
-                        f"https://api.github.com/repos/{repository}/pulls/{number}",
-                        headers={"Accept": "application/vnd.github+json"},
-                        allow_redirects=False, timeout=(3, 5))
-                    if response.status_code != 200:
-                        raise ValueError
-                    pull = response.json()
-                    latest = pull["head"]["sha"]
-                    if (pull["number"] != number or pull["state"] not in ("open", "closed")
-                            or not isinstance(latest, str) or not re.fullmatch(r"[0-9a-f]{40}", latest)):
-                        raise ValueError
-                except (requests.RequestException, ValueError, KeyError, TypeError):
+                    pull_state, latest = release_controls.preview_head(repository, int(ref[1]))
+                except ValueError:
                     return self._json(502, {"error": "Couldn’t check for updates."})
-                if pull["state"] == "closed":
-                    state, message = "warning", "Update status is unavailable."
+                if pull_state == "closed":
+                    state, message = "unavailable", "This pull request is closed."
                 elif latest == revision:
                     state, message = "current", "You’re up to date."
                 else:

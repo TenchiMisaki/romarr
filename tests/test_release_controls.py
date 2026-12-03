@@ -119,12 +119,45 @@ def test_busy_worker_cannot_remove_existing_preview_marker(tmp_path, monkeypatch
 
 
 def test_transport_errors_never_echo_authentication_values(monkeypatch):
-    def denied(path):
+    def denied(path, *, repository):
         raise controls.requests.exceptions.InvalidHeader("invalid private-fixture-key")
     monkeypatch.setattr(controls, "_read", denied)
     with pytest.raises(ValueError) as caught:
         controls._get("/releases?per_page=60&page=1")
     assert "private-fixture-key" not in str(caught.value)
+
+
+@pytest.mark.parametrize("status", [200, 302])
+def test_preview_head_checks_the_named_github_repository(monkeypatch, status):
+    """Reuse the bounded GitHub reader and deny redirects for authenticated requests."""
+    monkeypatch.setenv("GITHUB_TOKEN", "fixture")
+    payload = {"number": 42, "state": "open", "head": {"sha": "a" * 40}}
+
+    class GitHubReply:
+        status_code = status
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return None
+
+        def iter_content(self, chunk_size):
+            assert chunk_size == 65536
+            yield json.dumps(payload).encode()
+
+    def get(url, *, headers, timeout, stream, allow_redirects):
+        assert url == "https://api.github.com/repos/Example/romarr/pulls/42"
+        assert headers["Authorization"] == "Bearer fixture"
+        assert timeout == 10 and stream and not allow_redirects
+        return GitHubReply()
+
+    monkeypatch.setattr(controls.requests, "get", get)
+    if status == 200:
+        assert controls.preview_head("Example/romarr", 42) == ("open", "a" * 40)
+    else:
+        with pytest.raises(ValueError, match="metadata unavailable"):
+            controls.preview_head("Example/romarr", 42)
 
 
 @pytest.mark.parametrize("value", [[], None, 42, {"head": 1},

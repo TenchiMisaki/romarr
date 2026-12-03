@@ -14,16 +14,20 @@ from romarr import lxc_update, release_controls
 ])
 def test_lxc_target_resolves_exact_stage_and_commit(monkeypatch, channel, tag, ref):
     monkeypatch.setattr(release_controls, "releases", lambda _: [
-        {"stage": "stable", "tag": "v1.22.0"},
-        {"stage": "beta", "tag": "v1.21.0-beta.1"},
+        {"stage": "stable", "tag": "v1.22.0", "published": "2026-06-01T12:30:00Z"},
+        {"stage": "beta", "tag": "v1.21.0-beta.1", "published": "2026-06-01T12:30:00Z"},
     ])
 
     def metadata(path):
         assert path == ref
-        return {"sha": "a" * 40}
+        return {"sha": "a" * 40, "commit": {"committer": {"date": "2026-06-02T10:00:00Z"}}}
 
     monkeypatch.setattr(release_controls, "_get", metadata)
-    assert lxc_update.find_target(channel) == lxc_update.Target(channel, tag, "a" * 40)
+    expected = lxc_update.Target(channel, tag, "a" * 40)
+    assert lxc_update.find_target(channel) == expected
+    assert lxc_update.find_target_details(channel) == (
+        expected, "2026-06-02" if channel == "nightly" else "2026-06-01",
+    )
 
 
 def test_lxc_missing_prerelease_does_not_fallback(monkeypatch):

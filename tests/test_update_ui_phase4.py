@@ -46,7 +46,7 @@ let commandResponseStatus=200;
 const fetch=async(url,options)=>{
   if(!['/api/v1/update','/api/v1/command','/api/v1/config','/api/v1/update/pr',
     '/api/v1/update/pr/apply','/api/v1/update/pr/restore','/api/v1/update/prs',
-    '/api/v1/update/lxc/check','/api/v1/update/lxc/apply'].includes(url)
+    '/api/v1/update/lxc/check','/api/v1/update/lxc/apply','/api/v1/update/pr-preview/check'].includes(url)
       &&!url.startsWith('/api/v1/update/releases?channel=')){
     throw Error('Unexpected fetch: '+url);
   }
@@ -56,7 +56,7 @@ const fetch=async(url,options)=>{
 };
 const setTimeout=()=>{};
 const controlOwners={
-    '#up-check':'#up-update-actions','#up-apply':'#up-update-actions',
+    '#up-check':'#up-check-button','#up-apply':'#up-update-actions',
     '#up-status-retry':'#up-update-actions','#up-preview-retry':'#up-update-actions','#up-preview-dismiss':'#up-update-actions',
     '#up-plugins':'#up-plugin-panel','#up-pr-restore':'#up-active-preview','#up-pr-apply':'#up-pr-result','#up-pr-ack':'#up-pr-result'
 };
@@ -814,7 +814,7 @@ if(!signal||!expire)throw Error('No pending deadline');
 expire();
 await pending;
 const apply=$('#up-apply');
-return {aborted:signal.aborted,reads,checkDisabled:$('#up-update-actions').innerHTML.includes('id="up-check" disabled'),
+return {aborted:signal.aborted,reads,checkDisabled:$('#up-check').disabled,
   applyVisible:!!apply,applyDisabled:apply?.disabled,retry:!!$('#up-status-retry'),
   message:$('#up-msg').innerHTML};
 """, _payload(action=action, install={"kind": "git", "can_apply": True},
@@ -909,7 +909,7 @@ return {readsBeforeCheckCompletes,reads,applyVisible:!!$('#up-apply'),message:$(
               check_status={"state": "current", "channel": "stable"}))
     assert result["readsBeforeCheckCompletes"] == 2
     assert result["reads"] == 3 and result["applyVisible"]
-    assert "Update check complete" in result["message"]
+    assert "Update available." in result["message"]
 
 
 def test_exhausted_channel_wait_keeps_the_running_check_visible():
@@ -932,8 +932,7 @@ for(let attempt=0;attempt<10;attempt++){
   timers.shift()();
 }
 await pending;
-const actions=$('#up-update-actions').innerHTML;
-return {checkDisabled:actions.includes('id="up-check" disabled'),
+return {checkDisabled:$('#up-check').disabled,
   retry:!!$('#up-status-retry'),apply:!!$('#up-apply'),pollQueued:timers.length>0};
 """, _payload(check_status={"state": "current"}),
         timer="const timers=[];const setTimeout=callback=>timers.push(callback);")
@@ -994,23 +993,9 @@ const j=async url=>{
   return {...data,check_status:{...data.check_status,in_progress:data.busy}};
 };
 """, """
-const actions=$('#up-update-actions');
-let markup=actions.innerHTML,focused='';
-Object.defineProperty(actions,'innerHTML',{get:()=>markup,set:value=>{
-  markup=value;
-  document.activeElement=document.body;
-  for(const id of ['#up-check','#up-status-retry']){
-    delete controls[id];
-    const next=$(id);
-    if(next){
-      next.disabled=value.includes('id="'+id.slice(1)+'" disabled');
-      next.focus=()=>{focused=id;document.activeElement=next;};
-    }
-  }
-}});
 document.activeElement=$('#up-check');
 await click('#up-check');
-return {focused};
+return {focused:['#up-check','#up-status-retry'].find(id=>document.activeElement===$(id))};
 """, _payload(busy=busy, check_status={"state": "current"}))
     assert result["focused"] == ("#up-status-retry" if busy else "#up-check")
 
@@ -1098,7 +1083,7 @@ return {reads,applyVisible:!!$('#up-apply'),message:$('#up-msg').innerHTML};
 """, _payload(install={"kind": "git", "can_apply": True}),
         timer="const timers=[];const setTimeout=callback=>timers.push(callback);")
     assert result["reads"] == 2 and result["applyVisible"]
-    assert "Update check complete" in result["message"]
+    assert "Update available." in result["message"]
 
 
 @pytest.mark.parametrize("active_preview", [False, True])
@@ -1880,7 +1865,7 @@ $('#up-channel').value=data.channel;
 const message=data.action==='#up-check'?'#up-msg':'#up-advanced-message';
 await click(data.action);
 const during={heading:$('#up-update-heading').innerHTML,apply:!!$('#up-apply'),
-  checkDisabled:$('#up-update-actions').innerHTML.includes('id="up-check" disabled'),
+  checkDisabled:$('#up-check').disabled,
   scheduled:timers.length>0,message:$(message).innerHTML};
 timers.shift()?.();
 await new Promise(resolve=>setImmediate(resolve));
@@ -2097,7 +2082,7 @@ return {release:$('#up-msg').innerHTML,warning,before,after:$('#up-plugin-msg').
 """, _payload(worker_reserved=False, plugin_update_pending=False,
               plugins={"Example": {"source":"fixture","commit":"a"*40}}),
         timer="let now=Date.now();Date.now=()=>now;const timers=[];const setTimeout=cb=>timers.push(cb);")
-    assert "Update check complete" in result["release"]
+    assert "Update available." in result["release"]
     assert "Plugin status is still unverified" in result["warning"]
     assert "Failed: Example" in result["before"]
     assert result["after"] == result["before"] and result["hideWarning"]
@@ -2209,7 +2194,7 @@ const retry=!!$('#up-status-retry');
 await click('#up-status-retry');
 await new Promise(resolve=>setImmediate(resolve));
 const markup=$('#up-update-actions').innerHTML;
-return {retry,commands,checkEnabled:markup.includes('id="up-check">'),
+return {retry,commands,checkEnabled:!$('#up-check').disabled,
   applyEnabled:markup.includes('id="up-apply">'),saveDisabled:$('#up-channel-save').disabled};
 """, _payload(install={"kind":"git","can_apply":True},
               check_status={"state":"available","last_success_id":"old"}))
@@ -2539,9 +2524,8 @@ const j=async url=>{
 """, """
 $('#up-channel').value='stable';
 await click(data.action);
-const actions=$('#up-update-actions').innerHTML;
 return {heading:$('#up-update-heading').innerHTML,poll:timers.length>0,
-  checkDisabled:actions.includes('id="up-check" disabled'),apply:!!$('#up-apply')};
+  checkDisabled:$('#up-check').disabled,apply:!!$('#up-apply')};
 """, _payload(action=action,worker_reserved=False,
               install={"kind":"git","can_apply":True},
               check_status={"state":"available","last_success_id":"old"}),
@@ -3137,7 +3121,7 @@ await click('#up-lxc-check');
 const lxcCard=$('#page').innerHTML.split('id="up-lxc-section"')[1].split('</section>')[0];
 return {channel:channel.value,
   showsInstalledBuild:$('#up-version-comparison').innerHTML.includes('<span>Installed build</span><strong>Release · v1.8.1</strong>'),
-  showsChannelCopy:lxcCard.includes('>Channel</label>')&&lxcCard.includes('Switch LXC channel')
+  showsChannelCopy:lxcCard.includes('aria-label="LXC channel"')&&lxcCard.includes('Switch LXC channel')
     &&lxcCard.includes('Choose a channel below and click Check now.')
     &&lxcCard.includes('>Install this build</button>'),
   cleanCopy:!lxcCard.includes('<strong>')&&!lxcCard.includes('Installed build'),
@@ -3227,6 +3211,34 @@ return {first,last,returned,cleared,requests,empty:$('#up-release-message').inne
     assert result["returned"] == result["first"]
     assert result["cleared"] and result["requests"] == 2
     assert "No published releases" in result["empty"]
+
+
+def test_preview_check_uses_pull_request_endpoint_and_preserves_source_revision():
+    """Keep the installed preview visible and send only the preview status request."""
+    result = _update_actions("""
+const calls=[];
+const j=async url=>{
+  if(url==='/api/v1/update')return data;
+  calls.push(url);
+  return {state:'current',message:'Confirmed current preview.'};
+};
+""", """
+await click('#up-check');
+return {calls,heading:$('#up-update-heading').innerHTML,
+  identity:$('#up-version-comparison').innerHTML,status:$('#up-msg').innerHTML,
+  apply:!!$('#up-apply')};
+""", _payload(
+        build={"type": "development", "source_ref": "refs/pull/42/head",
+               "source_repository": "Example/romarr", "source_revision": "a" * 40},
+        install={"kind": "git", "can_apply": True},
+        check_status={"state": "available", "last_success_id": "older-release-check"},
+    ))
+    assert result["calls"] == ["/api/v1/update/pr-preview/check"]
+    assert "Updates</h2>" in result["heading"]
+    assert "<span>Installed build</span><strong>Development</strong>" in result["identity"]
+    assert "<span>Source revision</span>" in result["identity"] and "aaaaaaaa" in result["identity"]
+    assert 'data-state="current"' in result["status"] and "Confirmed current preview." in result["status"]
+    assert not result["apply"]
 
 
 def test_advanced_current_channel_result_keeps_update_verdict_in_overview():

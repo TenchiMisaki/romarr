@@ -5,7 +5,7 @@ import threading
 import requests
 import pytest
 from romarr.app import ROMarr, make_handler
-from romarr import release_controls
+from romarr import app as app_module, release_controls
 
 @pytest.fixture
 def endpoint(tmp_path):
@@ -19,14 +19,52 @@ def endpoint(tmp_path):
         server.shutdown(); server.server_close(); worker.join()
 
 @pytest.mark.parametrize("method,path", [("get", "/prs"), ("get", "/releases"),
-    ("post", "/pr"), ("post", "/pr/apply"), ("post", "/pr/restore")])
+    ("post", "/pr"), ("post", "/pr/apply"), ("post", "/pr/restore"), ("get", "/pr-preview/check")])
 def test_update_preview_routes_require_owner_auth(endpoint, method, path, monkeypatch):
     def unexpected(*args, **kwargs):
         pytest.fail("Unauthenticated request reached preview metadata or mutation")
-    for name in ("list_prs", "releases", "inspect_pr", "apply_pr", "restore_preview"):
+    for name in ("list_prs", "releases", "inspect_pr", "apply_pr", "restore_preview", "preview_head"):
         monkeypatch.setattr(release_controls, name, unexpected)
     response = getattr(requests, method)(endpoint + "/api/v1/update" + path, json={}, timeout=5)
     assert response.status_code == 401
+
+
+@pytest.mark.parametrize("pull_state,head,expected", [
+    ("open", "a" * 40, "current"),
+    ("open", "b" * 40, "available"),
+    ("closed", "b" * 40, "unavailable"),
+])
+def test_preview_check_reports_the_installed_pull_request(endpoint, monkeypatch, pull_state, head, expected):
+    """Compare preview provenance without invoking the official release check."""
+    monkeypatch.setattr(app_module, "get_build_info", lambda _: {
+        "type": "development", "source_ref": "refs/pull/42/head",
+        "source_repository": "Example/romarr", "source_revision": "a" * 40,
+    })
+
+    def preview_head(repository, number):
+        assert (repository, number) == ("Example/romarr", 42)
+        return pull_state, head
+
+    monkeypatch.setattr(release_controls, "preview_head", preview_head)
+    response = requests.get(endpoint + "/api/v1/update/pr-preview/check",
+                            headers={"X-Api-Key": "test-update-owner"}, timeout=5)
+    assert response.status_code == 200
+    assert response.json()["state"] == expected
+
+
+def test_official_update_check_records_preview_without_a_release_comparison(endpoint, monkeypatch):
+    """A release check on a preview clears any previously persisted verdict."""
+    monkeypatch.setattr(app_module, "get_build_info", lambda _: {
+        "type": "development", "source_ref": "refs/pull/42/head",
+        "source_repository": "Example/romarr", "source_revision": "a" * 40,
+    })
+    headers = {"X-Api-Key": "test-update-owner"}
+    reply = requests.post(endpoint + "/api/v1/command", headers=headers,
+                          json={"name": "UpdateCheck"}, timeout=5)
+    assert reply.status_code == 200 and reply.json()["reason"] == "pull_request_preview"
+    status = requests.get(endpoint + "/api/v1/update", headers=headers, timeout=5).json()["check_status"]
+    assert status["state"] == "unknown" and status["reason"] == "pull_request_preview"
+    assert status["last_attempt_at"]
 
 
 def test_authenticated_catalogue_and_invalid_apply_are_bounded(endpoint, monkeypatch):
