@@ -876,6 +876,7 @@ class ROMarr:
         self._lock = threading.Lock()
         # A manual check and the daily sweep must never overlap or auto-apply twice.
         self._update_check_lock = threading.Lock()
+        self._update_worker_status_unverified = False
         self._lxc_update_offer = None
         # Preview validation can do network I/O before the detached worker claims ownership.
         self._preview_request_lock = threading.Lock()
@@ -9837,6 +9838,8 @@ class ROMarr:
                             "indeterminate": True, "update_available": False,
                             "message": "build or channel changed during the Nightly check; no action taken"}
                 state, reason = verdict["state"], verdict["reason"]
+                if verdict.get("error"):
+                    log.warning("Nightly update check failed: %s (%s)", verdict["error"], reason)
                 self._record_update_check(
                     state, reason, checked_channel=channel,
                     checked_revision=running,
@@ -10038,7 +10041,11 @@ class ROMarr:
             if lxc_update.reserved() is not False:
                 raise ValueError("An LXC update is running or its status cannot be verified.")
             self._lxc_update_offer = None
-            lxc_update.launch(target)
+            try:
+                lxc_update.launch(target)
+            except (ValueError, OSError, subprocess.SubprocessError) as exc:
+                log.warning("LXC update launch failed (%s)", type(exc).__name__)
+                raise
             return {"ok": True, "message": "Installing " + target.label + ". ROMarr will restart."}
 
     def update_plugins(self) -> dict:
@@ -10134,6 +10141,7 @@ class ROMarr:
                         settings.pop("_update_consumed_check_id", None)
                     else:
                         settings["_update_consumed_check_id"] = previous
+                    log.warning("Could not save the update receipt. No update was started.")
                     return {"ok": False, "error": "Could not save the update receipt. No update was started."}
             result = (selfupdate.launch(env, target, expected_revision=revision)
                       if revision else selfupdate.launch(env, target))
@@ -10177,7 +10185,11 @@ class ROMarr:
             capability_reason = "development_build"
         else:
             capability_reason = "enabled"
+        worker_reserved = lxc_update.reserved() if lxc_switch else selfupdate.worker_reserved(env)
         with self._lock:
+            if worker_reserved is None and not self._update_worker_status_unverified:
+                log.warning("Could not verify %s updater status", "LXC" if lxc_switch else "Git")
+            self._update_worker_status_unverified = worker_reserved is None
             preview_pending = self._preview_request_lock.locked()
             last_preview_request_id = self._last_preview_request_id
             preview_request_guard = self._preview_request_guard
@@ -10187,7 +10199,7 @@ class ROMarr:
             "preview_request_pending": preview_pending,
             "last_preview_request_id": last_preview_request_id,
             "preview_request_guard": preview_request_guard,
-            "worker_reserved": lxc_update.reserved() if lxc_switch else selfupdate.worker_reserved(env),
+            "worker_reserved": worker_reserved,
             "lxc_channel_switch": lxc_switch,
             "lxc_update_result": lxc_update.last_result() if lxc_switch else "",
             "channels": list(release_controls.CHANNELS),

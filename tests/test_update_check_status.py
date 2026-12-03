@@ -148,9 +148,29 @@ def test_failed_check_clears_availability_without_erasing_last_success(
     assert status["check_status"]["reason"] == "request_failed"
     assert status["check_status"]["last_success_at"] == before
     assert status["check_status"]["last_error"]
+    assert any("operation=/releases/latest" in row["message"]
+               for row in svc.logring.tail(level="WARNING")["items"])
     assert status["latest_version"] == "1.8.2"
     assert status["update_available"] is False
     assert svc.stats()["update_available"] is False
+
+
+def test_worker_status_failure_is_logged_once_until_recovery(tmp_path, monkeypatch):
+    svc = _svc(tmp_path)
+    monkeypatch.setattr(selfupdate, "worker_reserved", lambda _: None)
+    for _ in range(2):
+        assert svc.update_status()["worker_reserved"] is None
+    def warning_count():
+        return sum(row["message"] == "Could not verify Git updater status"
+                   for row in svc.logring.tail(level="WARNING")["items"])
+
+    assert warning_count() == 1
+
+    monkeypatch.setattr(selfupdate, "worker_reserved", lambda _: False)
+    assert svc.update_status()["worker_reserved"] is False
+    monkeypatch.setattr(selfupdate, "worker_reserved", lambda _: None)
+    assert svc.update_status()["worker_reserved"] is None
+    assert warning_count() == 2
 
 
 def test_unknown_build_has_unknown_state_not_current(tmp_path, monkeypatch):

@@ -10015,14 +10015,6 @@ RENDER.update=async()=>{
     const method=install.method||(install.detail?.startsWith('Android app bundle;')?'android':packaged||install.kind);
     const kind={git:'Git checkout',docker:'Docker / Docker Compose',windows:'Windows',
       android:'Android',lxc:'Proxmox LXC'}[method]||'Unknown installation';
-    const note=data.worker_reserved?'An updater is running or needs recovery. See the self-update log.'
-      :data.worker_reserved===null?'ROMarr could not verify the updater status.'
-
-      :check.in_progress?'Comparing the installed build with the selected channel.'
-      :stale?'The installed build or update channel changed. A fresh check is needed.'
-      :state==='never_checked'?'ROMarr hasn’t checked for updates yet.'
-      :state==='current'&&nightly?'Your installed commit matches the last verified commit on main.'
-      :verdict.note;
     const info=(title,value,valueClass='')=>'<div><span>'+esc(title)+'</span><strong'
       +(valueClass?' class="'+valueClass+'"':'')+'>'+value+'</strong></div>';
     const releaseTag=hasUpdateBuildIdentity(build)&&build.type==='release'
@@ -10050,8 +10042,7 @@ RENDER.update=async()=>{
     const methodLinks=packageDetail?.[1]||(kind==='Unknown installation'?' '+upgradeGuide:'');
     const mobileMethod=packageDetail||methodLinks||method==='git'||method==='lxc'
       ?'<span class="update-package-mobile">'+esc(methodDetail)+methodLinks+'</span>':'';
-    $('#up-update-heading').innerHTML='<h2 id="update-heading">'+(previewBuild?'Updates':labels[state])+'</h2>'
-      +(previewBuild||!note?'':'<p class="help">'+esc(note)+'</p>');
+    $('#up-update-heading').innerHTML='<h2 id="update-heading">'+(previewBuild?'Updates':labels[state])+'</h2>';
     const focusedAction=typeof document==='undefined'?null:
       ['#up-check','#up-apply','#up-status-retry','#up-preview-retry','#up-preview-dismiss'].find(selector=>{
         const action=$(selector);

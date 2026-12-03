@@ -222,6 +222,21 @@ def test_manual_nightly_status_uses_verified_revision_and_never_applies(
     assert not invoked
 
 
+def test_failed_nightly_check_reports_safe_details_in_romarr_logs(service, monkeypatch):
+    def fail(*args, **kwargs):
+        raise requests.ConnectionError("private transport details")
+
+    monkeypatch.setattr(requests, "get", fail)
+    result = service.check_update(manual=True)
+
+    assert result["state"] == "error"
+    messages = [row["message"] for row in service.logring.tail(level="WARNING")["items"]
+                if row["message"].startswith("Nightly update check failed")]
+    assert messages == [
+        "Nightly update check failed: could not verify Nightly revision: ConnectionError (request_failed)",
+    ]
+
+
 def test_scheduled_nightly_check_never_applies_or_notifies(service, monkeypatch):
     """An enabled daily check cannot schedule a Nightly installation."""
     get, _ = _response_get(Reply({"sha": RUNNING}))

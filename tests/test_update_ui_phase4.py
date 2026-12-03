@@ -140,16 +140,15 @@ def _payload(**overrides) -> dict:
     return result
 
 
-@pytest.mark.parametrize("state,label,note", [
-    ("current", "Up to date", "The last successful comparison found this running release current."),
-    ("never_checked", "Update check pending", "ROMarr hasn’t checked for updates yet."),
-    ("unknown", "Update status unverified", "The running build or channel could not be compared reliably."),
-    ("error", "Update check failed", "The latest update check failed. Retained release information may be stale."),
+@pytest.mark.parametrize("state,label", [
+    ("current", "Up to date"), ("never_checked", "Update check pending"),
+    ("unknown", "Update status unverified"), ("error", "Update check failed"),
 ])
-def test_update_page_renders_each_nonavailable_verdict(state, label, note):
+def test_update_page_renders_each_nonavailable_verdict(state, label):
     """A false Boolean alone must never mean a successful current check."""
     html = _update(_payload(check_status={"state": state}))["html"]
-    assert f'id="update-heading">{label}</h2><p class="help">{note}</p>' in html
+    assert f'id="update-heading">{label}</h2>' in html
+    assert f'id="update-heading">{label}</h2><p' not in html
     assert "<span>Last known release</span>" in html or state == "current"
     assert 'class="update-newer"' not in html
 
@@ -557,7 +556,7 @@ def test_nightly_missing_metadata_does_not_make_release_current():
                       "reason": "nightly_build_unverified"},
         settings={"update_channel": "nightly", "auto_update": False},
     ))["html"]
-    assert "Could not verify Nightly availability" in html
+    assert 'id="update-heading">Update status unverified</h2><p' not in html
     assert 'id="update-heading">Update status unverified</h2>' in html
     assert "<strong>1.8.1</strong>" not in html
 
@@ -1343,12 +1342,12 @@ await click('#up-check');
 await click('#up-channel-save');
 await click('#up-pr-restore');
 return {writes,restoreDisabled:$('#up-active-preview').innerHTML.includes('id="up-pr-restore" disabled'),
-  notice:$('#up-update-heading').innerHTML};
+  refresh:$('#up-update-actions').innerHTML.includes('id="up-status-retry"')};
 """, _payload(install={"kind": "git", "can_apply": True},
               worker_reserved=True,
               preview={"number": 11, "head": "a" * 40, "backup_id": "backup-a"}))
     assert result["writes"] == 0 and result["restoreDisabled"]
-    assert "An updater is running or needs recovery." in result["notice"]
+    assert result["refresh"]
 
 
 @pytest.mark.parametrize("saved,action", [("stable", "Save and check"), ("nightly", "Check now")])
