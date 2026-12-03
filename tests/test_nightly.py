@@ -56,7 +56,8 @@ def _response_get(*replies):
 def _comparison(status="ahead", ahead=1, behind=0, merge=RUNNING):
     """Build one ancestry response with an exact checked base commit."""
     return Reply({"status": status, "ahead_by": ahead, "behind_by": behind,
-                  "base_commit": {"sha": RUNNING},
+                  "base_commit": {"sha": RUNNING,
+                                  "commit": {"committer": {"date": "2026-12-02T09:00:00Z"}}},
                   "merge_base_commit": {"sha": merge}})
 
 
@@ -119,10 +120,11 @@ def test_clean_verified_git_checkout_uses_full_sha(monkeypatch, tmp_path):
 
 def test_same_commit_is_current_and_uses_one_request():
     """Equal full SHAs do not require a second ancestry API request."""
-    get, calls = _response_get(Reply({"sha": RUNNING}))
+    stamp = "2026-12-02T09:00:00Z"
+    get, calls = _response_get(Reply({"sha": RUNNING, "commit": {"committer": {"date": stamp}}}))
     out = nightly.compare_main_revision(RUNNING, get, {"Accept": "application/vnd.github+json"})
     assert out == {"state": "current", "reason": "nightly_revision_equal",
-                   "latest_revision": RUNNING}
+                   "latest_revision": RUNNING, "build_date": stamp, "installed_build_date": stamp}
     assert len(calls) == 1
 
 
@@ -132,6 +134,7 @@ def test_newer_main_is_available_only_with_proven_ancestry():
     out = nightly.compare_main_revision(RUNNING, get, {"Accept": "application/vnd.github+json"})
     assert out["state"] == "available"
     assert out["latest_revision"] == LATEST
+    assert out["installed_build_date"] == "2026-12-02T09:00:00Z"
     assert calls[1].endswith(RUNNING + "..." + LATEST)
 
 
@@ -216,6 +219,7 @@ def test_manual_nightly_status_uses_verified_revision_and_never_applies(
     assert status["check_status"]["state"] == "available"
     assert status["check_status"]["latest_revision"] == LATEST
     assert status["check_status"]["running_revision"] == RUNNING
+    assert status["check_status"]["installed_build_date"] == "2026-12-02"
     assert status["update_available"] is True
     assert status["settings"]["auto_update_effective"] is False
     assert len(calls) == 2

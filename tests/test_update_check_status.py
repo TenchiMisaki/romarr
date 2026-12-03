@@ -391,6 +391,31 @@ def test_saved_verdict_is_invalid_after_channel_or_build_change(
     assert svc.update_status()["update_available"] is False
 
 
+def test_prerelease_dates_are_bound_to_the_installed_version(tmp_path, monkeypatch):
+    svc = _svc(tmp_path)
+    monkeypatch.setattr("romarr.app.VERSION", "1.20.0b1")
+    svc.store.settings["update_channel"] = "beta"
+    calls = []
+
+    def catalogue(channel):
+        calls.append(channel)
+        return [
+            {"tag": "v1.20.0-beta.2", "published": "2026-12-03T13:00:00Z"},
+            {"tag": "v1.20.0-beta.1", "published": "2026-12-02T09:00:00Z"},
+        ]
+
+    monkeypatch.setattr("romarr.release_controls.releases", catalogue)
+    result = svc.run_command("UpdateCheck")
+    assert result["state"] == "available"
+    assert calls == ["beta"]
+    check = svc.update_status()["check_status"]
+    assert check["last_success_build_date"] == "2026-12-03"
+    assert check["installed_build_date"] == "2026-12-02"
+
+    monkeypatch.setattr("romarr.app.VERSION", "1.20.0b2")
+    assert svc.update_status()["check_status"]["installed_build_date"] == ""
+
+
 def test_invalid_release_payload_does_not_overwrite_known_latest(
         tmp_path, monkeypatch):
     """Reject malformed GitHub metadata without destroying cached release data."""

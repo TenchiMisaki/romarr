@@ -178,10 +178,12 @@ def check_channel(service, channel, running, *, request_id=""):
     latest = rows[0]["tag"].lstrip("v")
     newer = version_key(latest) > current
     state = "available" if newer else "current"
+    installed_date = next((row.get("published", "") for row in rows
+                           if version_key(row["tag"]) == current), "")
     service._record_update_check(
         state, "newer_release" if newer else "current_release",
         checked_channel=channel, latest=latest, request_id=request_id,
-        build_date=rows[0].get("published", ""))
+        build_date=rows[0].get("published", ""), installed_build_date=installed_date)
     return {"ok": True, "state": state, "latest": latest, "update_available": newer,
             "message": (latest + " is available. Preview releases require manual application." if newer else "Up to date for " + channel)}
 

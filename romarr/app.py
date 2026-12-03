@@ -9654,12 +9654,18 @@ class ROMarr:
                              checked_channel: str, latest: str = "",
                              error: str = "", checked_revision: str = "",
                              latest_revision: str = "", request_id: str = "",
-                             build_date: str = "") -> None:
+                             build_date: str = "", installed_build_date: str = "") -> None:
         """Persist one completed check without erasing the last good comparison.
 
         The legacy Boolean is cleared for unknown/error outcomes, rather than
         presenting a cached availability flag as a new successful check.
         """
+        def normalise_date(value: str) -> str:
+            try:
+                return date.fromisoformat(value[:10]).isoformat() if isinstance(value, str) else ""
+            except ValueError:
+                return ""
+
         stamp = datetime.now(timezone.utc).isoformat(timespec="seconds")
         with self._lock:
             settings = self.store.settings
@@ -9682,11 +9688,10 @@ class ROMarr:
                 settings["_update_last_success_request_id"] = request_id
                 settings["_update_last_success_channel"] = checked_channel
                 settings["_update_last_success_version"] = latest
-                try:
-                    settings["_update_last_success_build_date"] = date.fromisoformat(
-                        build_date[:10]).isoformat() if isinstance(build_date, str) else ""
-                except ValueError:
-                    settings["_update_last_success_build_date"] = ""
+                settings["_update_last_success_build_date"] = normalise_date(build_date)
+                settings["_update_last_success_installed_build_date"] = normalise_date(installed_build_date)
+                settings["_update_last_success_running_version"] = VERSION
+                settings["_update_last_success_running_revision"] = checked_revision
             self.store.save()
 
     def _installed_update_channel(self) -> str | None:
@@ -9743,6 +9748,11 @@ class ROMarr:
                 get_build_info(VERSION).get("type") == "development"):
             state, reason = "unknown", "development_build"
         success_id = settings.get("_update_last_success_id") or ""
+        installed_date_matches = (
+            settings.get("_update_last_success_channel") == channel
+            and settings.get("_update_last_success_running_version") == VERSION
+            and (channel != "nightly" or (running_revision
+                 and settings.get("_update_last_success_running_revision") == running_revision)))
         return {
             "state": state,
             "reason": reason,
@@ -9756,6 +9766,8 @@ class ROMarr:
             "last_success_channel": settings.get("_update_last_success_channel") or "",
             "last_success_version": settings.get("_update_last_success_version") or "",
             "last_success_build_date": settings.get("_update_last_success_build_date") or "",
+            "installed_build_date": (settings.get("_update_last_success_installed_build_date") or ""
+                                     if installed_date_matches else ""),
             "last_error": (settings.get("_update_error") or ""
                            if state == "error" else ""),
             "latest_version": settings.get("_latest_version") or "",
@@ -9845,7 +9857,8 @@ class ROMarr:
                     checked_revision=running,
                     latest_revision=verdict.get("latest_revision", ""),
                     error=verdict.get("error", ""), request_id=request_id,
-                    build_date=verdict.get("build_date", ""))
+                    build_date=verdict.get("build_date", ""),
+                    installed_build_date=verdict.get("installed_build_date", ""))
                 message = ("new Nightly available" if state == "available" else
                            "Nightly is up to date" if state == "current" else
                            verdict.get("error") or "could not verify Nightly update availability")

@@ -10008,7 +10008,12 @@ RENDER.update=async()=>{
       &&['development_build','running_version_unknown'].includes(check.reason);
     const comparable=verified||stableReleaseFound||check.last_success_channel===channel;
     const release=verified||stableReleaseFound?data.latest_version:check.last_success_version;
-    const latest=nightly?(verified&&validSha(check.latest_revision)?check.latest_revision.slice(0,8):'—')
+    const showDates=['nightly','alpha','beta','rc'].includes(channel);
+    const displayDate=value=>typeof value==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(value)?value:'—';
+    const installed=showDates?displayDate(check.installed_build_date):installedVersion.replace(/^v(?=\d)/i,'')||'—';
+    const latestDateMatches=!stale&&check.last_success_channel===channel
+      &&(nightly?verified:release&&check.last_success_version===release);
+    const latest=showDates?(latestDateMatches?displayDate(check.last_success_build_date):'—')
       :(!stale&&comparable&&release?release:'—');
     const marker=$('#page').dataset?.romarrUpdateMethod;
     const packaged=install.kind==='none'||(install.kind==='git'&&marker==='lxc')?marker:'';
@@ -10060,9 +10065,9 @@ RENDER.update=async()=>{
       .map(selector=>$(selector)).find(action=>action&&!action.disabled);
     if(focusTarget)focusTarget.focus({preventScroll:true});
     $('#up-version-comparison').innerHTML='<div class="update-comparison">'
-      +info('Installed build',esc(previewBuild?'Development':installedVersion.replace(/^v(?=\d)/i,'')||'—'))
+      +info(!previewBuild&&showDates?'Installed build date':'Installed build',esc(previewBuild?'Development':installed))
       +(previewBuild?info('Release date','Unreleased')
-        :info(nightly?'Latest Nightly revision':verified?'Latest release':'Last known release',esc(latest),
+        :info(showDates?'Latest build date':verified?'Latest release':'Last known release',esc(latest),
           state==='available'&&latest!=='—'?'update-newer':'')
           +info('Build type',esc(buildType)))
       +info('Source revision',known?'<code title="'+esc(build.source_revision)+'">'+esc(build.source_revision.slice(0,8))+'</code>':'—')

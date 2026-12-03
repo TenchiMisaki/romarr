@@ -133,6 +133,14 @@ def _github_json(request_get, url: str, headers: dict) -> dict:
     return answer
 
 
+def _commit_date(revision: dict) -> str:
+    """Read the committer date attached to an exact GitHub revision."""
+    commit = revision.get("commit")
+    committer = commit.get("committer") if isinstance(commit, dict) else None
+    value = committer.get("date") if isinstance(committer, dict) else None
+    return value if isinstance(value, str) else ""
+
+
 def compare_main_revision(running: str, request_get, headers: dict) -> dict:
     """Return current/available/unknown only after verifying commit ancestry.
 
@@ -145,13 +153,13 @@ def compare_main_revision(running: str, request_get, headers: dict) -> dict:
     try:
         main = _github_json(request_get, MAIN_URL, headers)
         latest = str(main.get("sha") or "").lower()
-        commit = main.get("commit")
-        committer = commit.get("committer") if isinstance(commit, dict) else None
-        build_date = committer.get("date") if isinstance(committer, dict) else None
-        date_fields = {"build_date": build_date} if isinstance(build_date, str) else {}
+        build_date = _commit_date(main)
+        date_fields = {"build_date": build_date} if build_date else {}
         if not _SHA.fullmatch(latest):
             raise NightlyCheckError("invalid_revision", "invalid official main revision")
         if latest == running:
+            if build_date:
+                date_fields["installed_build_date"] = build_date
             return {"state": "current", "reason": "nightly_revision_equal",
                     "latest_revision": latest, **date_fields}
         compared = _github_json(request_get, COMPARE_URL + running + "..." + latest,
@@ -168,6 +176,9 @@ def compare_main_revision(running: str, request_get, headers: dict) -> dict:
             raise NightlyCheckError("invalid_comparison", "invalid commit comparison response")
         if (compared.get("status") == "ahead" and ahead > 0
                 and behind == 0 and ancestor.get("sha") == running):
+            installed_date = _commit_date(base)
+            if installed_date:
+                date_fields["installed_build_date"] = installed_date
             return {"state": "available", "reason": "nightly_newer_main",
                     "latest_revision": latest, **date_fields}
         return {"state": "unknown", "reason": "nightly_history_inconclusive",

@@ -153,14 +153,22 @@ def test_update_page_renders_each_nonavailable_verdict(state, label):
     assert 'class="update-newer"' not in html
 
 
-@pytest.mark.parametrize("channel", ["stable", "beta"])
+@pytest.mark.parametrize("channel", ["stable", "alpha", "beta", "rc"])
 def test_update_page_available_uses_positive_check_not_legacy_boolean(channel):
     """A validated available state drives the tile, not a cached Boolean."""
-    html = _update(_payload(check_status={"state": "available", "channel": channel},
-                            settings={"update_channel": channel}, update_available=False))["html"]
+    html = _update(_payload(check_status={
+        "state": "available", "channel": channel, "last_success_channel": channel,
+        "last_success_version": "1.8.2", "last_success_build_date": "2026-12-03",
+        "installed_build_date": "2026-12-01",
+    }, settings={"update_channel": channel}, update_available=False))["html"]
     assert 'id="update-heading">Update available</h2><p' not in html
     assert 'id="update-heading">Update available</h2>' in html
-    assert '<span>Latest release</span><strong class="update-newer">1.8.2</strong>' in html
+    if channel == "stable":
+        assert '<span>Installed build</span><strong>1.8.1</strong>' in html
+        assert '<span>Latest release</span><strong class="update-newer">1.8.2</strong>' in html
+    else:
+        assert '<span>Installed build date</span><strong>2026-12-01</strong>' in html
+        assert '<span>Latest build date</span><strong class="update-newer">2026-12-03</strong>' in html
 
 
 @pytest.mark.parametrize("status", [401, 503])
@@ -530,18 +538,21 @@ const j=url=>new Promise(resolve=>{
     assert json.loads(_node(script, {"phase": phase}))["ok"]
 
 
-def test_nightly_update_page_shows_verified_revisions_without_stable_tag_fallback():
-    """An official Nightly displays commit revisions instead of the stable tag."""
+@pytest.mark.parametrize("latest_date", ["2026-12-02", "2026-12-03"])
+def test_nightly_update_page_shows_dates_for_verified_revisions(latest_date):
+    """A verified newer revision is highlighted even on the same build date."""
     running, latest = "a" * 40, "b" * 40
     html = _update(_payload(
         running_version="0.0.0+unknown", latest_version="1.8.1",
         check_status={"state": "available", "channel": "nightly",
-                      "running_revision": running, "latest_revision": latest},
+                      "running_revision": running, "latest_revision": latest,
+                      "last_success_channel": "nightly", "last_success_build_date": latest_date,
+                      "installed_build_date": "2026-12-02"},
         settings={"update_channel": "nightly", "auto_update": True,
                   "auto_update_effective": False},
     ))["html"]
-    assert "<span>Installed build</span><strong>aaaaaaaa</strong>" in html
-    assert '<span>Latest Nightly revision</span><strong class="update-newer">bbbbbbbb</strong>' in html
+    assert "<span>Installed build date</span><strong>2026-12-02</strong>" in html
+    assert f'<span>Latest build date</span><strong class="update-newer">{latest_date}</strong>' in html
     assert 'id="update-heading">Update available</h2>' in html
     assert 'id="update-heading">Update available</h2><p' not in html
     assert "<strong>1.8.1</strong>" not in html
@@ -581,15 +592,17 @@ def test_update_page_matching_nightly_revision_keeps_installed_identity(build_ty
         build={"type": build_type, "source_ref": path, "source_revision": revision,
                "source_repository": "BlizzHacker/romarr"},
         check_status={"state": "current", "channel": "nightly",
-                      "running_revision": revision, "latest_revision": revision},
+                      "running_revision": revision, "latest_revision": revision,
+                      "last_success_channel": "nightly", "last_success_build_date": "2026-12-02",
+                      "installed_build_date": "2026-12-02"},
         settings={"update_channel": "nightly"},
         install={"kind": "git", "can_apply": True},
     ))["html"]
     assert 'id="update-heading">Up to date</h2>' in html
     assert 'id="up-apply"' not in html
-    assert "<span>Latest Nightly revision</span><strong>aaaaaaaa</strong>" in html
-    installed = "1.8.1" if build_type == "release" else "aaaaaaaa"
-    assert f"<span>Installed build</span><strong>{installed}</strong>" in html
+    assert "<span>Latest build date</span><strong>2026-12-02</strong>" in html
+    assert "<span>Installed build date</span><strong>2026-12-02</strong>" in html
+    assert f'<span>Source revision</span><strong><code title="{revision}">aaaaaaaa</code>' in html
 
 
 def test_stats_nightly_banner_reports_revisions_not_release_versions():
@@ -1563,7 +1576,10 @@ def test_stale_nightly_comparison_cannot_override_installed_build_identity():
         check_status={"state": "unknown", "reason": "nightly_build_changed",
                       "running_revision": "a" * 40},
     ))["html"]
-    assert "Installed build</span><strong>bbbbbbbb" in html
+    assert "<span>Installed build date</span><strong>—</strong>" in html
+    assert "<span>Latest build date</span><strong>—</strong>" in html
+    assert "<span>Source revision</span><strong><code" in html
+    assert ">bbbbbbbb</code>" in html
     assert "aaaaaaaa" not in html
 
 
