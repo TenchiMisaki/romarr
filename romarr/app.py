@@ -9777,9 +9777,13 @@ class ROMarr:
         try:
             with self._lock:
                 channel = self._effective_update_channel(self.store.settings)
+            build = get_build_info(VERSION)
+            if build.get("type") == "development" and str(build.get("source_ref", "")).startswith("refs/pull/"):
+                return {"ok": True, "state": "unknown", "reason": "pull_request_preview",
+                        "indeterminate": True, "update_available": False,
+                        "message": "This is a pull request preview. Choose an official build separately."}
             if channel == "nightly":
                 from . import nightly, selfupdate
-                build = get_build_info(VERSION)
                 running = nightly.running_main_revision(
                     build, selfupdate.detect(),
                     startup_git_revision=self._nightly_git_start_revision)
@@ -9886,9 +9890,7 @@ class ROMarr:
                           else "running_version_unknown")
                 self._record_update_check("unknown", reason,
                                           latest=latest, checked_channel=channel)
-                message = (f"latest stable release is {latest}; this is a "
-                           "development build, so stable update availability "
-                           "is unknown and nothing was changed" if development else
+                message = (f"Latest stable release: {latest}. You’re running a preview build." if development else
                            f"latest is {latest}; this build does not know its "
                            "own version, so it cannot say whether it is "
                            "behind, and nothing was changed")
@@ -9979,12 +9981,12 @@ class ROMarr:
                 self._lxc_update_offer = None
             if lxc_update.reserved() is not False:
                 raise ValueError("An LXC update is running or its status cannot be verified.")
-            target = lxc_update.find_target(channel)
+            target, build_date = lxc_update.find_target_details(channel)
             receipt = uuid.uuid4().hex
             with self._lock:
                 self._lxc_update_offer = (receipt, target, time.monotonic() + 300)
             return {"ok": True, "receipt": receipt, "channel": channel,
-                    "tag": target.tag, "revision": target.revision, "label": target.label}
+                    "tag": target.tag, "revision": target.revision, "label": target.label, "date": build_date}
         finally:
             self._update_check_lock.release()
 
@@ -12415,6 +12417,37 @@ def make_handler(service: ROMarr):
                     return self._json(200, {"items": items})
                 except (ValueError, requests.RequestException) as exc:
                     return self._json(400, {"error": str(exc)})
+            if route.path == "/api/v1/update/pr-preview/check":
+                build = get_build_info(VERSION)
+                ref = re.fullmatch(r"refs/pull/([1-9][0-9]{0,8})/head", build.get("source_ref", ""))
+                repository = build.get("source_repository", "")
+                revision = build.get("source_revision", "")
+                if (build.get("type") != "development" or not ref
+                        or not re.fullmatch(r"[A-Za-z0-9_-]+/[A-Za-z0-9_-][A-Za-z0-9_.-]*", repository)
+                        or not re.fullmatch(r"[0-9a-f]{40}", revision)):
+                    return self._json(409, {"error": "Update status is unavailable."})
+                number = int(ref[1])
+                try:
+                    response = requests.get(
+                        f"https://api.github.com/repos/{repository}/pulls/{number}",
+                        headers={"Accept": "application/vnd.github+json"},
+                        allow_redirects=False, timeout=(3, 5))
+                    if response.status_code != 200:
+                        raise ValueError
+                    pull = response.json()
+                    latest = pull["head"]["sha"]
+                    if (pull["number"] != number or pull["state"] not in ("open", "closed")
+                            or not isinstance(latest, str) or not re.fullmatch(r"[0-9a-f]{40}", latest)):
+                        raise ValueError
+                except (requests.RequestException, ValueError, KeyError, TypeError):
+                    return self._json(502, {"error": "Couldn’t check for updates."})
+                if pull["state"] == "closed":
+                    state, message = "warning", "Update status is unavailable."
+                elif latest == revision:
+                    state, message = "current", "You’re up to date."
+                else:
+                    state, message = "available", "A different version is available."
+                return self._json(200, {"state": state, "message": message})
             if route.path == "/api/v1/update":
                 return self._json(200, service.update_status())
             if route.path == "/api/v1/asset":
