@@ -651,7 +651,7 @@ html:not(.sidebar-ready):has(#fallback-accent-5:checked){--accent:#7bd88f;}
 #up-update-actions,#up-poll-msg{grid-column:1/-1}
 #up-update-actions{justify-self:end;margin-top:4px}
 #up-poll-msg:not(:empty){margin-top:4px}
-.update-check-row{display:flex;align-items:center;justify-content:flex-end;gap:10px;min-width:0;max-width:100%}
+.update-check-row{display:flex;align-items:center;align-self:start;justify-content:flex-end;gap:10px;min-width:0;max-width:100%}
 .update-check-row .btn{white-space:nowrap}
 #up-lxc-section h4{margin-bottom:10px}
 #up-lxc-message:not(:empty){margin-top:10px}
