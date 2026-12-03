@@ -704,6 +704,7 @@ html:not(.sidebar-ready):has(#fallback-accent-5:checked){--accent:#7bd88f;}
 .update-comparison>div+div{border-left:1px solid var(--line)}
 .update-comparison span{font-size:12px;line-height:1.25;color:var(--fg-2)}
 .update-comparison strong{font-size:16px;line-height:1.25}
+.update-comparison .update-newer{color:var(--warn)}
 .card p.update-install{margin:8px 0 0;line-height:1.4;overflow-wrap:anywhere}
 .card p.update-install+p.update-install{margin-top:4px}
 #page:has(>.update-overview){max-width:1200px}
@@ -5439,12 +5440,12 @@ const installedBuildIdentity=(build,runningVersion='',nightlyRevision='')=>{
     const type=build.type==='release'?'Release'
       :build.source_repository==='BlizzHacker/romarr'&&build.source_ref==='refs/heads/main'?'Nightly':'Development';
     const revision=type==='Release'?build.source_ref.replace(/^refs\/tags\//,''):build.source_revision.slice(0,8);
-    return {known,type,label:type+' · '+revision};
+    return {known,type,revision,label:type+' · '+revision};
   }
-  const label=nightlyRevision?'Nightly · '+nightlyRevision.slice(0,8)
-    :build?.version_known!==false&&runningVersion&&runningVersion!=='0.0.0+unknown'
-      ?runningVersion+' · channel unverified':'Unverified';
-  return {known,type:'Unknown',label};
+  const revision=nightlyRevision?nightlyRevision.slice(0,8)
+    :build?.version_known!==false&&runningVersion&&runningVersion!=='0.0.0+unknown'?runningVersion:'';
+  const label=nightlyRevision?'Nightly · '+revision:revision?revision+' · channel unverified':'Unverified';
+  return {known,type:'Unknown',revision,label};
 };
 const buildIdentityLine=(build,runningVersion)=>{
   const {known,type,label}=installedBuildIdentity(build,runningVersion);
@@ -10003,7 +10004,7 @@ RENDER.update=async()=>{
     const previewBuild=hasUpdateBuildIdentity(build)&&build.type==='development'&&build.source_ref.startsWith('refs/pull/');
 
     const nightlyRevision=!stale&&nightly&&validSha(check.running_revision)?check.running_revision:'';
-    const {known,type:buildType,label:installedBuild}=installedBuildIdentity(build,data.running_version,nightlyRevision);
+    const {known,type:buildType,revision:installedVersion}=installedBuildIdentity(build,data.running_version,nightlyRevision);
     const verified=['available','current'].includes(verdict.state);
     const stableReleaseFound=channel==='stable'&&check.channel===channel&&check.state==='unknown'
       &&['development_build','running_version_unknown'].includes(check.reason);
@@ -10025,7 +10026,8 @@ RENDER.update=async()=>{
       :state==='available'&&channel!=='stable'&&!nightly?'A newer release is available on this channel.'
       :state==='current'&&nightly?'Your installed commit matches the last verified commit on main.'
       :verdict.note;
-    const info=(title,value)=>'<div><span>'+esc(title)+'</span><strong>'+value+'</strong></div>';
+    const info=(title,value,valueClass='')=>'<div><span>'+esc(title)+'</span><strong'
+      +(valueClass?' class="'+valueClass+'"':'')+'>'+value+'</strong></div>';
     const releaseTag=hasUpdateBuildIdentity(build)&&build.type==='release'
       ?/^refs\/tags\/v?\d+\.\d+\.\d+(?:-(alpha|beta|rc)(?:\.\d+)?)?$/.exec(build.source_ref):null;
     const releaseChannel=releaseTag?(releaseTag[1]||'stable'):'';
@@ -10051,15 +10053,8 @@ RENDER.update=async()=>{
     const methodLinks=packageDetail?.[1]||(kind==='Unknown installation'?' '+upgradeGuide:'');
     const mobileMethod=packageDetail||methodLinks||method==='git'||method==='lxc'
       ?'<span class="update-package-mobile">'+esc(methodDetail)+methodLinks+'</span>':'';
-    const candidate=state==='available'&&latest!=='—'?latest:'';
-    const candidateDate=candidate&&check.last_success_channel===channel
-      &&(nightly||check.last_success_version===release)
-      &&/^\d{4}-\d{2}-\d{2}$/.test(check.last_success_build_date||'')
-      ?check.last_success_build_date:'';
-    const candidateDetail=candidate?'<p class="help"><strong>'+esc(nightly?'Nightly · '+candidate:candidate)+'</strong>'
-      +(candidateDate?' · <time datetime="'+esc(candidateDate)+'">'+esc(candidateDate)+'</time>':'')+'</p>':'';
     $('#up-update-heading').innerHTML='<h2 id="update-heading">'+(previewBuild?'Updates':labels[state])+'</h2>'
-      +(previewBuild?'':candidateDetail+'<p class="help">'+esc(note)+'</p>');
+      +(previewBuild?'':'<p class="help">'+esc(note)+'</p>');
     const focusedAction=typeof document==='undefined'?null:
       ['#up-check','#up-apply','#up-status-retry','#up-preview-retry','#up-preview-dismiss'].find(selector=>{
         const action=$(selector);
@@ -10076,9 +10071,10 @@ RENDER.update=async()=>{
     const focusTarget=focusedAction&&[focusedAction,'#up-status-retry','#up-check']
       .map(selector=>$(selector)).find(action=>action&&!action.disabled);
     if(focusTarget)focusTarget.focus({preventScroll:true});
-    $('#up-version-comparison').innerHTML='<div class="update-comparison">'+info('Installed build',esc(previewBuild?'Development':installedBuild))
+    $('#up-version-comparison').innerHTML='<div class="update-comparison">'+info('Installed build',esc(previewBuild?'Development':installedVersion||'—'))
       +(previewBuild?info('Release date','Unreleased')
-        :info(nightly?'Latest Nightly revision':verified?'Latest on GitHub':'Last known release',esc(latest))
+        :info(nightly?'Latest Nightly revision':verified?'Latest release':'Last known release',esc(latest),
+          state==='available'&&latest!=='—'?'update-newer':'')
           +info('Build type',esc(buildType)))
       +info('Source revision',known?'<code title="'+esc(build.source_revision)+'">'+esc(build.source_revision.slice(0,8))+'</code>':'—')
       +'</div>'

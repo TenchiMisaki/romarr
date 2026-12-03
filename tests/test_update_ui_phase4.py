@@ -149,6 +149,7 @@ def test_update_page_renders_each_nonavailable_verdict(state, label):
     html = _update(_payload(check_status={"state": state}))["html"]
     assert 'id="update-heading">' + label + "</h2>" in html
     assert "<span>Last known release</span>" in html or state == "current"
+    assert 'class="update-newer"' not in html
 
 
 def test_update_page_available_uses_positive_check_not_legacy_boolean():
@@ -156,7 +157,7 @@ def test_update_page_available_uses_positive_check_not_legacy_boolean():
     html = _update(_payload(check_status={"state": "available"},
                             update_available=False))["html"]
     assert 'id="update-heading">Update available</h2>' in html
-    assert "<span>Latest on GitHub</span>" in html
+    assert '<span>Latest release</span><strong class="update-newer">1.8.2</strong>' in html
 
 
 @pytest.mark.parametrize("status", [401, 503])
@@ -249,12 +250,15 @@ const before=$('#up-check-indicator').innerHTML;
 after=true;
 tick();
 await new Promise(resolve=>setImmediate(resolve));
-return {before,after:$('#up-check-indicator').innerHTML,heading:$('#up-update-heading').innerHTML};
+return {before,after:$('#up-check-indicator').innerHTML,heading:$('#up-update-heading').innerHTML,
+  comparison:$('#up-version-comparison').innerHTML};
 """, _payload(check_status={"state": "current", "channel": "stable"}))
     assert not rendered["before"] and not rendered["after"]
     assert 'id="update-heading">Update available</h2>' in rendered["heading"]
-    assert "<strong>1.8.2</strong>" in rendered["heading"]
-    assert '<time datetime="2026-12-03">2026-12-03</time>' in rendered["heading"]
+    assert "1.8.2" not in rendered["heading"]
+    assert "2026-12-03" not in rendered["heading"]
+    assert '<strong class="update-newer">1.8.2</strong>' in rendered["comparison"]
+    assert "2026-12-03" not in rendered["comparison"]
     checking = _update(_payload(check_status={"state": "current", "in_progress": True}))["html"]
     assert 'data-state="checking"' not in checking
 
@@ -535,9 +539,8 @@ def test_nightly_update_page_shows_verified_revisions_without_stable_tag_fallbac
         settings={"update_channel": "nightly", "auto_update": True,
                   "auto_update_effective": False},
     ))["html"]
-    assert "Nightly · aaaaaaaa" in html
-    assert "Latest Nightly revision" in html
-    assert "<strong>bbbbbbbb</strong>" in html
+    assert "<span>Installed build</span><strong>aaaaaaaa</strong>" in html
+    assert '<span>Latest Nightly revision</span><strong class="update-newer">bbbbbbbb</strong>' in html
     assert "A newer official Nightly revision was verified" in html
     assert "<strong>1.8.1</strong>" not in html
     assert 'id="up-apply"' not in html
@@ -583,7 +586,7 @@ def test_update_page_matching_nightly_revision_keeps_installed_identity(build_ty
     assert 'id="update-heading">Up to date</h2>' in html
     assert 'id="up-apply"' not in html
     assert "<span>Latest Nightly revision</span><strong>aaaaaaaa</strong>" in html
-    installed = "Release · v1.8.1" if build_type == "release" else "Nightly · aaaaaaaa"
+    installed = "v1.8.1" if build_type == "release" else "aaaaaaaa"
     assert f"<span>Installed build</span><strong>{installed}</strong>" in html
 
 
@@ -1558,7 +1561,7 @@ def test_stale_nightly_comparison_cannot_override_installed_build_identity():
         check_status={"state": "unknown", "reason": "nightly_build_changed",
                       "running_revision": "a" * 40},
     ))["html"]
-    assert "Installed build</span><strong>Nightly · bbbbbbbb" in html
+    assert "Installed build</span><strong>bbbbbbbb" in html
     assert "aaaaaaaa" not in html
 
 
@@ -3361,7 +3364,7 @@ channel.value=data.selected_channel;
 await click('#up-lxc-check');
 const lxcCard=$('#page').innerHTML.split('id="up-lxc-section"')[1].split('</section>')[0];
 return {channel:channel.value,
-  showsInstalledBuild:$('#up-version-comparison').innerHTML.includes('<span>Installed build</span><strong>Release · v1.8.1</strong>'),
+  showsInstalledBuild:$('#up-version-comparison').innerHTML.includes('<span>Installed build</span><strong>v1.8.1</strong>'),
   showsChannelCopy:lxcCard.includes('aria-label="LXC channel"')&&lxcCard.includes('Switch LXC channel')
     &&lxcCard.includes('Choose a channel below and click Check now.')
     &&lxcCard.includes('>Install this build</button>'),
