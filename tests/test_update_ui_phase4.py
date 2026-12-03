@@ -194,6 +194,42 @@ def test_update_page_git_eligible_keeps_manual_action():
     ))["html"]
     assert "Automatic Stable updates are enabled. Installation requires an active ROMarr systemd service." in html
     assert 'id="up-apply"' in html
+    header = html.split('class="update-head"', 1)[1].split('id="up-update-actions"', 1)[0]
+    assert 'class="update-heading-group"><div id="up-update-heading"></div><div id="up-msg"' in header
+    assert '<span id="up-check-indicator" aria-hidden="true"></span>' in header
+
+
+@pytest.mark.parametrize("result, finished", [("available", "current"), ("error", "warning")])
+def test_update_check_keeps_message_on_left_and_only_icon_by_button(result, finished):
+    rendered = _update_actions("""
+const document={activeElement:null,body:{}};
+let finish, requestId;
+const j=async(url,options)=>{
+  if(url==='/api/v1/command'){
+    requestId=JSON.parse(options.body).request_id;
+    return new Promise(resolve=>{finish=resolve;});
+  }
+  return !requestId?data:{...data,check_status:{
+    state:data.result,channel:'stable',last_success_channel:'stable',
+    last_success_id:'checked',last_success_request_id:requestId}};
+};
+""", """
+const checking=click('#up-check');
+const spinner=$('#up-check-indicator').innerHTML;
+const runningText=$('#up-msg').innerHTML;
+finish(data.result==='error'?{ok:false,state:'error',error:'Could not check releases.'}:
+  {ok:true,state:'available'});
+await checking;
+return {spinner,runningText,icon:$('#up-check-indicator').innerHTML,
+  heading:$('#up-update-heading').innerHTML,message:$('#up-msg').innerHTML};
+""", _payload(result=result))
+    assert 'data-state="checking"></span>' in rendered["spinner"]
+    assert "Checking for updates" in rendered["runningText"]
+    assert f'data-state="{finished}">' in rendered["icon"]
+    assert ("✓" if finished == "current" else "✕") in rendered["icon"]
+    message = "Update available" if result == "available" else "Could not check releases."
+    assert message in rendered["heading"] + rendered["message"]
+    assert message not in rendered["icon"]
 
 
 @pytest.mark.parametrize("enabled, label", [(True, "Paused"), (False, "OFF")])

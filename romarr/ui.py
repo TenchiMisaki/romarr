@@ -645,12 +645,9 @@ html:not(.sidebar-ready):has(#fallback-accent-3:checked){--accent:#5aa2f0;}
 html:not(.sidebar-ready):has(#fallback-accent-4:checked){--accent:#2dd4bf;}
 html:not(.sidebar-ready):has(#fallback-accent-5:checked){--accent:#7bd88f;}
 /* System → Update */
-.update-head{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,62%);align-items:start;column-gap:8px}
-.update-head>.update-check-row{display:grid;grid-template-columns:minmax(0,1fr) max-content;width:100%;box-sizing:border-box;align-self:start}
-#up-check-button{grid-column:2;grid-row:1;justify-self:end}
-#up-msg{grid-column:1;grid-row:1;text-align:end}
-#up-msg:has(.update-action-error){justify-self:end}
-#up-msg .update-action-error{justify-content:flex-end;text-align:right}
+.update-head{display:grid;grid-template-columns:minmax(0,1fr) max-content;align-items:start;column-gap:8px}
+#up-check-indicator{display:flex;align-items:center;justify-content:center;width:1em}
+#up-check-indicator .update-check-icon[data-state="warning"]{color:var(--bad)}
 #up-msg p{margin:0;overflow-wrap:anywhere}
 .update-lxc-controls{display:flex;align-items:center;flex-wrap:wrap;gap:8px}
 .update-lxc-controls select{max-width:100%}
@@ -664,7 +661,7 @@ html:not(.sidebar-ready):has(#fallback-accent-5:checked){--accent:#7bd88f;}
 .card .update-head p.help{margin:6px 0 0;line-height:1.45}
 #up-update-actions{grid-column:1/-1}
 #up-poll-msg:not(:empty){grid-column:1/-1}
-.update-heading-group{display:flex;align-items:center;flex-wrap:wrap;gap:8px}
+.update-heading-group{display:grid;gap:6px;min-width:0}
 .update-heading-group #up-poll-msg:not(:empty){margin:0}
 .update-heading-group #up-poll-msg:empty{display:none}
 #up-poll-msg p{margin:0;overflow-wrap:anywhere}
@@ -683,14 +680,13 @@ html:not(.sidebar-ready):has(#fallback-accent-5:checked){--accent:#7bd88f;}
   .update-check-row .btn{padding-inline:12px}
 }
 #up-update-actions:empty{display:none}
-#up-msg,#up-lxc-check-status,#up-plugin-msg{position:relative}
-.update-check-row>:is(#up-msg,#up-plugin-status-slot){min-width:0;overflow-wrap:anywhere}
+#up-lxc-check-status,#up-plugin-msg{position:relative}
 .update-check-row .btn,.update-advanced-controls .btn,#up-lxc-check{flex-shrink:0}
 #up-plugin-status-slot:empty,#up-plugin-status-slot:has(#up-plugin-msg:empty),#up-release-message:empty,#up-pr-catalogue-message:empty,#up-pr-inspection-message:empty{display:none}
 .update-advanced-controls [role=status],#up-lxc-check-status{min-width:0;overflow-wrap:anywhere}
 .update-advanced-controls [role=status] p,#up-plugin-msg p,#up-lxc-check-status p{margin:0}
 .update-check-status-text{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
-#up-msg .update-check-status,#up-lxc-check-status .update-check-status,#up-plugin-msg .update-check-status{display:flex;align-items:center;gap:6px;margin:0;line-height:1.25;overflow-wrap:anywhere}
+#up-lxc-check-status .update-check-status,#up-plugin-msg .update-check-status{display:flex;align-items:center;gap:6px;margin:0;line-height:1.25;overflow-wrap:anywhere}
 .update-check-icon{flex:none;width:1em;height:1em;text-align:center;font-size:14px;font-weight:700;line-height:1}
 .update-check-icon[data-state="current"]{color:var(--ok)}
 .update-check-icon[data-state="available"]{color:var(--info)}
@@ -775,7 +771,6 @@ html:not(.sidebar-ready):has(#fallback-accent-5:checked){--accent:#7bd88f;}
 .update-plugin-table table{max-width:54rem}
 .update-plugin-table details{overflow-wrap:anywhere}
 @media(max-width:620px){
-  .update-head{grid-template-columns:minmax(0,1fr) minmax(0,68%)}
   .update-pr-card>div:first-child{flex-basis:100%}
   .update-lxc-controls #up-lxc-check-status{flex-basis:10rem}
 }
@@ -9982,6 +9977,11 @@ RENDER.update=async()=>{
       +'</tbody></table></div></section>';
   };
   let settingsMarkup='';
+  const paintCheckIndicator=state=>{
+    const glyph={checking:'',current:'✓',warning:'✕'}[state];
+    $('#up-check-indicator').innerHTML=glyph===undefined?''
+      :'<span class="update-check-icon" data-state="'+state+'">'+glyph+'</span>';
+  };
   const renderSummary=data=>{
     const settings=data.settings||{}, install=data.install||{}, check=data.check_status||{};
     const lxcSection=$('#up-lxc-section'), lxcResult=$('#up-lxc-result');
@@ -10052,6 +10052,9 @@ RENDER.update=async()=>{
     const mobileMethod=packageDetail||methodLinks||method==='git'||method==='lxc'
       ?'<span class="update-package-mobile">'+esc(methodDetail)+methodLinks+'</span>':'';
     $('#up-update-heading').innerHTML='<h2 id="update-heading">'+(previewBuild?'Updates':labels[state])+'</h2>'+(previewBuild?'':'<p class="help">'+esc(note)+'</p>');
+    if(!$('#up-msg').innerHTML)paintCheckIndicator({
+      checking:'checking',available:'current',current:'current',error:'warning'
+    }[state]);
     const focusedAction=typeof document==='undefined'?null:
       ['#up-check','#up-apply','#up-status-retry','#up-preview-retry','#up-preview-dismiss'].find(selector=>{
         const action=$(selector);
@@ -10102,8 +10105,8 @@ RENDER.update=async()=>{
       :'';
   };
   const shell='<section class="card update-overview" aria-labelledby="update-heading"><div class="update-head">'
-    +'<div class="update-heading-group"><div id="up-update-heading"></div><div id="up-poll-msg" role="status" aria-live="polite"></div></div>'
-    +'<div class="update-check-row"><div id="up-msg" role="status" aria-live="polite"></div><div id="up-check-button"></div></div>'
+    +'<div class="update-heading-group"><div id="up-update-heading"></div><div id="up-msg" role="status" aria-live="polite"></div><div id="up-poll-msg" role="status" aria-live="polite"></div></div>'
+    +'<div class="update-check-row"><span id="up-check-indicator" aria-hidden="true"></span><div id="up-check-button"></div></div>'
     +'<div id="up-update-actions" class="row"></div>'
     +'</div>'
     +'<div id="up-version-comparison"></div></section><div id="up-settings-card"></div>';
@@ -10155,6 +10158,7 @@ RENDER.update=async()=>{
     if(!gitHubFailureTarget)return;
     const previous=$(gitHubFailureTarget);
     if(previous)previous.innerHTML='';
+    if(gitHubFailureTarget==='#up-msg')paintCheckIndicator('');
     gitHubFailureTarget='';
   };
   const beginGitHubAction=()=>{
@@ -10173,18 +10177,22 @@ RENDER.update=async()=>{
       gitHubFailureTarget=selector;
     }else if(gitHubFailureTarget===selector)gitHubFailureTarget='';
     message.removeAttribute?.('title');
-    if(bad&&['#up-msg','#up-lxc-check-status','#up-plugin-msg','#up-poll-msg','#up-pr-catalogue-message','#up-pr-inspection-message'].includes(selector)){
+    if(selector==='#up-msg'){
+      const tone=bad?'warning':state==='checking'?'checking':state&&text?'current':'';
+      paintCheckIndicator(tone);
+      message.innerHTML=text?'<p data-state="'+tone+'"'+(bad?' class="update-action-error"':'')+'>'+esc(text)+'</p>':'';
+    }else if(bad&&['#up-lxc-check-status','#up-plugin-msg','#up-poll-msg','#up-pr-catalogue-message','#up-pr-inspection-message'].includes(selector)){
       message.innerHTML='<p class="update-status-inline update-action-error"><span class="update-check-icon" data-state="warning" aria-hidden="true">⚠</span>'+esc(text)+'</p>';
     }else if(state==='info'&&selector==='#up-pr-catalogue-message'){
       message.innerHTML='<p class="update-status-inline"><span class="update-check-icon" aria-hidden="true">ⓘ</span>'+esc(text)+'</p>';
-    }else if(state&&['#up-msg','#up-lxc-check-status','#up-plugin-msg'].includes(selector)){
+    }else if(state&&['#up-lxc-check-status','#up-plugin-msg'].includes(selector)){
       const icons={checking:'',current:'✓',available:'↑',warning:'⚠',unavailable:'ⓘ',info:'ⓘ'};
       const tone=bad?'warning':Object.hasOwn(icons,state)?state:'info';
       message.title=text;
       const icon=Object.hasOwn(icons,tone)
         ?'<span class="update-check-icon" aria-hidden="true" data-state="'+tone+'">'+icons[tone]+'</span>':'';
       const shortLabel={checking:'Checking…',current:'Up to date',available:'Available',warning:'Failed',
-        unavailable:selector==='#up-msg'?'Unavailable':'No build'}[tone];
+        unavailable:'No build'}[tone];
       const label=showDetail?'<span class="update-check-label detail">'+esc(text)+'</span>'
         :(shortLabel?'<span class="update-check-label" aria-hidden="true">'+shortLabel+'</span>':'')
           +'<span class="update-check-status-text">'+esc(text)+'</span>';
