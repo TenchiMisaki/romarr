@@ -23,29 +23,32 @@ def endpoint(tmp_path):
 def test_update_preview_routes_require_owner_auth(endpoint, method, path, monkeypatch):
     def unexpected(*args, **kwargs):
         pytest.fail("Unauthenticated request reached preview metadata or mutation")
-    for name in ("list_prs", "releases", "inspect_pr", "apply_pr", "restore_preview", "preview_head"):
+    for name in ("list_prs", "releases", "inspect_pr", "apply_pr", "restore_preview", "preview_revision"):
         monkeypatch.setattr(release_controls, name, unexpected)
     response = getattr(requests, method)(endpoint + "/api/v1/update" + path, json={}, timeout=5)
     assert response.status_code == 401
 
 
-@pytest.mark.parametrize("pull_state,head,expected", [
-    ("open", "a" * 40, "current"),
-    ("open", "b" * 40, "available"),
-    ("closed", "b" * 40, "unavailable"),
+@pytest.mark.parametrize("ref_kind,pull_state,revision,expected", [
+    ("head", "open", "a" * 40, "current"),
+    ("head", "open", "b" * 40, "available"),
+    ("head", "closed", None, "unavailable"),
+    ("merge", "open", "a" * 40, "current"),
+    ("merge", "open", "b" * 40, "available"),
+    ("merge", "open", None, "unavailable"),
 ])
-def test_preview_check_reports_the_installed_pull_request(endpoint, monkeypatch, pull_state, head, expected):
+def test_preview_check_reports_the_installed_pull_request(endpoint, monkeypatch, ref_kind, pull_state, revision, expected):
     """Compare preview provenance without invoking the official release check."""
     monkeypatch.setattr(app_module, "get_build_info", lambda _: {
-        "type": "development", "source_ref": "refs/pull/42/head",
+        "type": "development", "source_ref": f"refs/pull/42/{ref_kind}",
         "source_repository": "Example/romarr", "source_revision": "a" * 40,
     })
 
-    def preview_head(repository, number):
-        assert (repository, number) == ("Example/romarr", 42)
-        return pull_state, head
+    def preview_revision(repository, number, kind):
+        assert (repository, number, kind) == ("Example/romarr", 42, ref_kind)
+        return pull_state, revision
 
-    monkeypatch.setattr(release_controls, "preview_head", preview_head)
+    monkeypatch.setattr(release_controls, "preview_revision", preview_revision)
     response = requests.get(endpoint + "/api/v1/update/pr-preview/check",
                             headers={"X-Api-Key": "test-update-owner"}, timeout=5)
     assert response.status_code == 200

@@ -80,18 +80,27 @@ def _get(path, *, repository=REPO):
         _FETCH_SLOTS.release()
 
 
-def preview_head(repository, number):
-    """Return the state and head of the PR named by the installed preview."""
+def preview_revision(repository, number, ref_kind):
+    """Return the PR state and its comparable head or test merge revision."""
     if not re.fullmatch(r"[A-Za-z0-9_-]+/[A-Za-z0-9_-][A-Za-z0-9_.-]*", repository):
         raise ValueError("Invalid preview repository")
     pull = _get(f"/pulls/{number}", repository=repository)
     if not isinstance(pull, dict) or pull.get("number") != number:
         raise ValueError("Invalid preview pull request")
     state = pull.get("state")
-    head = pull.get("head")
-    latest = head.get("sha") if isinstance(head, dict) else None
-    if state not in ("open", "closed") or not isinstance(latest, str) or not SHA.fullmatch(latest):
-        raise ValueError("Invalid preview head")
+    if state == "closed":
+        return state, None
+    if state != "open":
+        raise ValueError("Invalid preview pull request state")
+    if ref_kind == "merge":
+        if pull.get("mergeable") is not True:
+            return state, None
+        latest = pull.get("merge_commit_sha")
+    else:
+        head = pull.get("head")
+        latest = head.get("sha") if isinstance(head, dict) else None
+    if not isinstance(latest, str) or not SHA.fullmatch(latest):
+        raise ValueError("Invalid preview revision")
     return state, latest
 
 

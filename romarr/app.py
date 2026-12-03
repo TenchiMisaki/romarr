@@ -12421,7 +12421,7 @@ def make_handler(service: ROMarr):
                     return self._json(400, {"error": str(exc)})
             if route.path == "/api/v1/update/pr-preview/check":
                 build = get_build_info(VERSION)
-                ref = re.fullmatch(r"refs/pull/([1-9][0-9]{0,8})/head", build.get("source_ref", ""))
+                ref = re.fullmatch(r"refs/pull/([1-9][0-9]{0,8})/(head|merge)", build.get("source_ref", ""))
                 repository = build.get("source_repository", "")
                 revision = build.get("source_revision", "")
                 if (build.get("type") != "development" or not ref
@@ -12429,11 +12429,13 @@ def make_handler(service: ROMarr):
                         or not re.fullmatch(r"[0-9a-f]{40}", revision)):
                     return self._json(409, {"error": "Update status is unavailable."})
                 try:
-                    pull_state, latest = release_controls.preview_head(repository, int(ref[1]))
+                    pull_state, latest = release_controls.preview_revision(repository, int(ref[1]), ref[2])
                 except ValueError:
                     return self._json(502, {"error": "Couldn’t check for updates."})
                 if pull_state == "closed":
                     state, message = "unavailable", "This pull request is closed."
+                elif latest is None:
+                    state, message = "unavailable", "GitHub has no verified merge build for this pull request."
                 elif latest == revision:
                     state, message = "current", "You’re up to date."
                 else:

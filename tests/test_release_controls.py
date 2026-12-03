@@ -128,7 +128,7 @@ def test_transport_errors_never_echo_authentication_values(monkeypatch):
 
 
 @pytest.mark.parametrize("status", [200, 302])
-def test_preview_head_checks_the_named_github_repository(monkeypatch, status):
+def test_preview_revision_checks_the_named_github_repository(monkeypatch, status):
     """Reuse the bounded GitHub reader and deny redirects for authenticated requests."""
     monkeypatch.setenv("GITHUB_TOKEN", "fixture")
     payload = {"number": 42, "state": "open", "head": {"sha": "a" * 40}}
@@ -154,10 +154,20 @@ def test_preview_head_checks_the_named_github_repository(monkeypatch, status):
 
     monkeypatch.setattr(controls.requests, "get", get)
     if status == 200:
-        assert controls.preview_head("Example/romarr", 42) == ("open", "a" * 40)
+        assert controls.preview_revision("Example/romarr", 42, "head") == ("open", "a" * 40)
     else:
         with pytest.raises(ValueError, match="metadata unavailable"):
-            controls.preview_head("Example/romarr", 42)
+            controls.preview_revision("Example/romarr", 42, "head")
+
+
+@pytest.mark.parametrize("mergeable,expected", [(True, "b" * 40), (False, None), (None, None)])
+def test_preview_merge_does_not_fall_back_to_the_pr_head(monkeypatch, mergeable, expected):
+    """Use GitHub's generated merge revision only after GitHub verifies it."""
+    monkeypatch.setattr(controls, "_get", lambda path, *, repository: {
+        "number": 42, "state": "open", "head": {"sha": "a" * 40},
+        "mergeable": mergeable, "merge_commit_sha": "b" * 40,
+    })
+    assert controls.preview_revision("Example/romarr", 42, "merge") == ("open", expected)
 
 
 @pytest.mark.parametrize("value", [[], None, 42, {"head": 1},
