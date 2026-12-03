@@ -660,6 +660,11 @@ html:not(.sidebar-ready):has(#fallback-accent-5:checked){--accent:#7bd88f;}
 .update-head h2{font-size:24px;line-height:1.2}
 .card .update-head p.help{margin:6px 0 0;line-height:1.45}
 #up-update-actions{grid-column:1/-1}
+#up-update-actions:has(#up-apply:not(:disabled),#up-apply-confirm){grid-area:1/2;justify-content:flex-end;margin-top:0}
+@media(max-width:480px){
+  .update-head:has(#up-apply-confirm){row-gap:8px}
+  #up-update-actions:has(#up-apply-confirm){grid-area:auto/1/auto/-1}
+}
 #up-poll-msg:not(:empty){grid-column:1/-1}
 .update-heading-group{display:grid;gap:6px;min-width:0}
 .update-heading-group #up-poll-msg:not(:empty){margin:0}
@@ -668,6 +673,7 @@ html:not(.sidebar-ready):has(#fallback-accent-5:checked){--accent:#7bd88f;}
 #up-update-actions{justify-self:end;margin-top:4px}
 #up-poll-msg:not(:empty){margin-top:4px}
 .update-check-row{display:flex;align-items:center;align-self:start;justify-content:flex-end;gap:10px;min-width:0;max-width:100%}
+.update-head:has(#up-apply:not(:disabled),#up-apply-confirm) .update-check-row{display:none}
 .update-check-row .btn{white-space:nowrap}
 #up-lxc-section h4{margin-bottom:10px}
 #up-lxc-message:not(:empty){margin-top:10px}
@@ -9888,6 +9894,7 @@ RENDER.update=async()=>{
     return;
   }
   let manualCheckPending=false, channelSavePending=false, applyPending=false, previewPending=false;
+  let applyConfirmation=null, updatedTarget=null;
   let freshCheckRequired=false, freshCheckAfter='', freshCheckRequest='', checkRecovery=null;
   let pendingWorker=null, statusRetryRequired=false, channelEdited=false, submittedChannel=null;
   let unverifiedPreviewRequest=null, previewRetryVerified=false, legacyCheckReady=false, verifiedWorkerLog=null;
@@ -9909,6 +9916,12 @@ RENDER.update=async()=>{
   const channelManaged=()=>d.settings?.update_channel_managed===true;
   const channels=[['stable','Stable'],['rc','Release candidate'],['beta','Beta'],['alpha','Alpha'],['nightly','Nightly']];
   const validSha=value=>typeof value==='string'&&/^[0-9a-f]{40}$/i.test(value);
+  const displayStableVersion=version=>version.replace(/^v(?=\d)/i,'').replace(/^(\d+\.\d+)\.0$/,'$1');
+  const displayApplyTarget=({channel,candidate})=>channel==='nightly'?candidate.slice(0,8)
+    :channel==='stable'?displayStableVersion(candidate):candidate;
+  const sameApplyTarget=(left,right)=>!!left&&!!right&&left.channel===right.channel
+    &&left.candidate===right.candidate&&left.check_id===right.check_id;
+  const runningBuildRevision=data=>data.build?.source_revision||data.install?.commit||'';
   const numericDate={year:'numeric',month:'numeric',day:'numeric'};
   const localDay=new Intl.DateTimeFormat(undefined,numericDate);
   const calendarDay=new Intl.DateTimeFormat(undefined,{...numericDate,timeZone:'UTC'});
@@ -10029,8 +10042,8 @@ RENDER.update=async()=>{
       &&(nightly?verified:release&&check.last_success_version===release);
     const installedDate=buildDate(check.installed_build_date,check.installed_build_at);
     const latestDate=buildDate(latestDateMatches?check.last_success_build_date:'',check.last_success_build_at);
-    const installed=showDates?installedDate.label:installedVersion.replace(/^v(?=\d)/i,'')||'—';
-    const latest=showDates?latestDate.label:(!stale&&comparable&&release?release:'—');
+    const installed=showDates?installedDate.label:displayStableVersion(installedVersion)||'—';
+    const latest=showDates?latestDate.label:(!stale&&comparable&&release?displayStableVersion(release):'—');
     let installedDetail=esc(installed), latestDetail=esc(latest);
     if(nightly&&state==='available'&&installed===latest&&latest!=='—'){
       const installedTime=installedDate.instant&&localClock.format(installedDate.instant);
@@ -10077,21 +10090,36 @@ RENDER.update=async()=>{
     const methodLinks=packageDetail?.[1]||(kind==='Unknown installation'?' '+upgradeGuide:'');
     const mobileMethod=packageDetail||methodLinks||method==='git'||method==='lxc'
       ?'<span class="update-package-mobile">'+esc(methodDetail)+methodLinks+'</span>':'';
-    $('#up-update-heading').innerHTML='<h2 id="update-heading">'+(previewBuild?'Updates':labels[state])+'</h2>';
+    const offeredTarget=!previewBuild&&canApply&&!freshCheckRequired&&verdict.state==='available'
+      &&!check.in_progress&&!data.preview?displayedTarget(data):null;
+    if(!sameApplyTarget(applyConfirmation,offeredTarget)||applyBlocked())applyConfirmation=null;
+    const updateRunning=!!pendingWorker?.target;
+    if(updatedTarget&&(updatedTarget.channel!==channel||updatedTarget.runningVersion!==data.running_version
+        ||updatedTarget.runningRevision!==runningBuildRevision(data)))updatedTarget=null;
+    const completedTarget=!offeredTarget&&!previewBuild&&!data.preview?updatedTarget:null;
+    const heading=applyConfirmation?'Update to '+displayApplyTarget(applyConfirmation)+'?'
+      :updateRunning?'Updating ROMarr'
+      :completedTarget?'Updated to '+displayApplyTarget(completedTarget)
+      :previewBuild?'Updates':labels[state];
+    const detail=applyConfirmation?'ROMarr will restart briefly.'
+      :updateRunning?'This page will reconnect automatically.':'';
+    $('#up-update-heading').innerHTML='<h2 id="update-heading">'+esc(heading)+'</h2>'
+      +(detail?'<p class="help">'+esc(detail)+'</p>':'');
     const focusedAction=typeof document==='undefined'?null:
-      ['#up-check','#up-apply','#up-status-retry','#up-preview-retry','#up-preview-dismiss'].find(selector=>{
+      ['#up-check','#up-apply','#up-apply-confirm','#up-apply-cancel','#up-status-retry','#up-preview-retry','#up-preview-dismiss'].find(selector=>{
         const action=$(selector);
         return action&&action===document.activeElement;
       });
     $('#up-check-button').innerHTML='<button class="btn ghost" id="up-check"'+(check.in_progress||operationBlocked(true)?' disabled':'')+'>Check now</button>';
-    $('#up-update-actions').innerHTML=(!previewBuild&&canApply&&!freshCheckRequired&&verified&&verdict.state==='available'&&!check.in_progress&&!data.preview&&displayedTarget(data)
-        ?'<button class="btn" id="up-apply"'+(applyBlocked()?' disabled':'')+'>Update now</button>':'')
+    $('#up-update-actions').innerHTML=(applyConfirmation
+      ?'<button class="btn ghost" id="up-apply-cancel">Cancel</button> <button class="btn" id="up-apply-confirm">Install update</button>'
+      :offeredTarget?'<button class="btn" id="up-apply"'+(applyBlocked()?' disabled':'')+'>Install now</button>':'')
       +((pendingWorker||statusRetryRequired||workerStatusBlocks(data)||data.plugin_update_pending===true||pluginStatusUnverified||pluginInventoryStale||check.in_progress||checkRecovery)&&!actionPending()
         ?'<button class="btn ghost" id="up-status-retry">Refresh status</button>':'')
       +(canRetryPreview(data)&&!actionPending()
         ?'<button class="btn ghost" id="up-preview-retry"'+(canInstall(data.install)?'':' disabled')+'>Retry preview action</button>'
           +'<button class="btn ghost" id="up-preview-dismiss">Dismiss preview retry</button>':'');
-    const focusTarget=focusedAction&&[focusedAction,'#up-status-retry','#up-check']
+    const focusTarget=focusedAction&&[focusedAction,'#up-apply','#up-status-retry','#up-check']
       .map(selector=>$(selector)).find(action=>action&&!action.disabled);
     if(focusTarget)focusTarget.focus({preventScroll:true});
     $('#up-version-comparison').innerHTML='<div class="update-comparison'+(!previewBuild&&showDates?' has-build-dates':'')+'">'
@@ -10230,16 +10258,17 @@ RENDER.update=async()=>{
   const newRequestId=()=>Array.from(globalThis.crypto.getRandomValues(new Uint8Array(16)),
     byte=>byte.toString(16).padStart(2,'0')).join('');
   const workerStatusUnverified=()=>workerStatusBlocks(d)&&(verifiedWorkerLog===null||d.update_log!==verifiedWorkerLog);
-  const startWorker=(result,selector)=>{
+  const startWorker=(result,selector,target=null)=>{
     // A status request started before acknowledgement cannot describe this worker.
     request++;
-    pendingWorker={id:result.run_id,selector};
+    pendingWorker={id:result.run_id,selector,target};
     verifiedWorkerLog=null;
-    say(result.message||'Updater launched. This page will check its status while ROMarr restarts.',false,selector);
+    if(target)say('',false,selector);
+    else say(result.message||'Updater launched. This page will check its status while ROMarr restarts.',false,selector);
   };
   const observeWorker=()=>{
     if(!pendingWorker)return;
-    const {id,selector}=pendingWorker;
+    const {id,selector,target}=pendingWorker;
     const lines=String(d.update_log||'').trimEnd().split('\n');
     const start=lines.filter(line=>line.startsWith('START: ')).pop()||'';
     const terminal=lines.at(-1)||'';
@@ -10248,7 +10277,8 @@ RENDER.update=async()=>{
     if(typeof id==='string'&&start.startsWith('START: '+id+';')&&(succeeded||recovery)){
       pendingWorker=null;
       verifiedWorkerLog=d.update_log;
-      say(terminal,recovery,selector);
+      if(succeeded&&target)updatedTarget={...target,runningVersion:d.running_version,runningRevision:runningBuildRevision(d)};
+      say(succeeded&&target?'':terminal,recovery,selector);
     }else if(d.worker_reserved===false){
       pendingWorker=null;
       say('The updater stopped. Check the running build and self-update log to verify the result.',false,selector);
@@ -10404,12 +10434,14 @@ RENDER.update=async()=>{
     if(!currentUpdate()||operationBlocked(manualCheck))return;
     const checkChannel=d.settings?.update_channel||d.check_status?.channel||'stable';
     if(!manualCheck){
+      updatedTarget=null;
       applyPending=true;
       $('#up-check').disabled=true;
       $('#up-channel-save').disabled=true;
     }
     const restoreFocus=typeof document!=='undefined'&&document.activeElement===button;
     if(manualCheck){
+      updatedTarget=null;
       if(RENDER.update.deferredChannelCheck?.channel===checkChannel)delete RENDER.update.deferredChannelCheck;
       manualCheckPending=true;
       requireFreshCheck();
@@ -10449,7 +10481,7 @@ RENDER.update=async()=>{
         return;
       }else if(result.ok&&result.state==='launched'){
         requireFreshCheck();
-        startWorker(result,selector);
+        startWorker(result,selector,target);
         return;
       }else if(!result.ok){
         if(result.check_required)requireFreshCheck();
@@ -10529,7 +10561,8 @@ RENDER.update=async()=>{
   }
   function restoreCheckFocus(button,focused){
     if(focused!==document.body&&focused!==button)return;
-    const check=$('#up-check'), target=check.disabled?$('#up-status-retry'):check;
+    const apply=$('#up-apply'), check=$('#up-check');
+    const target=apply&&!apply.disabled?apply:check.disabled?$('#up-status-retry'):check;
     if(target&&!target.disabled&&target!==document.activeElement)target.focus({preventScroll:true});
   }
   function bindCheck(){
@@ -10587,11 +10620,25 @@ RENDER.update=async()=>{
       renderSummary(d);
       bindCheck();
     };
-    const target=displayedTarget(d);
-    if($('#up-apply'))$('#up-apply').onclick=async event=>{
-      if(!currentUpdate()||applyBlocked()||freshCheckRequired||!target)return;
-      const candidate=target.channel==='nightly'?target.candidate.slice(0,8):target.candidate;
-      if(!confirm('Update ROMarr to '+candidate+' ('+target.channel+')? Downloads in flight will defer the update; otherwise ROMarr restarts itself.'))return;
+    const apply=$('#up-apply'), confirmApply=$('#up-apply-confirm'), cancelApply=$('#up-apply-cancel');
+    if(apply)apply.onclick=()=>{
+      if(!currentUpdate()||applyBlocked()||freshCheckRequired)return;
+      applyConfirmation=displayedTarget(d);
+      renderSummary(d);
+      bindCheck();
+      $('#up-apply-cancel')?.focus({preventScroll:true});
+    };
+    if(cancelApply)cancelApply.onclick=()=>{
+      if(!currentUpdate())return;
+      applyConfirmation=null;
+      renderSummary(d);
+      bindCheck();
+      $('#up-apply')?.focus({preventScroll:true});
+    };
+    if(confirmApply)confirmApply.onclick=async event=>{
+      const target=applyConfirmation;
+      if(!currentUpdate()||applyBlocked()||freshCheckRequired||!sameApplyTarget(target,displayedTarget(d)))return;
+      applyConfirmation=null;
       await run(event.currentTarget||event.target,'ApplyUpdate',target,'#up-msg',null,beginGitHubAction());
     };
   }
