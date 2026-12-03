@@ -3241,6 +3241,43 @@ return {calls,heading:$('#up-update-heading').innerHTML,
     assert not result["apply"]
 
 
+def test_preview_check_flushes_a_deferred_plugin_inventory_refresh():
+    """Finish a plugin refresh once an overlapping preview check releases the controls."""
+    result = _update_actions("""
+const document={activeElement:null,body:{}};
+let finishPlugin,finishCheck,reads=0;
+const j=async(url,options)=>{
+  if(url==='/api/v1/command'&&JSON.parse(options.body).name==='PluginUpdate')
+    return new Promise(resolve=>{finishPlugin=resolve;});
+  if(url==='/api/v1/update/pr-preview/check')
+    return new Promise(resolve=>{finishCheck=resolve;});
+  reads++;
+  return data;
+};
+""", """
+const plugin=click('#up-plugins');
+const check=click('#up-check');
+await new Promise(resolve=>setImmediate(resolve));
+if(!finishPlugin||!finishCheck)throw Error('Expected both requests to be waiting');
+finishPlugin({ok:true,updated:[]});
+await plugin;
+const before={reads,blocked:$('#up-plugins').disabled};
+finishCheck({state:'current',message:'Confirmed current preview.'});
+await check;
+await new Promise(resolve=>setImmediate(resolve));
+return {before,after:{reads,blocked:$('#up-plugins').disabled},
+  status:$('#up-msg').innerHTML};
+""", _payload(
+        build={"type": "development", "source_ref": "refs/pull/42/head",
+               "source_repository": "Example/romarr", "source_revision": "a" * 40},
+        install={"kind": "git", "can_apply": True}, worker_reserved=False,
+        plugin_update_pending=False, plugins={"Example": {"source": "fixture"}},
+    ))
+    assert result["before"] == {"reads": 1, "blocked": True}
+    assert result["after"] == {"reads": 2, "blocked": False}
+    assert "Confirmed current preview." in result["status"]
+
+
 def test_channel_save_clears_the_previous_inline_release_verdict():
     """The previous channel's successful verdict must not stay beside Check now."""
     result = _update_actions("""

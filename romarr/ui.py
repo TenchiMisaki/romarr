@@ -10403,7 +10403,11 @@ RENDER.update=async()=>{
         else say('Couldn’t check for updates.',true);
       }finally{
         manualCheckPending=false;
-        if(currentUpdate())bindCheck();
+        if(currentUpdate()){
+          renderSummary(d);
+          bindCheck();
+          flushPluginRefresh();
+        }
       }
     };
     const retry=$('#up-status-retry');
