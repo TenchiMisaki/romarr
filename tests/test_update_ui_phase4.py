@@ -153,8 +153,15 @@ def test_update_page_renders_each_nonavailable_verdict(state, label):
     assert 'class="update-newer"' not in html
 
 
+@pytest.fixture
+def english_update_dates(monkeypatch):
+    """Give rendered date assertions a predictable browser locale and time zone."""
+    monkeypatch.setenv("LC_ALL", "en_US.UTF-8")
+    monkeypatch.setenv("TZ", "UTC")
+
+
 @pytest.mark.parametrize("channel", ["stable", "alpha", "beta", "rc"])
-def test_update_page_available_uses_positive_check_not_legacy_boolean(channel):
+def test_update_page_available_uses_positive_check_not_legacy_boolean(channel, english_update_dates):
     """A validated available state drives the tile, not a cached Boolean."""
     html = _update(_payload(check_status={
         "state": "available", "channel": channel, "last_success_channel": channel,
@@ -167,8 +174,8 @@ def test_update_page_available_uses_positive_check_not_legacy_boolean(channel):
         assert '<span>Installed build</span><strong>1.8.1</strong>' in html
         assert '<span>Latest release</span><strong class="update-newer">1.8.2</strong>' in html
     else:
-        assert '<span>Installed build date</span><strong>2026-12-01</strong>' in html
-        assert '<span>Latest build date</span><strong class="update-newer">2026-12-03</strong>' in html
+        assert '<span>Installed build date</span><strong>Dec 1, 2026</strong>' in html
+        assert '<span>Latest build date</span><strong class="update-newer">Dec 3, 2026</strong>' in html
 
 
 @pytest.mark.parametrize("status", [401, 503])
@@ -540,16 +547,18 @@ const j=url=>new Promise(resolve=>{
 
 @pytest.mark.parametrize(("latest_date", "running_at", "latest_at", "installed_display", "latest_display"), [
     ("2026-12-03", "2026-12-02T08:15:00+00:00", "2026-12-03T11:42:00+00:00",
-     "2026-12-02", "2026-12-03"),
+     "Dec 2, 2026", "Dec 3, 2026"),
     ("2026-12-02", "2026-12-02T08:15:00+00:00", "2026-12-02T11:42:00+00:00",
-     "2026-12-02 · 08:15 UTC", "2026-12-02 · 11:42 UTC"),
+     "Dec 2, 2026, 8:15 AM", "Dec 2, 2026, 11:42 AM"),
     ("2026-12-02", "2026-12-02T08:15:00+00:00", "2026-12-02T08:15:40+00:00",
-     "2026-12-02 · aaaaaaaa", "2026-12-02 · bbbbbbbb"),
+     'Dec 2, 2026 <code class="update-build-revision">aaaaaaaa</code>',
+     'Dec 2, 2026 <code class="update-build-revision">bbbbbbbb</code>'),
     ("2026-12-02", "", "2026-12-02T11:42:00+00:00",
-     "2026-12-02 · aaaaaaaa", "2026-12-02 · bbbbbbbb"),
+     'Dec 2, 2026 <code class="update-build-revision">aaaaaaaa</code>',
+     'Dec 2, 2026 <code class="update-build-revision">bbbbbbbb</code>'),
 ])
 def test_nightly_update_page_shows_dates_for_verified_revisions(
-        latest_date, running_at, latest_at, installed_display, latest_display):
+        latest_date, running_at, latest_at, installed_display, latest_display, english_update_dates):
     """Show the minimum information needed to distinguish the Nightly builds."""
     running, latest = "a" * 40, "b" * 40
     html = _update(_payload(
@@ -562,16 +571,34 @@ def test_nightly_update_page_shows_dates_for_verified_revisions(
         settings={"update_channel": "nightly", "auto_update": True,
                   "auto_update_effective": False},
     ))["html"]
-    def display_markup(value):
-        build_date, separator, detail = value.partition(" · ")
-        return f"{build_date}<small>{detail}</small>" if separator else build_date
-
-    assert f"<span>Installed build date</span><strong>{display_markup(installed_display)}</strong>" in html
-    assert f'<span>Latest build date</span><strong class="update-newer">{display_markup(latest_display)}</strong>' in html
+    assert f"<span>Installed build date</span><strong>{installed_display}</strong>" in html
+    assert f'<span>Latest build date</span><strong class="update-newer">{latest_display}</strong>' in html
     assert 'id="update-heading">Update available</h2>' in html
     assert 'id="update-heading">Update available</h2><p' not in html
     assert "<strong>1.8.1</strong>" not in html
     assert 'id="up-apply"' not in html
+
+
+@pytest.mark.parametrize(("locale", "zone", "installed", "latest", "last_check"), [
+    ("en_US.UTF-8", "America/Los_Angeles", "Dec 2, 2026, 1:15 AM",
+     "Dec 2, 2026, 10:42 PM", "Dec 3, 2026, 5:18 AM"),
+    ("de_DE.UTF-8", "Europe/Berlin", "02.12.2026", "03.12.2026", "03.12.2026, 14:18"),
+])
+def test_nightly_comparison_uses_the_browser_calendar_day(monkeypatch, locale, zone, installed, latest, last_check):
+    monkeypatch.setenv("LC_ALL", locale)
+    monkeypatch.setenv("TZ", zone)
+    html = _update(_payload(
+        check_status={"state": "available", "channel": "nightly",
+                      "running_revision": "a" * 40, "latest_revision": "b" * 40,
+                      "installed_build_date": "2026-12-02", "last_success_build_date": "2026-12-03",
+                      "installed_build_at": "2026-12-02T09:15:00+00:00",
+                      "last_success_build_at": "2026-12-03T06:42:00+00:00",
+                      "last_success_channel": "nightly", "last_success_at": "2026-12-03T13:18:00Z"},
+        settings={"update_channel": "nightly"},
+    ))["html"]
+    assert f"<span>Installed build date</span><strong>{installed}</strong>" in html
+    assert f'<span>Latest build date</span><strong class="update-newer">{latest}</strong>' in html
+    assert f">{last_check}</time>" in html
 
 
 def test_nightly_missing_metadata_does_not_make_release_current():
@@ -599,7 +626,7 @@ def test_installed_channel_is_shown_and_other_releases_can_be_browsed():
 
 
 @pytest.mark.parametrize("build_type", ["release", "development"])
-def test_update_page_matching_nightly_revision_keeps_installed_identity(build_type):
+def test_update_page_matching_nightly_revision_keeps_installed_identity(build_type, english_update_dates):
     """Equal verified revisions show current and retain release build identity."""
     revision = "a" * 40
     path = "refs/tags/v1.8.1" if build_type == "release" else "refs/heads/main"
@@ -615,8 +642,8 @@ def test_update_page_matching_nightly_revision_keeps_installed_identity(build_ty
     ))["html"]
     assert 'id="update-heading">Up to date</h2>' in html
     assert 'id="up-apply"' not in html
-    assert "<span>Latest build date</span><strong>2026-12-02</strong>" in html
-    assert "<span>Installed build date</span><strong>2026-12-02</strong>" in html
+    assert "<span>Latest build date</span><strong>Dec 2, 2026</strong>" in html
+    assert "<span>Installed build date</span><strong>Dec 2, 2026</strong>" in html
     assert f'<span>Source revision</span><strong><code title="{revision}">aaaaaaaa</code>' in html
 
 
