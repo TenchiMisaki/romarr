@@ -1331,7 +1331,9 @@ class ROMarr:
             "PluginUpdate", "Update ROM Hub plugins from their sources",
             lambda: (86400 if self.store.settings.get(
                 "auto_update_plugins", False) else 0),
-            lambda: self.update_plugins()["message"])
+            lambda: (self.update_plugins()["message"]
+                     if self.store.settings.get("auto_update_plugins", False)
+                     else "Automatic plugin updates are off"))
         # Netplay is useless without hashes, and a shelf this size takes
         # minutes to read. Nobody should have to know that, or press a
         # button for it, so it runs daily and once at startup.
@@ -9812,6 +9814,9 @@ class ROMarr:
                     "message": "an update check is already in progress"}
         try:
             with self._lock:
+                if not manual and not self.store.settings.get("update_check", True):
+                    return {"ok": True, "state": "skipped", "reason": "update_check_disabled",
+                            "update_available": False, "message": "Daily update checks are off"}
                 channel = self._effective_update_channel(self.store.settings)
             build = get_build_info(VERSION)
             if build.get("type") == "development" and str(build.get("source_ref", "")).startswith("refs/pull/"):
@@ -10105,12 +10110,15 @@ class ROMarr:
             check_id = None
             if channel not in release_controls.CHANNELS:
                 return {"ok": False, "error": f"unknown update channel {channel!r}"}
+            build = get_build_info(VERSION)
+            if (release_controls.active_preview(env)
+                    or (build.get("type") == "development"
+                        and str(build.get("source_ref", "")).startswith("refs/pull/"))):
+                return {"ok": False, "stale": True,
+                        "error": "A pull request preview is active. Restore your previous build before installing an update."}
             if displayed_target is not None:
                 if not isinstance(displayed_target, dict):
                     return {"ok": False, "error": "Invalid update target"}
-                if release_controls.active_preview(env):
-                    return {"ok": False, "stale": True,
-                            "error": "A pull request preview is active. Restore your previous build before installing an update."}
                 check = self._update_check_from_settings(
                     self.store.settings, in_progress=self._update_check_lock.locked())
                 candidate = check["latest_revision"] if channel == "nightly" else check["latest_version"]
@@ -13435,9 +13443,11 @@ def make_handler(service: ROMarr):
                     return self._json(400, {"error": str(exc)})
                 with service._metadata_lock:
                     # Keep restore preferences serialized with update launch.
-                    with service._lock:
-                        service.store.settings.update(settings)
-                        service.store.save()
+                    try:
+                        with service._lock:
+                            service.store.restore_settings(settings)
+                    except ValueError as exc:
+                        return self._json(400, {"error": str(exc)})
                     service.reload_metadata()
                     service.reload_clients()
                     service.reload_libraries()

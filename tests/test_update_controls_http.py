@@ -1,6 +1,7 @@
 """Exercise update owner controls through the actual authenticated HTTP handler."""
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from http.server import ThreadingHTTPServer
+from itertools import product
 import threading
 import requests
 import pytest
@@ -8,7 +9,8 @@ from romarr.app import ROMarr, make_handler
 from romarr import app as app_module, release_controls
 
 @pytest.fixture
-def endpoint(tmp_path):
+def endpoint(tmp_path, monkeypatch):
+    monkeypatch.setattr("romarr.scheduler.Scheduler.start", lambda self: None)
     app = ROMarr({"ROMARR_DATA": str(tmp_path / "state.json"), "ROMARR_API_KEY": "test-update-owner"})
     server = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(app))
     worker = threading.Thread(target=server.serve_forever, daemon=True)
@@ -155,11 +157,18 @@ def test_apply_command_passes_the_displayed_target_to_the_service(endpoint, monk
     assert captured == [{"displayed_target": target}, {}]
 
 
-def test_update_check_command_accepts_only_a_well_formed_correlation_id(endpoint, monkeypatch):
+def test_update_check_command_accepts_only_a_well_formed_correlation_id(endpoint, monkeypatch, tmp_path):
     """Keep old command clients working and pass a new identifier to the checker."""
     captured = []
-    monkeypatch.setattr(ROMarr, "check_update",
-                        lambda self, **kwargs: captured.append(kwargs) or {"ok": True})
+    check_update = ROMarr.check_update
+
+    def capture(service, **kwargs):
+        if service.store.path != tmp_path / "state.json":
+            return check_update(service, **kwargs)
+        captured.append(kwargs)
+        return {"ok": True}
+
+    monkeypatch.setattr(ROMarr, "check_update", capture)
     url = endpoint + "/api/v1/command"
     headers = {"X-Api-Key": "test-update-owner"}
     request_id = "a" * 32
@@ -171,15 +180,16 @@ def test_update_check_command_accepts_only_a_well_formed_correlation_id(endpoint
     assert captured == [{"manual": True, "request_id": request_id}, {"manual": True}]
 
 
-@pytest.mark.parametrize("enabled", [True, False])
-def test_update_summary_reads_preferences_saved_by_general(endpoint, enabled, monkeypatch):
+@pytest.mark.parametrize(("daily_checks", "auto_apply", "auto_plugins"), list(product([True, False], repeat=3)))
+def test_update_summary_reads_preferences_saved_by_general(
+        endpoint, daily_checks, auto_apply, auto_plugins, monkeypatch):
     """The existing settings route feeds the Update summary without a second store."""
     monkeypatch.setattr(ROMarr, "_installed_update_channel", lambda self: None)
     headers = {"X-Api-Key": "test-update-owner"}
     settings = {
-        "update_check": enabled,
-        "auto_update": enabled,
-        "auto_update_plugins": enabled,
+        "update_check": daily_checks,
+        "auto_update": auto_apply,
+        "auto_update_plugins": auto_plugins,
         "update_channel": "rc",
     }
     saved = requests.put(endpoint + "/api/v1/config", headers=headers,
@@ -190,6 +200,41 @@ def test_update_summary_reads_preferences_saved_by_general(endpoint, enabled, mo
     summary = update.json()["settings"]
     assert {key: summary[key] for key in settings} == settings
     assert summary["auto_update_effective"] is False
+
+
+@pytest.mark.parametrize("key", ["update_check", "auto_update", "auto_update_plugins"])
+def test_update_flags_require_json_booleans_in_config_and_restore(endpoint, key):
+    headers = {"X-Api-Key": "test-update-owner"}
+    settings = {"update_check": False, "auto_update": False, "auto_update_plugins": False}
+    assert requests.put(endpoint + "/api/v1/config", headers=headers, json=settings, timeout=5).ok
+    invalid = {**settings, key: "false", "update_channel": "nightly"}
+    saved = requests.put(endpoint + "/api/v1/config", headers=headers, json=invalid, timeout=5)
+    restored = requests.post(endpoint + "/api/v1/restore", headers=headers, timeout=5,
+                             json={"kind": "romarr-backup", "settings": invalid})
+    assert saved.status_code == restored.status_code == 400
+    assert saved.json()["error"] == restored.json()["error"] == f"{key} must be true or false"
+    summary = requests.get(endpoint + "/api/v1/update", headers=headers, timeout=5).json()["settings"]
+    assert {name: summary[name] for name in settings} == settings
+    assert summary["update_channel"] == "stable"
+
+
+def test_restoring_old_backup_cannot_mark_a_release_available(endpoint, monkeypatch):
+    monkeypatch.setattr(ROMarr, "_installed_update_channel", lambda self: None)
+    monkeypatch.setattr(app_module, "VERSION", "1.8.1")
+    headers = {"X-Api-Key": "test-update-owner"}
+    settings = {"update_channel": "stable", "update_check": False, "auto_update": True,
+                "auto_update_plugins": True, "_update_state": "available",
+                "_update_checked_channel": "stable", "_update_checked_version": "1.8.1",
+                "_update_last_success_id": "old-check", "_latest_version": "1.8.2"}
+    response = requests.post(endpoint + "/api/v1/restore", headers=headers, timeout=5,
+                             json={"kind": "romarr-backup", "settings": settings})
+    assert response.ok
+    summary = requests.get(endpoint + "/api/v1/update", headers=headers, timeout=5).json()
+    assert summary["settings"]["auto_update"] and summary["settings"]["auto_update_plugins"]
+    assert not summary["settings"]["auto_update_effective"]
+    assert summary["check_status"]["state"] == "never_checked"
+    assert not summary["check_status"]["last_success_id"]
+    assert not summary["update_available"]
 
 
 def test_pending_preview_is_visible_before_worker_reservation(endpoint, monkeypatch):

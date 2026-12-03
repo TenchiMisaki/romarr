@@ -39,17 +39,28 @@ def test_collection_sets_job_is_off_until_a_set_is_queued(tmp_path):
     assert jobs["CollectionSets"]["interval_seconds"] == 600
 
 
-def test_plugin_update_job_is_off_until_asked_and_toggles_live(tmp_path):
-    """Auto-updating plugins is opt-in: the job exists but is disabled by
-    default, and flipping the setting arms it at the next tick without a
-    restart -- the same contract every other interval job has."""
+def test_plugin_update_job_is_off_until_asked_and_toggles_live(tmp_path, monkeypatch):
+    """Plugin scheduling is independent from ROMarr checks and manual runs."""
+    monkeypatch.setattr("romarr.scheduler.Scheduler.start", lambda self: None)
     s = svc(tmp_path)
+    runs = []
+    monkeypatch.setattr(s, "update_plugins", lambda: runs.append(True) or {"message": "updated"})
     jobs = {j["name"]: j for j in s.scheduler.status()}
     assert not jobs["PluginUpdate"]["enabled"]
-    s.store.update_settings({"auto_update_plugins": True})
+    assert jobs["UpdateCheck"]["enabled"]
+
+    s.store.update_settings({"auto_update_plugins": True, "update_check": False})
     jobs = {j["name"]: j for j in s.scheduler.status()}
     assert jobs["PluginUpdate"]["enabled"]
     assert jobs["PluginUpdate"]["interval_seconds"] == 86400
+    assert not jobs["UpdateCheck"]["enabled"]
+    assert s.scheduler.run_now("PluginUpdate")["last_result"] == "updated"
+
+    s.store.update_settings({"auto_update_plugins": False})
+    assert s.scheduler.run_now("PluginUpdate")["last_result"] == "Automatic plugin updates are off"
+    assert runs == [True]
+    assert s.run_command("PluginUpdate")["message"] == "updated"
+    assert runs == [True, True]
 
 
 def test_turning_off_failed_download_handling_disables_its_job_live(tmp_path):

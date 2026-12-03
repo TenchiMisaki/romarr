@@ -91,11 +91,12 @@ def test_successful_checks_have_distinct_ids_at_the_same_timestamp(tmp_path, mon
     assert second["last_success_id"] != first["last_success_id"]
 
 
-def test_manual_command_cannot_notify_or_auto_apply(tmp_path, monkeypatch):
-    """Keep an operator-triggered check from notifying or launching an update."""
+@pytest.mark.parametrize("daily_checks", [True, False])
+def test_manual_command_cannot_notify_or_auto_apply(tmp_path, monkeypatch, daily_checks):
+    """Allow Check now either way, without notifying or applying an update."""
     svc = _svc(tmp_path)
     monkeypatch.setattr("romarr.app.VERSION", "1.8.1")
-    svc.store.settings["auto_update"] = True
+    svc.store.update_settings({"auto_update": True, "update_check": daily_checks})
     monkeypatch.setattr(requests, "get", lambda *a, **kw: Release())
     notified, applied = [], []
     monkeypatch.setattr(svc, "notify", lambda *a: notified.append(a))
@@ -551,9 +552,10 @@ def test_disabled_daily_check_is_not_effective_auto_apply(tmp_path, monkeypatch)
     assert status["settings"]["auto_update_reason"] == "update_check_disabled"
 
 
-def test_scheduled_check_waits_for_manual_check_and_applies_once(
-        tmp_path, monkeypatch):
-    """A scheduled daily sweep must not be discarded behind manual Check now."""
+@pytest.mark.parametrize("enabled_while_waiting", [True, False])
+def test_scheduled_check_rechecks_preference_after_manual_check(
+        tmp_path, monkeypatch, enabled_while_waiting):
+    """The daily sweep waits for Check now and honors a toggle changed meanwhile."""
     svc = _svc(tmp_path)
     monkeypatch.setattr("romarr.app.VERSION", "1.8.1")
     svc.store.settings["auto_update"] = True
@@ -628,6 +630,7 @@ def test_scheduled_check_waits_for_manual_check_and_applies_once(
         second.start()
         assert lock_attempted.wait(5), "scheduled check never reached the mutex"
         assert not finished.is_set(), "scheduled check bypassed the held mutex"
+        svc.store.update_settings({"update_check": enabled_while_waiting})
     finally:
         release.set()
         first.join(5)
@@ -635,10 +638,13 @@ def test_scheduled_check_waits_for_manual_check_and_applies_once(
             second.join(5)
     assert not first.is_alive() and not second.is_alive()
     assert not errors
-    assert len(requests_seen) == 2
-    assert all(answer["ok"] for answer in answers)
-    assert applied == [{"expected_channel": "stable",
-                        "expected_release": "1.8.2"}]
+    assert len(requests_seen) == (2 if enabled_while_waiting else 1)
+    assert len(answers) == 2 and all(answer["ok"] for answer in answers)
+    if enabled_while_waiting:
+        assert applied == [{"expected_channel": "stable", "expected_release": "1.8.2"}]
+    else:
+        assert not applied
+        assert any(answer.get("reason") == "update_check_disabled" for answer in answers)
 
 
 def test_disabling_scheduled_check_mid_request_suppresses_notifications_and_apply(
@@ -710,6 +716,48 @@ def test_explicit_scheduled_apply_checks_enabled_flag_under_launch_lock(
     assert result["ok"] is False
     assert "scheduled update preference" in result["error"]
     assert launched == []
+
+
+def test_daily_check_does_not_replace_a_pr_preview_with_both_auto_settings_on(tmp_path, monkeypatch):
+    svc = _svc(tmp_path)
+    svc.store.update_settings({"update_check": True, "auto_update": True, "auto_update_plugins": True})
+    monkeypatch.setattr("romarr.app.get_build_info", lambda _:
+                        {"type": "development", "source_ref": "refs/pull/77/head"})
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("A daily check on a PR preview tried to fetch or install a release")
+
+    monkeypatch.setattr(requests, "get", unexpected)
+    monkeypatch.setattr(svc, "apply_update", unexpected)
+    result = svc.check_update()
+    assert result["reason"] == "pull_request_preview"
+    assert not svc.update_status()["settings"]["auto_update_effective"]
+
+
+@pytest.mark.parametrize("identity", ["worker-record", "build-provenance"])
+@pytest.mark.parametrize("pinned", [True, False])
+def test_active_preview_blocks_current_and_legacy_apply_commands(tmp_path, monkeypatch, identity, pinned):
+    svc = _svc(tmp_path)
+    env = selfupdate.Environment(kind="git", repo=str(tmp_path), branch="main",
+                                 python="python3", commit="abc", service="romarr")
+    monkeypatch.setattr(selfupdate, "detect", lambda: env)
+    monkeypatch.setattr("romarr.release_controls.active_preview",
+                        lambda env=None: {"number": 77} if identity == "worker-record" else None)
+    monkeypatch.setattr("romarr.app.get_build_info", lambda _: {
+        "type": "development", "source_ref": "refs/pull/77/head",
+    } if identity == "build-provenance" else {"type": "unknown"})
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("An explicit release update tried to overwrite a PR preview")
+
+    monkeypatch.setattr(selfupdate, "resolve_target", unexpected)
+    if pinned:
+        result = svc.apply_update(displayed_target={"channel": "stable", "candidate": "1.8.2"})
+    else:
+        result = svc.run_command("ApplyUpdate")
+    assert result["ok"] is False
+    assert result["stale"]
+    assert "A pull request preview is active." in result["error"]
 
 
 @pytest.mark.parametrize("target,active_preview,expected", [
