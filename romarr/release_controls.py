@@ -190,7 +190,7 @@ def _pr_target_error(row):
     head, base = row.get("head"), row.get("base")
     if row.get("state") == "closed":
         number = row.get("number")
-        return f"PR #{number} is closed. Choose an open pull request."
+        return f"PR #{number} is closed."
     if row.get("state") != "open":
         return "GitHub did not confirm this PR is open."
     if (not isinstance(head, dict) or not isinstance(base, dict)

@@ -78,3 +78,19 @@ def test_the_catalogue_is_cached_between_page_views(monkeypatch):
     hub.official_catalogue(fetch=fetch)
     hub.official_catalogue(fetch=fetch)
     assert calls == [hub.OFFICIAL_CATALOGUE_URL]
+
+
+def test_update_inventory_uses_installed_manifest_versions(monkeypatch, tmp_path):
+    """Separate the installed version from its pinned ref and preserve legacy rows."""
+    monkeypatch.setattr(hub, "HOME", tmp_path)
+    (tmp_path / "state.json").write_text(
+        '{"local":{"source":"fixture","ref":"main"},"legacy":{"source":"other"}}')
+    registry = SimpleNamespace(Registry=lambda home: SimpleNamespace(installed=lambda: [
+        SimpleNamespace(slug="local", manifest={"version": "1.2.3"}),
+        SimpleNamespace(slug="untracked", manifest={"version": "2.0.0"}),
+    ]))
+    monkeypatch.setattr(hub, "_import", lambda: (None, registry))
+    assert hub.installed_plugin_details() == {
+        "local": {"source": "fixture", "ref": "main", "commit": "", "version": "1.2.3"},
+        "legacy": {"source": "other", "ref": None, "commit": ""},
+    }

@@ -10200,7 +10200,7 @@ class ROMarr:
                     self.store.settings.get("auto_update_plugins", False)),
             },
             "plugin_update_pending": hub.plugin_update_pending(),
-            "plugins": hub.plugin_sources(),
+            "plugins": hub.installed_plugin_details(),
             "docker_guidance": (selfupdate.docker_guidance()["guidance"]
                                 if env.kind == "docker" else []),
             "update_log": selfupdate.read_log(env),

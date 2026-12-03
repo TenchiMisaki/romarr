@@ -166,7 +166,7 @@ def test_update_page_rejects_http_error_even_with_available_status_body(status):
     )
     assert 'id="up-apply"' in _update(payload, status=200)["html"]
     result = _update(payload, status=status)
-    assert "Couldn’t load update status." in result["html"]
+    assert "Unable to load update information." in result["html"]
     assert 'id="up-apply"' not in result["html"]
     assert not result["check_bound"]
 
@@ -667,7 +667,7 @@ await click('#up-check');
 const disabled=$('#up-pr-apply').disabled;
 $('#up-pr-apply').disabled=false;
 await click('#up-pr-apply');
-return {enabled,disabled,submissions,visible:$('#up-pr-result').innerHTML.includes('#22 Test')};
+return {enabled,disabled,submissions,visible:$('#up-pr-result').innerHTML.includes('PR #22')&&$('#up-pr-result').innerHTML.includes('>Test</a>')};
 """, _payload(install={"kind": "git", "can_apply": True}))
     assert result == {"enabled": True, "disabled": True, "submissions": 0, "visible": True}
 
@@ -704,7 +704,7 @@ if(data.lost){
 await launching;
 return {details:$('#up-pr-result').innerHTML};
 """, _payload(lost=lost, install={"kind": "git", "can_apply": True}))
-    assert "#23 Review 23" in result["details"]
+    assert "PR #23" in result["details"] and ">Review 23</a>" in result["details"]
 
 
 def test_plugin_command_displays_no_updates_found():
@@ -1261,11 +1261,12 @@ return {writes,restoreDisabled:$('#up-active-preview').innerHTML.includes('id="u
 @pytest.mark.parametrize("saved,action", [("stable", "Save and check"), ("nightly", "Check now")])
 def test_browse_nightly_guides_the_user_based_on_the_saved_channel(saved, action):
     result = _update_actions("const j=async()=>data;", """
-$('#up-channel').value='nightly';
-await click('#up-releases');
-return {message:$('#up-release-message').innerHTML};
+const channel=$('#up-channel');
+channel.value='nightly';
+channel.onchange();
+return {message:$('#up-nightly-guidance').textContent,hidden:$('#up-releases').hidden};
 """, _payload(settings={"update_channel": saved}))
-    assert action in result["message"]
+    assert result["hidden"] and action in result["message"]
 
 
 @pytest.mark.parametrize("terminal", [
@@ -1691,7 +1692,7 @@ const j=async(url,options)=>{
   }
   if(failInventory)throw Error('Inventory unavailable');
   if(!writes)return data;
-  return {...data,plugins:{Example:{source:'fixture',commit:'b'.repeat(40)}}};
+  return {...data,plugins:{Example:{source:'fixture',commit:'b'.repeat(40),version:'2.0.0'}}};
 };
 """, """
 await click('#up-plugins');
@@ -1705,12 +1706,12 @@ await click('#up-status-retry');
 await new Promise(resolve=>setImmediate(resolve));
 return {warning,oldInventory,retry,blocked,enabled:!$('#up-plugins').disabled,
   cleared:note.hidden,writes,message:$('#up-plugin-msg').innerHTML,inventory:$('#up-plugin-panel').innerHTML};
-""", _payload(plugins={"Example":{"source":"fixture","commit":"a"*40}},
+""", _payload(plugins={"Example":{"source":"fixture","commit":"a"*40,"version":"1.0.0"}},
               plugin_update_pending=False, replyLost=reply_lost))
     assert result["warning"] == "Installed plugin revisions could not be refreshed. Use Refresh status."
     assert result["retry"] and result["cleared"] and result["writes"] == 1
     assert result["blocked"] and result["enabled"]
-    assert "aaaaaaaa" in result["oldInventory"] and "bbbbbbbb" in result["inventory"]
+    assert "1.0.0" in result["oldInventory"] and "2.0.0" in result["inventory"]
     expected = "Result unconfirmed" if reply_lost else "Updated"
     assert expected in result["inventory"]
     assert ("Couldn’t confirm the plugin update." in result["message"]) is reply_lost
@@ -1968,7 +1969,7 @@ await click('#up-preview-retry');
 const declined=attempts.length;
 acceptRetry=true;
 await click('#up-preview-retry');
-return {declined,prompts,attempts,visible:$('#up-pr-result').innerHTML.includes('#23 Review 23')};
+return {declined,prompts,attempts,visible:$('#up-pr-result').innerHTML.includes('PR #23')&&$('#up-pr-result').innerHTML.includes('>Review 23</a>')};
 """, _payload(install={"kind": "git", "can_apply": True}, worker_reserved=False,
               preview_request_pending=False))
     assert result["visible"] and result["declined"] == 1
@@ -2604,7 +2605,7 @@ return {warning,after:$('#up-poll-msg').innerHTML,command:$('#up-msg').innerHTML
   retry:!!$('#up-status-retry')};
 """, _payload(worker_reserved=None),
         timer="let now=Date.now();Date.now=()=>now;const timers=[];const setTimeout=cb=>timers.push(cb);")
-    assert "Couldn’t confirm update status." in result["warning"]
+    assert "Unable to load update information." in result["warning"]
     assert result["after"] == "" and result["command"] == "Previous command result"
     assert not result["retry"]
 
@@ -3339,8 +3340,8 @@ return {first,last,returned,cleared,requests,empty:$('#up-release-message').inne
     assert result["last"]["range"] == "6–7 of 7"
     assert result["last"]["older"] and not result["last"]["newer"]
     assert result["returned"] == result["first"]
-    assert result["cleared"] and result["requests"] == 2
-    assert "No published Beta releases are available." in result["empty"]
+    assert result["cleared"] and result["requests"] == 3
+    assert "Beta is no longer available." in result["empty"]
 
 
 def test_preview_check_uses_pull_request_endpoint_and_preserves_source_revision():

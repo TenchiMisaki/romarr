@@ -574,6 +574,23 @@ def plugin_sources() -> dict:
     return out
 
 
+def installed_plugin_details() -> dict:
+    """Return update sources with versions read from installed manifests."""
+    sources = plugin_sources()
+    if not sources:
+        return sources
+    try:
+        _, registry = _import()
+    except Exception:
+        return sources
+    installed = _installed_slugs(registry)
+    for name, source in sources.items():
+        version = installed.get(name, {}).get("version")
+        if isinstance(version, str) and version.strip():
+            source["version"] = version.strip()
+    return sources
+
+
 _plugin_update_lock = threading.Lock()
 _plugin_batch_running = False
 
