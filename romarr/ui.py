@@ -9907,9 +9907,11 @@ RENDER.update=async()=>{
   const channelManaged=()=>d.settings?.update_channel_managed===true;
   const channels=[['stable','Stable'],['rc','Release candidate'],['beta','Beta'],['alpha','Alpha'],['nightly','Nightly']];
   const validSha=value=>typeof value==='string'&&/^[0-9a-f]{40}$/i.test(value);
-  const localDay=new Intl.DateTimeFormat(undefined,{dateStyle:'medium'});
-  const calendarDay=new Intl.DateTimeFormat(undefined,{dateStyle:'medium',timeZone:'UTC'});
-  const localDateTime=new Intl.DateTimeFormat(undefined,{dateStyle:'medium',timeStyle:'short'});
+  const numericDate={year:'numeric',month:'numeric',day:'numeric'};
+  const localDay=new Intl.DateTimeFormat(undefined,numericDate);
+  const calendarDay=new Intl.DateTimeFormat(undefined,{...numericDate,timeZone:'UTC'});
+  const localClock=new Intl.DateTimeFormat(undefined,{timeStyle:'short'});
+  const localDateTime=date=>localDay.format(date)+' · '+localClock.format(date);
   const buildDate=(value,stamp)=>{
     if(typeof value!=='string'||!/^\d{4}-\d{2}-\d{2}$/.test(value))return {label:'—',instant:null};
     const date=_parseUtc(value+'T00:00:00Z');
@@ -9921,7 +9923,7 @@ RENDER.update=async()=>{
     if(typeof value!=='string')return '';
     const date=_parseUtc(value);
     if(!date)return '';
-    return '<time datetime="'+date.toISOString()+'" title="'+esc(value)+'">'+esc(localDateTime.format(date))+'</time>';
+    return '<time datetime="'+date.toISOString()+'" title="'+esc(value)+'">'+esc(localDateTime(date))+'</time>';
   };
   const badge=label=>'<span class="pill'+(label==='ON'?' imported':'')+'">'+esc(label)+'</span>';
   const boolLabel=value=>value===true?'ON':value===false?'OFF':'Unknown';
@@ -10029,8 +10031,8 @@ RENDER.update=async()=>{
     const latest=showDates?latestDate.label:(!stale&&comparable&&release?release:'—');
     let installedDetail=esc(installed), latestDetail=esc(latest);
     if(nightly&&state==='available'&&installed===latest&&latest!=='—'){
-      const installedTime=installedDate.instant&&localDateTime.format(installedDate.instant);
-      const latestTime=latestDate.instant&&localDateTime.format(latestDate.instant);
+      const installedTime=installedDate.instant&&localDateTime(installedDate.instant);
+      const latestTime=latestDate.instant&&localDateTime(latestDate.instant);
       if(installedTime&&latestTime&&installedTime!==latestTime){
         installedDetail=esc(installedTime);
         latestDetail=esc(latestTime);

@@ -174,8 +174,8 @@ def test_update_page_available_uses_positive_check_not_legacy_boolean(channel, e
         assert '<span>Installed build</span><strong>1.8.1</strong>' in html
         assert '<span>Latest release</span><strong class="update-newer">1.8.2</strong>' in html
     else:
-        assert '<span>Installed build date</span><strong>Dec 1, 2026</strong>' in html
-        assert '<span>Latest build date</span><strong class="update-newer">Dec 3, 2026</strong>' in html
+        assert '<span>Installed build date</span><strong>12/1/2026</strong>' in html
+        assert '<span>Latest build date</span><strong class="update-newer">12/3/2026</strong>' in html
 
 
 @pytest.mark.parametrize("status", [401, 503])
@@ -547,15 +547,15 @@ const j=url=>new Promise(resolve=>{
 
 @pytest.mark.parametrize(("latest_date", "running_at", "latest_at", "installed_display", "latest_display"), [
     ("2026-12-03", "2026-12-02T08:15:00+00:00", "2026-12-03T11:42:00+00:00",
-     "Dec 2, 2026", "Dec 3, 2026"),
+     "12/2/2026", "12/3/2026"),
     ("2026-12-02", "2026-12-02T08:15:00+00:00", "2026-12-02T11:42:00+00:00",
-     "Dec 2, 2026, 8:15 AM", "Dec 2, 2026, 11:42 AM"),
+     "12/2/2026 · 8:15 AM", "12/2/2026 · 11:42 AM"),
     ("2026-12-02", "2026-12-02T08:15:00+00:00", "2026-12-02T08:15:40+00:00",
-     'Dec 2, 2026 <code class="update-build-revision">aaaaaaaa</code>',
-     'Dec 2, 2026 <code class="update-build-revision">bbbbbbbb</code>'),
+     '12/2/2026 <code class="update-build-revision">aaaaaaaa</code>',
+     '12/2/2026 <code class="update-build-revision">bbbbbbbb</code>'),
     ("2026-12-02", "", "2026-12-02T11:42:00+00:00",
-     'Dec 2, 2026 <code class="update-build-revision">aaaaaaaa</code>',
-     'Dec 2, 2026 <code class="update-build-revision">bbbbbbbb</code>'),
+     '12/2/2026 <code class="update-build-revision">aaaaaaaa</code>',
+     '12/2/2026 <code class="update-build-revision">bbbbbbbb</code>'),
 ])
 def test_nightly_update_page_shows_dates_for_verified_revisions(
         latest_date, running_at, latest_at, installed_display, latest_display, english_update_dates):
@@ -580,9 +580,9 @@ def test_nightly_update_page_shows_dates_for_verified_revisions(
 
 
 @pytest.mark.parametrize(("locale", "zone", "installed", "latest", "last_check"), [
-    ("en_US.UTF-8", "America/Los_Angeles", "Dec 2, 2026, 1:15 AM",
-     "Dec 2, 2026, 10:42 PM", "Dec 3, 2026, 5:18 AM"),
-    ("de_DE.UTF-8", "Europe/Berlin", "02.12.2026", "03.12.2026", "03.12.2026, 14:18"),
+    ("en_US.UTF-8", "America/Los_Angeles", "12/2/2026 · 1:15 AM",
+     "12/2/2026 · 10:42 PM", "12/3/2026 · 5:18 AM"),
+    ("de_DE.UTF-8", "Europe/Berlin", "2.12.2026", "3.12.2026", "3.12.2026 · 14:18"),
 ])
 def test_nightly_comparison_uses_the_browser_calendar_day(monkeypatch, locale, zone, installed, latest, last_check):
     monkeypatch.setenv("LC_ALL", locale)
@@ -642,8 +642,8 @@ def test_update_page_matching_nightly_revision_keeps_installed_identity(build_ty
     ))["html"]
     assert 'id="update-heading">Up to date</h2>' in html
     assert 'id="up-apply"' not in html
-    assert "<span>Latest build date</span><strong>Dec 2, 2026</strong>" in html
-    assert "<span>Installed build date</span><strong>Dec 2, 2026</strong>" in html
+    assert "<span>Latest build date</span><strong>12/2/2026</strong>" in html
+    assert "<span>Installed build date</span><strong>12/2/2026</strong>" in html
     assert f'<span>Source revision</span><strong><code title="{revision}">aaaaaaaa</code>' in html
 
 
