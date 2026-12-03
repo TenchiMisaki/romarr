@@ -10071,7 +10071,8 @@ RENDER.update=async()=>{
     const focusTarget=focusedAction&&[focusedAction,'#up-status-retry','#up-check']
       .map(selector=>$(selector)).find(action=>action&&!action.disabled);
     if(focusTarget)focusTarget.focus({preventScroll:true});
-    $('#up-version-comparison').innerHTML='<div class="update-comparison">'+info('Installed build',esc(previewBuild?'Development':installedVersion||'—'))
+    $('#up-version-comparison').innerHTML='<div class="update-comparison">'
+      +info('Installed build',esc(previewBuild?'Development':installedVersion.replace(/^v(?=\d)/i,'')||'—'))
       +(previewBuild?info('Release date','Unreleased')
         :info(nightly?'Latest Nightly revision':verified?'Latest release':'Last known release',esc(latest),
           state==='available'&&latest!=='—'?'update-newer':'')

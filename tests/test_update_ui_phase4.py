@@ -586,7 +586,7 @@ def test_update_page_matching_nightly_revision_keeps_installed_identity(build_ty
     assert 'id="update-heading">Up to date</h2>' in html
     assert 'id="up-apply"' not in html
     assert "<span>Latest Nightly revision</span><strong>aaaaaaaa</strong>" in html
-    installed = "v1.8.1" if build_type == "release" else "aaaaaaaa"
+    installed = "1.8.1" if build_type == "release" else "aaaaaaaa"
     assert f"<span>Installed build</span><strong>{installed}</strong>" in html
 
 
@@ -3364,7 +3364,7 @@ channel.value=data.selected_channel;
 await click('#up-lxc-check');
 const lxcCard=$('#page').innerHTML.split('id="up-lxc-section"')[1].split('</section>')[0];
 return {channel:channel.value,
-  showsInstalledBuild:$('#up-version-comparison').innerHTML.includes('<span>Installed build</span><strong>v1.8.1</strong>'),
+  showsInstalledBuild:$('#up-version-comparison').innerHTML.includes('<span>Installed build</span><strong>1.8.1</strong>'),
   showsChannelCopy:lxcCard.includes('aria-label="LXC channel"')&&lxcCard.includes('Switch LXC channel')
     &&lxcCard.includes('Choose a channel below and click Check now.')
     &&lxcCard.includes('>Install this build</button>'),
