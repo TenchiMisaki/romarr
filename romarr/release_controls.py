@@ -198,7 +198,9 @@ def _pr_target_error(row):
         return "Invalid PR source identities."
     if base["repo"].get("full_name") != REPO or base.get("ref") != "main":
         return "Choose a pull request targeting official ROMarr’s main branch."
-    if not SHA.fullmatch(str(head.get("sha") or "")) or not SHA.fullmatch(str(base.get("sha") or "")):
+    head_sha, base_sha = head.get("sha"), base.get("sha")
+    if not (isinstance(head_sha, str) and SHA.fullmatch(head_sha)
+            and isinstance(base_sha, str) and SHA.fullmatch(base_sha)):
         return "GitHub did not return exact source identities."
     return None
 

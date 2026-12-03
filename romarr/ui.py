@@ -10445,7 +10445,7 @@ RENDER.update=async()=>{
       }else{
         if(![400,401,403].includes(error.responseStatus))requireFreshCheck();
         await verifyWorkerStatus();
-        say(error.message+(freshCheckRequired?' Check status and run Check now before trying again.':''),true,selector);
+        say(error.message+(freshCheckRequired?' Check status and run Check now before trying again.':''),true,selector,'',false,action);
       }
     }
     finally{
@@ -10552,7 +10552,7 @@ RENDER.update=async()=>{
       if(!currentUpdate()||applyBlocked()||freshCheckRequired||!target)return;
       const candidate=target.channel==='nightly'?target.candidate.slice(0,8):target.candidate;
       if(!confirm('Update ROMarr to '+candidate+' ('+target.channel+')? Downloads in flight will defer the update; otherwise ROMarr restarts itself.'))return;
-      await run(event.currentTarget||event.target,'ApplyUpdate',target);
+      await run(event.currentTarget||event.target,'ApplyUpdate',target,'#up-msg',null,beginGitHubAction());
     };
   }
   let pluginPanelMarkup=pluginMarkup(d);
@@ -10666,7 +10666,7 @@ RENDER.update=async()=>{
   if(waitingForCheck())void poll(!!RENDER.update.deferredChannelCheck);
   scheduleInvalidatedCheck();
   const advancedSay=(text,bad,action)=>say(text,bad,'#up-advanced-message','',false,action);
-  const previewSay=(text,bad)=>say(text,bad,'#up-preview-message');
+  const previewSay=(text,bad,action)=>say(text,bad,'#up-preview-message','',false,action);
   $('#up-channel-save').onclick=async e=>{
     if(!currentUpdate()||channelManaged()||operationBlocked())return;
     if($('#up-channel').selectedOptions?.[0]?.disabled)return;
@@ -11048,6 +11048,7 @@ RENDER.update=async()=>{
   const runPreview=async(button,request)=>{
     if(!currentUpdate()||actionPending()||!canInstall(d.install)||!validPreviewGuard(d.preview_request_guard))return false;
     if(request.id ? request!==unverifiedPreviewRequest||!canRetryPreview(d) : applyBlocked())return false;
+    const action=beginGitHubAction();
     const restoreFocus=typeof document!=='undefined'&&document.activeElement===button;
     previewPending=true;
     previewRetryVerified=false;
@@ -11069,7 +11070,7 @@ RENDER.update=async()=>{
         return true;
       }
       await verifyWorkerStatus(5000);
-      previewSay(result.message||result.error||'Preview action failed.',true);
+      previewSay(result.message||result.error||'Preview action failed.',true,action);
       return false;
     }catch(error){
       if(currentUpdate()){
@@ -11078,7 +11079,7 @@ RENDER.update=async()=>{
           unverifiedPreviewRequest=request;
           previewSay('Couldn’t confirm the preview action. Refresh status before trying again.',true);
         }else{
-          previewSay(error.message,true);
+          previewSay(error.message,true,action);
         }
         await verifyWorkerStatus(5000);
       }

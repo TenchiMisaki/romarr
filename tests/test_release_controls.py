@@ -45,6 +45,15 @@ def test_pr_identity_and_ci_are_explicit(monkeypatch):
     assert result["checks_passed"] and result["source_ref"] == "refs/pull/201/head"
 
 
+@pytest.mark.parametrize("field", ["head", "base"])
+def test_pr_rejects_numeric_sha_even_when_it_has_forty_digits(monkeypatch, field):
+    """Reject malformed GitHub data before requesting checks or using a revision."""
+    row = metadata(monkeypatch)
+    row[field]["sha"] = 10**39
+    with pytest.raises(ValueError, match="GitHub did not return exact source identities"):
+        controls.inspect_pr(201)
+
+
 @pytest.mark.parametrize("checks", [[], [{"name": "CodeRabbit", "status": "completed", "conclusion": "success"}],
     [{"name": "test", "status": "completed", "conclusion": "failure"}],
     [{"name": "test", "status": "in_progress", "conclusion": None}]])
