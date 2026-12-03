@@ -9935,9 +9935,10 @@ RENDER.update=async()=>{
     return candidate?{channel,candidate,check_id:receipt}:null;
   };
   const automatic=(settings,install,preview)=>{
+    if(preview&&settings.auto_update===true)return 'Paused';
+    if(preview&&settings.auto_update===false)return 'OFF';
     if(!install.method&&(!install.kind||install.kind==='none'))return 'Unknown';
     if(install.can_apply!==true)return 'N/A';
-    if(preview)return 'Paused';
     if(['nightly','rc','beta','alpha'].includes(settings.update_channel))return 'N/A';
     if(settings.auto_update_effective===true)return 'ON';
     if(settings.auto_update===false)return 'OFF';
@@ -9946,13 +9947,13 @@ RENDER.update=async()=>{
   const automaticDetail=(label,settings,install,preview)=>{
     if(label==='ON')return 'Automatic Stable updates are enabled. Installation requires an active ROMarr systemd service.';
     if(label==='OFF')return 'Automatic installation is off.';
+    if(preview&&label==='Paused')return 'Automatic installation is paused during a pull request preview.';
     if(install.method==='windows')return 'On Windows, install ROMarr updates manually.';
     if(install.kind==='docker')return 'Update the container image from your Docker host.';
     if(label==='Unknown')return 'ROMarr couldn’t verify automatic update support.';
     if(install.method==='android')return 'Google Play handles beta updates. Update APK installs manually.';
     if(install.method==='lxc')return 'Run the Proxmox LXC updater.';
     if(!install.can_apply)return 'Install ROMarr updates using your original installer.';
-    if(preview)return 'Automatic installation is paused during a pull request preview.';
     if(label==='N/A')return 'Use Update now when an update is available.';
     if(settings.auto_update_reason==='update_check_disabled')return 'Turn on daily checks to install updates automatically.';
     if(settings.auto_update_reason==='development_build')return 'Switch to a Stable release build to use automatic installation.';
@@ -10036,8 +10037,9 @@ RENDER.update=async()=>{
     const lastSuccess=!previewBuild&&!stale&&comparable&&timeLabel(check.last_success_at);
     const canApply=canInstall(install);
     const detected={...install,can_apply:canApply,method:method==='none'?'':method};
-    const auto=automatic({...settings,update_channel:channel},detected,data.preview);
-    const autoDetail=automaticDetail(auto,settings,detected,data.preview);
+    const activePreview=previewBuild||!!data.preview;
+    const auto=automatic({...settings,update_channel:channel},detected,activePreview);
+    const autoDetail=automaticDetail(auto,settings,detected,activePreview);
     const mobilePause=auto==='Paused'?'<span class="update-pause-mobile">'+esc(autoDetail)+'</span>':'';
     const packageDetail=packageDetails[method];
     const methodDetail=packageDetail?.[0]||(method==='lxc'?(data.lxc_channel_switch

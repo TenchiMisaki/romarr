@@ -196,6 +196,27 @@ def test_update_page_git_eligible_keeps_manual_action():
     assert 'id="up-apply"' in html
 
 
+@pytest.mark.parametrize("enabled, label", [(True, "Paused"), (False, "OFF")])
+@pytest.mark.parametrize("kind", ["none", "git", "docker"])
+def test_pr_build_auto_install_status_reflects_the_saved_preference(kind, enabled, label):
+    """Build provenance identifies a preview even without an in-app preview record."""
+    html = _update(_payload(
+        build={"type": "development", "source_repository": "TenchiMisaki/romarr",
+               "source_ref": "refs/pull/77/head", "source_revision": "a" * 40},
+        install={"kind": kind, "can_apply": kind == "git"},
+        preview=None,
+        settings={"update_channel": "nightly", "auto_update": enabled,
+                  "auto_update_effective": False, "auto_update_plugins": True},
+        plugins={"test-plugin": {"version": "1.0.0"}},
+    ))["html"]
+    row = html.split("Install ROMarr updates automatically</th>", 1)[1].split("</tr>", 1)[0]
+    assert f">{label}</span>" in row
+    assert ("Automatic installation is paused during a pull request preview." in row) == enabled
+    plugin_row = html.split("Update ROM Hub plugins automatically</th>", 1)[1].split("</tr>", 1)[0]
+    assert ">ON</span>" in plugin_row
+    assert 'id="up-apply"' not in html
+
+
 @pytest.mark.parametrize("channel,candidate", [("stable", "1.8.2"), ("nightly", "b" * 40)])
 def test_update_page_sends_the_displayed_target(channel, candidate):
     """The actual Update action preserves the full verified release or revision."""
