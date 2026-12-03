@@ -718,6 +718,7 @@ await click('#up-plugins');
 return {message:$('#up-plugin-msg').innerHTML};
 """, _payload(plugins={"example": {"source": "test"}}))
     assert "No plugin updates found." in result["message"]
+    assert 'data-state="current"' in result["message"]
     assert "update-action-error" not in result["message"]
 
 
@@ -910,7 +911,7 @@ return {readsBeforeCheckCompletes,reads,applyVisible:!!$('#up-apply'),message:$(
               check_status={"state": "current", "channel": "stable"}))
     assert result["readsBeforeCheckCompletes"] == 2
     assert result["reads"] == 3 and result["applyVisible"]
-    assert "Update available." in result["message"]
+    assert "Available · v1.8.2" in result["message"]
 
 
 def test_exhausted_channel_wait_keeps_the_running_check_visible():
@@ -1084,7 +1085,7 @@ return {reads,applyVisible:!!$('#up-apply'),message:$('#up-msg').innerHTML};
 """, _payload(install={"kind": "git", "can_apply": True}),
         timer="const timers=[];const setTimeout=callback=>timers.push(callback);")
     assert result["reads"] == 2 and result["applyVisible"]
-    assert "Update available." in result["message"]
+    assert "Available · v1.8.2" in result["message"]
 
 
 @pytest.mark.parametrize("active_preview", [False, True])
@@ -2083,7 +2084,7 @@ return {release:$('#up-msg').innerHTML,warning,before,after:$('#up-plugin-msg').
 """, _payload(worker_reserved=False, plugin_update_pending=False,
               plugins={"Example": {"source":"fixture","commit":"a"*40}}),
         timer="let now=Date.now();Date.now=()=>now;const timers=[];const setTimeout=cb=>timers.push(cb);")
-    assert "Update available." in result["release"]
+    assert "Available · v1.8.2" in result["release"]
     assert "Plugin status is still unverified" in result["warning"]
     assert "Failed: Example" in result["before"]
     assert result["after"] == result["before"] and result["hideWarning"]
@@ -3092,6 +3093,32 @@ return {html:$('#up-settings-card').innerHTML};
 """, _payload(lxc_channel_switch=True, install={"kind": "git", "can_apply": False}))
     assert '<td>Manual</td>' in result["html"]
     assert result["html"].count('Use Switch LXC channel below to check for and install updates.') == 2
+    assert 'Official upgrade guide' not in result["html"]
+
+
+@pytest.mark.parametrize("channel,tag,expected", [
+    ("stable", "v1.9.0", "Available · v1.9.0"),
+    ("beta", "v1.9.0-beta.1", "New build available"),
+    ("nightly", "", "New build available"),
+])
+def test_lxc_check_shows_channel_specific_copy_and_confirms_the_exact_build(channel, tag, expected):
+    result = _update_actions("""
+const label=data.tag||'Nightly '+'a'.repeat(40);
+let prompt;
+globalThis.confirm=text=>{prompt=text;return false;};
+const j=async url=>url.endsWith('/lxc/check')?{
+  ok:true,receipt:'b'.repeat(32),channel:data.selected,tag:data.tag,revision:'a'.repeat(40),label,
+}:data;
+""", """
+$('#up-lxc-channel').value=data.selected;
+await click('#up-lxc-check');
+await click('#up-lxc-apply');
+return {status:$('#up-lxc-check-status').innerHTML,extra:$('#up-lxc-message').innerHTML,prompt};
+""", _payload(lxc_channel_switch=True, selected=channel, tag=tag, worker_reserved=False))
+    assert expected in result["status"] and not result["extra"]
+    if channel != "stable" and tag:
+        assert tag not in result["status"]
+    assert (tag or "Nightly " + "a" * 40) in result["prompt"]
 
 
 def test_lxc_channel_switch_checks_separately_and_sends_exact_confirmed_target():
@@ -3234,6 +3261,7 @@ return {first,last,returned,cleared,requests,empty:$('#up-release-message').inne
                       "url": f"https://github.com/BlizzHacker/romarr/releases/tag/v2.0.{index}"}
                      for index in range(7, 0, -1)]))
     assert result["first"]["html"].count("<li>") == 5
+    assert "v2.0.7" in result["first"]["html"].split("</li>", 1)[0]
     assert result["first"]["range"] == "1–5 of 7"
     assert result["first"]["newer"] and not result["first"]["older"]
     assert result["last"]["html"].count("<li>") == 2
