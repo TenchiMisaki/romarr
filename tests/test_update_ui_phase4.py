@@ -3241,6 +3241,38 @@ return {calls,heading:$('#up-update-heading').innerHTML,
     assert not result["apply"]
 
 
+def test_channel_save_clears_the_previous_inline_release_verdict():
+    """The previous channel's successful verdict must not stay beside Check now."""
+    result = _update_actions("""
+const document={activeElement:null,body:{}};
+let channel='stable', requestId;
+const j=async(url,options)=>{
+  if(url==='/api/v1/config'){
+    channel=JSON.parse(options.body).update_channel;
+    return {};
+  }
+  if(url==='/api/v1/command'){
+    requestId=JSON.parse(options.body).request_id;
+    return {ok:true,state:channel==='stable'?'current':'available'};
+  }
+  return requestId?{...data,settings:{update_channel:channel},
+    check_status:{state:channel==='stable'?'current':'available',channel,last_success_channel:channel,
+      last_success_id:channel,last_success_request_id:requestId}}:data;
+};
+""", """
+await click('#up-check');
+const before=$('#up-msg').innerHTML;
+$('#up-channel').value='beta';
+await click('#up-channel-save');
+return {before,after:$('#up-msg').innerHTML,heading:$('#up-update-heading').innerHTML,
+  confirmation:$('#up-advanced-message').innerHTML};
+""", _payload())
+    assert 'data-state="current"' in result["before"]
+    assert not result["after"]
+    assert "Update available" in result["heading"]
+    assert "Channel saved." in result["confirmation"]
+
+
 def test_advanced_current_channel_result_keeps_update_verdict_in_overview():
     """Confirm the save in Advanced and display the update verdict in the overview."""
     result = _update_actions("""

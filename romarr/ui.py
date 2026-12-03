@@ -10562,6 +10562,7 @@ RENDER.update=async()=>{
       delete RENDER.update.deferredChannelCheck;
       if(currentUpdate()){
         channelEdited=false;
+        say('');
         requireFreshCheck();
         d={...d,settings:{...d.settings,update_channel:channel},
           check_status:{...d.check_status,channel,state:'unknown',reason:'channel_saved',latest_revision:''}};
