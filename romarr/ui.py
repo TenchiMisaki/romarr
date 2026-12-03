@@ -5412,9 +5412,7 @@ const updateChannelName=channel=>({stable:'Stable',rc:'Release candidate',beta:'
 const updateVerdict=check=>{
   const state=check&&typeof check.state==='string'?check.state:'unknown';
   const nightly=check&&check.channel==='nightly';
-  if(state==='available')return {state,label:'yes',note:nightly
-    ?'A newer official Nightly revision was verified against this running build.'
-    :'A newer stable release was found by the last successful check.'};
+  if(state==='available')return {state,label:'yes',note:''};
   if(state==='current')return {state,label:'no',note:nightly
     ?'The running Nightly revision matches the last verified official main revision.'
     :'The last successful comparison found this running release current.'};
@@ -10023,7 +10021,6 @@ RENDER.update=async()=>{
       :check.in_progress?'Comparing the installed build with the selected channel.'
       :stale?'The installed build or update channel changed. A fresh check is needed.'
       :state==='never_checked'?'ROMarr hasn’t checked for updates yet.'
-      :state==='available'&&channel!=='stable'&&!nightly?'A newer release is available on this channel.'
       :state==='current'&&nightly?'Your installed commit matches the last verified commit on main.'
       :verdict.note;
     const info=(title,value,valueClass='')=>'<div><span>'+esc(title)+'</span><strong'
@@ -10054,7 +10051,7 @@ RENDER.update=async()=>{
     const mobileMethod=packageDetail||methodLinks||method==='git'||method==='lxc'
       ?'<span class="update-package-mobile">'+esc(methodDetail)+methodLinks+'</span>':'';
     $('#up-update-heading').innerHTML='<h2 id="update-heading">'+(previewBuild?'Updates':labels[state])+'</h2>'
-      +(previewBuild?'':'<p class="help">'+esc(note)+'</p>');
+      +(previewBuild||!note?'':'<p class="help">'+esc(note)+'</p>');
     const focusedAction=typeof document==='undefined'?null:
       ['#up-check','#up-apply','#up-status-retry','#up-preview-retry','#up-preview-dismiss'].find(selector=>{
         const action=$(selector);

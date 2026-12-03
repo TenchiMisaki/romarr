@@ -140,22 +140,26 @@ def _payload(**overrides) -> dict:
     return result
 
 
-@pytest.mark.parametrize("state,label", [
-    ("current", "Up to date"), ("never_checked", "Update check pending"),
-    ("unknown", "Update status unverified"), ("error", "Update check failed"),
+@pytest.mark.parametrize("state,label,note", [
+    ("current", "Up to date", "The last successful comparison found this running release current."),
+    ("never_checked", "Update check pending", "ROMarr hasn’t checked for updates yet."),
+    ("unknown", "Update status unverified", "The running build or channel could not be compared reliably."),
+    ("error", "Update check failed", "The latest update check failed. Retained release information may be stale."),
 ])
-def test_update_page_renders_each_nonavailable_verdict(state, label):
+def test_update_page_renders_each_nonavailable_verdict(state, label, note):
     """A false Boolean alone must never mean a successful current check."""
     html = _update(_payload(check_status={"state": state}))["html"]
-    assert 'id="update-heading">' + label + "</h2>" in html
+    assert f'id="update-heading">{label}</h2><p class="help">{note}</p>' in html
     assert "<span>Last known release</span>" in html or state == "current"
     assert 'class="update-newer"' not in html
 
 
-def test_update_page_available_uses_positive_check_not_legacy_boolean():
+@pytest.mark.parametrize("channel", ["stable", "beta"])
+def test_update_page_available_uses_positive_check_not_legacy_boolean(channel):
     """A validated available state drives the tile, not a cached Boolean."""
-    html = _update(_payload(check_status={"state": "available"},
-                            update_available=False))["html"]
+    html = _update(_payload(check_status={"state": "available", "channel": channel},
+                            settings={"update_channel": channel}, update_available=False))["html"]
+    assert 'id="update-heading">Update available</h2><p' not in html
     assert 'id="update-heading">Update available</h2>' in html
     assert '<span>Latest release</span><strong class="update-newer">1.8.2</strong>' in html
 
@@ -254,9 +258,7 @@ return {before,after:$('#up-check-indicator').innerHTML,heading:$('#up-update-he
   comparison:$('#up-version-comparison').innerHTML};
 """, _payload(check_status={"state": "current", "channel": "stable"}))
     assert not rendered["before"] and not rendered["after"]
-    assert 'id="update-heading">Update available</h2>' in rendered["heading"]
-    assert "1.8.2" not in rendered["heading"]
-    assert "2026-12-03" not in rendered["heading"]
+    assert rendered["heading"] == '<h2 id="update-heading">Update available</h2>'
     assert '<strong class="update-newer">1.8.2</strong>' in rendered["comparison"]
     assert "2026-12-03" not in rendered["comparison"]
     checking = _update(_payload(check_status={"state": "current", "in_progress": True}))["html"]
@@ -541,7 +543,8 @@ def test_nightly_update_page_shows_verified_revisions_without_stable_tag_fallbac
     ))["html"]
     assert "<span>Installed build</span><strong>aaaaaaaa</strong>" in html
     assert '<span>Latest Nightly revision</span><strong class="update-newer">bbbbbbbb</strong>' in html
-    assert "A newer official Nightly revision was verified" in html
+    assert 'id="update-heading">Update available</h2>' in html
+    assert 'id="update-heading">Update available</h2><p' not in html
     assert "<strong>1.8.1</strong>" not in html
     assert 'id="up-apply"' not in html
 
