@@ -11034,7 +11034,9 @@ RENDER.update=async()=>{
     try{
       const catalogue=await updateRequest('/api/v1/update/releases?channel=alpha');
       if(!currentUpdate()||!Array.isArray(catalogue.items))return;
-      const available=new Set(catalogue.items.map(item=>item.stage));
+      // The release catalogue also accepts more stable stages for each channel.
+      const stages=['alpha','beta','rc','stable'];
+      const available=new Set(catalogue.items.flatMap(item=>stages.slice(0,stages.indexOf(item.stage)+1)));
       for(const option of channelSelect.options){
         // Keep a saved choice visible even when it is no longer offered.
         const missing=option.value!=='nightly'&&!available.has(option.value);

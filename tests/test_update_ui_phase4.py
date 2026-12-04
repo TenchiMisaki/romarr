@@ -1005,7 +1005,8 @@ return {aborted:signal.aborted,reads,checkDisabled:$('#up-check').disabled,
     assert not result["applyVisible"] and result["retry"]
 
 
-def test_inline_update_shows_success_only_after_its_worker_passes_health_checks():
+@pytest.mark.parametrize("completion_id", ["test-update", "different"])
+def test_inline_update_shows_success_only_after_its_worker_passes_health_checks(completion_id):
     """Match the completion receipt before replacing the heading."""
     result = _update_actions("""
 const document={activeElement:null,body:{}};
@@ -1022,23 +1023,20 @@ const j=async url=>{
 """, """
 await click('#up-apply');
 const restarting=$('#up-update-heading').innerHTML;
-update={...running,update_log:'START: different; target=refs/tags/v1.21.0\\n'
-  +'STATUS: APPLIED; two health passes succeeded'};
-await globalThis.pollUpdateStatus(true);
 update={...running,latest_version:'',check_status:{state:'unknown',channel:'stable',reason:'build_or_channel_changed'}};
 await globalThis.pollUpdateStatus(true);
 const unrelated=$('#up-update-heading').innerHTML;
 const duringComparison=$('#up-version-comparison').innerHTML;
 update={...running,running_version:'1.21.0',worker_reserved:false,
   check_status:{state:'unknown',channel:'stable',reason:'build_or_channel_changed'},
-  update_log:'START: test-update; target=refs/tags/v1.21.0\\nSTATUS: APPLIED; two health passes succeeded'};
+  update_log:'START: '+data.completion_id+'; target=refs/tags/v1.21.0\\nSTATUS: APPLIED; two health passes succeeded'};
 await globalThis.pollUpdateStatus(true);
 const finished=$('#up-update-heading').innerHTML;
 const comparison=$('#up-version-comparison').innerHTML;
 update={...update,install:{...update.install,commit:'different-build'}};
 await globalThis.pollUpdateStatus(true);
 return {restarting,unrelated,duringComparison,finished,comparison,changed:$('#up-update-heading').innerHTML};
-""", _payload(latest_version="1.21.0", worker_reserved=False,
+""", _payload(latest_version="1.21.0", worker_reserved=False, completion_id=completion_id,
               install={"kind":"git", "can_apply":True},
               check_status={"state":"available","channel":"stable","last_success_id":"checked"}),
         expose_poll=True,
@@ -1047,9 +1045,12 @@ return {restarting,unrelated,duringComparison,finished,comparison,changed:$('#up
     assert 'class="update-check-icon update-install-spinner" data-state="checking"' in result["restarting"]
     assert result["unrelated"] == result["restarting"]
     assert '<span>Latest release</span><strong class="update-newer">1.21</strong>' in result["duringComparison"]
-    assert '<h2 id="update-heading">Up to date</h2>' == result["finished"]
-    assert '<span>Latest release</span><strong>1.21</strong>' in result["comparison"]
-    assert '<h2 id="update-heading">Update status unverified</h2>' == result["changed"]
+    if completion_id == "test-update":
+        assert '<h2 id="update-heading">Up to date</h2>' == result["finished"]
+        assert '<span>Latest release</span><strong>1.21</strong>' in result["comparison"]
+        assert '<h2 id="update-heading">Update status unverified</h2>' == result["changed"]
+    else:
+        assert '<h2 id="update-heading">Update status unverified</h2>' == result["finished"]
 
 
 def test_prelaunch_status_cannot_clear_the_new_worker():
@@ -1214,18 +1215,29 @@ def test_manual_check_keyboard_focus_follows_the_enabled_action(busy):
     """Restore keyboard focus to Check now or the available Refresh status."""
     result = _update_actions("""
 const document={activeElement:null,body:{}};
-let reads=0;
+let reads=0, commandStarted, finishCheck;
+const started=new Promise(resolve=>{commandStarted=resolve;});
+const reply=new Promise(resolve=>{finishCheck=resolve;});
 const j=async url=>{
-  if(url==='/api/v1/command')return data.busy?{ok:false,busy:true}:{ok:true,state:'current'};
+  if(url==='/api/v1/command'){
+    commandStarted();
+    return reply;
+  }
   if(++reads===1)return data;
   return {...data,check_status:{...data.check_status,in_progress:data.busy}};
 };
 """, """
 document.activeElement=$('#up-check');
-await click('#up-check');
-return {focused:['#up-check','#up-status-retry'].find(id=>document.activeElement===$(id)),
+const pending=click('#up-check');
+await started;
+const wasDisabled=$('#up-check').disabled;
+document.activeElement=document.body;
+finishCheck(data.busy?{ok:false,busy:true}:{ok:true,state:'current'});
+await pending;
+return {wasDisabled,focused:['#up-check','#up-status-retry'].find(id=>document.activeElement===$(id)),
   enabled:document.activeElement?.disabled===false};
 """, _payload(busy=busy, check_status={"state": "current"}))
+    assert result["wasDisabled"]
     assert result["focused"] == ("#up-status-retry" if busy else "#up-check")
     assert result["enabled"]
 
@@ -3546,7 +3558,11 @@ let requests=0;
 const j=async url=>{
   if(url.startsWith('/api/v1/update/releases')){
     requests++;
-    return {items:url.endsWith('stable')?data.rows:[]};
+    if(url.endsWith('stable'))return {items:data.rows};
+    if(url.endsWith('beta'))return {items:data.rows.map(row=>({
+      ...row,tag:row.tag.replace('v2.0.','v3.0.'),url:row.url.replace('v2.0.','v3.0.')
+    }))};
+    return {items:[]};
   }
   return data;
 };
@@ -3561,11 +3577,17 @@ await click('#up-releases-older');
 const last=snapshot();
 await click('#up-releases-newer');
 const returned=snapshot();
+await click('#up-releases-older');
+const beforeSwitch=snapshot();
 channel.value='beta';
 channel.onchange();
 const cleared=pages.hidden&&!list.innerHTML;
 await click('#up-releases');
-return {first,last,returned,cleared,requests,empty:$('#up-release-message').innerHTML};
+const switched=snapshot();
+channel.value='rc';
+channel.onchange();
+await click('#up-releases');
+return {first,last,returned,beforeSwitch,cleared,switched,requests,empty:$('#up-release-message').innerHTML};
 """, _payload(rows=[{"tag": f"v2.0.{index}", "stage": "stable",
                       "url": f"https://github.com/BlizzHacker/romarr/releases/tag/v2.0.{index}"}
                      for index in range(7, 0, -1)]))
@@ -3580,8 +3602,14 @@ return {first,last,returned,cleared,requests,empty:$('#up-release-message').inne
     assert result["last"]["range"] == "6–7 of 7"
     assert result["last"]["older"] and not result["last"]["newer"]
     assert result["returned"] == result["first"]
-    assert result["cleared"] and result["requests"] == 3
-    assert "Beta is no longer available." in result["empty"]
+    assert result["beforeSwitch"] == result["last"]
+    assert result["cleared"] and result["requests"] == 4
+    assert re.findall(r'<a[^>]*>(v[\d.]+)', result["switched"]["html"]) == [
+        "v3.0.7", "v3.0.6", "v3.0.5", "v3.0.4", "v3.0.3",
+    ]
+    assert result["switched"]["range"] == "1–5 of 7"
+    assert result["switched"]["newer"] and not result["switched"]["older"]
+    assert "Release candidate is no longer available." in result["empty"]
 
 
 def test_preview_check_uses_pull_request_endpoint_and_preserves_source_revision():
@@ -3750,13 +3778,18 @@ return {message:$('#up-pr-inspection-message').innerHTML,
     assert "update-check-icon" not in got["message"]
     assert not got["result"] and got["enabled"]
 
-def test_advanced_catalogue_disables_actions_for_an_unavailable_saved_channel():
-    """Keep the saved choice visible until the owner selects a published channel."""
+@pytest.mark.parametrize("stage,available", [
+    ("stable", ["stable", "rc", "beta", "alpha", "nightly"]),
+    ("rc", ["rc", "beta", "alpha", "nightly"]),
+    ("beta", ["beta", "alpha", "nightly"]),
+    ("alpha", ["alpha", "nightly"]),
+])
+def test_advanced_catalogue_keeps_eligible_channels_available(stage, available):
+    """Keep fallback channels selectable and retain visibility of a saved choice."""
     got = _update_actions("""
 let toggle;
-const stable={value:'stable'}, alpha={value:'alpha'}, beta={value:'beta'};
 const j=async url=>{
-  if(url.endsWith('channel=alpha'))return {items:[{stage:'stable'}]};
+  if(url.endsWith('channel=alpha'))return {items:[{stage:data.stage}]};
   root.querySelector=()=>({
     open:true,
     addEventListener:(name,handler)=>{if(name==='toggle')toggle=handler;},
@@ -3765,24 +3798,30 @@ const j=async url=>{
 };
 """, """
 const channel=$('#up-channel');
-channel.value='alpha';
-channel.options=[stable,alpha,beta];
+channel.value='beta';
+channel.options=['stable','rc','beta','alpha','nightly'].map(value=>({value}));
 Object.defineProperty(channel,'selectedOptions',{
   get:()=>channel.options.filter(option=>option.value===channel.value),
 });
 toggle();
 await new Promise(resolve=>setImmediate(resolve));
+const enabled=channel.options.filter(option=>!option.disabled).map(option=>option.value);
+const visible=channel.options.filter(option=>!option.hidden).map(option=>option.value);
 const hidden=$('#up-releases').hidden;
 const disabled=$('#up-channel-save').disabled;
 const message=$('#up-advanced-message').innerHTML;
-channel.value='stable';
+channel.value='alpha';
 channel.onchange();
-return {hidden,disabled,message,saved:alpha.hidden===false&&alpha.disabled,
-  omitted:beta.hidden,switched:!$('#up-channel-save').disabled&&!$('#up-releases').hidden};
-""", _payload(settings={"update_channel": "alpha"}))
-    assert got["hidden"] and got["disabled"] and got["saved"] and got["omitted"]
-    assert "Alpha is no longer available. Choose another channel." in got["message"]
+return {enabled,visible,hidden,disabled,message,
+  switched:!$('#up-channel-save').disabled&&!$('#up-releases').hidden};
+""", _payload(stage=stage, settings={"update_channel": "beta"}))
+    beta_unavailable = "beta" not in available
+    assert got["enabled"] == available
+    assert set(got["visible"]) == set(available) | {"beta"}
+    assert got["hidden"] is beta_unavailable and got["disabled"] is beta_unavailable
+    assert ("Beta is no longer available." in got["message"]) is beta_unavailable
     assert got["switched"]
+
 
 def test_status_refresh_updates_nightly_release_controls():
     """A channel saved elsewhere also updates the controls on this page."""

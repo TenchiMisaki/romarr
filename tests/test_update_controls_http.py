@@ -59,23 +59,23 @@ def test_preview_check_reports_the_installed_pull_request(endpoint, monkeypatch,
 
 @pytest.mark.parametrize("channel,tag,expected", [
     ("stable", "v1.21.0", "v1.21.0 is available."),
+    ("alpha", "v1.21.0", "New build available."),
     ("nightly", "", "New build available."),
     ("beta", None, "No Beta build is available."),
     ("stable", "rate-limited", "Couldn’t load information from GitHub. Please try again later."),
 ])
 def test_official_update_check_on_preview_reports_the_selected_channel(endpoint, monkeypatch, channel, tag, expected):
     """A manual preview check looks up the saved channel without allowing an update."""
-    from romarr import lxc_update
-
-    def find_target(selected):
-        assert selected == channel
+    def github_metadata(path):
         if tag == "rate-limited":
             raise release_controls.GitHubMetadataError()
-        if tag is None:
-            raise lxc_update.NoChannelBuild("No matching release was found")
-        return lxc_update.Target(selected, tag, "b" * 40)
+        if channel == "nightly":
+            assert path == "/commits/main"
+            return {"sha": "b" * 40}
+        assert path == "/releases?per_page=60&page=1"
+        return [{"tag_name": tag}] if tag else []
 
-    monkeypatch.setattr(lxc_update, "find_target", find_target)
+    monkeypatch.setattr(release_controls, "_get", github_metadata)
     monkeypatch.setattr(app_module, "get_build_info", lambda _: {
         "type": "development", "source_ref": "refs/pull/42/head",
         "source_repository": "Example/romarr", "source_revision": "a" * 40,

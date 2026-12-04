@@ -9829,18 +9829,22 @@ class ROMarr:
 
                 # A manual channel lookup can describe an official build without
                 # treating it as an update to the installed preview.
-                from . import lxc_update
                 try:
-                    target = lxc_update.find_target(channel)
-                except lxc_update.NoChannelBuild:
-                    channel_name = {"rc": "Release candidate"}.get(channel, channel.title())
-                    return {**preview_status, "message": f"No {channel_name} build is available."}
+                    if channel == "nightly":
+                        from . import lxc_update
+                        tag = lxc_update.find_target(channel).tag
+                    else:
+                        releases = release_controls.releases(channel)
+                        tag = releases[0]["tag"] if releases else None
                 except ValueError as exc:
                     return {**preview_status, "ok": False, "message": str(exc)}
                 with self._lock:
                     if self._effective_update_channel(self.store.settings) != channel:
                         return {**preview_status, "ok": False, "message": "Channel changed during the check. Try again."}
-                message = (target.tag + " is available." if channel == "stable" else "New build available.")
+                if tag is None:
+                    channel_name = {"rc": "Release candidate"}.get(channel, channel.title())
+                    return {**preview_status, "message": f"No {channel_name} build is available."}
+                message = (tag + " is available." if channel == "stable" else "New build available.")
                 return {**preview_status, "message": message}
             if channel == "nightly":
                 from . import nightly, selfupdate
