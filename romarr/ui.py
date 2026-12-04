@@ -799,7 +799,8 @@ html:not(.sidebar-ready):has(#fallback-accent-5:checked){--accent:#7bd88f;}
   .update-plugin-header #up-plugin-status-slot{grid-column:1/-1;grid-row:2;margin-inline-start:0;text-align:start}
   .update-plugin-header #up-plugin-msg .update-check-status{justify-content:flex-start}
 }
-#up-plugin-progress .update-check-icon[data-state="checking"]{display:inline-block;vertical-align:middle;border-color:currentColor;border-right-color:transparent}
+#up-plugin-progress .update-check-icon{display:inline-block;vertical-align:middle}
+:is(#up-check-indicator,#up-plugin-progress) .update-check-icon[data-state="checking"]{border-color:currentColor;border-right-color:transparent}
 .update-plugin-table th:last-child{width:42%}
 .update-plugin-table :is(th,td):not(:first-child){text-align:center}
 .update-plugin-table td{vertical-align:middle;overflow-wrap:anywhere}
@@ -9912,6 +9913,11 @@ RENDER.update=async()=>{
     $('#up-status-retry').onclick=()=>{if(currentUpdate())go('update');};
     return;
   }
+  const CHECK_MINIMUM_MS=2000;
+  const finishCheckFeedback=started=>{
+    const remaining=CHECK_MINIMUM_MS-(performance.now()-started);
+    if(remaining>0)return new Promise(resolve=>setTimeout(resolve,remaining));
+  };
   let topCheckPending=false;
   let manualCheckPending=false, channelSavePending=false, applyPending=false, previewPending=false;
   let pendingInstallTarget=null, updatedTarget=null;
@@ -10005,7 +10011,7 @@ RENDER.update=async()=>{
     if(settings.auto_update_reason==='development_build')return 'Switch to a Stable release build to use automatic installation.';
     return autoApplyDetail(settings,install);
   };
-  let pluginResults=new Map(), checkedPlugins={}, checkingPlugins=false, updatingPlugins=false;
+  let pluginResults=new Map(), checkedPlugins={}, checkingPlugins=false, updatingPlugins=false, pluginCheckCurrent=false;
   const expandedPlugins=new Set();
   const persistedPluginStatus={
     current:{text:'Up to date',tone:'current',icon:'✓'},
@@ -10052,7 +10058,7 @@ RENDER.update=async()=>{
       +'<div id="up-plugin-status-slot"></div>'
       +(installed.length?'<div class="update-check-row">'
         +'<span id="up-plugin-progress" role="status"></span>'
-        +'<button class="btn ghost" id="up-plugins">'+(pluginCanUpdate(data)?'Update plugins':'Check now')
+        +'<button class="btn ghost" id="up-plugins">'+(!checkingPlugins&&pluginCanUpdate(data)?'Update plugins':'Check now')
         +'</button></div>':'')+'</div>'
       +'<div class="update-plugin-table" role="region" tabindex="0" aria-label="Installed plugin details"><table role="table"><thead><tr>'
       +'<th scope="col">Plugin</th><th scope="col">Installed version</th><th scope="col">Status</th><th scope="col">Details</th></tr></thead><tbody>'
@@ -10073,11 +10079,12 @@ RENDER.update=async()=>{
       +'</tbody></table></div></section>';
   };
   let settingsMarkup='';
-  const paintCheckIndicator=state=>{
+  const checkIndicatorMarkup=state=>{
     const glyph={checking:'',current:'✓',warning:'✕'}[state];
-    $('#up-check-indicator').innerHTML=glyph===undefined?''
-      :'<span class="update-check-icon" data-state="'+state+'">'+glyph+'</span>';
+    return glyph===undefined?''
+      :'<span class="update-check-icon" data-state="'+state+'" aria-hidden="true">'+glyph+'</span>';
   };
+  const paintCheckIndicator=state=>{$('#up-check-indicator').innerHTML=checkIndicatorMarkup(state);};
   const renderSummary=data=>{
     const settings=data.settings||{}, install=data.install||{}, check=data.check_status||{};
     const lxcSection=$('#up-lxc-section'), lxcResult=$('#up-lxc-result');
@@ -10538,6 +10545,7 @@ RENDER.update=async()=>{
     }
     syncAdvancedActions();
     button.disabled=true;
+    const started=topCheck?performance.now():null;
     if(topCheck)showTopCheck();
     else say(manualCheck?'Checking for updates…':'',false,selector,manualCheck?'checking':'');
     if(target){
@@ -10554,6 +10562,7 @@ RENDER.update=async()=>{
       if(name==='UpdateCheck'){
         if(result.error&&!result.busy)throw Error(result.error);
         const refreshed=await refresh();
+        if(topCheck&&currentUpdate())await finishCheckFeedback(started);
         if(!currentUpdate())return;
         if(result.busy){
           if(!refreshed){
@@ -10591,6 +10600,7 @@ RENDER.update=async()=>{
       if(manualCheck){
         const recoveringRequest=freshCheckRequest;
         const refreshed=await refresh(false,5000);
+        if(topCheck&&currentUpdate())await finishCheckFeedback(started);
         if(!currentUpdate())return;
         if(!refreshed){
           statusRetryRequired=true;
@@ -10673,12 +10683,19 @@ RENDER.update=async()=>{
       const restoreFocus=typeof document!=='undefined'&&document.activeElement===button;
       manualCheckPending=true;
       bindCheck();
+      const started=performance.now();
       showTopCheck();
       try{
         const result=await updateRequest('/api/v1/update/pr-preview/check',{cache:'no-store'},12000);
+        if(!currentUpdate())return;
+        await finishCheckFeedback(started);
+        if(!currentUpdate())return;
         say(result.message,false,'#up-msg',result.state==='available'?'info':result.state,
-          result.state==='available'||result.state==='unavailable');
+          result.state==='available'||result.state==='unavailable',action,result.state==='current');
       }catch(error){
+        if(!currentUpdate())return;
+        await finishCheckFeedback(started);
+        if(!currentUpdate())return;
         if(error.responseStatus===409)say(error.message,false,'#up-msg','unavailable',true);
         else say(error.message===gitHubFailure?gitHubFailure:'Couldn’t check for updates.',true,'#up-msg','',false,action);
       }finally{
@@ -10744,8 +10761,11 @@ RENDER.update=async()=>{
     const progress=$('#up-plugin-progress');
     const busy=updatingPlugins||checkingPlugins||d.plugin_update_pending===true
       ||applyPending||pendingWorker!==null||d.worker_reserved===true;
-    const indicator=busy?'<span class="update-check-icon" data-state="checking" aria-hidden="true"></span>'
-      +'<span class="update-check-status-text">'+(checkingPlugins?'Checking plugin updates':'Update in progress')+'</span>':'';
+    const checks=Object.values(d.plugins||{});
+    const current=pluginCheckCurrent&&checks.length&&checks.every(plugin=>plugin.update_check?.status==='current');
+    const indicator=busy?checkIndicatorMarkup('checking')
+      +'<span class="update-check-status-text">'+(checkingPlugins?'Checking plugin updates':'Update in progress')+'</span>'
+      :current?checkIndicatorMarkup('current')+'<span class="update-check-status-text">Plugins are up to date</span>':'';
     if(progress&&progress.innerHTML!==indicator)progress.innerHTML=indicator;
     if(button)button.disabled=pluginBlocked()||checkingPlugins;
   }
@@ -10774,7 +10794,9 @@ RENDER.update=async()=>{
     button.onclick=async()=>{
       if(!currentUpdate()||pluginBlocked()||checkingPlugins)return;
       const restoreFocus=typeof document!=='undefined'&&document.activeElement===button;
+      pluginCheckCurrent=false;
       if(!pluginCanUpdate(d)){
+        const started=performance.now();
         checkingPlugins=true;
         syncPluginActions();
         say('',false,'#up-plugin-msg');
@@ -10786,6 +10808,11 @@ RENDER.update=async()=>{
             pluginInventoryStale=true;
             pluginInventoryGeneration++;
             await refreshPlugins();
+          }
+          if(!currentUpdate())return;
+          await finishCheckFeedback(started);
+          if(!currentUpdate())return;
+          if(result.ok){
             if(!pluginInventoryStale){
               const statuses=Object.values(d.plugins||{}).map(plugin=>plugin.update_check?.status);
               if(statuses.includes('failed'))
@@ -10793,12 +10820,14 @@ RENDER.update=async()=>{
               else if(statuses.includes('available'))
                 say('Plugin updates available',false,'#up-plugin-msg','available');
               else if(statuses.length&&statuses.every(status=>status==='current'))
-                say('Plugins are up to date',false,'#up-plugin-msg','current');
+                pluginCheckCurrent=true;
               else
                 say('Plugin check incomplete.',false,'#up-plugin-msg','info');
             }
           }else if(!result.busy)say(result.message,true,'#up-plugin-msg');
         }catch(error){
+          if(!currentUpdate())return;
+          await finishCheckFeedback(started);
           if(currentUpdate())say('Plugin check failed.',true,'#up-plugin-msg');
         }finally{
           checkingPlugins=false;

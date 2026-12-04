@@ -254,11 +254,11 @@ await checking;
 return {spinner,runningText,runningHeading,icon:$('#up-check-indicator').innerHTML,
   heading:$('#up-update-heading').innerHTML,message:$('#up-msg').innerHTML};
 """, _payload(result=result))
-    assert 'data-state="checking"></span>' in rendered["spinner"]
+    assert 'data-state="checking" aria-hidden="true"></span>' in rendered["spinner"]
     assert "Checking for updates…" in rendered["runningHeading"]
     assert "Up to date" not in rendered["runningHeading"]
     assert not rendered["runningText"]
-    assert f'data-state="{finished}">' in rendered["icon"]
+    assert f'data-state="{finished}" aria-hidden="true">' in rendered["icon"]
     assert ("✓" if finished == "current" else "✕") in rendered["icon"]
     message = "Update available" if result == "available" else "Could not check releases."
     assert message in rendered["heading"] + rendered["message"]
@@ -733,7 +733,8 @@ const j=async(path,options)=>{
   console.log(JSON.stringify([before,afterFailure,message,Boolean($('#up-apply'))]));
 })().catch(e=>{console.error(String(e));process.exitCode=1;});
 """
-    source = setup + _helpers() + ui.JS[start:stop] + exercise
+    renderer = ui.JS[start:stop].replace("const CHECK_MINIMUM_MS=2000;", "const CHECK_MINIMUM_MS=0;")
+    source = setup + _helpers() + renderer + exercise
     before, after_failure, message, after_success = json.loads(_node(source, _payload(
         install={"kind": "git", "can_apply": True},
         check_status={"state": "available", "last_success_id": "checked"}, failure=failure,
@@ -759,7 +760,8 @@ def _update_actions(setup: str, exercise: str, payload: dict, *, timer=None, exp
     if timer:
         fixture = fixture.replace("const setTimeout=()=>{};", timer)
     date_helpers = ui.JS[ui.JS.index("const _parseUtc="):ui.JS.index("let PLATFORMS=")]
-    renderer = ui.JS[start:stop]
+    # Action-state tests use manual clocks for polling and bypass the visual hold.
+    renderer = ui.JS[start:stop].replace("const CHECK_MINIMUM_MS=2000;", "const CHECK_MINIMUM_MS=0;")
     if expose_poll:
         anchor = "  function bindCheck(){"
         assert renderer.count(anchor) == 1
