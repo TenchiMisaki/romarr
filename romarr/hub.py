@@ -212,10 +212,11 @@ def _installed_slugs(registry) -> dict:
             # The installed version lives in the plugin's own manifest.
             slug = getattr(p, "slug", None)
             manifest = getattr(p, "manifest", {}) or {}
+            metadata = manifest.get("plugin", manifest) if isinstance(manifest, dict) else {}
             if slug:
                 out[slug] = {
                     "enabled": bool(getattr(p, "enabled", True)),
-                    "version": manifest.get("version", "") if isinstance(manifest, dict) else "",
+                    "version": metadata.get("version", "") if isinstance(metadata, dict) else "",
                     "commit": (getattr(p, "commit", "") or "")[:8],
                 }
     except Exception:

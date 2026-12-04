@@ -86,7 +86,7 @@ def test_update_inventory_uses_installed_manifest_versions(monkeypatch, tmp_path
     (tmp_path / "state.json").write_text(
         '{"local":{"source":"fixture","ref":"main"},"legacy":{"source":"other"}}')
     registry = SimpleNamespace(Registry=lambda home: SimpleNamespace(installed=lambda: [
-        SimpleNamespace(slug="local", manifest={"version": "1.2.3"}),
+        SimpleNamespace(slug="local", manifest={"plugin": {"version": "1.2.3"}}),
         SimpleNamespace(slug="untracked", manifest={"version": "2.0.0"}),
     ]))
     monkeypatch.setattr(hub, "_import", lambda: (None, registry))

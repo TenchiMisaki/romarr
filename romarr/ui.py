@@ -652,12 +652,9 @@ html:not(.sidebar-ready):has(#fallback-accent-5:checked){--accent:#7bd88f;}
 #up-msg:has(>.update-check-status-text){position:absolute}
 .update-lxc-controls{display:flex;align-items:center;flex-wrap:wrap;gap:8px}
 .update-lxc-controls select{max-width:100%}
-#up-lxc-check-status{flex:1 1 12rem}
 .update-lxc-action{min-width:0}
 .update-lxc-action .btn{white-space:nowrap}
 .update-lxc-action .btn[hidden]{display:none}
-.update-lxc-install:not(:has(button:not([hidden]))):not(:has(#up-lxc-message:not(:empty))):not(:has(#up-lxc-result:not(:empty))){display:none}
-.update-lxc-install{margin-top:8px}
 .update-head h2{font-size:24px;line-height:1.2}
 .card .update-head p.help{margin:6px 0 0;line-height:1.45}
 #up-update-actions{grid-column:1/-1}
@@ -668,6 +665,8 @@ html:not(.sidebar-ready):has(#fallback-accent-5:checked){--accent:#7bd88f;}
 .update-head:has(#update-heading[data-installing]) #up-update-actions{grid-area:1/2;justify-content:flex-end;margin-top:0}
 #up-poll-msg:not(:empty){grid-column:1/-1}
 .update-heading-group{display:grid;gap:6px;min-width:0}
+#up-lxc-status:empty,#up-lxc-result:empty{display:none}
+#up-lxc-status p{margin:0;overflow-wrap:anywhere}
 .update-heading-group #up-poll-msg:not(:empty){margin:0}
 .update-heading-group #up-poll-msg:empty{display:none}
 #up-poll-msg p{margin:0;overflow-wrap:anywhere}
@@ -677,9 +676,6 @@ html:not(.sidebar-ready):has(#fallback-accent-5:checked){--accent:#7bd88f;}
 .update-head:has(#up-apply:not(:disabled),#update-heading[data-installing]) .update-check-row{display:none}
 .update-check-row .btn{white-space:nowrap}
 #up-lxc-section h4{margin-bottom:10px}
-#up-lxc-message:not(:empty){margin-top:10px}
-#up-lxc-message p{margin:0;font-size:.875rem;line-height:1.4;overflow-wrap:anywhere}
-#up-lxc-message p:not(.update-action-error){color:var(--fg-2)}
 .update-check-label{color:var(--fg-2);font:inherit;font-size:12px;font-weight:400;white-space:nowrap}
 .update-check-label.detail{white-space:normal;overflow-wrap:anywhere}
 @media(max-width:380px){
@@ -687,11 +683,11 @@ html:not(.sidebar-ready):has(#fallback-accent-5:checked){--accent:#7bd88f;}
   .update-check-row .btn{padding-inline:12px}
 }
 #up-update-actions:empty{display:none}
-#up-lxc-check-status,#up-plugin-msg{position:relative}
+#up-plugin-msg{position:relative}
 .update-check-row .btn,.update-advanced-controls .btn,#up-lxc-check{flex-shrink:0}
 #up-plugin-status-slot:empty,#up-plugin-status-slot:has(#up-plugin-msg:empty),#up-release-message:empty,#up-pr-catalogue-message:empty,#up-pr-inspection-message:empty{display:none}
-.update-advanced-controls [role=status],#up-lxc-check-status{min-width:0;overflow-wrap:anywhere}
-.update-advanced-controls [role=status] p,#up-plugin-msg p,#up-lxc-check-status p{margin:0}
+.update-advanced-controls [role=status]{min-width:0;overflow-wrap:anywhere}
+.update-advanced-controls [role=status] p,#up-plugin-msg p p{margin:0}
 .update-check-status-text{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
 #up-lxc-check-status .update-check-status,#up-plugin-msg .update-check-status{display:flex;align-items:center;gap:6px;margin:0;line-height:1.25;overflow-wrap:anywhere}
 .update-check-icon{flex:none;width:1em;height:1em;text-align:center;font-size:14px;font-weight:700;line-height:1}
@@ -704,7 +700,7 @@ html:not(.sidebar-ready):has(#fallback-accent-5:checked){--accent:#7bd88f;}
 }
 @keyframes update-check-spin{to{transform:rotate(360deg)}}
 @media(prefers-reduced-motion:reduce){.update-check-icon[data-state="checking"]{animation:none}}
-#up-msg:empty,#up-lxc-check-status:empty,#up-plugin-msg:empty,#up-advanced-message:empty{display:none}
+#up-msg:empty:empty,#up-plugin-msg:empty,#up-advanced-message:empty{display:none}
 .update-action-error{color:var(--warn)}
 .update-comparison{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));margin-top:12px;border:1px solid var(--line);border-radius:var(--r-sm);background:var(--surface-2)}
 .update-comparison>div{display:grid;align-content:start;gap:4px;padding:10px 12px;overflow-wrap:anywhere}
@@ -737,7 +733,7 @@ html:not(.sidebar-ready):has(#fallback-accent-5:checked){--accent:#7bd88f;}
   .update-settings th,.update-settings td{padding-inline:.5rem}
   .update-settings tbody td:nth-child(2){color:var(--fg)}
 }
-#page .update-advanced{margin:0 0 16px;padding:0}
+#page .update-advanced{margin:0 0 16px;padding:0;background:var(--surface);border-color:var(--line)}
 #page .update-advanced>summary{display:flex;align-items:center;gap:10px;padding:13px 20px;color:var(--fg);font-size:14px;font-weight:650;line-height:1.35}
 #page .update-advanced>summary::before{content:"▸";flex:none}
 #page .update-advanced[open]>summary{margin-bottom:0;border-bottom:0}
@@ -783,10 +779,8 @@ html:not(.sidebar-ready):has(#fallback-accent-5:checked){--accent:#7bd88f;}
 .update-status-inline p{margin:0}
 .update-plugin-header #up-plugin-status-slot{margin-inline-start:auto;text-align:right}
 .update-plugin-header #up-plugin-msg .update-check-status{justify-content:flex-end}
-.update-plugin-table table{max-width:54rem}
 .update-plugin-table details{overflow-wrap:anywhere}
 @media(max-width:620px){
-  .update-lxc-controls #up-lxc-check-status{flex-basis:10rem}
 }
 .update-release-items,.update-pr-checks{padding-inline-start:20px;margin:8px 0}
 .update-release-items li,.update-pr-checks li{margin:4px 0}
@@ -9896,6 +9890,7 @@ RENDER.update=async()=>{
     $('#up-status-retry').onclick=()=>{if(currentUpdate())go('update');};
     return;
   }
+  let topCheckPending=false;
   let manualCheckPending=false, channelSavePending=false, applyPending=false, previewPending=false;
   let pendingInstallTarget=null, updatedTarget=null;
   let freshCheckRequired=false, freshCheckAfter='', freshCheckRequest='', checkRecovery=null;
@@ -9999,7 +9994,8 @@ RENDER.update=async()=>{
           +'</td><td class="update-plugin-status" role="status">'+icon+esc(result?.text||'—')
           +'</td><td><details><summary aria-label="Details for '+esc(name)+'">Details</summary>Source: '+esc(plugin.source||'Not listed')
           +(plugin.ref?'<br>'+(/^(?:(?:main|master)$|refs\/heads\/)/.test(plugin.ref)?'Follows ':'Pinned to ')
-            +esc(plugin.ref.replace(/^refs\/(heads|tags)\//,'')):'')+'</details></td></tr>';
+            +esc(plugin.ref.replace(/^refs\/(heads|tags)\//,'')):'')
+          +(plugin.commit?'<br>Installed revision: <code>'+esc(plugin.commit)+'</code>':'')+'</details></td></tr>';
       }).join('')
       +'</tbody></table></div></section>';
   };
@@ -10013,7 +10009,8 @@ RENDER.update=async()=>{
     const settings=data.settings||{}, install=data.install||{}, check=data.check_status||{};
     const lxcSection=$('#up-lxc-section'), lxcResult=$('#up-lxc-result');
     if(lxcSection)lxcSection.hidden=!data.lxc_channel_switch;
-    if(lxcResult)lxcResult.textContent=data.lxc_update_result||'';
+    if(lxcResult)lxcResult.textContent=data.lxc_channel_switch&&data.lxc_update_result==='The checked LXC build started successfully.'
+      ?'LXC build installed.':data.lxc_channel_switch?data.lxc_update_result||'':'';
     const channel=settings.update_channel||check.channel||'stable';
     const nightly=channel==='nightly', hasPlugins=Object.keys(data.plugins||{}).length>0;
     const stale=(check.channel&&check.channel!==channel)
@@ -10100,7 +10097,7 @@ RENDER.update=async()=>{
     const offeredTarget=!updateRunning&&!previewBuild&&canApply&&!freshCheckRequired&&verdict.state==='available'
       &&!check.in_progress&&!data.preview?displayedTarget(data):null;
     const installReady=offeredTarget&&!applyBlocked();
-    const heading=updateRunning?'Updating ROMarr':completedTarget?'Up to date':previewBuild?'Updates':labels[state];
+    const heading=topCheckPending?'Checking for updates…':updateRunning?'Updating ROMarr':completedTarget?'Up to date':previewBuild?'Updates':labels[state];
     $('#up-update-heading').innerHTML='<h2 id="update-heading"'+(updateRunning?' data-installing':'')+'>'
       +esc(heading)+'</h2>'
       +(updateRunning?'<span class="update-check-icon update-install-spinner" data-state="checking" aria-hidden="true"></span>':'')
@@ -10157,7 +10154,7 @@ RENDER.update=async()=>{
       :'';
   };
   const shell='<section class="card update-overview" aria-labelledby="update-heading"><div class="update-head">'
-    +'<div class="update-heading-group"><div id="up-update-heading"></div><div id="up-msg" role="status" aria-live="polite"></div><div id="up-poll-msg" role="status" aria-live="polite"></div></div>'
+    +'<div class="update-heading-group"><div id="up-update-heading" aria-live="polite"></div><div id="up-msg" role="status" aria-live="polite"></div><div id="up-poll-msg" role="status" aria-live="polite"></div><div id="up-lxc-status" role="status"></div><div id="up-lxc-result" role="status"></div></div>'
     +'<div class="update-check-row"><span id="up-check-indicator" aria-hidden="true"></span><div id="up-check-button"></div></div>'
     +'<div id="up-update-actions" class="row"></div>'
     +'</div>'
@@ -10172,10 +10169,7 @@ RENDER.update=async()=>{
       +channels.map(([value,label])=>'<option value="'+value+'"'
         +(value===d.settings?.update_channel?' selected':'')+'>'+label+'</option>').join('')
       +'</select><div class="update-lxc-action"><button class="btn ghost" id="up-lxc-check">Check now</button>'
-      +'<button class="btn" id="up-lxc-apply" hidden>Install this build</button></div>'
-      +'<div id="up-lxc-check-status" role="status" aria-live="polite"></div></div>'
-      +'<div class="update-lxc-install"><div id="up-lxc-message" role="status" aria-live="polite"></div>'
-      +'<div id="up-lxc-result" role="status" aria-live="polite"></div></div></section>':'')
+      +'<button class="btn" id="up-lxc-apply" hidden>Install this build</button></div></div></section>':'')
     +'<details class="card adv update-advanced"><summary>Advanced: Release channels &amp; PR previews</summary>'
     +(channelManaged()
       ?'<div class="update-advanced-section"><h3>Release channels</h3><p class="help">Update checks follow the installed build: <strong>'
@@ -10430,7 +10424,12 @@ RENDER.update=async()=>{
     if(result.busy||result.ok===false||result.error)freshCheckRequest='';
     return result;
   };
-  const run=async(button,name,target=null,selector='#up-msg',deferred=null,action=gitHubAction)=>{
+  const showTopCheck=()=>{
+    topCheckPending=true;
+    $('#up-update-heading').innerHTML='<h2 id="update-heading">Checking for updates…</h2>';
+    say('',false,'#up-msg','checking');
+  };
+  const run=async(button,name,target=null,selector='#up-msg',deferred=null,action=gitHubAction,topCheck=false)=>{
     const manualCheck=name==='UpdateCheck';
     if(!currentUpdate()||operationBlocked(manualCheck))return;
     const checkChannel=d.settings?.update_channel||d.check_status?.channel||'stable';
@@ -10451,7 +10450,8 @@ RENDER.update=async()=>{
     }
     syncAdvancedActions();
     button.disabled=true;
-    say(manualCheck?'Checking for updates…':'',false,selector,manualCheck?'checking':'');
+    if(topCheck)showTopCheck();
+    else say(manualCheck?'Checking for updates…':'',false,selector,manualCheck?'checking':'');
     if(target){
       pendingInstallTarget=target;
       renderSummary(d);
@@ -10523,6 +10523,7 @@ RENDER.update=async()=>{
     }
     finally{
       if(manualCheck){
+        topCheckPending=false;
         manualCheckPending=false;
         if(currentUpdate()){
           const focused=document.activeElement;
@@ -10581,11 +10582,11 @@ RENDER.update=async()=>{
       const button=event.currentTarget||event.target;
       if(!currentUpdate()||operationBlocked(true))return;
       const action=beginGitHubAction();
-      if(!preview)return run(button,'UpdateCheck',null,'#up-msg',null,action);
+      if(!preview)return run(button,'UpdateCheck',null,'#up-msg',null,action,true);
       const restoreFocus=typeof document!=='undefined'&&document.activeElement===button;
       manualCheckPending=true;
       bindCheck();
-      say('Checking for updates…',false,'#up-msg','checking');
+      showTopCheck();
       try{
         const result=await updateRequest('/api/v1/update/pr-preview/check',{cache:'no-store'},12000);
         say(result.message,false,'#up-msg',result.state==='available'?'info':result.state,
@@ -10594,6 +10595,7 @@ RENDER.update=async()=>{
         if(error.responseStatus===409)say(error.message,false,'#up-msg','unavailable',true);
         else say(error.message===gitHubFailure?gitHubFailure:'Couldn’t check for updates.',true,'#up-msg','',false,action);
       }finally{
+        topCheckPending=false;
         manualCheckPending=false;
         if(currentUpdate()){
           const focused=restoreFocus?document.activeElement:null;
@@ -10885,10 +10887,28 @@ RENDER.update=async()=>{
       }
     }
   };
+  let releaseCatalogue;
+  const readReleaseCatalogue=()=>releaseCatalogue??=updateRequest('/api/v1/update/releases?channel=alpha')
+    .then(catalogue=>{
+      if(!Array.isArray(catalogue.items))throw Error(gitHubFailure);
+      return catalogue.items;
+    }).catch(error=>{releaseCatalogue=null;throw error;});
   if(d.lxc_channel_switch){
     const channel=$('#up-lxc-channel'), check=$('#up-lxc-check'), apply=$('#up-lxc-apply');
-    const message=(text,bad)=>say(text,bad,'#up-lxc-message');
-    const checkState=(text,state)=>say(text,false,'#up-lxc-check-status',state);
+    const lxcStatus=(text,bad=false,action=gitHubAction)=>say(text,bad,'#up-lxc-status','',false,action);
+    const setChannelAvailability=items=>{
+      const stages=new Set(items.map(item=>item.stage));
+      for(const option of channel.options||[]){
+        option.hidden=option.disabled=option.value!=='nightly'&&!stages.has(option.value);
+      }
+      if(channel.selectedOptions?.[0]?.disabled){
+        const replacement=Array.from(channel.options).find(option=>!option.disabled);
+        if(replacement)channel.value=replacement.value;
+      }
+    };
+    if(channel.options?.length)void readReleaseCatalogue().then(items=>{
+      if(currentUpdate())setChannelAvailability(items);
+    }).catch(error=>{if(currentUpdate())lxcStatus(error.message,true);});
     let offer=null, offerTimer=null;
     const lxcRequest=(path,body)=>updateRequest('/api/v1/update/lxc/'+path,
       {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
@@ -10897,16 +10917,16 @@ RENDER.update=async()=>{
       offer=null;
       apply.hidden=true;
       check.hidden=false;
-      checkState('');
+      lxcStatus('');
     };
     const expire=target=>{
       if(!currentUpdate()||offer!==target)return;
       const restoreFocus=typeof document!=='undefined'&&document.activeElement===apply;
       reset();
-      say('This check expired. Click Check now again.',false,'#up-lxc-check-status','info',true);
+      lxcStatus('This LXC check expired. Click Check now again.');
       if(restoreFocus)check.focus({preventScroll:true});
     };
-    channel.onchange=()=>{reset();message('');};
+    channel.onchange=reset;
     check.onclick=async()=>{
       if(!currentUpdate()||!d.lxc_channel_switch||operationBlocked(true))return;
       const selected=channel.value, action=beginGitHubAction(), started=Date.now();
@@ -10915,8 +10935,7 @@ RENDER.update=async()=>{
       manualCheckPending=true;
       check.disabled=channel.disabled=true;
       bindCheck();
-      message('');
-      checkState('Checking '+updateChannelName(selected)+'…','checking');
+      lxcStatus('Checking '+updateChannelName(selected)+'…');
       try{
         const result=await lxcRequest('check',{channel:selected});
         if(!currentUpdate()||channel.value!==selected)return;
@@ -10928,7 +10947,7 @@ RENDER.update=async()=>{
         const remaining=checked.expiresAt-Date.now();
         if(remaining<=0){expire(checked);return;}
         offerTimer=setTimeout(()=>expire(checked),remaining);
-        say(availableBuildText(selected,result.tag),false,'#up-lxc-check-status','available',true);
+        lxcStatus(availableBuildText(selected,result.tag));
         apply.hidden=false;
         check.hidden=true;
         if(restoreFocus&&(document.activeElement===document.body||document.activeElement===check))
@@ -10936,9 +10955,9 @@ RENDER.update=async()=>{
       }catch(error){
         if(currentUpdate()){
           if(error.code==='no_channel_build'){
-            say('No '+updateChannelName(selected)+' build is available.',false,'#up-lxc-check-status','unavailable',true);
+            lxcStatus('No '+updateChannelName(selected)+' build is available.');
           }else{
-            say(error.message,true,'#up-lxc-check-status','',false,action);
+            lxcStatus(error.message,true,action);
           }
         }
       }
@@ -10955,6 +10974,8 @@ RENDER.update=async()=>{
       if(Date.now()>=target.expiresAt){expire(target);return;}
       applyPending=true;
       reset();
+      $('#up-lxc-result').textContent='';
+      lxcStatus('Installing LXC build…');
       check.disabled=channel.disabled=true;
       bindCheck();
       try{
@@ -10962,13 +10983,13 @@ RENDER.update=async()=>{
           tag:target.tag,revision:target.revision,confirm:true});
         if(!currentUpdate())return;
         if(!result.ok)throw Error(result.error||'Could not start the LXC installer.');
-        message(result.message);
+        lxcStatus('');
         statusRetryRequired=true;
         void poll();
       }catch(error){
         if(currentUpdate()){
           statusRetryRequired=true;
-          say(error.responseStatus?error.message:'ROMarr stopped responding. Please wait a moment, then reload this page.',true,'#up-lxc-check-status');
+          lxcStatus(error.responseStatus?error.message:'ROMarr stopped responding. Please wait a moment, then reload this page.',true);
           void poll();
         }
       }finally{
@@ -11032,11 +11053,11 @@ RENDER.update=async()=>{
     checkingReleaseChannels=true;
     const action=gitHubAction;
     try{
-      const catalogue=await updateRequest('/api/v1/update/releases?channel=alpha');
-      if(!currentUpdate()||!Array.isArray(catalogue.items))return;
+      const items=await readReleaseCatalogue();
+      if(!currentUpdate())return;
       // The release catalogue also accepts more stable stages for each channel.
       const stages=['alpha','beta','rc','stable'];
-      const available=new Set(catalogue.items.flatMap(item=>stages.slice(0,stages.indexOf(item.stage)+1)));
+      const available=new Set(items.flatMap(item=>stages.slice(0,stages.indexOf(item.stage)+1)));
       for(const option of channelSelect.options){
         // Keep a saved choice visible even when it is no longer offered.
         const missing=option.value!=='nightly'&&!available.has(option.value);

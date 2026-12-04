@@ -225,12 +225,12 @@ def test_update_page_git_eligible_keeps_manual_action():
     assert "Automatic Stable updates are enabled. Installation requires an active ROMarr systemd service." in html
     assert 'id="up-apply"' in html
     header = html.split('class="update-head"', 1)[1].split('id="up-update-actions"', 1)[0]
-    assert 'class="update-heading-group"><div id="up-update-heading"></div><div id="up-msg"' in header
+    assert 'class="update-heading-group"><div id="up-update-heading" aria-live="polite"></div><div id="up-msg"' in header
     assert '<span id="up-check-indicator" aria-hidden="true"></span>' in header
 
 
 @pytest.mark.parametrize("result, finished", [("available", "current"), ("error", "warning")])
-def test_update_check_keeps_message_on_left_and_only_icon_by_button(result, finished):
+def test_update_check_replaces_the_heading_and_keeps_only_icon_by_button(result, finished):
     rendered = _update_actions("""
 const document={activeElement:null,body:{}};
 let finish, requestId;
@@ -247,14 +247,17 @@ const j=async(url,options)=>{
 const checking=click('#up-check');
 const spinner=$('#up-check-indicator').innerHTML;
 const runningText=$('#up-msg').innerHTML;
+const runningHeading=$('#up-update-heading').innerHTML;
 finish(data.result==='error'?{ok:false,state:'error',error:'Could not check releases.'}:
   {ok:true,state:'available'});
 await checking;
-return {spinner,runningText,icon:$('#up-check-indicator').innerHTML,
+return {spinner,runningText,runningHeading,icon:$('#up-check-indicator').innerHTML,
   heading:$('#up-update-heading').innerHTML,message:$('#up-msg').innerHTML};
 """, _payload(result=result))
     assert 'data-state="checking"></span>' in rendered["spinner"]
-    assert "Checking for updates" in rendered["runningText"]
+    assert "Checking for updates…" in rendered["runningHeading"]
+    assert "Up to date" not in rendered["runningHeading"]
+    assert not rendered["runningText"]
     assert f'data-state="{finished}">' in rendered["icon"]
     assert ("✓" if finished == "current" else "✕") in rendered["icon"]
     message = "Update available" if result == "available" else "Could not check releases."
@@ -3301,9 +3304,9 @@ const failure='Couldn’t load information from GitHub. Please try again later.'
 const j=async url=>url==='/api/v1/update'?data:{error:failure};
 """, """
 await click('#up-lxc-check');
-const lxcOnly=$('#up-lxc-check-status').innerHTML.includes(failure)&&!$('#up-lxc-message').innerHTML;
+const lxcOnly=$('#up-lxc-status').innerHTML.includes(failure)&&!$('#page').innerHTML.includes('id="up-lxc-message"');
 await click('#up-releases');
-const releaseOnly=$('#up-release-message').innerHTML.includes(failure)&&!$('#up-lxc-check-status').innerHTML;
+const releaseOnly=$('#up-release-message').innerHTML.includes(failure)&&!$('#up-lxc-status').innerHTML;
 await click('#up-pr-list');
 const prOnly=$('#up-pr-catalogue-message').innerHTML.includes(failure)&&!$('#up-release-message').innerHTML;
 $('#up-pr-number').value='77';
@@ -3312,6 +3315,36 @@ return {lxcOnly,releaseOnly,prOnly,inspectOnly:$('#up-pr-inspection-message').in
   &&!$('#up-pr-catalogue-message').innerHTML};
 """, _payload(lxc_channel_switch=True))
     assert result == {"lxcOnly": True, "releaseOnly": True, "prOnly": True, "inspectOnly": True}
+
+
+def test_lxc_install_channels_require_exact_stage():
+    """Stable makes Beta valid for browsing but cannot keep Beta visible for LXC installs."""
+    result = _update_actions("""
+const channels=['stable','rc','beta','alpha','nightly'];
+let select, releaseReads=0;
+const j=async url=>{
+  if(url==='/api/v1/update'){
+    select=$('#up-lxc-channel');
+    select.value='beta';
+    select.options=channels.map(value=>({value,hidden:false,disabled:false}));
+    Object.defineProperty(select,'selectedOptions',{get(){
+      return select.options.filter(option=>option.value===select.value);
+    }});
+  }
+  if(url==='/api/v1/update/releases?channel=alpha'){
+    releaseReads++;
+    return {items:[{stage:'stable'},{stage:'rc'}]};
+  }
+  return data;
+};
+""", """
+await new Promise(resolve=>setImmediate(resolve));
+return {releaseReads,selected:select.value,
+  visible:select.options.filter(option=>!option.hidden).map(option=>option.value),
+  disabled:select.options.filter(option=>option.disabled).map(option=>option.value)};
+""", _payload(lxc_channel_switch=True))
+    assert result == {"releaseReads":1,"selected":"stable",
+                      "visible":["stable","rc","nightly"],"disabled":["beta","alpha"]}
 
 
 def test_manual_lxc_details_point_to_the_available_channel_controls():
@@ -3345,11 +3378,11 @@ channel.value=data.selected;
 await click('#up-lxc-check');
 const replaced=check.hidden&&!apply.hidden;
 await click('#up-lxc-apply');
-const status=$('#up-lxc-check-status').innerHTML;
+const status=$('#up-lxc-status').innerHTML;
 channel.value=data.selected==='stable'?'beta':'stable';
 channel.onchange();
-return {status,extra:$('#up-lxc-message').innerHTML,prompt,replaced,
-  reset:!check.hidden&&apply.hidden&&!$('#up-lxc-check-status').innerHTML};
+return {status,extra:$('#page').innerHTML.includes('id="up-lxc-message"'),prompt,replaced,
+  reset:!check.hidden&&apply.hidden&&!$('#up-lxc-status').innerHTML};
 """, _payload(lxc_channel_switch=True, selected=channel, tag=tag, worker_reserved=False))
     assert expected in result["status"] and not result["extra"]
     assert result["replaced"] and result["reset"]
@@ -3505,7 +3538,7 @@ return {channel:channel.value,
     &&lxcCard.includes('Choose a channel below and click Check now.')
     &&lxcCard.includes('>Install this build</button>'),
   cleanCopy:!lxcCard.includes('<strong>')&&!lxcCard.includes('Installed build'),
-  message:$('#up-lxc-check-status').innerHTML,extra:$('#up-lxc-message').innerHTML,hidden:$('#up-lxc-apply').hidden};
+  message:$('#up-lxc-status').innerHTML,extra:$('#page').innerHTML.includes('id="up-lxc-message"'),hidden:$('#up-lxc-apply').hidden};
 """, _payload(
         lxc_channel_switch=True, worker_reserved=False, selected_channel=channel,
         install={"kind": "none", "method": "lxc", "can_apply": False},
@@ -3516,7 +3549,7 @@ return {channel:channel.value,
     assert f"No {label} build is available." in result.pop("message")
     assert result == {
         "channel": channel, "showsInstalledBuild": True, "showsChannelCopy": True,
-        "cleanCopy": True, "hidden": True, "extra": "",
+        "cleanCopy": True, "hidden": True, "extra": False,
     }
 
 
@@ -3891,12 +3924,12 @@ if(data.expiry==='timer'){
   await click('#up-lxc-apply');
 }
 return {shown,scheduled:!!expiry,restored:!check.hidden&&apply.hidden,applies,
-  status:$('#up-lxc-check-status').innerHTML};
+  status:$('#up-lxc-status').innerHTML};
 """, _payload(lxc_channel_switch=True, worker_reserved=False, expiry=expiry),
         timer="const timers=[];const setTimeout=(callback,delay)=>{timers.push({callback,delay});};")
     assert got["shown"] and got["scheduled"] and got["restored"]
     assert not got["applies"]
-    assert "This check expired. Click Check now again." in got["status"]
+    assert "This LXC check expired. Click Check now again." in got["status"]
 
 
 @pytest.mark.parametrize("move_focus", [False, True])
