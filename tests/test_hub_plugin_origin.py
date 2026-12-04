@@ -84,13 +84,18 @@ def test_update_inventory_uses_installed_manifest_versions(monkeypatch, tmp_path
     """Separate the installed version from its pinned ref and preserve legacy rows."""
     monkeypatch.setattr(hub, "HOME", tmp_path)
     (tmp_path / "state.json").write_text(
-        '{"local":{"source":"fixture","ref":"main"},"legacy":{"source":"other"}}')
+        '{"local":{"source":"fixture","ref":"main"},"typed":{"source":"fixture"},'
+        '"flat":{"source":"fixture"},"legacy":{"source":"other"}}')
     registry = SimpleNamespace(Registry=lambda home: SimpleNamespace(installed=lambda: [
         SimpleNamespace(slug="local", manifest={"plugin": {"version": "1.2.3"}}),
+        SimpleNamespace(slug="typed", manifest=SimpleNamespace(version="0.2.1")),
+        SimpleNamespace(slug="flat", manifest={"version": "1.4.0"}),
         SimpleNamespace(slug="untracked", manifest={"version": "2.0.0"}),
     ]))
     monkeypatch.setattr(hub, "_import", lambda: (None, registry))
     assert hub.installed_plugin_details() == {
         "local": {"source": "fixture", "ref": "main", "commit": "", "version": "1.2.3"},
+        "typed": {"source": "fixture", "ref": None, "commit": "", "version": "0.2.1"},
+        "flat": {"source": "fixture", "ref": None, "commit": "", "version": "1.4.0"},
         "legacy": {"source": "other", "ref": None, "commit": ""},
     }
