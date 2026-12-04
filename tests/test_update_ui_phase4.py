@@ -3381,6 +3381,46 @@ return {releaseReads,selected:select.value,
                       "visible":["stable","rc","nightly"],"disabled":["beta","alpha"]}
 
 
+
+@pytest.mark.parametrize("beta_available", [False, True])
+def test_lxc_catalogue_only_keeps_an_offer_for_the_selected_channel(beta_available):
+    """A late catalogue must invalidate an offer when it replaces the selection."""
+    result = _update_actions("""
+let finishCatalogue, applyCalls=0;
+const catalogue=new Promise(resolve=>{finishCatalogue=resolve;});
+const j=async url=>{
+  if(url==='/api/v1/update'){
+    const channel=$('#up-lxc-channel');
+    channel.value='beta';
+    channel.options=['stable','beta','nightly'].map(value=>({value,hidden:false,disabled:false}));
+    Object.defineProperty(channel,'selectedOptions',{get(){
+      return channel.options.filter(option=>option.value===channel.value);
+    }});
+  }
+  if(url==='/api/v1/update/releases?channel=alpha')return catalogue;
+  if(url.endsWith('/lxc/check'))return {ok:true,channel:'beta',tag:'v1.9.0-beta.1',
+    label:'v1.9.0-beta.1',revision:'a'.repeat(40),receipt:'b'.repeat(32)};
+  if(url.endsWith('/lxc/apply')){applyCalls++;return {ok:true};}
+  return data;
+};
+globalThis.confirm=()=>true;
+""", """
+const apply=$('#up-lxc-apply'), check=$('#up-lxc-check');
+await click('#up-lxc-check');
+const wasOffered=!apply.hidden;
+finishCatalogue({items:data.beta_available?[{stage:'stable'},{stage:'beta'}]:[{stage:'stable'}]});
+await new Promise(resolve=>setImmediate(resolve));
+const verdict={wasOffered,selected:$('#up-lxc-channel').value,offerVisible:!apply.hidden,
+  checkVisible:!check.hidden};
+if(!data.beta_available)await click('#up-lxc-apply');
+return {...verdict,applyCalls};
+""", _payload(lxc_channel_switch=True, beta_available=beta_available))
+    assert result == {
+        "wasOffered": True, "selected": "beta" if beta_available else "stable",
+        "offerVisible": beta_available, "checkVisible": not beta_available, "applyCalls": 0,
+    }
+
+
 def test_manual_lxc_details_point_to_the_available_channel_controls():
     result = _update_actions("""
 root.dataset={romarrUpdateMethod:'lxc'};

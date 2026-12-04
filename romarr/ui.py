@@ -11130,7 +11130,10 @@ RENDER.update=async()=>{
       }
       if(channel.selectedOptions?.[0]?.disabled){
         const replacement=Array.from(channel.options).find(option=>!option.disabled);
-        if(replacement)channel.value=replacement.value;
+        if(replacement){
+          channel.value=replacement.value;
+          reset();
+        }
       }
     };
     if(channel.options?.length)void readReleaseCatalogue().then(items=>{
@@ -11205,6 +11208,7 @@ RENDER.update=async()=>{
     apply.onclick=async()=>{
       const target=offer;
       if(!currentUpdate()||!d.lxc_channel_switch||!target||applyBlocked())return;
+      if(channel.value!==target.channel){reset();return;}
       if(Date.now()>=target.expiresAt){expire(target);return;}
       if(!globalThis.confirm('Install '+target.label+'? ROMarr will restart.'))return;
       if(Date.now()>=target.expiresAt){expire(target);return;}
