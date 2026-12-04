@@ -3986,7 +3986,7 @@ def test_plugin_details_share_the_plugin_row_and_show_saved_status():
     }))["html"]
     assert '<th scope="col">Status</th>' in html
     assert "Update available" in html
-    assert 'id="up-plugins">Update plugins</button>' in html
+    assert 'class="btn" id="up-plugins">Update plugins</button>' in html
     assert 'id="up-plugins-check"' not in html
     assert 'class="update-plugin-details-box" id="up-plugin-details-0" hidden>' in html
     assert '>example/if-archive</a>' in html
@@ -4041,7 +4041,8 @@ const j=async(url,options)=>{
 const initial=root.innerHTML.includes('id="up-plugins">Check now</button>');
 $('#up-plugins').focus();
 await click('#up-plugins');
-const checked=$('#up-plugin-panel').innerHTML.includes('id="up-plugins">Update plugins</button>');
+const checked=$('#up-plugin-panel').innerHTML.includes('class="btn" id="up-plugins">Update plugins</button>');
+const message=$('#up-plugin-msg').innerHTML;
 const checkOnly=writes.length===1;
 const focused=document.activeElement===$('#up-plugins');
 await click('#up-plugins');
@@ -4050,8 +4051,11 @@ availability='available';
 lastSuccess++;
 await pollUpdateStatus(true);
 const newer=$('#up-plugin-panel').innerHTML.includes('id="up-plugins">Update plugins</button>');
-return {initial,checked,checkOnly,focused,finished,newer,writes};
+return {initial,checked,checkOnly,focused,finished,newer,writes,message};
 """, _payload(plugins={"example":{"source":"fixture"}},worker_reserved=False,
               plugin_check_result=check_status, settings={"update_check": False}), expose_poll=True)
+    warning = got.pop("message")
+    if check_status == "available":
+        assert warning == ""
     assert got == {"initial": True, "checked": True, "checkOnly": True, "focused": True,
                    "finished": True, "newer": True, "writes": ["PluginUpdateCheck", "PluginUpdate"]}

@@ -10053,12 +10053,13 @@ RENDER.update=async()=>{
     const installed=Object.entries(data.plugins||{});
     const plugins=Object.entries({...checkedPlugins,...data.plugins});
     if(!plugins.length)return '';
+    const canUpdate=!checkingPlugins&&pluginCanUpdate(data);
     return '<section class="card update-plugins" aria-labelledby="up-plugin-heading">'
       +'<div class="update-plugin-header"><h3 id="up-plugin-heading">ROM Hub plugins</h3>'
       +'<div id="up-plugin-status-slot"></div>'
       +(installed.length?'<div class="update-check-row">'
         +'<span id="up-plugin-progress" role="status"></span>'
-        +'<button class="btn ghost" id="up-plugins">'+(!checkingPlugins&&pluginCanUpdate(data)?'Update plugins':'Check now')
+        +'<button class="btn'+(canUpdate?'':' ghost')+'" id="up-plugins">'+(canUpdate?'Update plugins':'Check now')
         +'</button></div>':'')+'</div>'
       +'<div class="update-plugin-table" role="region" tabindex="0" aria-label="Installed plugin details"><table role="table"><thead><tr>'
       +'<th scope="col">Plugin</th><th scope="col">Installed version</th><th scope="col">Status</th><th scope="col">Details</th></tr></thead><tbody>'
@@ -10817,11 +10818,9 @@ RENDER.update=async()=>{
               const statuses=Object.values(d.plugins||{}).map(plugin=>plugin.update_check?.status);
               if(statuses.includes('failed'))
                 say('Plugin check failed.',true,'#up-plugin-msg');
-              else if(statuses.includes('available'))
-                say('Plugin updates available',false,'#up-plugin-msg','available');
               else if(statuses.length&&statuses.every(status=>status==='current'))
                 pluginCheckCurrent=true;
-              else
+              else if(!statuses.includes('available'))
                 say('Plugin check incomplete.',false,'#up-plugin-msg','info');
             }
           }else if(!result.busy)say(result.message,true,'#up-plugin-msg');
