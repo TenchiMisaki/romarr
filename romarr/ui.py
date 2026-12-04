@@ -790,6 +790,15 @@ html:not(.sidebar-ready):has(#fallback-accent-5:checked){--accent:#7bd88f;}
 .update-plugin-header{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px}
 .update-plugin-header h3{margin:0;min-width:0}
 .update-plugin-header .btn{flex:none;white-space:nowrap}
+.update-plugin-header #up-plugin-status-slot{min-width:0;overflow-wrap:anywhere}
+.update-plugin-header #up-plugin-msg p{margin:0}
+.update-plugins{container-type:inline-size}
+@container (max-width:560px){
+  .update-plugin-header{display:grid;grid-template-columns:minmax(0,1fr) auto}
+  .update-plugin-header .update-check-row{grid-column:2;grid-row:1}
+  .update-plugin-header #up-plugin-status-slot{grid-column:1/-1;grid-row:2;margin-inline-start:0;text-align:start}
+  .update-plugin-header #up-plugin-msg .update-check-status{justify-content:flex-start}
+}
 #up-plugin-progress .update-check-icon[data-state="checking"]{display:inline-block;vertical-align:middle;border-color:currentColor;border-right-color:transparent}
 .update-plugin-table th:last-child{width:42%}
 .update-plugin-table :is(th,td):not(:first-child){text-align:center}
