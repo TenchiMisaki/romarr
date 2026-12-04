@@ -7,6 +7,17 @@ import pytest
 from romarr import lxc_update, release_controls
 
 
+@pytest.mark.parametrize("state,expected", [
+    ("applied", ""),
+    ("pending", "An LXC update was requested. Check worker status before retrying."),
+    ("failed", "The LXC update stopped. Inspect the worker journal."),
+])
+def test_lxc_result_only_reports_states_that_need_attention(tmp_path, monkeypatch, state, expected):
+    monkeypatch.setattr(lxc_update, "ROOT", tmp_path)
+    (tmp_path / lxc_update.RESULT).write_text(state)
+    assert lxc_update.last_result() == expected
+
+
 @pytest.mark.parametrize("channel,tag,ref", [
     ("beta", "v1.21.0-beta.1", "/commits/refs/tags/v1.21.0-beta.1"),
     ("stable", "v1.22.0", "/commits/refs/tags/v1.22.0"),

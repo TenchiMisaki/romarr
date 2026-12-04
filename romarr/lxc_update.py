@@ -193,11 +193,10 @@ def reserved():
 
 
 def last_result():
-    """Expose only a fixed status from the local worker."""
+    """Expose pending and failed worker states that need attention."""
     try:
         with os.fdopen(os.open(ROOT / RESULT, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)) as handle:
             return {
-                "applied": "The checked LXC build started successfully.",
                 "pending": "An LXC update was requested. Check worker status before retrying.",
                 "failed": "The LXC update stopped. Inspect the worker journal.",
             }.get(handle.read(20), "")
