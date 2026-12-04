@@ -1323,6 +1323,9 @@ class ROMarr:
             "UpdateCheck", "Check github.com for a newer ROMarr",
             lambda: 86400 if self.store.settings.get("update_check", True) else 0,
             lambda: self.check_update()["message"])
+        self.scheduler.add(
+            "PluginUpdateCheck", "Check for ROM Hub plugin updates",
+            lambda: 86400, lambda: hub.check_plugin_updates()["message"])
         # Plugins update on the same daily clock, gated by their own setting:
         # each re-installs from the source its registry entry recorded, so
         # "latest from GitHub" is the Hub's own install path, not a git
@@ -10883,6 +10886,8 @@ class ROMarr:
             return self.check_update(manual=True)
         if name == "ApplyUpdate":
             return self.apply_update()
+        if name == "PluginUpdateCheck":
+            return hub.check_plugin_updates()
         if name == "PluginUpdate":
             return self.update_plugins()
         if name == "RefreshLibrary":
@@ -13361,7 +13366,7 @@ def make_handler(service: ROMarr):
                 except ValueError as exc:
                     return self._json(409, {"ok": False, "error": str(exc)})
                 except (OSError, subprocess.SubprocessError):
-                    return self._json(409, {"ok": False, "error": "Couldn’t confirm the install status. Use Refresh status before trying again."})
+                    return self._json(409, {"ok": False, "error": "ROMarr couldn’t tell whether the update finished. Select Refresh status before trying again."})
                 return self._json(200, result)
             if route.path in ("/api/v1/update/pr", "/api/v1/update/pr/apply", "/api/v1/update/pr/restore"):
                 try:

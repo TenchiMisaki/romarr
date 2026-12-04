@@ -930,7 +930,7 @@ const j=async url=>{
 """, """
 $('#up-channel').value='beta';
 await click('#up-channel-save');
-return {selected:$('#up-channel').value,message:$('#up-advanced-message').innerHTML};
+return {selected:$('#up-channel').value,message:$('#up-msg').innerHTML};
 """, _payload(settings={"update_channel": "stable"}))
     assert result["selected"] == "alpha"
     assert "The saved channel changed to Alpha" in result["message"]
@@ -1586,11 +1586,12 @@ const j=async url=>{
 $('#up-channel').value='beta';
 await click('#up-channel-save');
 return {checks,summary:$('#up-settings-card').innerHTML,
-  message:$('#up-advanced-message').innerHTML};
+  message:$('#up-msg').innerHTML,saved:$('#up-channel-saved').innerHTML};
 """, _payload(put_ok=put_ok, settings={"update_channel": "stable"}))
     assert result["checks"] == int(put_ok)
     assert "Installed channel</th><td>Unverified</td>" in result["summary"]
-    assert ("Channel saved. Check offline" if put_ok else "Save rejected") in result["message"]
+    assert ("Channel saved" in result["saved"]) is put_ok
+    assert ("Check offline" if put_ok else "Save rejected") in result["message"]
 
 
 @pytest.mark.parametrize("busy_checks", [1, 2])
@@ -1614,11 +1615,11 @@ for(let step=0;step<data.busy_checks;step++){
   timers.shift()?.();
 }
 await save;
-return {checks,message:$('#up-advanced-message').innerHTML};
+return {checks,message:$('#up-channel-saved').innerHTML};
 """, _payload(busy_checks=busy_checks, settings={"update_channel": "stable"}),
         timer="const timers=[];const setTimeout=callback=>timers.push(callback);")
     assert result["checks"] == busy_checks + 1
-    assert "Channel saved." in result["message"]
+    assert "✓</span> Channel saved" in result["message"]
 
 
 @pytest.mark.parametrize("change_selection", [False, True])
@@ -1814,7 +1815,7 @@ now+=budget;
 expire();
 await pending;
 return {budget,reads,saveEnabled:!$('#up-channel').disabled,
-  retry:!!$('#up-status-retry'),message:$('#up-advanced-message').innerHTML};
+  retry:!!$('#up-status-retry'),message:$('#up-msg').innerHTML};
 """, _payload(settings={"update_channel":"stable"}),
         timer="const timers=[];const setTimeout=callback=>timers.push(callback);")
     assert result["budget"] == 14000 and result["reads"] == 2
@@ -2114,7 +2115,7 @@ const j=async(url,options)=>{
 };
 """, """
 $('#up-channel').value=data.channel;
-const message=data.action==='#up-check'?'#up-msg':'#up-advanced-message';
+const message='#up-msg';
 await click(data.action);
 const during={heading:$('#up-update-heading').innerHTML,apply:!!$('#up-apply'),
   checkDisabled:$('#up-check').disabled,
@@ -2421,13 +2422,15 @@ const j=async(url,options)=>{
 """, """
 $('#up-channel').value='beta';
 await click('#up-channel-save');
-return {puts,commands,reads,notice:$('#up-advanced-message').innerHTML};
+return {puts,commands,reads,notice:$('#up-msg').innerHTML,saved:$('#up-channel-saved').innerHTML};
 """, _payload(persisted=persisted, worker_reserved=False,
               settings={"update_channel": "stable", "update_check": False}))
     assert result["puts"] == 1
     assert result["commands"] == (1 if persisted == "beta" else 0)
     assert result["reads"] == (3 if persisted == "beta" else 2)
-    assert ("Channel saved." if persisted == "beta" else "Save reply lost") in result["notice"]
+    assert ("Channel saved" in result["saved"]) is (persisted == "beta")
+    if persisted != "beta":
+        assert "Save reply lost" in result["notice"]
 
 
 def test_legacy_recovery_unlocks_only_check_now():
@@ -2568,10 +2571,10 @@ $('#up-channel').value='beta';
 await click('#up-channel-save');
 rejectInspection(Error('Inspection failed'));
 await inspecting;
-return {channel:$('#up-advanced-message').innerHTML,
+return {channel:$('#up-channel-saved').innerHTML,
   inspection:$('#up-pr-inspection-message').innerHTML};
 """, _payload(worker_reserved=False))
-    assert "Channel saved." in result["channel"]
+    assert "✓</span> Channel saved" in result["channel"]
     assert "Inspection failed" in result["inspection"]
 
 
@@ -2802,7 +2805,7 @@ const j=async url=>{
 """, """
 $('#up-channel').value='stable';
 await click(data.action);
-const message=data.action==='#up-check'?'#up-msg':'#up-advanced-message';
+const message='#up-msg';
 return {apply:!!$('#up-apply'),message:$(message).innerHTML};
 """, _payload(action=action, latestReceipt=latest_receipt, worker_reserved=False,
               install={"kind": "git", "can_apply": True},
@@ -2851,7 +2854,7 @@ return {warning,after:$('#up-poll-msg').innerHTML,command:$('#up-msg').innerHTML
   retry:!!$('#up-status-retry')};
 """, _payload(worker_reserved=None),
         timer="let now=Date.now();Date.now=()=>now;const timers=[];const setTimeout=cb=>timers.push(cb);")
-    assert "Unable to load update information." in result["warning"]
+    assert "<h2>Update status unavailable</h2>" in result["warning"]
     assert result["after"] == "" and result["command"] == "Previous command result"
     assert not result["retry"]
 
@@ -3200,7 +3203,7 @@ const j=async(url, options)=>{
 """, """
 $('#up-channel').value='stable';
 await click(data.action);
-const region=data.action==='#up-check'?'#up-msg':'#up-advanced-message';
+const region='#up-msg';
 const offered=!!$('#up-status-retry'), startApply=!!$('#up-apply');
 timers.shift()?.();
 await new Promise(resolve=>setImmediate(resolve));
@@ -3445,7 +3448,7 @@ const checking=root.innerHTML;
 const checkingCalls=[...calls];
 finishCheck({ok:true,state:'unknown',reason:'pull_request_preview',message:'v1.21.0 is available.'});
 await pending;
-return {calls,savingCalls,checkingCalls,result:$('#up-advanced-message').innerHTML,
+return {calls,savingCalls,checkingCalls,result:$('#up-advanced-message').innerHTML,saved:$('#up-channel-saved').innerHTML,
   shells:[saving,checking,root.innerHTML]};
 """, _payload(
         lxc_channel_switch=True, worker_reserved=False,
@@ -3457,7 +3460,8 @@ return {calls,savingCalls,checkingCalls,result:$('#up-advanced-message').innerHT
     ))
     assert result["savingCalls"] == ["save:stable"]
     assert result["checkingCalls"] == result["calls"] == ["save:stable", "UpdateCheck"]
-    assert "Channel saved. v1.21.0 is available." in result["result"]
+    assert "v1.21.0 is available." in result["result"]
+    assert "Channel saved" in result["saved"]
     for shell in result["shells"]:
         for control in ("up-channel-save", "up-releases", "up-pr-inspect", "up-lxc-check", "up-plugins"):
             assert f'id="{control}"' in shell
@@ -3568,7 +3572,7 @@ return {channel:channel.value,
         build={"type": "release", "source_ref": "refs/tags/v1.8.1", "source_revision": "a" * 40,
                "source_repository": "BlizzHacker/romarr", "version_known": True},
     ))
-    assert f"No {label} build is available." in result.pop("message")
+    assert not result.pop("message")
     assert result == {
         "channel": channel, "showsInstalledBuild": True, "showsChannelCopy": True,
         "cleanCopy": True, "hidden": True, "extra": False,
@@ -3756,12 +3760,12 @@ const before=$('#up-check-indicator').innerHTML;
 $('#up-channel').value='beta';
 await click('#up-channel-save');
 return {before,after:$('#up-check-indicator').innerHTML,heading:$('#up-update-heading').innerHTML,
-  confirmation:$('#up-advanced-message').innerHTML};
+  confirmation:$('#up-channel-saved').innerHTML};
 """, _payload())
     assert 'data-state="current"' in result["before"]
     assert not result["after"]
     assert "Update available" in result["heading"]
-    assert "Channel saved." in result["confirmation"]
+    assert "✓</span> Channel saved" in result["confirmation"]
 
 
 def test_advanced_current_channel_result_keeps_update_verdict_in_overview():
@@ -3781,10 +3785,10 @@ const j=async(url,options)=>{
 """, """
 $('#up-channel').value='beta';
 await click('#up-channel-save');
-return {heading:$('#up-update-heading').innerHTML, status:$('#up-advanced-message').innerHTML};
+return {heading:$('#up-update-heading').innerHTML, status:$('#up-channel-saved').innerHTML};
 """, _payload())
     assert "Up to date" in result["heading"]
-    assert "Channel saved." in result["status"]
+    assert "✓</span> Channel saved" in result["status"]
     assert "Up to date" not in result["status"]
 
 
@@ -3829,22 +3833,18 @@ await click('#up-pr-inspect');
 return {message:$('#up-pr-inspection-message').innerHTML,
   result:$('#up-pr-result').innerHTML, enabled:!$('#up-pr-inspect').disabled};
 """, _payload())
-    assert "PR #377 is closed." in got["message"]
+    assert "PR #377 is closed. Choose another PR." in got["message"]
     assert "update-check-icon" not in got["message"]
     assert not got["result"] and got["enabled"]
 
-@pytest.mark.parametrize("stage,available", [
-    ("stable", ["stable", "rc", "beta", "alpha", "nightly"]),
-    ("rc", ["rc", "beta", "alpha", "nightly"]),
-    ("beta", ["beta", "alpha", "nightly"]),
-    ("alpha", ["alpha", "nightly"]),
-])
-def test_advanced_catalogue_keeps_eligible_channels_available(stage, available):
-    """Keep fallback channels selectable and retain visibility of a saved choice."""
+@pytest.mark.parametrize("stage", ["stable", "rc", "beta", "alpha"])
+def test_advanced_catalogue_only_offers_verified_release_stages(stage):
+    """An unavailable saved choice does not create a selectable release channel."""
     got = _update_actions("""
-let toggle;
+let toggle, writes=0;
 const j=async url=>{
   if(url.endsWith('channel=alpha'))return {items:[{stage:data.stage}]};
+  if(url==='/api/v1/config')writes++;
   root.querySelector=()=>({
     open:true,
     addEventListener:(name,handler)=>{if(name==='toggle')toggle=handler;},
@@ -3860,22 +3860,13 @@ Object.defineProperty(channel,'selectedOptions',{
 });
 toggle();
 await new Promise(resolve=>setImmediate(resolve));
-const enabled=channel.options.filter(option=>!option.disabled).map(option=>option.value);
-const visible=channel.options.filter(option=>!option.hidden).map(option=>option.value);
-const hidden=$('#up-releases').hidden;
-const disabled=$('#up-channel-save').disabled;
-const message=$('#up-advanced-message').innerHTML;
-channel.value='alpha';
-channel.onchange();
-return {enabled,visible,hidden,disabled,message,
-  switched:!$('#up-channel-save').disabled&&!$('#up-releases').hidden};
+return {selected:channel.value,writes,
+  enabled:channel.options.filter(option=>!option.disabled).map(option=>option.value),
+  visible:channel.options.filter(option=>!option.hidden).map(option=>option.value),
+  message:$('#up-advanced-message').innerHTML};
 """, _payload(stage=stage, settings={"update_channel": "beta"}))
-    beta_unavailable = "beta" not in available
-    assert got["enabled"] == available
-    assert set(got["visible"]) == set(available) | {"beta"}
-    assert got["hidden"] is beta_unavailable and got["disabled"] is beta_unavailable
-    assert ("Beta is no longer available." in got["message"]) is beta_unavailable
-    assert got["switched"]
+    assert got == {"selected": stage, "writes": 0, "enabled": [stage, "nightly"],
+                   "visible": [stage, "nightly"], "message": ""}
 
 
 def test_status_refresh_updates_nightly_release_controls():
@@ -3976,3 +3967,39 @@ return {wasDisabled,enabled:!focused.disabled,focused:document.activeElement===f
               build={"type":"development", "source_ref":"refs/pull/77/head",
                      "source_repository":"TenchiMisaki/romarr", "source_revision":"a"*40}))
     assert got == {"wasDisabled": True, "enabled": True, "focused": True}
+
+
+def test_plugin_details_use_a_full_width_row_and_show_saved_status():
+    html = _update(_payload(plugins={
+        "if-archive": {"source": "https://github.com/example/if-archive.git",
+                       "version": "0.2.1", "ref": "main", "commit": "a" * 40,
+                       "update_check": {"status": "available", "last_success": 1700000000}},
+    }))["html"]
+    assert '<th scope="col">Status</th>' in html
+    assert "Update available" in html
+    assert 'id="up-plugins-check"' in html
+    assert 'class="update-plugin-details-row" id="up-plugin-details-0" hidden><td colspan="4">' in html
+    assert '>example/if-archive</a>' in html
+    assert "Last successful check" in html
+
+
+def test_plugin_check_reports_failed_inventory_refresh():
+    """A completed check with a failed inventory read exposes refresh recovery."""
+    got = _update_actions("""
+let checks=0, reads=0;
+const j=async(url,options)=>{
+  if(url==='/api/v1/command'){
+    if(JSON.parse(options.body).name!=='PluginUpdateCheck')throw Error('Unexpected command');
+    checks++;
+    return {ok:true};
+  }
+  if(++reads>1)throw Error('Status offline');
+  return data;
+};
+""", """
+await click('#up-plugins-check');
+const inventory=$('#up-plugin-inventory-note');
+return {checks,retry:!!$('#up-status-retry'),stale:!inventory.hidden,note:inventory.textContent};
+""", _payload(plugins={"fixture":{"source":"fixture"}},worker_reserved=False,plugin_update_pending=False))
+    assert got["checks"] == 1 and got["retry"] and got["stale"]
+    assert "could not be refreshed" in got["note"]

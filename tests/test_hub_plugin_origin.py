@@ -99,3 +99,49 @@ def test_update_inventory_uses_installed_manifest_versions(monkeypatch, tmp_path
         "flat": {"source": "fixture", "ref": None, "commit": "", "version": "1.4.0"},
         "legacy": {"source": "other", "ref": None, "commit": ""},
     }
+
+
+def test_plugin_check_deduplicates_and_keeps_last_verified_status(monkeypatch, tmp_path):
+    from romarr import release_controls
+
+    monkeypatch.setattr(hub, "HOME", tmp_path)
+    installed = 'a' * 40
+    first = {"source": "https://github.com/Example/plugin.git", "ref": "main", "commit": installed}
+    second = {"source": "https://github.com/example/Plugin", "ref": "main", "commit": "b" * 40}
+    (tmp_path / "state.json").write_text(hub._json.dumps({"one": first, "two": second}))
+    calls = []
+
+    def github(path, *, repository):
+        calls.append((path, repository))
+        if len(calls) > 1:
+            raise release_controls.GitHubMetadataError()
+        return {"sha": installed}
+
+    monkeypatch.setattr(release_controls, "_get", github)
+    monkeypatch.setattr(hub, "_run_cli", lambda *args: pytest.fail("An update check must not install"))
+    assert hub.check_plugin_updates()["ok"]
+    first_pass = hub.installed_plugin_details()
+    assert calls == [("/commits/main", "example/plugin")]
+    assert first_pass["one"]["update_check"]["status"] == "current"
+    assert first_pass["two"]["update_check"]["status"] == "available"
+    assert hub.check_plugin_updates()["ok"]
+    second_pass = hub.installed_plugin_details()
+    assert len(calls) == 2
+    assert second_pass["one"]["update_check"] == {
+        **first_pass["one"]["update_check"], "status": "failed",
+    }
+    assert second_pass["two"]["update_check"]["last_success_status"] == "available"
+    (tmp_path / "state.json").write_text(hub._json.dumps({"one": {**first, "ref": "next"}}))
+    assert "update_check" not in hub.installed_plugin_details()["one"]
+
+
+def test_plugin_metadata_does_not_probe_unrecognized_hosts(monkeypatch, tmp_path):
+    from romarr import release_controls
+
+    monkeypatch.setattr(hub, "HOME", tmp_path)
+    (tmp_path / "state.json").write_text(hub._json.dumps({
+        "private": {"source": "https://github.com.example.invalid/owner/repo", "commit": "a" * 40},
+    }))
+    monkeypatch.setattr(release_controls, "_get", lambda *args, **kwargs: pytest.fail("Unexpected fetch"))
+    assert hub.check_plugin_updates()["ok"]
+    assert hub.installed_plugin_details()["private"]["update_check"]["status"] == "unavailable"

@@ -21,7 +21,7 @@ def test_the_service_registers_its_jobs(tmp_path):
     s = svc(tmp_path)
     jobs = {j["name"]: j for j in s.scheduler.status()}
     assert set(jobs) == {"ImportCompleted", "MissingGameSearch", "RssSync",
-                         "ListSync", "UpdateCheck", "PluginUpdate", "HashIndex",
+                         "ListSync", "UpdateCheck", "PluginUpdateCheck", "PluginUpdate", "HashIndex",
                          "FailedDownloads", "SoundtrackTorrents", "CloudJobs",
                          "CollectionSets", "SwitchCompression", "FreeGameCollector"}
     assert not jobs["SwitchCompression"]["enabled"]

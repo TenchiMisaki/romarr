@@ -645,7 +645,7 @@ html:not(.sidebar-ready):has(#fallback-accent-3:checked){--accent:#5aa2f0;}
 html:not(.sidebar-ready):has(#fallback-accent-4:checked){--accent:#2dd4bf;}
 html:not(.sidebar-ready):has(#fallback-accent-5:checked){--accent:#7bd88f;}
 /* System → Update */
-.update-head{display:grid;grid-template-columns:minmax(0,1fr) max-content;align-items:start;column-gap:8px}
+.update-head{display:grid;grid-template-columns:minmax(0,1fr) max-content;align-items:center;column-gap:8px}
 #up-check-indicator{display:flex;align-items:center;justify-content:center;width:1em}
 #up-check-indicator .update-check-icon[data-state="warning"]{color:var(--bad)}
 #up-msg p{margin:0;overflow-wrap:anywhere}
@@ -665,14 +665,17 @@ html:not(.sidebar-ready):has(#fallback-accent-5:checked){--accent:#7bd88f;}
 .update-head:has(#update-heading[data-installing]) #up-update-actions{grid-area:1/2;justify-content:flex-end;margin-top:0}
 #up-poll-msg:not(:empty){grid-column:1/-1}
 .update-heading-group{display:grid;gap:6px;min-width:0}
-#up-lxc-status:empty,#up-lxc-result:empty{display:none}
+#up-msg:empty,#up-lxc-status:empty,#up-lxc-result:empty,#up-channel-saved:empty{display:none}
+#up-channel-saved{color:var(--ok);white-space:nowrap}
+.update-heading-group:has([data-primary-error]:not(:empty))>div:is(#up-msg,#up-poll-msg,#up-lxc-status):not([data-primary-error]){display:none}
+.update-heading-group:has(#up-poll-msg>h2) #up-update-heading{display:none}
 #up-lxc-status p{margin:0;overflow-wrap:anywhere}
 .update-heading-group #up-poll-msg:not(:empty){margin:0}
 .update-heading-group #up-poll-msg:empty{display:none}
 #up-poll-msg p{margin:0;overflow-wrap:anywhere}
 #up-update-actions{justify-self:end;margin-top:4px}
 #up-poll-msg:not(:empty){margin-top:4px}
-.update-check-row{display:flex;align-items:center;align-self:start;justify-content:flex-end;gap:10px;min-width:0;max-width:100%}
+.update-check-row{display:flex;align-items:center;align-self:center;justify-content:flex-end;gap:10px;min-width:0;max-width:100%}
 .update-head:has(#up-apply:not(:disabled),#update-heading[data-installing]) .update-check-row{display:none}
 .update-check-row .btn{white-space:nowrap}
 #up-lxc-section h4{margin-bottom:10px}
@@ -758,6 +761,7 @@ html:not(.sidebar-ready):has(#fallback-accent-5:checked){--accent:#7bd88f;}
 .update-advanced-controls input{width:8rem;max-width:100%}
 .update-pr-lookup{display:grid;gap:6px;margin-block:12px 8px}
 .update-pr-lookup .update-advanced-controls{margin:0}
+.update-pr-lookup #up-pr-inspection-message{padding-block:3px}
 .update-advanced-result{overflow-wrap:anywhere}
 .update-advanced-result:not(:empty){margin-top:10px}
 .update-result-box{background:var(--surface-2);border:1px solid var(--line);border-radius:var(--r-sm);padding:8px 12px;margin:8px 0;min-width:0}
@@ -789,6 +793,18 @@ html:not(.sidebar-ready):has(#fallback-accent-5:checked){--accent:#7bd88f;}
 .update-plugin-header{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px}
 .update-plugin-header h3{margin:0;min-width:0}
 .update-plugin-header .btn{flex:none;white-space:nowrap}
+.update-plugin-controls{display:flex;align-items:center;justify-content:flex-end;flex-wrap:wrap;gap:8px}
+.update-plugin-progress{display:inline-block;width:1em}
+.update-plugin-details-row[hidden]{display:none}
+.update-plugin-table th:last-child{width:7rem}
+.update-heading-group:has(#up-msg>:not(.update-check-status-text),#up-poll-msg:not(:empty),#up-lxc-status:not(:empty)) #up-lxc-result{display:none}
+.update-plugin-details-grid{display:grid;grid-template-columns:minmax(0,1.5fr) minmax(0,1fr) minmax(0,1.2fr);gap:10px 20px;margin:0;padding:6px 0}
+.update-plugin-details-grid dt{color:var(--fg-2);font-size:.8rem}
+.update-plugin-details-grid dd{margin:2px 0 0;overflow-wrap:anywhere}
+@media(max-width:620px){
+  .update-plugin-table table,.update-plugin-table tbody{display:block;width:100%}
+  .update-plugin-details-grid{grid-template-columns:minmax(0,1fr)}
+}
 .update-plugin-table{min-width:0}
 .update-plugin-table table{table-layout:fixed;width:100%}
 .update-plugin-table td{overflow-wrap:anywhere}
@@ -9911,6 +9927,13 @@ RENDER.update=async()=>{
     &&data.preview_request_pending===false&&data.worker_reserved===false
     &&data.check_status?.in_progress!==true;
   const inst=d.install||{};
+  const installMarker=$('#page').dataset?.romarrUpdateMethod;
+  const managedContainer=inst.kind==='docker'&&['homeassistant','truenas'].includes(installMarker)?installMarker:'';
+  const managedContainerName={homeassistant:'Home Assistant',truenas:'TrueNAS SCALE'}[managedContainer];
+  const managedContainerGuide={
+    homeassistant:'Update ROMarr from Settings → Apps → ROMarr.',
+    truenas:'Update ROMarr from Apps → Installed → ROMarr.',
+  }[managedContainer];
   const channelManaged=()=>d.settings?.update_channel_managed===true;
   const channels=[['stable','Stable'],['rc','Release candidate'],['beta','Beta'],['alpha','Alpha'],['nightly','Nightly']];
   const validSha=value=>typeof value==='string'&&/^[0-9a-f]{40}$/i.test(value);
@@ -9976,7 +9999,30 @@ RENDER.update=async()=>{
     if(settings.auto_update_reason==='development_build')return 'Switch to a Stable release build to use automatic installation.';
     return autoApplyDetail(settings,install);
   };
-  let pluginResults=new Map(), checkedPlugins={};
+  let pluginResults=new Map(), checkedPlugins={}, checkingPlugins=false;
+  const expandedPlugins=new Set();
+  const persistedPluginStatus={
+    current:{text:'Up to date',tone:'current',icon:'✓'},
+    available:{text:'Update available',tone:'available',icon:'↑'},
+    failed:{text:'Check failed',tone:'warning',icon:'⚠'},
+    unavailable:{text:'Check unavailable',tone:'info',icon:''},
+  };
+  const pluginDetailsMarkup=(plugin)=>{
+    const repository=/^https:\/\/github\.com\/([a-z0-9_-]+\/[a-z0-9_.-]+)\/?$/i.exec(plugin.source||'');
+    const source=repository?'<a href="'+esc(plugin.source)+'" target="_blank" rel="noopener noreferrer">'
+      +esc(repository[1].replace(/\.git$/i,''))+'</a>':esc(plugin.source||'Not listed');
+    const ref=(plugin.ref||'').replace(/^refs\/(heads|tags)\//,'');
+    const tracking=ref?(/^(?:(?:main|master)$|refs\/heads\/)/.test(plugin.ref)?'Follows ':'Ref ')+ref:'Default branch';
+    const commit=plugin.commit||'';
+    const last=plugin.update_check?.last_success;
+    const previous=persistedPluginStatus[plugin.update_check?.last_success_status]?.text;
+    return '<dl class="update-plugin-details-grid"><div><dt>Source</dt><dd>'+source+'</dd></div>'
+      +'<div><dt>Tracks</dt><dd>'+esc(tracking)+'</dd></div>'
+      +(commit?'<div><dt>Installed revision</dt><dd><details><summary><code>'+esc(commit.slice(0,8))
+        +'</code></summary><code>'+esc(commit)+'</code></details></dd></div>':'')
+      +(last?'<div><dt>Last successful check</dt><dd>'+new Date(last*1000).toLocaleString()
+        +(previous?' · '+esc(previous):'')+'</dd></div>':'')+'</dl>';
+  };
   const pluginMarkup=data=>{
     const installed=Object.entries(data.plugins||{});
     const plugins=Object.entries({...checkedPlugins,...data.plugins});
@@ -9984,18 +10030,21 @@ RENDER.update=async()=>{
     return '<section class="card update-plugins" aria-labelledby="up-plugin-heading">'
       +'<div class="update-plugin-header"><h3 id="up-plugin-heading">ROM Hub plugins</h3>'
       +'<div id="up-plugin-status-slot"></div>'
-      +(installed.length?'<button class="btn ghost" id="up-plugins">Update Plugins</button>':'')+'</div>'
-      +'<div class="update-plugin-table" role="region" tabindex="0" aria-label="Installed plugin details"><table><thead><tr>'
-      +'<th scope="col">Plugin</th><th scope="col">Installed version</th><th scope="col">Result</th><th scope="col">Details</th></tr></thead><tbody>'
-      +plugins.map(([name,plugin])=>{
-        const result=pluginResults.get(name);
-        const icon=result?'<span class="update-check-icon" aria-hidden="true" data-state="'+result.tone+'">'+result.icon+'</span>':'';
+      +(installed.length?'<div class="update-plugin-controls"><button class="btn ghost" id="up-plugins-check">Check for plugin updates</button>'
+        +'<span class="update-plugin-progress" id="up-plugin-progress" role="status"></span>'
+        +'<button class="btn ghost" id="up-plugins">Update Plugins</button></div>':'')+'</div>'
+      +'<div class="update-plugin-table" role="region" tabindex="0" aria-label="Installed plugin details"><table role="table"><thead><tr>'
+      +'<th scope="col">Plugin</th><th scope="col">Installed version</th><th scope="col">Status</th><th scope="col">Details</th></tr></thead><tbody>'
+      +plugins.map(([name,plugin],index)=>{
+        const result=pluginResults.get(name)||persistedPluginStatus[plugin.update_check?.status];
+        const icon=result?.icon?'<span class="update-check-icon" aria-hidden="true" data-state="'+result.tone+'">'+result.icon+'</span>':'';
+        const expanded=expandedPlugins.has(name), id='up-plugin-details-'+index;
         return '<tr><td>'+esc(name)+'</td><td data-label="Installed version">'+esc(plugin.version||'Version not listed')
-          +'</td><td class="update-plugin-status" role="status">'+icon+esc(result?.text||'—')
-          +'</td><td><details><summary aria-label="Details for '+esc(name)+'">Details</summary>Source: '+esc(plugin.source||'Not listed')
-          +(plugin.ref?'<br>'+(/^(?:(?:main|master)$|refs\/heads\/)/.test(plugin.ref)?'Follows ':'Pinned to ')
-            +esc(plugin.ref.replace(/^refs\/(heads|tags)\//,'')):'')
-          +(plugin.commit?'<br>Installed revision: <code>'+esc(plugin.commit)+'</code>':'')+'</details></td></tr>';
+          +'</td><td class="update-plugin-status" role="status">'+icon+esc(result?.text||'Not checked')
+          +'</td><td><button type="button" class="btn ghost" data-plugin-details="'+esc(name)+'" aria-label="Details for '
+          +esc(name)+'" aria-expanded="'+expanded+'" aria-controls="'+id+'">Details</button></td></tr>'
+          +'<tr class="update-plugin-details-row" id="'+id+'"'+(expanded?'':' hidden')+'><td colspan="4">'
+          +pluginDetailsMarkup(plugin)+'</td></tr>';
       }).join('')
       +'</tbody></table></div></section>';
   };
@@ -10063,9 +10112,9 @@ RENDER.update=async()=>{
     }
     const marker=$('#page').dataset?.romarrUpdateMethod;
     const packaged=install.kind==='none'||(install.kind==='git'&&marker==='lxc')?marker:'';
-    const method=install.method||(install.detail?.startsWith('Android app bundle;')?'android':packaged||install.kind);
+    const method=managedContainer||install.method||(install.detail?.startsWith('Android app bundle;')?'android':packaged||install.kind);
     const kind={git:'Git checkout',docker:'Docker / Docker Compose',windows:'Windows',
-      android:'Android',lxc:'Proxmox LXC'}[method]||'Unknown installation';
+      android:'Android',lxc:'Proxmox LXC',homeassistant:'Home Assistant',truenas:'TrueNAS SCALE'}[method]||'Unknown installation';
     const info=(title,value,valueClass='')=>'<div><span>'+esc(title)+'</span><strong'
       +(valueClass?' class="'+valueClass+'"':'')+'>'+value+'</strong></div>';
     const releaseTag=hasUpdateBuildIdentity(build)&&build.type==='release'
@@ -10084,14 +10133,14 @@ RENDER.update=async()=>{
     const autoDetail=automaticDetail(auto,settings,detected,activePreview);
     const mobilePause=auto==='Paused'?'<span class="update-pause-mobile">'+esc(autoDetail)+'</span>':'';
     const packageDetail=packageDetails[method];
-    const methodDetail=packageDetail?.[0]||(method==='lxc'?(data.lxc_channel_switch
+    const methodDetail=managedContainerGuide||packageDetail?.[0]||(method==='lxc'?(data.lxc_channel_switch
       ?'Use Switch LXC channel below to install updates.':'Run the Proxmox LXC updater.')
       :canApply?'Select Install now when an update is available. The ROMarr systemd service must be active.'
       :method==='git'?'Install updates using your original setup. In-app updates require Git and systemd tools.'
       :method==='docker'?'Update the container image from your Docker host.'
       :install.detail)||'ROMarr couldn’t identify the update method.';
     const methodLinks=packageDetail?.[1]||(kind==='Unknown installation'?' '+upgradeGuide:'');
-    const mobileMethod=packageDetail||methodLinks||method==='git'||method==='lxc'
+    const mobileMethod=managedContainer||packageDetail||methodLinks||method==='git'||method==='lxc'
       ?'<span class="update-package-mobile">'+esc(methodDetail)+methodLinks+'</span>':'';
     const offeredTarget=!updateRunning&&!previewBuild&&canApply&&!freshCheckRequired&&verdict.state==='available'
       &&!check.in_progress&&!data.preview?displayedTarget(data):null;
@@ -10175,7 +10224,7 @@ RENDER.update=async()=>{
         +esc(updateChannelName(d.settings.update_channel))+'</strong>. Browse releases from other channels below.</p>'
       :'<div class="update-advanced-section"><h3>Choose a release channel</h3><p class="help">Stable is the default. Prerelease channels appear when builds are published. Nightly follows main. Install prerelease and Nightly builds manually.</p>')
     +'<div class="update-advanced-controls">'+(channelManaged()?'<label for="up-channel">Browse channel</label>':'')
-      +'<select id="up-channel" aria-label="'+(channelManaged()?'Browse channel':'Channel')+'">'+[['stable','Stable'],['rc','Release candidate'],['beta','Beta'],['alpha','Alpha'],['nightly','Nightly']].map(([value,label])=>'<option value="'+value+'"'+(value===(d.settings?.update_channel||'stable')?' selected':'')+'>'+label+'</option>').join('')+'</select><button class="btn ghost" id="up-channel-save"'+(channelManaged()?' hidden disabled':'')+'>Save and check</button><button class="btn ghost" id="up-releases">Browse releases</button></div>'
+      +'<select id="up-channel" aria-label="'+(channelManaged()?'Browse channel':'Channel')+'">'+[['stable','Stable'],['rc','Release candidate'],['beta','Beta'],['alpha','Alpha'],['nightly','Nightly']].map(([value,label])=>'<option value="'+value+'"'+(value===(d.settings?.update_channel||'stable')?' selected':'')+'>'+label+'</option>').join('')+'</select><button class="btn ghost" id="up-channel-save"'+(channelManaged()?' hidden disabled':'')+'>Save and check</button><span id="up-channel-saved" role="status"></span><button class="btn ghost" id="up-releases">Browse releases</button></div>'
     +'<div class="update-advanced-feedback"><div id="up-advanced-message" role="status" aria-live="polite"></div>'
     +'<div id="up-release-message" role="status" aria-live="polite"></div></div>'
     +'<p class="help" id="up-nightly-guidance" hidden></p>'
@@ -10190,8 +10239,8 @@ RENDER.update=async()=>{
     +'<div id="up-pr-result" class="update-advanced-result"></div>'
     +'<div id="up-active-preview"></div><div id="up-preview-message" role="status" aria-live="polite"></div></div></details>'
     +((inst.method||inst.kind)==='docker'
-      ?'<section class="card update-container-guide"><h3>How to update ROMarr in Docker</h3>'
-       +'<p class="help">This page only checks for updates. Back up ROMarr’s settings, then install the update using the same tool used to set up the container.</p>'
+      ?'<section class="card update-container-guide"><h3>How to update ROMarr in '+esc(managedContainerName||'Docker')+'</h3>'
+       +'<p class="help">'+esc(managedContainerGuide||'This page only checks for updates. Back up ROMarr’s settings, then install the update using the same tool used to set up the container.')+'</p>'
        +upgradeGuide
        +'</section>'
       :'')
@@ -10203,7 +10252,7 @@ RENDER.update=async()=>{
   const clearGitHubFailure=()=>{
     if(!gitHubFailureTarget)return;
     const previous=$(gitHubFailureTarget);
-    if(previous)previous.innerHTML='';
+    if(previous){previous.innerHTML='';previous.removeAttribute?.('data-primary-error');}
     if(gitHubFailureTarget==='#up-msg')paintCheckIndicator('');
     gitHubFailureTarget='';
   };
@@ -10217,6 +10266,20 @@ RENDER.update=async()=>{
     if(!currentUpdate())return;
     const message=$(selector);
     if(!message)return;
+    const overviewMessages=['#up-msg','#up-poll-msg','#up-lxc-status'];
+    if(overviewMessages.includes(selector)){
+      if(bad&&text){
+        if(action!==gitHubAction)return;
+        for(const slot of overviewMessages){
+          const previous=$(slot);
+          if(slot!==selector&&previous?.hasAttribute?.('data-primary-error')){
+            previous.innerHTML='';
+            previous.removeAttribute('data-primary-error');
+          }
+        }
+      }
+      message.toggleAttribute?.('data-primary-error',!!(bad&&text));
+    }
     if(typeof text==='string'&&text.includes(gitHubFailure)){
       if(action!==gitHubAction)return;
       if(gitHubFailureTarget!==selector)clearGitHubFailure();
@@ -10228,6 +10291,8 @@ RENDER.update=async()=>{
       paintCheckIndicator(tone);
       const messageClass=bad?'update-action-error':screenReaderOnly?'update-check-status-text':'';
       message.innerHTML=text?'<p data-state="'+tone+'"'+(messageClass?' class="'+messageClass+'"':'')+'>'+esc(text)+'</p>':'';
+    }else if(bad&&selector==='#up-poll-msg'&&text==='Unable to load update information.'){
+      message.innerHTML='<h2>Update status unavailable</h2>';
     }else if(bad&&['#up-lxc-check-status','#up-plugin-msg','#up-poll-msg','#up-pr-catalogue-message','#up-pr-inspection-message'].includes(selector)){
       message.innerHTML='<p class="update-status-inline update-action-error"><span class="update-check-icon" data-state="warning" aria-hidden="true">⚠</span>'+esc(text)+'</p>';
     }else if(state==='info'&&selector==='#up-pr-catalogue-message'){
@@ -10562,8 +10627,7 @@ RENDER.update=async()=>{
       if(help)help.hidden=toolsAvailable;
     }
     if(preview)preview.disabled=previewBlocked||!canInstall(d.install)||!!d.preview;
-    const plugins=$('#up-plugins');
-    if(plugins)plugins.disabled=pluginBlocked();
+    syncPluginActions();
   }
   function restoreCheckFocus(button,focused){
     if(focused!==document.body&&focused!==button)return;
@@ -10651,12 +10715,63 @@ RENDER.update=async()=>{
     }
     bindPlugins();
   }
+  function syncPluginActions(){
+    const button=$('#up-plugins'), checkButton=$('#up-plugins-check');
+    const progress=$('#up-plugin-progress');
+    const busy=updatingPlugins||checkingPlugins||d.plugin_update_pending===true
+      ||applyPending||pendingWorker!==null||d.worker_reserved===true;
+    const indicator=busy?'<span class="update-check-icon" data-state="checking" aria-hidden="true"></span>'
+      +'<span class="update-check-status-text">'+(checkingPlugins?'Checking plugin updates':'Update in progress')+'</span>':'';
+    if(progress&&progress.innerHTML!==indicator)progress.innerHTML=indicator;
+    if(button)button.disabled=pluginBlocked()||checkingPlugins;
+    if(checkButton)checkButton.disabled=pluginBlocked()||checkingPlugins;
+  }
   function bindPlugins(){
-    const button=$('#up-plugins');
+    const button=$('#up-plugins'), checkButton=$('#up-plugins-check');
     if(!button)return;
-    button.disabled=pluginBlocked();
+    syncPluginActions();
+    if(checkButton){
+      checkButton.onclick=async()=>{
+        if(!currentUpdate()||pluginBlocked()||checkingPlugins)return;
+        checkingPlugins=true;
+        bindPlugins();
+        say('',false,'#up-plugin-msg');
+        try{
+          const result=await cmd('PluginUpdateCheck',null,65000);
+          if(!currentUpdate())return;
+          if(result.ok){
+            pluginResults=new Map();
+            pluginInventoryStale=true;
+            pluginInventoryGeneration++;
+            await refreshPlugins();
+          }else if(!result.busy)say(result.message,true,'#up-plugin-msg');
+        }catch(error){
+          if(currentUpdate())say('Couldn’t check for plugin updates.',true,'#up-plugin-msg');
+        }finally{
+          checkingPlugins=false;
+          if(currentUpdate()){
+            renderSummary(d);
+            bindCheck();
+            renderPlugins(d);
+            if(pluginInventoryStale)void poll();
+          }
+        }
+      };
+    }
+    $('#up-plugin-panel').onclick=event=>{
+      const control=event.target.closest?.('button[data-plugin-details]');
+      if(!control)return;
+      const name=control.dataset.pluginDetails;
+      const details=$('#'+control.getAttribute('aria-controls'));
+      const expanded=!expandedPlugins.has(name);
+      if(expanded)expandedPlugins.add(name);
+      else expandedPlugins.delete(name);
+      control.setAttribute('aria-expanded',String(expanded));
+      if(details)details.hidden=!expanded;
+      pluginPanelMarkup=pluginMarkup(d);
+    };
     button.onclick=async()=>{
-      if(!currentUpdate()||pluginBlocked())return;
+      if(!currentUpdate()||pluginBlocked()||checkingPlugins)return;
       const restoreFocus=typeof document!=='undefined'&&document.activeElement===button;
       checkedPlugins={...d.plugins};
       pluginResults=new Map(Object.keys(checkedPlugins).map(name=>[name,{text:'Updating…',tone:'checking',icon:''}]));
@@ -10675,7 +10790,7 @@ RENDER.update=async()=>{
         await refreshPlugins();
         if(!currentUpdate())return;
         const failed=result.failed||{};
-        const batchBlocked=result.ok===false&&!Object.keys(failed).length
+        const batchBlocked=result.busy||result.ok===false&&!Object.keys(failed).length
           &&!Array.isArray(result.updated)&&!Array.isArray(result.unchanged);
         pluginResults=new Map(Object.keys(checkedPlugins).map(name=>{
           if(batchBlocked)return [name,{text:'—',tone:'info',icon:''}];
@@ -10688,8 +10803,10 @@ RENDER.update=async()=>{
           if(result.unchanged?.includes(name))return [name,{text:'Up to date',tone:'current',icon:'✓'}];
           return [name,{text:'Result unconfirmed',tone:'warning',icon:'⚠'}];
         }));
-        if(batchBlocked)say(result.busy?'Update still in progress. Try again later.'
-          :'Couldn’t start plugin updates. Refresh status before trying again.',true,'#up-plugin-msg');
+        if(batchBlocked){
+          pluginResults=new Map();
+          if(!result.busy)say('Couldn’t start plugin updates. Refresh status before trying again.',true,'#up-plugin-msg');
+        }
       }catch(error){
         if(currentUpdate()){
           pluginStatusUnverified=true;
@@ -10743,13 +10860,15 @@ RENDER.update=async()=>{
   }
   if(waitingForCheck())void poll(!!RENDER.update.deferredChannelCheck);
   scheduleInvalidatedCheck();
-  const advancedSay=(text,bad,action)=>say(text,bad,'#up-advanced-message','',false,action);
+  const advancedSay=(text,bad,action)=>say(text,bad,bad?'#up-msg':'#up-advanced-message','',false,action);
   const previewSay=(text,bad,action)=>say(text,bad,'#up-preview-message','',false,action);
   $('#up-channel-save').onclick=async e=>{
     if(!currentUpdate()||channelManaged()||operationBlocked())return;
     if($('#up-channel').selectedOptions?.[0]?.disabled)return;
     const action=beginGitHubAction();
+    say('');
     advancedSay('');
+    $('#up-channel-saved').innerHTML='';
     channelSavePending=true;
     e.target.disabled=true;
     const select=$('#up-channel'),channel=select.value;
@@ -10777,6 +10896,7 @@ RENDER.update=async()=>{
       delete RENDER.update.deferredChannelCheck;
       if(currentUpdate()){
         channelEdited=false;
+        $('#up-channel-saved').innerHTML='<span aria-hidden="true">✓</span> Channel saved';
         say('');
         requireFreshCheck();
         d={...d,settings:{...d.settings,update_channel:channel},
@@ -10786,7 +10906,7 @@ RENDER.update=async()=>{
       }
       let result=await checkCommand();
       if(result.busy){
-        if(currentUpdate())advancedSay('Channel saved. Waiting for the current check to finish…');
+        if(currentUpdate())advancedSay('Waiting for the current check to finish…');
         busyDeadline=Date.now()+15000;
         for(let attempt=0;attempt<10&&Date.now()<busyDeadline;attempt++){
           await new Promise(resolve=>setTimeout(resolve,Math.min(1000,busyDeadline-Date.now())));
@@ -10817,7 +10937,7 @@ RENDER.update=async()=>{
           if(!currentUpdate())return;
           statusRetryRequired=true;
           invalidateCheck(d.check_status?.in_progress===true);
-          advancedSay('Channel saved. Its update check will start when the current check finishes. Use Refresh status to check again.',true);
+          advancedSay('The check will start when the current check finishes. Use Refresh status to check again.',true);
           return;
         }
       }
@@ -10838,13 +10958,14 @@ RENDER.update=async()=>{
       if(!refreshed||(result.ok===false&&freshCheckRequired))invalidateCheck(refreshed&&d.check_status?.in_progress===true);
       const verified=checkResultVerified(result,refreshed,channel);
       if(!refreshed&&result.ok!==false&&['available','current'].includes(result.state)&&freshCheckRequest){
-        checkRecovery={id:freshCheckRequest,selector:'#up-advanced-message',text:'Channel saved. Update check complete.'};
+        checkRecovery={id:freshCheckRequest,selector:'#up-msg',text:'Update check complete.'};
       }
-      const unverified='Channel saved. Could not verify its update status.'+(checkRecovery?' Use Refresh status to check again.':'');
+      const unverified='Couldn’t verify the update status.'+(checkRecovery?' Use Refresh status to check again.':'');
       const previewLookup=result.reason==='pull_request_preview'&&result.ok!==false;
-      const message=previewLookup?'Channel saved. '+result.message
-        :verified&&result.ok!==false&&result.state==='current'?'Channel saved.'
-          :result.error||result.message||'Channel saved.';
+      const noBuild=previewLookup&&/^No .+ build is available\.$/.test(result.message||'');
+      const message=noBuild||verified&&result.ok!==false&&result.state==='current'?''
+        :result.error||result.message||'';
+      if(noBuild){advancedSay('');return;}
       advancedSay(!verified&&result.ok!==false?unverified:message,!verified||result.ok===false,action);
     }catch(error){
       if(currentUpdate()){
@@ -10865,13 +10986,13 @@ RENDER.update=async()=>{
         const verified=confirmed&&refreshed&&!freshCheckRequired
           &&(d.settings?.update_channel||'stable')===channel;
         if(verified){
-          advancedSay('Channel saved. Update check complete.');
+          advancedSay('Update check complete.');
         }else{
           invalidateCheck(refreshed&&d.check_status?.in_progress===true);
           if(confirmed&&freshCheckRequest){
-            checkRecovery={id:freshCheckRequest,selector:'#up-advanced-message',text:'Channel saved. Update check complete.'};
+            checkRecovery={id:freshCheckRequest,selector:'#up-msg',text:'Update check complete.'};
           }
-          advancedSay((confirmed?'Channel saved. ':'')+error.message,true,action);
+          advancedSay(error.message,true,action);
         }
       }
     }finally{
@@ -10895,8 +11016,9 @@ RENDER.update=async()=>{
   if(d.lxc_channel_switch){
     const channel=$('#up-lxc-channel'), check=$('#up-lxc-check'), apply=$('#up-lxc-apply');
     const lxcStatus=(text,bad=false,action=gitHubAction)=>say(text,bad,'#up-lxc-status','',false,action);
+    let availableLxcStages=new Set();
     const setChannelAvailability=items=>{
-      const stages=new Set(items.map(item=>item.stage));
+      const stages=availableLxcStages=new Set(items.map(item=>item.stage));
       for(const option of channel.options||[]){
         option.hidden=option.disabled=option.value!=='nightly'&&!stages.has(option.value);
       }
@@ -10954,7 +11076,15 @@ RENDER.update=async()=>{
       }catch(error){
         if(currentUpdate()){
           if(error.code==='no_channel_build'){
-            lxcStatus('No '+updateChannelName(selected)+' build is available.');
+            lxcStatus('');
+            const unavailable=Array.from(channel.options||[]).find(option=>option.value===selected);
+            if(unavailable){
+              const wasVerified=availableLxcStages.has(selected);
+              unavailable.hidden=unavailable.disabled=true;
+              if(wasVerified)lxcStatus(updateChannelName(selected)+' is no longer available. Choose another channel.');
+              const replacement=Array.from(channel.options).find(option=>!option.disabled);
+              if(replacement)channel.value=replacement.value;
+            }
           }else{
             lxcStatus(error.message,true,action);
           }
@@ -11054,20 +11184,21 @@ RENDER.update=async()=>{
     try{
       const items=await readReleaseCatalogue();
       if(!currentUpdate())return;
-      // The release catalogue also accepts more stable stages for each channel.
-      const stages=['alpha','beta','rc','stable'];
-      const available=new Set(items.flatMap(item=>stages.slice(0,stages.indexOf(item.stage)+1)));
+      const available=new Set(items.map(item=>item.stage));
       for(const option of channelSelect.options){
-        // Keep a saved choice visible even when it is no longer offered.
-        const missing=option.value!=='nightly'&&!available.has(option.value);
-        option.hidden=missing&&option.value!==(d.settings?.update_channel||'stable')&&option.value!==channelSelect.value;
-        option.disabled=missing;
+        option.hidden=option.disabled=option.value!=='nightly'&&!available.has(option.value);
+      }
+      if(channelSelect.selectedOptions?.[0]?.disabled){
+        const replacement=Array.from(channelSelect.options).find(option=>!option.disabled);
+        if(replacement){
+          channelSelect.value=replacement.value;
+          channelEdited=true;
+          resetReleaseList();
+        }
       }
       releaseChannelsVerified=true;
       syncReleaseControl();
       syncAdvancedActions();
-      if(channelSelect.selectedOptions?.[0]?.disabled&&!$('#up-advanced-message').innerHTML)
-        advancedSay(updateChannelName(channelSelect.value)+' is no longer available. Choose another channel.');
     }catch(error){
       if(currentUpdate()&&!gitHubFailureTarget&&!$('#up-release-message').innerHTML)releaseSay(error.message,true,action);
     }finally{checkingReleaseChannels=false;}
@@ -11076,6 +11207,7 @@ RENDER.update=async()=>{
   channelSelect.onchange=()=>{
     submittedChannel=null;
     channelEdited=channelSelect.value!==(d.settings?.update_channel||'stable');
+    $('#up-channel-saved').innerHTML='';
     advancedSay('');
     resetReleaseList();
   };
@@ -11235,7 +11367,8 @@ RENDER.update=async()=>{
       syncAdvancedActions();
     }catch(error){
       if(currentUpdate()&&inspected===inspection)
-        inspectionSay(error.message,error.message!=='PR #'+number+' is closed.',action);
+        inspectionSay(error.message==='PR #'+number+' is closed.'?error.message+' Choose another PR.':error.message,
+          error.message!=='PR #'+number+' is closed.',action);
     }
     finally{
       if(pendingInspection===inspected){
@@ -11997,8 +12130,10 @@ def page() -> str:
     update_method = ""
     if os.environ.get("ROMARR_DESKTOP") == "1":
         update_method = ' data-romarr-update-method="windows"'
-    elif os.environ.get("ROMARR_INSTALL_METHOD") == "lxc":
-        update_method = ' data-romarr-update-method="lxc"'
+    else:
+        method = os.environ.get("ROMARR_INSTALL_METHOD")
+        if method in ("lxc", "homeassistant", "truenas"):
+            update_method = f' data-romarr-update-method="{method}"'
     return f"""<!doctype html><html lang="en"><head><meta charset="utf-8">
 <title>ROMarr</title><meta name="viewport" content="width=device-width,initial-scale=1">
 {FAVICON_LINK}{APP_HEAD}<style>{CSS}</style><script>{THEME_BOOT}</script></head><body>

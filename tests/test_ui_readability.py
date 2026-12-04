@@ -80,7 +80,9 @@ def test_simple_advanced_ui_mode_and_progressive_disclosure():
     ) in html
 
 
-def test_update_check_row_stays_at_top_of_the_header():
-    """A wrapping update verdict must not shift Check now vertically."""
+def test_update_check_row_centers_against_the_heading_and_status():
+    """The button follows the vertical center as the status area grows."""
     declarations = ui.CSS.split(".update-check-row{", 1)[1].split("}", 1)[0].split(";")
-    assert "align-self:start" in declarations
+    assert "align-self:center" in declarations
+    header = ui.CSS.split(".update-head{", 1)[1].split("}", 1)[0].split(";")
+    assert "align-items:center" in header
