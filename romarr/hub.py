@@ -637,14 +637,16 @@ def _plugin_github_target(info, catalogue):
     return (match[1] + "/" + repo).lower(), ref
 
 
-def _verify_plugin_revision(repository, ref):
+def _verify_plugin_revision(repository, ref, *, token, deadline):
     from urllib.parse import quote
     from . import release_controls
 
     if ref:
-        reply = release_controls._get("/commits/" + quote(ref, safe=""), repository=repository)
+        reply = release_controls._get("/commits/" + quote(ref, safe=""), repository=repository,
+                                      token=token, deadline=deadline)
     else:
-        rows = release_controls._get("/commits?per_page=1", repository=repository)
+        rows = release_controls._get("/commits?per_page=1", repository=repository,
+                                     token=token, deadline=deadline)
         reply = rows[0] if isinstance(rows, list) and rows else None
     revision = reply.get("sha") if isinstance(reply, dict) else None
     if not isinstance(revision, str) or not re.fullmatch(r"[0-9a-f]{40}", revision):
@@ -676,6 +678,8 @@ def _check_plugin_updates() -> dict:
     previous = _plugin_check_results()
     results, revisions = {}, {}
     deadline = time.monotonic() + 45
+    with _GITHUB_TOKEN_LOCK:
+        token = _GITHUB_TOKEN or os.environ.get("ROM_HUB_GITHUB_TOKEN", "").strip() or None
     for name, info in sorted(sources.items()):
         target = _plugin_github_target(info, catalogue)
         identity = _plugin_identity(info)
@@ -686,7 +690,7 @@ def _check_plugin_updates() -> dict:
         if target and re.fullmatch(r"[0-9a-fA-F]{40}", info["commit"]):
             if target not in revisions:
                 try:
-                    revisions[target] = _verify_plugin_revision(*target) if time.monotonic() < deadline else None
+                    revisions[target] = _verify_plugin_revision(*target, token=token, deadline=deadline)
                 except (OSError, ValueError):
                     revisions[target] = None
             revision = revisions[target]

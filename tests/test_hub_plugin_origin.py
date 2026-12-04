@@ -111,7 +111,12 @@ def test_plugin_check_deduplicates_and_keeps_last_verified_status(monkeypatch, t
     (tmp_path / "state.json").write_text(hub._json.dumps({"one": first, "two": second}))
     calls = []
 
-    def github(path, *, repository):
+    monkeypatch.setattr(hub, "_GITHUB_TOKEN", "")
+    monkeypatch.setenv("ROM_HUB_GITHUB_TOKEN", "test-hub-token")
+
+    def github(path, *, repository, token, deadline):
+        assert token == "test-hub-token"
+        assert deadline > hub.time.monotonic()
         calls.append((path, repository))
         if len(calls) > 1:
             raise release_controls.GitHubMetadataError()
