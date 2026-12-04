@@ -86,3 +86,17 @@ def test_update_check_row_centers_against_the_heading_and_status():
     assert "align-self:center" in declarations
     header = ui.CSS.split(".update-head{", 1)[1].split("}", 1)[0].split(";")
     assert "align-items:center" in header
+
+
+def test_ai_chat_fab_is_movable_hideable_returnable_and_clears_toasts():
+    html = ui.page()
+    assert 'id="chat-dock-fab-wrap"' in html
+    assert 'id="chat-dock-fab"' in html
+    assert 'id="chat-dock-fab-hide"' in html
+    assert 'id="chat-fab-restore"' in html
+    # Default FAB sits above the bottom-right toast zone, and toasts stack above it.
+    assert "#chat-dock-fab-wrap{position:fixed;right:22px;bottom:78px;z-index:95;" in ui.CSS
+    assert "z-index:98;" in ui.CSS
+    assert "romarr.chatFabHidden" in ui.JS
+    assert "romarr.chatFabPos" in ui.JS
+    assert "romarr:chat-fab-open" in ui.JS

@@ -85,6 +85,59 @@ class SabConfig:
     timeout: int = 30
 
 
+_MAX_NZB_UPLOAD_BYTES = 32 * 1024 * 1024
+
+
+def _fetch_nzb_for_upload(
+    session,
+    url: str,
+    *,
+    timeout: float,
+    client_name: str,
+    max_bytes: int = _MAX_NZB_UPLOAD_BYTES,
+) -> bytes | None:
+    """Fetch an NZB over HTTP(S) so the download client receives bytes instead of a URL.
+
+    SABnzbd and NZBGet frequently run in separate containers or behind a VPN
+    without a route to Prowlarr or the upstream Usenet indexer (which Prowlarr
+    redirects to). Fetching the NZB in ROMarr and uploading it directly means
+    only ROMarr needs access to Prowlarr and the indexer (#391). The URL
+    carries the indexer API key, so it is never logged.
+    """
+    if urlsplit(str(url or "")).scheme.lower() not in ("http", "https"):
+        return None
+    get_fn = getattr(session, "get", None)
+    if not callable(get_fn):
+        return None
+    try:
+        response = get_fn(url, timeout=timeout, stream=True)
+        response.raise_for_status()
+        chunks: list[bytes] = []
+        total = 0
+        iter_fn = getattr(response, "iter_content", None)
+        stream = (
+            iter_fn(chunk_size=64 * 1024)
+            if callable(iter_fn)
+            else [getattr(response, "content", b"")]
+        )
+        for chunk in stream:
+            if not isinstance(chunk, bytes) or not chunk:
+                continue
+            total += len(chunk)
+            if total > max_bytes:
+                log.warning("%s: nzb exceeds the size limit; handing over the url", client_name)
+                return None
+            chunks.append(chunk)
+    except (requests.RequestException, ValueError) as err:
+        log.warning("could not fetch the nzb for %s: %s", client_name, err.__class__.__name__)
+        return None
+    data = b"".join(chunks)
+    if b"<nzb" not in data[:4096].lower():
+        log.warning("%s: fetched document is not an nzb; handing over the url", client_name)
+        return None
+    return data
+
+
 class SABnzbd:
     """SABnzbd, via its api endpoint."""
 
@@ -135,11 +188,23 @@ class SABnzbd:
         out = self._call("version", _timeout=self.HEALTH_TIMEOUT)
         return bool(out and out.get("version"))
 
+    #: Upper bound for an NZB ROMarr fetches on SABnzbd's behalf.
+    MAX_NZB_BYTES = _MAX_NZB_UPLOAD_BYTES
+
     def add(self, url: str, *, name: str = "") -> bool:
-        """Hand SABnzbd an NZB URL to fetch and queue."""
+        """Fetch the NZB and upload it via mode=addfile, falling back to mode=addurl (#391)."""
         self._added.job_id = ""
         if not self.configured:
             return False
+        data = _fetch_nzb_for_upload(
+            self._session,
+            url,
+            timeout=self._config.timeout,
+            client_name="sabnzbd",
+            max_bytes=self.MAX_NZB_BYTES,
+        )
+        if data is not None:
+            return self.add_nzb(data, name=name)
         params = {"name": url, "cat": self._config.category}
         if name:
             params["nzbname"] = name
@@ -4946,6 +5011,21 @@ _COMMON = [
     FIELD("url_base", "URL Base", help="Adds a prefix, for use behind a reverse proxy"),
 ]
 
+# Per-client remote-to-local path translation for setups where multiple
+# external clients (e.g. qBittorrent and SABnzbd in separate containers)
+# download to different folders or report the same container path (/downloads).
+_PATH_MAPPING_FIELDS = [
+    FIELD("remote_path", "Remote Path (optional)",
+          help="Path prefix this download client reports (e.g. /downloads or "
+               "/data/torrents). Set with Local Path when this client sees a "
+               "different folder than ROMarr, or when multiple clients report "
+               "the same container path."),
+    FIELD("local_path", "Local Path (optional)",
+          help="Matching path as ROMarr sees it (e.g. /downloads/qbt or "
+               "/downloads/sab). Takes priority over global Remote path "
+               "mappings for downloads from this client."),
+]
+
 
 def _debrid_fields(token_help: str, save_default: str,
                    token_label: str = "API Token") -> list:
@@ -5009,7 +5089,7 @@ CLIENT_TYPES = {
                        "instead of the username and password when set; "
                        "empty the field to remove a saved key."),
             FIELD("category", "Category", default="romarr"),
-        ],
+        ] + _PATH_MAPPING_FIELDS,
     },
     "transmission": {
         "label": "Transmission",
@@ -5020,7 +5100,7 @@ CLIENT_TYPES = {
             FIELD("password", "Password", "secret"),
             FIELD("category", "Label", default="romarr"),
             FIELD("save_path", "Download directory"),
-        ],
+        ] + _PATH_MAPPING_FIELDS,
     },
     "deluge": {
         "label": "Deluge",
@@ -5032,7 +5112,7 @@ CLIENT_TYPES = {
             FIELD("category", "Label", default="romarr",
                   help="Needs the Label plugin; ignored when it is not enabled"),
             FIELD("save_path", "Download directory"),
-        ],
+        ] + _PATH_MAPPING_FIELDS,
     },
     "rtorrent": {
         "label": "rTorrent",
@@ -5045,7 +5125,7 @@ CLIENT_TYPES = {
             FIELD("password", "Password", "secret"),
             FIELD("rpc_path", "RPC Path", default="/RPC2"),
             FIELD("category", "Label", default="romarr"),
-        ],
+        ] + _PATH_MAPPING_FIELDS,
     },
     "synology": {
         "label": "Synology Download Station",
@@ -5054,7 +5134,7 @@ CLIENT_TYPES = {
         "fields": _COMMON + [
             FIELD("username", "Username"),
             FIELD("password", "Password", "secret"),
-        ],
+        ] + _PATH_MAPPING_FIELDS,
     },
     "vuze": {
         "label": "Vuze",
@@ -5067,7 +5147,7 @@ CLIENT_TYPES = {
                   help="Needs Vuze's Transmission RPC plugin, which is not "
                        "installed by default. Vuze itself is no longer "
                        "developed -- BiglyBT is the fork that is."),
-        ],
+        ] + _PATH_MAPPING_FIELDS,
     },
     "biglybt": {
         "label": "BiglyBT",
@@ -5079,7 +5159,7 @@ CLIENT_TYPES = {
             FIELD("category", "Label", default="romarr",
                   help="Needs BiglyBT's Transmission RPC plugin, which is "
                        "not installed by default."),
-        ],
+        ] + _PATH_MAPPING_FIELDS,
     },
     "utorrent": {
         "label": "uTorrent / BitTorrent",
@@ -5093,7 +5173,7 @@ CLIENT_TYPES = {
                        "the label is applied afterwards using the magnet's "
                        "own infohash. A release grabbed as a .torrent link "
                        "has no hash to use and lands unlabelled."),
-        ],
+        ] + _PATH_MAPPING_FIELDS,
     },
     "aria2": {
         "label": "Aria2",
@@ -5106,7 +5186,7 @@ CLIENT_TYPES = {
             FIELD("save_path", "Download Directory",
                   help="Passed as aria2's `dir`. Leave blank to use the "
                        "daemon's own default."),
-        ],
+        ] + _PATH_MAPPING_FIELDS,
     },
     "flood": {
         "label": "Flood",
@@ -5120,7 +5200,7 @@ CLIENT_TYPES = {
             FIELD("save_path", "Destination",
                   help="Where Flood tells its client to put the download. "
                        "Blank uses the client's default."),
-        ],
+        ] + _PATH_MAPPING_FIELDS,
     },
     "freebox": {
         "label": "Freebox Download",
@@ -5139,7 +5219,7 @@ CLIENT_TYPES = {
             FIELD("category", "Subfolder", default="romarr",
                   help="The box has no labels, so a category is a subfolder "
                        "of the destination"),
-        ],
+        ] + _PATH_MAPPING_FIELDS,
     },
     "hadouken": {
         "label": "Hadouken",
@@ -5149,7 +5229,7 @@ CLIENT_TYPES = {
             FIELD("username", "Username"),
             FIELD("password", "Password", "secret"),
             FIELD("category", "Label", default="romarr"),
-        ],
+        ] + _PATH_MAPPING_FIELDS,
     },
     "porla": {
         "label": "porla",
@@ -5161,7 +5241,7 @@ CLIENT_TYPES = {
             FIELD("save_path", "Save Path",
                   help="Blank uses porla's own default or the preset's"),
             FIELD("category", "Category", default="romarr"),
-        ],
+        ] + _PATH_MAPPING_FIELDS,
     },
     "realdebrid": {
         "label": "Real-Debrid",
@@ -5256,7 +5336,7 @@ CLIENT_TYPES = {
         "fields": _COMMON + [
             FIELD("api_key", "API Key", "secret"),
             FIELD("category", "Category", default="romarr"),
-        ],
+        ] + _PATH_MAPPING_FIELDS,
     },
     "nzbget": {
         "label": "NZBGet",
@@ -5266,7 +5346,7 @@ CLIENT_TYPES = {
             FIELD("username", "Username", default="nzbget"),
             FIELD("password", "Password", "secret"),
             FIELD("category", "Category", default="romarr"),
-        ],
+        ] + _PATH_MAPPING_FIELDS,
     },
     "nzbvortex": {
         "label": "NZBVortex",
@@ -5283,7 +5363,7 @@ CLIENT_TYPES = {
                   help="NZBVortex serves HTTPS with a certificate it made "
                        "for itself, so this is off by default. Turn it on if "
                        "you have put a real certificate in front of it."),
-        ],
+        ] + _PATH_MAPPING_FIELDS,
     },
     # The two blackholes. No API, no connection, no driver: a folder ROMarr
     # writes into and a folder it reads out of. They are how somebody uses a
@@ -5639,6 +5719,10 @@ def build_client(cfg: dict, *, data_dir: str = ""):
     client.config_id = cfg.get("id")
     client.display_name = cfg.get("name") or spec["label"]
     client.enabled = bool(cfg.get("enable", True))
+    remote_path = str(cfg.get("remote_path") or "").strip()
+    local_path = str(cfg.get("local_path") or "").strip()
+    if remote_path and local_path:
+        client.romarr_path_mapping = {"remote": remote_path, "local": local_path}
     return client
 
 
