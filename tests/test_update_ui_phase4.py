@@ -394,7 +394,7 @@ def test_update_page_escapes_identity_and_preserves_optional_sections():
     assert "&lt;img src=x&gt;" in html and "<img src=x>" not in html
     assert "&lt;script&gt;" in html and "<script>" not in html
     assert "ROM Hub plugins" in html and "Last self-update log" in html
-    assert 'id="up-plugins">Update Plugins</button>' in html
+    assert 'id="up-plugins">Check now</button>' in html
     assert 'id="up-plugin-status-slot"' in html
 
 
@@ -743,8 +743,15 @@ const j=async(path,options)=>{
     assert "Check request failed" in message
 
 
-def _update_actions(setup: str, exercise: str, payload: dict, *, timer=None, expose_poll=False) -> dict:
+def _update_actions(setup: str, exercise: str, payload: dict, *, timer=None, expose_poll=False,
+                    plugin_update=False) -> dict:
     """Drive renderer event handlers with explicit API and timer fixtures."""
+    if plugin_update:
+        # These legacy fixtures exercise the install action after availability is known.
+        payload = {**payload, "plugins": {
+            name: {"update_check": {"status": "available"}, **plugin}
+            for name, plugin in payload["plugins"].items()
+        }}
     start = ui.JS.index("RENDER.update=async()=>")
     stop = ui.JS.index("RENDER.logs=async()=>", start)
     fixture = _BASE.replace("const j=async()=>data;", setup).replace(
@@ -898,7 +905,7 @@ const j=async url=>url==='/api/v1/command'
 """, """
 await click('#up-plugins');
 return {message:$('#up-plugin-msg').innerHTML,rows:$('#up-plugin-panel').innerHTML};
-""", _payload(plugins={"example": {"source": "test"}}))
+""", _payload(plugins={"example": {"source": "test"}}), plugin_update=True)
     assert "Up to date" in result["rows"]
     assert 'data-state="current"' in result["rows"]
     assert not result["message"]
@@ -911,7 +918,7 @@ const j=async url=>url==='/api/v1/command'?{ok:false,error:'Plugin service unava
 """, """
 await click('#up-plugins');
 return {message:$('#up-plugin-msg').innerHTML};
-""", _payload(plugins={"Example": {"source": "test"}}))
+""", _payload(plugins={"Example": {"source": "test"}}), plugin_update=True)
     assert "Couldn’t start plugin updates." in result["message"]
     assert "update-action-error" in result["message"]
 
@@ -1138,7 +1145,7 @@ await new Promise(resolve=>setImmediate(resolve));
 return {readsBeforeCheckCompletes,reads,applyVisible:!!$('#up-apply'),message:$('#up-msg').innerHTML};
 """, _payload(install={"kind": "git", "can_apply": True},
               plugins={"example": {"source": "https://example.org/plugin"}},
-              check_status={"state": "current", "channel": "stable"}))
+              check_status={"state": "current", "channel": "stable"}), plugin_update=True)
     assert result["readsBeforeCheckCompletes"] == 2
     assert result["reads"] == 3 and result["applyVisible"]
     assert 'class="update-check-status-text">Update available.</p>' in result["message"]
@@ -1278,7 +1285,7 @@ await click('#up-status-retry');
 await new Promise(resolve=>setImmediate(resolve));
 return {blocked,retry,unlocked:!$('#up-plugins').disabled,writes,reads};
 """, _payload(plugin_update_pending=False, worker_reserved=False,
-              plugins={"Example":{"source":"fixture"}}, check_status={"state":"current"}))
+              plugins={"Example":{"source":"fixture"}}, check_status={"state":"current"}), plugin_update=True)
     assert result == {"blocked": True, "retry": True, "unlocked": True,
                       "writes": 1, "reads": 4}
 
@@ -1562,7 +1569,7 @@ await click('#up-plugins');
 return {inventory:$('#up-plugin-panel').innerHTML,settings:$('#up-settings-card').innerHTML,
   hasButton:!!$('#up-plugins'),persistentRegion:root.innerHTML.includes('id="up-plugin-msg" role="status"'),
   message:$('#up-plugin-msg').innerHTML};
-""", _payload(plugins={"Example": {"source": "test"}}))
+""", _payload(plugins={"Example": {"source": "test"}}), plugin_update=True)
     assert result["persistentRegion"] and not result["hasButton"]
     assert "No ROM Hub plugins are installed." in result["settings"]
     assert "Example" in result["inventory"] and "Update failed" in result["inventory"]
@@ -1889,7 +1896,7 @@ failStatus=false;
 await click('#up-status-retry');
 await new Promise(resolve=>setImmediate(resolve));
 return {batchTimeout,blocked,message,writes,unlocked:!$('#up-plugins').disabled};
-""", _payload(plugins={"Example":{"source":"fixture"}},plugin_update_pending=False))
+""", _payload(plugins={"Example":{"source":"fixture"}},plugin_update_pending=False), plugin_update=True)
     assert result["batchTimeout"] == 300000
     assert result["blocked"] and result["unlocked"] and result["writes"] == 1
     assert "Couldn’t confirm the plugin update." in result["message"]
@@ -1954,7 +1961,7 @@ await new Promise(resolve=>setImmediate(resolve));
 return {warning,oldInventory,retry,blocked,enabled:!$('#up-plugins').disabled,
   cleared:note.hidden,writes,message:$('#up-plugin-msg').innerHTML,inventory:$('#up-plugin-panel').innerHTML};
 """, _payload(plugins={"Example":{"source":"fixture","commit":"a"*40,"version":"1.0.0"}},
-              plugin_update_pending=False, replyLost=reply_lost))
+              plugin_update_pending=False, replyLost=reply_lost), plugin_update=True)
     assert result["warning"] == "Installed plugin revisions could not be refreshed. Use Refresh status."
     assert result["retry"] and result["cleared"] and result["writes"] == 1
     assert result["blocked"] and result["enabled"]
@@ -2249,7 +2256,7 @@ await check;
 await new Promise(resolve=>setImmediate(resolve));
 return {warning:$('#up-plugin-inventory-note').textContent,
   result:$('#up-plugin-panel').innerHTML,retry:!!$('#up-status-retry'),statusReads};
-""", _payload(plugins={"Example":{"source":"fixture","commit":"a"*40}},plugin_update_pending=False))
+""", _payload(plugins={"Example":{"source":"fixture","commit":"a"*40}},plugin_update_pending=False), plugin_update=True)
     assert result["statusReads"] >= 3 and result["retry"]
     assert "could not be refreshed" in result["warning"]
     assert "Updated" in result["result"]
@@ -2334,7 +2341,7 @@ await new Promise(resolve=>setImmediate(resolve));
 return {release:$('#up-msg').innerHTML,warning,before,after:$('#up-plugin-panel').innerHTML,hideWarning:note.hidden};
 """, _payload(worker_reserved=False, plugin_update_pending=False,
               plugins={"Example": {"source":"fixture","commit":"a"*40}}),
-        timer="let now=Date.now();Date.now=()=>now;const timers=[];const setTimeout=cb=>timers.push(cb);")
+        timer="let now=Date.now();Date.now=()=>now;const timers=[];const setTimeout=cb=>timers.push(cb);", plugin_update=True)
     assert 'class="update-check-status-text">Update available.</p>' in result["release"]
     assert "Plugin status is still unverified" in result["warning"]
     assert "Example" in result["before"] and "Update failed" in result["before"]
@@ -2760,7 +2767,7 @@ return {blocked,beforeRecovery,unlocked,writes};
               install={"kind":"git","can_apply":True}, latest_version="2.0.0",
               plugins={"Example":{"source":"fixture"}},
               check_status={"state":"available","channel":"stable",
-                            "last_success_channel":"stable","last_success_id":"checked"}))
+                            "last_success_channel":"stable","last_success_id":"checked"}), plugin_update=True)
     assert result == {"blocked": True, "beforeRecovery": 0, "unlocked": True, "writes": 1}
 
 
@@ -3080,7 +3087,7 @@ return {blocked,writes,enabled:!$(action).disabled};
 """, _payload(plugins={"Example": {"source": "test"}},
               install={"kind": "git", "can_apply": True}, worker_reserved=False,
               preview={"number": 11, "head": "a" * 40, "backup_id": "backup-a"}
-              if restore else None))
+              if restore else None), plugin_update=True)
     assert result == {"blocked": True, "writes": 0, "enabled": True}
 
 
@@ -3112,7 +3119,7 @@ await batch;
 return {target:document.activeElement===$('#up-plugins')?'plugin':
   document.activeElement===$('#up-check')?'check':document.activeElement===other?'moved':'missing'};
 """, _payload(replacement=replacement, plugins={"Example": {"source": "test"}},
-              worker_reserved=False, check_status={"state": "current"}))
+              worker_reserved=False, check_status={"state": "current"}), plugin_update=True)
     assert result == {"target": replacement}
 
 
@@ -3242,7 +3249,7 @@ await new Promise(resolve=>setImmediate(resolve));
 return {disabled,checkEnabled,applies,enabled:!$('#up-apply').disabled};
 """, _payload(plugins={"Example": {"source": "test"}}, worker_reserved=False,
               install={"kind": "git", "can_apply": True},
-              check_status={"state": "available", "last_success_id": "checked"}))
+              check_status={"state": "available", "last_success_id": "checked"}), plugin_update=True)
     assert result == {"disabled": True, "checkEnabled": True, "applies": 0, "enabled": True}
 
 
@@ -3492,12 +3499,12 @@ const j=async url=>url==='/api/v1/command'?{ok:false,updated:['fresh'],unchanged
 await click('#up-plugins');
 return {rows:$('#up-plugin-panel').innerHTML,summary:$('#up-plugin-msg').innerHTML};
 """, _payload(plugins={"fresh":{"source":"fixture"},"same":{"source":"fixture"},
-    "demo":{},"broken":{"source":"fixture"},"uncertain":{"source":"fixture"}}))
+    "demo":{},"broken":{"source":"fixture"},"uncertain":{"source":"fixture"}}), plugin_update=True)
     outcomes = {"fresh": "Updated", "same": "Up to date", "demo": "No update source",
                 "broken": "Update failed", "uncertain": "Result unconfirmed"}
     for plugin, status in outcomes.items():
         row = next(row for row in result["rows"].split("</tr>") if f"<td>{plugin}</td>" in row)
-        assert f"{status}</td>" in row
+        assert f"{status}</span></td>" in row
     assert not result["summary"]
 
 
@@ -3730,7 +3737,7 @@ return {before,after:{reads,blocked:$('#up-plugins').disabled},
                "source_repository": "Example/romarr", "source_revision": "a" * 40},
         install={"kind": "git", "can_apply": True}, worker_reserved=False,
         plugin_update_pending=False, plugins={"Example": {"source": "fixture"}},
-    ))
+    ), plugin_update=True)
     assert result["before"] == {"reads": 1, "blocked": True}
     assert result["after"] == {"reads": 2, "blocked": False}
     assert "Confirmed current preview." in result["status"]
@@ -3969,7 +3976,7 @@ return {wasDisabled,enabled:!focused.disabled,focused:document.activeElement===f
     assert got == {"wasDisabled": True, "enabled": True, "focused": True}
 
 
-def test_plugin_details_use_a_full_width_row_and_show_saved_status():
+def test_plugin_details_share_the_plugin_row_and_show_saved_status():
     html = _update(_payload(plugins={
         "if-archive": {"source": "https://github.com/example/if-archive.git",
                        "version": "0.2.1", "ref": "main", "commit": "a" * 40,
@@ -3977,8 +3984,9 @@ def test_plugin_details_use_a_full_width_row_and_show_saved_status():
     }))["html"]
     assert '<th scope="col">Status</th>' in html
     assert "Update available" in html
-    assert 'id="up-plugins-check"' in html
-    assert 'class="update-plugin-details-row" id="up-plugin-details-0" hidden><td colspan="4">' in html
+    assert 'id="up-plugins">Update plugins</button>' in html
+    assert 'id="up-plugins-check"' not in html
+    assert 'class="update-plugin-details-box" id="up-plugin-details-0" hidden>' in html
     assert '>example/if-archive</a>' in html
     assert "Last successful check" in html
 
@@ -3997,9 +4005,51 @@ const j=async(url,options)=>{
   return data;
 };
 """, """
-await click('#up-plugins-check');
+await click('#up-plugins');
 const inventory=$('#up-plugin-inventory-note');
 return {checks,retry:!!$('#up-status-retry'),stale:!inventory.hidden,note:inventory.textContent};
 """, _payload(plugins={"fixture":{"source":"fixture"}},worker_reserved=False,plugin_update_pending=False))
     assert got["checks"] == 1 and got["retry"] and got["stale"]
     assert "could not be refreshed" in got["note"]
+
+
+@pytest.mark.parametrize("check_status", ["available", "unavailable"])
+def test_plugin_card_uses_one_control_to_check_then_update(check_status):
+    """A check never installs, and only the same control starts an available update."""
+    got = _update_actions("""
+let availability='current',lastSuccess=1;
+const writes=[];
+const document={activeElement:null,body:{}};
+const j=async(url,options)=>{
+  if(url==='/api/v1/command'){
+    const name=JSON.parse(options.body).name;
+    writes.push(name);
+    if(name==='PluginUpdateCheck'){
+      availability=data.plugin_check_result;
+      lastSuccess++;
+      return {ok:true};
+    }
+    availability='current';
+    return {ok:true,updated:['example'],unchanged:[]};
+  }
+  const source=data.plugins.example;
+  return {...data,plugins:{example:{...source,update_check:{status:availability,last_success:lastSuccess}}}};
+};
+""", """
+const initial=root.innerHTML.includes('id="up-plugins">Check now</button>');
+$('#up-plugins').focus();
+await click('#up-plugins');
+const checked=$('#up-plugin-panel').innerHTML.includes('id="up-plugins">Update plugins</button>');
+const checkOnly=writes.length===1;
+const focused=document.activeElement===$('#up-plugins');
+await click('#up-plugins');
+const finished=$('#up-plugin-panel').innerHTML.includes('id="up-plugins">Check now</button>');
+availability='available';
+lastSuccess++;
+await pollUpdateStatus(true);
+const newer=$('#up-plugin-panel').innerHTML.includes('id="up-plugins">Update plugins</button>');
+return {initial,checked,checkOnly,focused,finished,newer,writes};
+""", _payload(plugins={"example":{"source":"fixture"}},worker_reserved=False,
+              plugin_check_result=check_status, settings={"update_check": False}), expose_poll=True)
+    assert got == {"initial": True, "checked": True, "checkOnly": True, "focused": True,
+                   "finished": True, "newer": True, "writes": ["PluginUpdateCheck", "PluginUpdate"]}
