@@ -801,8 +801,8 @@ html:not(.sidebar-ready):has(#fallback-accent-5:checked){--accent:#7bd88f;}
   .update-plugin-header #up-plugin-status-slot{grid-column:1/-1;grid-row:2;margin-inline-start:0;text-align:start}
   .update-plugin-header #up-plugin-msg .update-check-status{justify-content:flex-start}
 }
-#up-plugin-progress .update-check-icon{display:inline-block;vertical-align:middle}
-:is(#up-check-indicator,#up-plugin-progress) .update-check-icon[data-state="checking"]{border-color:currentColor;border-right-color:transparent}
+:is(#up-plugin-progress,#up-demo-plugin-progress) .update-check-icon{display:inline-block;vertical-align:middle}
+:is(#up-check-indicator,#up-plugin-progress,#up-demo-plugin-progress) .update-check-icon[data-state="checking"]{border-color:currentColor;border-right-color:transparent}
 .update-plugin-table th:last-child{width:42%}
 .update-plugin-table :is(th,td):not(:first-child){text-align:center}
 .update-plugin-table td{vertical-align:middle;overflow-wrap:anywhere}
@@ -10051,11 +10051,11 @@ RENDER.update=async()=>{
     return (status==='available'||status==='unavailable'&&plugin.source)
       &&retainedPluginResult(name,plugin)?.tone!=='current';
   });
-  const pluginMarkup=data=>{
+  const pluginMarkup=(data,demo=false)=>{
     const installed=Object.entries(data.plugins||{});
-    const plugins=Object.entries({...checkedPlugins,...data.plugins});
+    const plugins=Object.entries(demo?data.plugins:{...checkedPlugins,...data.plugins});
     if(!plugins.length)return '';
-    const canUpdate=!checkingPlugins&&pluginCanUpdate(data);
+    const canUpdate=demo?data.demoUpdateAvailable:!checkingPlugins&&pluginCanUpdate(data);
     return '<section class="card update-plugins" aria-labelledby="up-plugin-heading">'
       +'<div class="update-plugin-header"><h3 id="up-plugin-heading">ROM Hub Plugins</h3>'
       +'<div id="up-plugin-status-slot"></div>'
@@ -10066,9 +10066,9 @@ RENDER.update=async()=>{
       +'<div class="update-plugin-table" role="region" tabindex="0" aria-label="Installed plugin details"><table role="table"><thead><tr>'
       +'<th scope="col">Plugin</th><th scope="col">Installed version</th><th scope="col">Status</th><th scope="col">Details</th></tr></thead><tbody>'
       +plugins.map(([name,plugin],index)=>{
-        const busy=updatingPlugins||data.plugin_update_pending===true;
+        const busy=(!demo&&updatingPlugins)||data.plugin_update_pending===true;
         const result=busy?{text:'Updating',tone:'checking',icon:''}:
-          retainedPluginResult(name,plugin)||persistedPluginStatus[plugin.update_check?.status];
+          (!demo&&retainedPluginResult(name,plugin))||persistedPluginStatus[plugin.update_check?.status];
         const icon=result&&(result.icon||busy)?'<span class="update-check-icon" aria-hidden="true" data-state="'+result.tone+'">'+result.icon+'</span>':'';
         const expanded=expandedPlugins.has(name), id='up-plugin-details-'+index;
         return '<tr><td>'+esc(name)+'</td><td data-label="Installed version">'+esc(plugin.version||'Version not listed')
@@ -10235,6 +10235,15 @@ RENDER.update=async()=>{
        +esc(data.update_log)+'</pre></div>'
       :'';
   };
+  const ct100DemoEnabled=d.build?.source_repository==='TenchiMisaki/romarr'
+    &&d.build?.source_ref==='refs/pull/81/head';
+  const demoExamples=[
+    ['check','GitHub check failed'],['install','Install result unconfirmed'],
+    ['release','No releases'],['pr-empty','No open PRs'],
+    ['pr-closed','Closed PR'],['plugins','Plugin row results'],['plugin-batch','Plugin batch blocked'],
+    ['plugin-flow','Plugin update walkthrough'],
+    ['status','Update status unavailable']
+  ];
   const shell='<section class="card update-overview" aria-label="Updates"><div class="update-head">'
     +'<div class="update-heading-group"><div id="up-update-heading" aria-live="polite"></div><div id="up-msg" role="status" aria-live="polite"></div><div id="up-poll-msg" role="status" aria-live="polite"></div><div id="up-lxc-status" role="status"></div><div id="up-lxc-result" role="status"></div></div>'
     +'<div class="update-check-row"><span id="up-check-indicator" aria-hidden="true"></span><div id="up-check-button"></div>'
@@ -10280,7 +10289,12 @@ RENDER.update=async()=>{
       :'')
     +'<div id="up-plugin-panel">'+pluginMarkup(d)+'</div><div id="up-plugin-msg" role="status" aria-live="polite"></div>'
     +'<p id="up-plugin-inventory-note" class="help" role="status" hidden></p>'
-    +'<div id="up-update-log"></div>';
+    +'<div id="up-update-log"></div>'
+    +(ct100DemoEnabled?'<details class="card" id="up-ui-examples"><summary>CT100 UI Examples</summary>'
+      +'<p class="help">Choose an example to show its message. Enter 999999 in Inspect PR for a sample result card.</p>'
+      +'<div class="update-advanced-controls"><select id="up-demo-example" aria-label="UI example">'
+      +demoExamples.map(([key,label])=>'<option value="'+key+'">'+esc(label)+'</option>').join('')
+      +'</select><button type="button" class="btn ghost" id="up-demo-show">Show example</button></div><div id="up-demo-plugin-flow" hidden></div></details>':'');
   const gitHubFailure='Update check failed';
   let gitHubFailureTarget='', gitHubAction=0;
   const clearGitHubFailure=()=>{
@@ -10937,6 +10951,102 @@ RENDER.update=async()=>{
   scheduleInvalidatedCheck();
   const advancedSay=(text,bad,action)=>say(text,bad,bad?'#up-msg':'#up-advanced-message','',false,action);
   const previewSay=(text,bad,action)=>say(text,bad,'#up-preview-message','',false,action);
+  if(ct100DemoEnabled){
+    const examples={
+      check:['#up-msg',gitHubFailure,true],
+      install:['#up-lxc-status','ROMarr stopped responding. Please wait a moment, then reload this page.',true],
+      release:['#up-release-message','No published Beta releases are available.',false],
+      'pr-empty':['#up-pr-catalogue-message','No pull requests are available to preview right now.',false],
+      'pr-closed':['#up-pr-inspection-message','PR #377 is closed. Choose another PR.',true],
+      'plugin-batch':['#up-plugin-msg','Update in progress',true],
+      status:['#up-poll-msg','Couldn’t load update status. Use Refresh status to try again.',true],
+    };
+    let previousExample=null;
+    $('#up-demo-show').onclick=()=>{
+      const key=$('#up-demo-example').value;
+      beginGitHubAction();
+      if(previousExample)say('',false,previousExample);
+      const walkthrough=$('#up-demo-plugin-flow');
+      walkthrough.replaceChildren();
+      walkthrough.hidden=key!=='plugin-flow';
+      if(key==='plugin-flow'){
+        let version='0.2.1';
+        const paint=(state)=>{
+          const available=state==='available', updating=state==='updating';
+          const busy=state==='checking'||updating;
+          const examplePlugin={source:'Demo source',version,ref:'main',
+            update_check:{status:available?'available':'current'}};
+          walkthrough.innerHTML='<p class="help">Demo only. These buttons use a sample plugin.</p>'
+            +pluginMarkup({plugins:{'Sample plugin':examplePlugin},demoUpdateAvailable:available||updating,
+              plugin_update_pending:updating},true).replaceAll('up-plugin','up-demo-plugin');
+          const button=walkthrough.querySelector('#up-demo-plugins');
+          const progress=walkthrough.querySelector('#up-demo-plugin-progress');
+          const status=walkthrough.querySelector('#up-demo-plugin-status-slot');
+          button.disabled=busy;
+          progress.innerHTML=busy?'<span class="update-check-icon" data-state="checking" aria-hidden="true"></span>':'';
+          status.setAttribute('role','status');
+          status.setAttribute('aria-live','polite');
+          status.textContent=state==='checking'?'Checking plugin updates':'';
+          const details=walkthrough.querySelector('button[data-plugin-details]');
+          details.onclick=()=>{
+            const panel=walkthrough.querySelector('#'+details.getAttribute('aria-controls'));
+            panel.hidden=!panel.hidden;
+            details.setAttribute('aria-expanded',String(!panel.hidden));
+          };
+          button.onclick=()=>{
+            if(busy||!currentUpdate())return;
+            paint(available?'updating':'checking');
+            const inFlight=walkthrough.querySelector('#up-demo-plugins');
+            setTimeout(()=>{
+              if(!currentUpdate()||walkthrough.querySelector('#up-demo-plugins')!==inFlight)return;
+              if(available)version='0.2.2';
+              paint(available?'done':'available');
+              walkthrough.querySelector('#up-demo-plugins').focus({preventScroll:true});
+            },available?2400:CHECK_MINIMUM_MS);
+          };
+        };
+        paint('ready');
+        walkthrough.scrollIntoView?.({block:'nearest'});
+        return;
+      }
+      if(key==='plugin-batch'){
+        d={...d,plugin_update_pending:true};
+        bindPlugins();
+        setTimeout(()=>{
+          if(currentUpdate()){
+            d={...d,plugin_update_pending:false};
+            bindPlugins();
+          }
+        },3000);
+        return;
+      }
+      if(key==='plugins'){
+        // Demo rows are display data. The real plugin update list stays unchanged.
+        const demoPlugins={...d.plugins,'demo-updated':{},'demo-current':{},'demo-failed':{}};
+        pluginResults=new Map([
+          ['preview-demo-plugin',{text:'No update source',tone:'warning',icon:'⚠'}],
+          ['demo-updated',{text:'Updated',tone:'current',icon:'✓'}],
+          ['demo-current',{text:'Up to date',tone:'current',icon:'✓'}],
+          ['demo-failed',{text:'Update failed',tone:'warning',icon:'⚠'}],
+        ]);
+        const liveCheckedPlugins=checkedPlugins;
+        checkedPlugins=demoPlugins;
+        try{renderPlugins(d);}finally{checkedPlugins=liveCheckedPlugins;}
+        previousExample=null;
+        $('#up-plugin-panel').scrollIntoView?.({block:'center'});
+        return;
+      }
+      const example=examples[key];
+      if(!example)return;
+      const [selector,message,bad,state]=example;
+      previousExample=selector;
+      const region=$(selector);
+      const section=region?.closest?.('details');
+      if(section)section.open=true;
+      say(message,bad,selector,state||'',true);
+      region?.scrollIntoView?.({block:'center'});
+    };
+  }
   $('#up-channel-save').onclick=async e=>{
     if(!currentUpdate()||channelManaged()||operationBlocked())return;
     if($('#up-channel').selectedOptions?.[0]?.disabled)return;
@@ -11416,7 +11526,9 @@ RENDER.update=async()=>{
     e.target.disabled=true;
     pendingInspection=inspected;
     try{
-      const pr=await previewPost('',{number});
+      const demo=ct100DemoEnabled&&number===999999;
+      const pr=demo?{"number":999999,"title":"Demo: Detect the installed channel and support LXC channel switching","url":"https://github.com/BlizzHacker/romarr/pull/377","author":"TenchiMisaki","head":"4db60d41e60ce283a6b9efc6a7f11fc09f708b6e","base":"35f0aa42aea26f4c0bf217ef5abe113babb84448","checks_passed":true,"draft":false,"checks":[{"name":"Docker tests","conclusion":"success"},{"name":"Windows source and native desktop","conclusion":"success"},{"name":"SonarCloud","conclusion":"success"},{"name":"ClusterFuzzLite","conclusion":"success"}],"build_guidance":"This example uses historical metadata from ROMarr PR #377. It is for UI testing.","demo":true}
+        :await previewPost('',{number});
       if(!currentUpdate()||inspected!==inspection)return;
       if(pr.error)throw Error(pr.error);
       const checks=pr.checks||[];
@@ -11427,8 +11539,9 @@ RENDER.update=async()=>{
         +'<details class="update-pr-details"><summary>'+esc(checkLabel)+(checks.length?' ('+checks.length+')':'')+'</summary>'
         +'<p>Exact head: <code>'+esc(pr.head)+'</code><br>Base: <code>'+esc(pr.base)+'</code></p>'
         +(checks.length?'<ul class="update-pr-checks">'+checks.map(c=>'<li>'+esc(c.name)+': '+esc(c.conclusion||c.status)+'</li>').join('')+'</ul>':'<p class="help">No check runs reported.</p>')
-        +'</details></div>'
-        +(canInstall(d.install)&&pr.checks_passed&&!pr.draft&&!d.preview?'<div class="update-pr-install"><details><summary class="btn ghost">Preview PR</summary>'
+        +(demo?'<p class="help">'+esc(pr.build_guidance)+'</p>':'')+'</details></div>'
+        +(demo?'<p class="help">Demo only. This example cannot install or restart ROMarr.</p>'
+          :canInstall(d.install)&&pr.checks_passed&&!pr.draft&&!d.preview?'<div class="update-pr-install"><details><summary class="btn ghost">Preview PR</summary>'
           +'<div class="update-pr-confirmation"><p class="help">Revision <code>'+esc(pr.head)+'</code></p>'
           +'<label for="up-pr-ack">Type <code>APPLY PR #'+esc(String(pr.number))+'</code> to confirm.</label>'
           +'<div class="update-advanced-controls"><input id="up-pr-ack" autocomplete="off" style="width:12rem">'
