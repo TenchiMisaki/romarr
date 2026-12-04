@@ -25,7 +25,7 @@ def endpoint(tmp_path, monkeypatch):
 def test_update_preview_routes_require_owner_auth(endpoint, method, path, monkeypatch):
     def unexpected(*args, **kwargs):
         pytest.fail("Unauthenticated request reached preview metadata or mutation")
-    for name in ("list_prs", "releases", "inspect_pr", "apply_pr", "restore_preview", "preview_revision"):
+    for name in ("list_prs", "releases", "browse_releases", "inspect_pr", "apply_pr", "restore_preview", "preview_revision"):
         monkeypatch.setattr(release_controls, name, unexpected)
     response = getattr(requests, method)(endpoint + "/api/v1/update" + path, json={}, timeout=5)
     assert response.status_code == 401
@@ -109,6 +109,26 @@ def test_authenticated_catalogue_and_invalid_apply_are_bounded(endpoint, monkeyp
         assert response.status_code == 400 and response.json()["error"]
     response = requests.get(endpoint + "/api/v1/update/releases?channel=unknown", headers=headers, timeout=5)
     assert response.status_code == 400
+
+
+def test_authenticated_release_requests_share_the_catalogue_across_channels(endpoint, monkeypatch):
+    monkeypatch.setattr(release_controls, "_catalogue", None)
+    monkeypatch.setattr(release_controls, "_catalogue_retry_at", 0.0)
+    monkeypatch.setattr(release_controls, "_catalogue_retry_seconds", 60)
+    reads = []
+
+    def catalog(channel):
+        reads.append(channel)
+        return [{"tag": "v1.21.0-beta.1", "stage": "beta"}, {"tag": "v1.20.0", "stage": "stable"}]
+
+    monkeypatch.setattr(release_controls, "releases", catalog)
+    headers = {"X-Api-Key": "test-update-owner"}
+    for channel, count in [("alpha", 2), ("stable", 1), ("beta", 2), ("stable", 1)]:
+        response = requests.get(endpoint + "/api/v1/update/releases", params={"channel": channel},
+                                headers=headers, timeout=5)
+        assert response.status_code == 200
+        assert len(response.json()["items"]) == count
+    assert reads == ["alpha"]
 
 
 def test_all_channel_choices_persist_through_real_settings_api(endpoint, monkeypatch):

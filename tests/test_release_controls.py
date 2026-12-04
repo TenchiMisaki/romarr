@@ -1,5 +1,7 @@
 """Channel ranking and owner-confirmed PR metadata boundaries."""
+from concurrent.futures import ThreadPoolExecutor
 import json
+import threading
 import pytest
 from types import SimpleNamespace
 from romarr import release_controls as controls
@@ -25,6 +27,129 @@ def test_channels_exclude_less_stable_releases(channel, expected, monkeypatch):
     rows += [{"tag_name": "v9.0.0", "draft": True}, {"tag_name": "v8.0.0", "prerelease": True}]
     monkeypatch.setattr(controls, "_get", lambda path: rows)
     assert [r["tag"] for r in controls.releases(channel)] == expected
+
+
+@pytest.fixture(autouse=True)
+def isolate_rate_limit(monkeypatch):
+    monkeypatch.setattr(controls, "_rate_pause_until", 0.0)
+
+
+@pytest.fixture
+def catalogue_clock(monkeypatch):
+    clock = SimpleNamespace(monotonic=1000, epoch=2000)
+    monkeypatch.setattr(controls, "time", SimpleNamespace(
+        monotonic=lambda: clock.monotonic, time=lambda: clock.epoch,
+    ))
+    monkeypatch.setattr(controls, "_catalogue", None)
+    monkeypatch.setattr(controls, "_catalogue_retry_at", 0.0)
+    monkeypatch.setattr(controls, "_catalogue_retry_seconds", 60)
+    return clock
+
+
+def test_browsing_reuses_one_catalogue_but_install_lookup_stays_live(monkeypatch, catalogue_clock):
+    calls = []
+    def read(path):
+        calls.append(path)
+        return [{"tag_name": "v1.10.0"}, {"tag_name": "v1.11.0-beta.1", "prerelease": True}]
+    monkeypatch.setattr(controls, "_get", read)
+    items = controls.browse_releases("beta")
+    items[0]["tag"] = "caller mutation"
+    assert [item["tag"] for item in controls.browse_releases("alpha")] == ["v1.11.0-beta.1", "v1.10.0"]
+    assert [item["tag"] for item in controls.browse_releases("stable")] == ["v1.10.0"]
+    assert len(calls) == 1
+    assert controls.releases("stable")[0]["tag"] == "v1.10.0"
+    assert len(calls) == 2
+    catalogue_clock.monotonic += controls._CATALOGUE_FRESH_SECONDS
+    assert controls.browse_releases("stable")[0]["tag"] == "v1.10.0"
+    assert len(calls) == 3
+
+
+def test_concurrent_cold_browsers_share_one_upstream_fetch(monkeypatch, catalogue_clock):
+    entered = threading.Event()
+    release = threading.Event()
+    calls = []
+    def read(path):
+        calls.append(path)
+        entered.set()
+        assert release.wait(3)
+        return [{"tag_name": "v1.10.0"}]
+    monkeypatch.setattr(controls, "_get", read)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first = pool.submit(controls.browse_releases, "alpha")
+        assert entered.wait(3)
+        second = pool.submit(controls.browse_releases, "stable")
+        release.set()
+        assert first.result(4) == second.result(4)
+    assert len(calls) == 1
+
+
+def test_browse_uses_stale_catalogue_and_backs_off_after_failures(monkeypatch, catalogue_clock):
+    calls = []
+    def read(path):
+        calls.append(path)
+        if len(calls) > 1:
+            raise controls.GitHubMetadataError()
+        return [{"tag_name": "v1.10.0"}]
+    monkeypatch.setattr(controls, "_get", read)
+    expected = controls.browse_releases("stable")
+    catalogue_clock.monotonic += controls._CATALOGUE_FRESH_SECONDS
+    assert controls.browse_releases("stable") == expected
+    catalogue_clock.monotonic += 59
+    assert controls.browse_releases("stable") == expected
+    assert len(calls) == 2
+    catalogue_clock.monotonic += 1
+    assert controls.browse_releases("stable") == expected
+    assert len(calls) == 3
+    catalogue_clock.monotonic += 119
+    assert controls.browse_releases("stable") == expected
+    assert len(calls) == 3
+    catalogue_clock.monotonic += controls._CATALOGUE_STALE_SECONDS
+    with pytest.raises(controls.GitHubMetadataError):
+        controls.browse_releases("stable")
+
+
+@pytest.mark.parametrize(("status", "headers", "delay"), [
+    (403, {"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": "2600"}, 600),
+    (429, {"Retry-After": "90"}, 90),
+    (429, {}, 60),
+    (403, {}, 60),
+    (200, {"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": "2600"}, 600),
+])
+def test_rate_backoff_blocks_new_metadata_until_github_window_ends(
+        monkeypatch, catalogue_clock, status, headers, delay):
+    calls = []
+    class Reply:
+        status_code = status
+        def __enter__(self):
+            self.headers = headers
+            return self
+        def __exit__(self, *args):
+            pass
+        def iter_content(self, size):
+            yield b'[{"tag_name":"v1.10.0"}]'
+    def get(url, **kwargs):
+        calls.append(url)
+        return Reply()
+    monkeypatch.setattr(controls.requests, "get", get)
+    if status == 200:
+        assert controls.browse_releases("stable")[0]["tag"] == "v1.10.0"
+    else:
+        with pytest.raises(controls.GitHubMetadataError):
+            controls.browse_releases("stable")
+        with pytest.raises(controls.GitHubMetadataError):
+            controls.browse_releases("beta")
+    # A live check still obeys the pause rather than treating cached data as live.
+    catalogue_clock.monotonic += delay - 1
+    with pytest.raises(controls.GitHubMetadataError):
+        controls._get("/commits/main")
+    assert len(calls) == 1
+    catalogue_clock.monotonic += 1
+    if status == 200:
+        controls._get("/commits/main")
+    else:
+        with pytest.raises(controls.GitHubMetadataError):
+            controls._get("/commits/main")
+    assert len(calls) == 2
 
 
 def metadata(monkeypatch, *, checks=None, draft=False, state="open", repo=controls.REPO):

@@ -3317,6 +3317,28 @@ return {lxcOnly,releaseOnly,prOnly,inspectOnly:$('#up-pr-inspection-message').in
     assert result == {"lxcOnly": True, "releaseOnly": True, "prOnly": True, "inspectOnly": True}
 
 
+def test_initial_catalogue_failure_stays_quiet_until_an_explicit_action():
+    """Background dropdown discovery must not look like a user-initiated check failed."""
+    observed = _update_actions("""
+const failure='Couldn’t load information from GitHub. Please try again later.';
+let reads=0;
+const j=async url=>{
+  if(url==='/api/v1/update'){
+    $('#up-lxc-channel').options=[{value:'stable'}];
+    return data;
+  }
+  if(url.startsWith('/api/v1/update/releases'))reads++;
+  return {error:failure};
+};
+""", """
+await new Promise(resolve=>setImmediate(resolve));
+const quiet=!$('#up-lxc-status').innerHTML&&!$('#up-msg').innerHTML;
+await click('#up-releases');
+return {quiet,reads,manual:$('#up-release-message').innerHTML.includes(failure)};
+""", _payload(lxc_channel_switch=True))
+    assert observed == {"quiet": True, "reads": 2, "manual": True}
+
+
 def test_lxc_install_channels_require_exact_stage():
     """Stable makes Beta valid for browsing but cannot keep Beta visible for LXC installs."""
     result = _update_actions("""

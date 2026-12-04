@@ -10907,7 +10907,7 @@ RENDER.update=async()=>{
     };
     if(channel.options?.length)void readReleaseCatalogue().then(items=>{
       if(currentUpdate())setChannelAvailability(items);
-    }).catch(error=>{if(currentUpdate())lxcStatus(error.message,true);});
+    }).catch(()=>{}); // The background catalogue lookup is optional; explicit actions report failures.
     let offer=null, offerTimer=null;
     const lxcRequest=(path,body)=>updateRequest('/api/v1/update/lxc/'+path,
       {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});

@@ -21,6 +21,14 @@ VERSION = re.compile(r"v?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-(alpha|beta
 SHA = re.compile(r"[0-9a-f]{40}\Z")
 IDENT = re.compile(r"[0-9a-f]{32}\Z")
 _FETCH_SLOTS = threading.BoundedSemaphore(2)
+_RATE_LOCK = threading.Lock()
+_rate_pause_until = 0.0
+_CATALOGUE_LOCK = threading.Lock()
+_CATALOGUE_FRESH_SECONDS = 300
+_CATALOGUE_STALE_SECONDS = 86400
+_catalogue = None
+_catalogue_retry_at = 0.0
+_catalogue_retry_seconds = 60
 _LOG = logging.getLogger(__name__)
 
 
@@ -29,6 +37,10 @@ class GitHubMetadataError(ValueError):
 
     def __init__(self):
         super().__init__("Couldn’t load information from GitHub. Please try again later.")
+
+
+class GitHubMetadataBusy(ValueError):
+    """A temporary local fetch limit, distinct from a GitHub response."""
 
 
 def _github_failure(path, repository, reason, response=None):
@@ -73,6 +85,25 @@ def installed_release_version(value):
     return value
 
 
+def _observe_rate_limit(response):
+    """Pause new metadata calls for GitHub's stated quota window."""
+    global _rate_pause_until
+    headers = response.headers
+
+    def seconds(header):
+        value = headers.get(header, "")
+        return int(value) if isinstance(value, str) and re.fullmatch(r"[0-9]{1,20}", value) else 0
+
+    exhausted = headers.get("X-RateLimit-Remaining") == "0"
+    retry_after = seconds("Retry-After")
+    if not exhausted and response.status_code not in (403, 429):
+        return
+    reset = seconds("X-RateLimit-Reset") - time.time() if exhausted else 0
+    wait = max(retry_after, reset)
+    with _RATE_LOCK:
+        _rate_pause_until = max(_rate_pause_until, time.monotonic() + (wait if wait > 0 else 60))
+
+
 def _read(path, *, repository=REPO):
     """Read bounded GitHub metadata without forwarding credentials to redirects."""
     headers = {"Accept": "application/vnd.github+json", "User-Agent": "ROMarr-updates"}
@@ -81,6 +112,7 @@ def _read(path, *, repository=REPO):
         headers["Authorization"] = "Bearer " + token
     url = API if repository == REPO else "https://api.github.com/repos/" + repository
     with requests.get(url + path, headers=headers, timeout=10, stream=True, allow_redirects=False) as response:
+        _observe_rate_limit(response)
         if response.status_code == 404 and path.startswith("/pulls/"):
             raise ValueError("Couldn’t find PR #" + path.rsplit("/", 1)[-1] + " in official ROMarr.")
         if response.status_code != 200:
@@ -99,8 +131,11 @@ def _read(path, *, repository=REPO):
 def _get(path, *, repository=REPO):
     """Limit concurrent metadata probes without waiting indefinitely."""
     if not _FETCH_SLOTS.acquire(blocking=False):
-        raise ValueError("Another update metadata check is running; retry shortly")
+        raise GitHubMetadataBusy("Another update metadata check is running; retry shortly")
     try:
+        with _RATE_LOCK:
+            if time.monotonic() < _rate_pause_until:
+                raise GitHubMetadataError()
         return _read(path, repository=repository)
     except requests.RequestException as exc:
         # Do not log exception text, which can contain credentials.
@@ -157,6 +192,55 @@ def releases(channel="stable"):
                        "url": "https://github.com/" + REPO + "/releases/tag/" + tag,
                        "published": str(row.get("published_at") or "")[:40]})
     return sorted(result, key=lambda row: version_key(row["tag"]), reverse=True)
+
+
+def browse_releases(channel="stable"):
+    """Share one catalogue for browsing. Install and check paths use live releases."""
+    global _catalogue, _catalogue_retry_at, _catalogue_retry_seconds
+    if channel not in RANK:
+        raise ValueError("Choose stable, rc, beta or alpha for release tags")
+
+    def for_channel(snapshot):
+        return [dict(row) for row in snapshot[1] if RANK[row["stage"]] >= RANK[channel]]
+
+    def usable(snapshot, age):
+        return snapshot is not None and time.monotonic() - snapshot[0] < age
+
+    snapshot = _catalogue
+    if usable(snapshot, _CATALOGUE_FRESH_SECONDS):
+        return for_channel(snapshot)
+    if not _CATALOGUE_LOCK.acquire(blocking=False):
+        if usable(snapshot, _CATALOGUE_STALE_SECONDS):
+            return for_channel(snapshot)
+        if not _CATALOGUE_LOCK.acquire(timeout=10):
+            raise GitHubMetadataError()
+    try:
+        snapshot = _catalogue
+        if usable(snapshot, _CATALOGUE_FRESH_SECONDS):
+            return for_channel(snapshot)
+        if time.monotonic() < _catalogue_retry_at:
+            if usable(snapshot, _CATALOGUE_STALE_SECONDS):
+                return for_channel(snapshot)
+            raise GitHubMetadataError()
+        try:
+            rows = releases("alpha")
+        except GitHubMetadataBusy:
+            if usable(snapshot, _CATALOGUE_STALE_SECONDS):
+                return for_channel(snapshot)
+            raise
+        except GitHubMetadataError:
+            with _RATE_LOCK:
+                _catalogue_retry_at = max(_rate_pause_until, time.monotonic() + _catalogue_retry_seconds)
+            _catalogue_retry_seconds = min(900, 2 * _catalogue_retry_seconds)
+            if usable(snapshot, _CATALOGUE_STALE_SECONDS):
+                return for_channel(snapshot)
+            raise
+        _catalogue = (time.monotonic(), rows)
+        _catalogue_retry_at = 0.0
+        _catalogue_retry_seconds = 60
+        return for_channel(_catalogue)
+    finally:
+        _CATALOGUE_LOCK.release()
 
 
 def check_channel(service, channel, running, *, request_id=""):

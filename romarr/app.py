@@ -12489,7 +12489,7 @@ def make_handler(service: ROMarr):
             if route.path in ("/api/v1/update/prs", "/api/v1/update/releases"):
                 try:
                     items = (release_controls.list_prs() if route.path.endswith("/prs") else
-                             release_controls.releases((query.get("channel") or ["stable"])[0]))
+                             release_controls.browse_releases((query.get("channel") or ["stable"])[0]))
                     return self._json(200, {"items": items})
                 except (ValueError, requests.RequestException) as exc:
                     return self._json(400, {"error": str(exc)})
