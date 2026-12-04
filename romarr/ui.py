@@ -646,7 +646,12 @@ html:not(.sidebar-ready):has(#fallback-accent-4:checked){--accent:#2dd4bf;}
 html:not(.sidebar-ready):has(#fallback-accent-5:checked){--accent:#7bd88f;}
 /* System → Update */
 .update-head{display:grid;grid-template-columns:minmax(0,1fr) max-content;align-items:center;column-gap:8px}
-#up-check-indicator{display:flex;align-items:center;justify-content:center;width:1em}
+#up-check-indicator,#up-demo-app-indicator{display:flex;align-items:center;justify-content:center;width:1em}
+.update-overview.demo-app-active > .update-head:not(#up-demo-app-flow),
+.update-overview.demo-app-active > #up-version-comparison,
+#up-demo-app-flow[hidden]{display:none}
+#up-demo-app-note{grid-column:1/-1;margin:4px 0 0}
+#up-demo-app-note button{margin-inline-start:8px}
 #up-check-indicator .update-check-icon[data-state="warning"]{color:var(--bad)}
 #up-msg p{margin:0;overflow-wrap:anywhere}
 #up-msg:has(>.update-check-status-text){position:absolute}
@@ -10241,7 +10246,7 @@ RENDER.update=async()=>{
     ['check','GitHub check failed'],['install','Install result unconfirmed'],
     ['release','No releases'],['pr-empty','No open PRs'],
     ['pr-closed','Closed PR'],['plugins','Plugin row results'],['plugin-batch','Plugin batch blocked'],
-    ['plugin-flow','Plugin update walkthrough'],
+    ['plugin-flow','Plugin update walkthrough'],['app-flow','ROMarr update walkthrough'],
     ['status','Update status unavailable']
   ];
   const shell='<section class="card update-overview" aria-label="Updates"><div class="update-head">'
@@ -10250,6 +10255,12 @@ RENDER.update=async()=>{
     +(d.lxc_channel_switch?'<button class="btn" id="up-lxc-apply" hidden>Update now</button>':'')+'</div>'
     +'<div id="up-update-actions" class="row"></div>'
     +'</div>'
+    +(ct100DemoEnabled?'<div class="update-head" id="up-demo-app-flow" hidden>'
+      +'<h2 id="up-demo-app-heading" aria-live="polite"></h2>'
+      +'<div class="update-check-row"><span id="up-demo-app-indicator" aria-hidden="true"></span>'
+      +'<button type="button" class="btn ghost" id="up-demo-app-action">Check now</button></div>'
+      +'<p class="help" id="up-demo-app-note">Demo mode uses a sample build.'
+      +'<button type="button" class="btn ghost" id="up-demo-app-exit">Exit demo</button></p></div>':'')
     +'<div id="up-version-comparison"></div></section><div id="up-settings-card"></div>';
   $('#page').innerHTML=shell
     +(d.lxc_channel_switch?'<section class="card" id="up-lxc-section" aria-labelledby="up-lxc-heading">'
@@ -10961,7 +10972,49 @@ RENDER.update=async()=>{
       'plugin-batch':['#up-plugin-msg','Update in progress',true],
       status:['#up-poll-msg','Couldn’t load update status. Use Refresh status to try again.',true],
     };
-    let previousExample=null;
+    const appFlow=$('#up-demo-app-flow'), appAction=$('#up-demo-app-action');
+    let appFlowTimer, previousExample=null;
+    const closeAppFlow=()=>{
+      clearTimeout(appFlowTimer);
+      appFlow.hidden=true;
+      appFlow.closest('.update-overview').classList.remove('demo-app-active');
+    };
+    $('#up-demo-app-exit').onclick=()=>{
+      closeAppFlow();
+      $('#up-demo-show').focus();
+    };
+    const openAppFlow=()=>{
+      let state='ready', installed=false;
+      const headings={ready:'Updates',checking:'Checking for Updates…',available:'New Update Available',
+        updating:'Updating ROMarr','current':'Up to Date'};
+      const paint=next=>{
+        state=next;
+        const busy=state==='checking'||state==='updating';
+        const isUpdate=state==='available'||state==='updating';
+        $('#up-demo-app-heading').textContent=headings[state];
+        $('#up-demo-app-indicator').innerHTML=checkIndicatorMarkup(busy?'checking':state==='current'?'current':'');
+        appAction.className=isUpdate?'btn':'btn ghost';
+        appAction.textContent=isUpdate?'Update now':'Check now';
+        appAction.disabled=busy;
+      };
+      appAction.onclick=()=>{
+        if(!currentUpdate()||appFlow.hidden||appAction.disabled)return;
+        const installing=state==='available';
+        if(installing&&!globalThis.confirm('Install the sample Nightly build? This is a demo.'))return;
+        paint(installing?'updating':'checking');
+        appFlowTimer=setTimeout(()=>{
+          if(!currentUpdate()||appFlow.hidden)return;
+          if(installing)installed=true;
+          paint(installed?'current':'available');
+          if(document.activeElement===document.body)appAction.focus({preventScroll:true});
+        },installing?2400:CHECK_MINIMUM_MS);
+      };
+      paint('ready');
+      appFlow.hidden=false;
+      appFlow.closest('.update-overview').classList.add('demo-app-active');
+      appFlow.scrollIntoView({block:'center'});
+      appAction.focus({preventScroll:true});
+    };
     $('#up-demo-show').onclick=()=>{
       const key=$('#up-demo-example').value;
       beginGitHubAction();
@@ -10969,6 +11022,11 @@ RENDER.update=async()=>{
       const walkthrough=$('#up-demo-plugin-flow');
       walkthrough.replaceChildren();
       walkthrough.hidden=key!=='plugin-flow';
+      closeAppFlow();
+      if(key==='app-flow'){
+        openAppFlow();
+        return;
+      }
       if(key==='plugin-flow'){
         let version='0.2.1';
         const paint=(state)=>{
