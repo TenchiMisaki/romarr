@@ -10271,7 +10271,7 @@ RENDER.update=async()=>{
     +'<div id="up-plugin-panel">'+pluginMarkup(d)+'</div><div id="up-plugin-msg" role="status" aria-live="polite"></div>'
     +'<p id="up-plugin-inventory-note" class="help" role="status" hidden></p>'
     +'<div id="up-update-log"></div>';
-  const gitHubFailure='Couldn’t load information from GitHub. Please try again later.';
+  const gitHubFailure='Couldn’t load update information.';
   let gitHubFailureTarget='', gitHubAction=0;
   const clearGitHubFailure=()=>{
     if(!gitHubFailureTarget)return;
@@ -10789,17 +10789,17 @@ RENDER.update=async()=>{
             if(!pluginInventoryStale){
               const statuses=Object.values(d.plugins||{}).map(plugin=>plugin.update_check?.status);
               if(statuses.includes('failed'))
-                say('Some plugin updates couldn’t be checked.',true,'#up-plugin-msg');
+                say('Plugin check failed.',true,'#up-plugin-msg');
               else if(statuses.includes('available'))
                 say('Plugin updates available',false,'#up-plugin-msg','available');
               else if(statuses.length&&statuses.every(status=>status==='current'))
                 say('Plugins are up to date',false,'#up-plugin-msg','current');
               else
-                say('Some plugin sources couldn’t be checked.',false,'#up-plugin-msg','info');
+                say('Plugin check incomplete.',false,'#up-plugin-msg','info');
             }
           }else if(!result.busy)say(result.message,true,'#up-plugin-msg');
         }catch(error){
-          if(currentUpdate())say('Couldn’t check for plugin updates.',true,'#up-plugin-msg');
+          if(currentUpdate())say('Plugin check failed.',true,'#up-plugin-msg');
         }finally{
           checkingPlugins=false;
           if(currentUpdate()){

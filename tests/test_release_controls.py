@@ -375,7 +375,7 @@ def test_preview_revision_checks_the_named_github_repository(monkeypatch, status
     if status == 200:
         assert controls.preview_revision("Example/romarr", 42, "head") == ("open", "a" * 40)
     else:
-        with pytest.raises(controls.GitHubMetadataError, match="Couldn’t load information from GitHub"):
+        with pytest.raises(controls.GitHubMetadataError, match="Couldn’t load update information"):
             controls.preview_revision("Example/romarr", 42, "head")
         assert f"repository=Example/romarr operation=/pulls/42 status={status}" in caplog.text
         if status == 403:

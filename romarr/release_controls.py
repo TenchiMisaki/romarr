@@ -39,7 +39,7 @@ class GitHubMetadataError(ValueError):
     """An upstream metadata failure with a user-facing message."""
 
     def __init__(self):
-        super().__init__("Couldn’t load information from GitHub. Please try again later.")
+        super().__init__("Couldn’t load update information.")
 
 
 class GitHubMetadataBusy(ValueError):

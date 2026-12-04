@@ -3310,7 +3310,7 @@ return {initiallyHidden,writes,hidden:!$('#up-preview-dismiss'),
 def test_github_error_moves_to_the_most_recent_update_action():
     """Show the failed lookup once and keep its status with the clicked control."""
     result = _update_actions("""
-const failure='Couldn’t load information from GitHub. Please try again later.';
+const failure='Couldn’t load update information.';
 const j=async url=>url==='/api/v1/update'?data:{error:failure};
 """, """
 await click('#up-lxc-check');
@@ -3330,7 +3330,7 @@ return {lxcOnly,releaseOnly,prOnly,inspectOnly:$('#up-pr-inspection-message').in
 def test_initial_catalogue_failure_stays_quiet_until_an_explicit_action():
     """Background dropdown discovery must not look like a user-initiated check failed."""
     observed = _update_actions("""
-const failure='Couldn’t load information from GitHub. Please try again later.';
+const failure='Couldn’t load update information.';
 let reads=0;
 const j=async url=>{
   if(url==='/api/v1/update'){
@@ -3898,7 +3898,7 @@ return {selected:$('#up-channel').value,hidden:$('#up-releases').hidden,
 def test_late_release_failure_keeps_the_newer_inspection_error():
     """A slow GitHub reply must leave the latest clicked action's warning in place."""
     got = _update_actions("""
-const failure='Couldn’t load information from GitHub. Please try again later.';
+const failure='Couldn’t load update information.';
 let release;
 const pending=new Promise(resolve=>{release=resolve;});
 const j=async url=>{
@@ -3914,7 +3914,7 @@ release({error:failure});
 await loading;
 return {inspect:$('#up-pr-inspection-message').innerHTML,release:$('#up-release-message').innerHTML};
 """, _payload())
-    assert "Couldn’t load information from GitHub." in got["inspect"]
+    assert "Couldn’t load update information." in got["inspect"]
     assert not got["release"]
 
 
