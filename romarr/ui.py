@@ -790,6 +790,7 @@ html:not(.sidebar-ready):has(#fallback-accent-5:checked){--accent:#7bd88f;}
 .update-plugin-header{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px}
 .update-plugin-header h3{margin:0;min-width:0}
 .update-plugin-header .btn{flex:none;white-space:nowrap}
+#up-plugin-progress .update-check-icon[data-state="checking"]{display:inline-block;vertical-align:middle;border-color:currentColor;border-right-color:transparent}
 .update-plugin-table th:last-child{width:42%}
 .update-plugin-table :is(th,td):not(:first-child){text-align:center}
 .update-plugin-table td{vertical-align:middle;overflow-wrap:anywhere}
@@ -10776,6 +10777,17 @@ RENDER.update=async()=>{
             pluginInventoryStale=true;
             pluginInventoryGeneration++;
             await refreshPlugins();
+            if(!pluginInventoryStale){
+              const statuses=Object.values(d.plugins||{}).map(plugin=>plugin.update_check?.status);
+              if(statuses.includes('failed'))
+                say('Some plugin updates couldn’t be checked.',true,'#up-plugin-msg');
+              else if(statuses.includes('available'))
+                say('Plugin updates available',false,'#up-plugin-msg','available');
+              else if(statuses.length&&statuses.every(status=>status==='current'))
+                say('Plugins are up to date',false,'#up-plugin-msg','current');
+              else
+                say('Some plugin sources couldn’t be checked.',false,'#up-plugin-msg','info');
+            }
           }else if(!result.busy)say(result.message,true,'#up-plugin-msg');
         }catch(error){
           if(currentUpdate())say('Couldn’t check for plugin updates.',true,'#up-plugin-msg');
