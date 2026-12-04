@@ -10271,7 +10271,7 @@ RENDER.update=async()=>{
     +'<div id="up-plugin-panel">'+pluginMarkup(d)+'</div><div id="up-plugin-msg" role="status" aria-live="polite"></div>'
     +'<p id="up-plugin-inventory-note" class="help" role="status" hidden></p>'
     +'<div id="up-update-log"></div>';
-  const gitHubFailure='Couldn’t load update information.';
+  const gitHubFailure='Update check failed';
   let gitHubFailureTarget='', gitHubAction=0;
   const clearGitHubFailure=()=>{
     if(!gitHubFailureTarget)return;

@@ -62,7 +62,7 @@ def test_preview_check_reports_the_installed_pull_request(endpoint, monkeypatch,
     ("alpha", "v1.21.0", "New build available."),
     ("nightly", "", "New build available."),
     ("beta", None, "No Beta build is available."),
-    ("stable", "rate-limited", "Couldn’t load update information."),
+    ("stable", "rate-limited", "Update check failed"),
 ])
 def test_official_update_check_on_preview_reports_the_selected_channel(endpoint, monkeypatch, channel, tag, expected):
     """A manual preview check looks up the saved channel without allowing an update."""
@@ -558,7 +558,7 @@ def test_friend_worker_checks_lxc_import_slot(monkeypatch, tmp_path, admitted):
 
 @pytest.mark.parametrize("github_status,message", [
     (404, "Couldn’t find PR #999999 in official ROMarr."),
-    (503, "Couldn’t load update information."),
+    (503, "Update check failed"),
 ])
 def test_pr_inspection_reports_github_error_over_http(endpoint, monkeypatch, github_status, message):
     """Keep missing and temporarily unavailable PR metadata distinct."""

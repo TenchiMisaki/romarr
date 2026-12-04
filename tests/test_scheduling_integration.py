@@ -314,7 +314,7 @@ def test_update_check_survives_github_being_down(tmp_path, monkeypatch, caplog):
     monkeypatch.setattr(_requests, "get", down)
     out = s.check_update()
     assert not out["ok"]
-    assert out["message"] == "Couldn’t load update information."
+    assert out["message"] == "Update check failed"
     assert "operation=/releases/latest" in caplog.text
     assert "reason=ConnectionError" in caplog.text
 
@@ -354,7 +354,7 @@ def test_update_check_keeps_rate_limit_details_in_the_log(tmp_path, monkeypatch,
     monkeypatch.setattr(_requests, "get", lambda *a, **kw: Limited())
     out = s.check_update()
     assert out["ok"] is False
-    assert out["message"] == "Couldn’t load update information."
+    assert out["message"] == "Update check failed"
     assert "status=403 reason=rate_limited" in caplog.text
     assert "rate_limit_reset=1791912049" in caplog.text
 
