@@ -141,8 +141,8 @@ def _payload(**overrides) -> dict:
 
 
 @pytest.mark.parametrize("state,label", [
-    ("current", "Up to date"), ("never_checked", "Update check pending"),
-    ("unknown", "Update status unverified"), ("error", "Update check failed"),
+    ("current", "Up to Date"), ("never_checked", "Update Check Pending"),
+    ("unknown", "Update Status Unverified"), ("error", "Update Check Failed"),
 ])
 def test_update_page_renders_each_nonavailable_verdict(state, label):
     """A false Boolean alone must never mean a successful current check."""
@@ -168,8 +168,8 @@ def test_update_page_available_uses_positive_check_not_legacy_boolean(channel, e
         "last_success_version": "1.8.2", "last_success_build_date": "2026-12-03",
         "installed_build_date": "2026-12-01",
     }, settings={"update_channel": channel}, update_available=False))["html"]
-    assert 'id="update-heading">Update available</h2><p' not in html
-    assert 'id="update-heading">Update available</h2>' in html
+    assert 'id="update-heading">New Update Available</h2><p' not in html
+    assert 'id="update-heading">New Update Available</h2>' in html
     if channel == "stable":
         assert '<span>Installed build</span><strong>1.8.1</strong>' in html
         assert '<span>Latest release</span><strong class="update-newer">1.8.2</strong>' in html
@@ -197,7 +197,7 @@ def test_update_page_rejects_http_error_even_with_available_status_body(status):
     )
     assert 'id="up-apply"' in _update(payload, status=200)["html"]
     result = _update(payload, status=status)
-    assert "Unable to load update information." in result["html"]
+    assert "Update Check Failed" in result["html"]
     assert 'id="up-apply"' not in result["html"]
     assert not result["check_bound"]
 
@@ -255,12 +255,12 @@ return {spinner,runningText,runningHeading,icon:$('#up-check-indicator').innerHT
   heading:$('#up-update-heading').innerHTML,message:$('#up-msg').innerHTML};
 """, _payload(result=result))
     assert 'data-state="checking" aria-hidden="true"></span>' in rendered["spinner"]
-    assert "Checking for updates…" in rendered["runningHeading"]
+    assert "Checking for Updates…" in rendered["runningHeading"]
     assert "Up to date" not in rendered["runningHeading"]
     assert not rendered["runningText"]
     assert f'data-state="{finished}" aria-hidden="true">' in rendered["icon"]
     assert ("✓" if finished == "current" else "✕") in rendered["icon"]
-    message = "Update available" if result == "available" else "Could not check releases."
+    message = "New Update Available" if result == "available" else "Could not check releases."
     assert message in rendered["heading"] + rendered["message"]
     assert message not in rendered["icon"]
 
@@ -286,7 +286,7 @@ return {before,after:$('#up-check-indicator').innerHTML,heading:$('#up-update-he
   comparison:$('#up-version-comparison').innerHTML};
 """, _payload(check_status={"state": "current", "channel": "stable"}))
     assert not rendered["before"] and not rendered["after"]
-    assert rendered["heading"] == '<h2 id="update-heading">Update available</h2>'
+    assert rendered["heading"] == '<h2 id="update-heading">New Update Available</h2>'
     assert '<strong class="update-newer">1.8.2</strong>' in rendered["comparison"]
     assert "2026-12-03" not in rendered["comparison"]
     checking = _update(_payload(check_status={"state": "current", "in_progress": True}))["html"]
@@ -320,9 +320,9 @@ def test_update_offer_displays_restart_notice_alongside_heading():
                        install={"kind": "git", "can_apply": True},
                        check_status={"state": "available", "channel": "stable", "last_success_id": "checked"})
     html = _update(payload)["html"]
-    assert ('<h2 id="update-heading">Update available</h2>'
+    assert ('<h2 id="update-heading">New Update Available</h2>'
             '<span class="update-restart-note">ROMarr will restart briefly.</span>') in html
-    assert '>Install now</button>' in html
+    assert '>Update now</button>' in html
     payload["check_status"]["state"] = "current"
     assert "ROMarr will restart briefly." not in _update(payload)["html"]
 
@@ -377,7 +377,7 @@ def test_update_page_legacy_absence_is_honest():
     result = _update({"running_version": "0.0.0+unknown",
                       "install": {"kind": "none"}})
     html = result["html"]
-    assert 'id="update-heading">Update status unverified</h2>' in html
+    assert 'id="update-heading">Update Status Unverified</h2>' in html
     assert "<span>Build type</span><strong>Unknown</strong>" in html
     assert result["check_bound"]
     assert "Official upgrade guide" in html
@@ -393,7 +393,7 @@ def test_update_page_escapes_identity_and_preserves_optional_sections():
     ))["html"]
     assert "&lt;img src=x&gt;" in html and "<img src=x>" not in html
     assert "&lt;script&gt;" in html and "<script>" not in html
-    assert "ROM Hub plugins" in html and "Last self-update log" in html
+    assert "ROM Hub Plugins" in html and "Last Self-Update Log" in html
     assert 'id="up-plugins">Check now</button>' in html
     assert 'id="up-plugin-status-slot"' in html
 
@@ -610,8 +610,8 @@ def test_nightly_update_page_shows_dates_for_verified_revisions(
     ))["html"]
     assert f"<span>Installed build date</span><strong>{_build_detail_markup(installed_display)}</strong>" in html
     assert f'<span>Latest build date</span><strong class="update-newer">{_build_detail_markup(latest_display)}</strong>' in html
-    assert 'id="update-heading">Update available</h2>' in html
-    assert 'id="update-heading">Update available</h2><p' not in html
+    assert 'id="update-heading">New Update Available</h2>' in html
+    assert 'id="update-heading">New Update Available</h2><p' not in html
     assert "<strong>1.8.1</strong>" not in html
     assert 'id="up-apply"' not in html
 
@@ -646,8 +646,8 @@ def test_nightly_missing_metadata_does_not_make_release_current():
                       "reason": "nightly_build_unverified"},
         settings={"update_channel": "nightly", "auto_update": False},
     ))["html"]
-    assert 'id="update-heading">Update status unverified</h2><p' not in html
-    assert 'id="update-heading">Update status unverified</h2>' in html
+    assert 'id="update-heading">Update Status Unverified</h2><p' not in html
+    assert 'id="update-heading">Update Status Unverified</h2>' in html
     assert "<strong>1.8.1</strong>" not in html
 
 
@@ -677,7 +677,7 @@ def test_update_page_matching_nightly_revision_keeps_installed_identity(build_ty
         settings={"update_channel": "nightly"},
         install={"kind": "git", "can_apply": True},
     ))["html"]
-    assert 'id="update-heading">Up to date</h2>' in html
+    assert 'id="update-heading">Up to Date</h2>' in html
     assert 'id="up-apply"' not in html
     assert "<span>Latest build date</span><strong>12/2/2026</strong>" in html
     assert "<span>Installed build date</span><strong>12/2/2026</strong>" in html
@@ -1058,11 +1058,11 @@ return {restarting,unrelated,duringComparison,finished,comparison,changed:$('#up
     assert result["unrelated"] == result["restarting"]
     assert '<span>Latest release</span><strong class="update-newer">1.21</strong>' in result["duringComparison"]
     if completion_id == "test-update":
-        assert '<h2 id="update-heading">Up to date</h2>' == result["finished"]
+        assert '<h2 id="update-heading">Up to Date</h2>' == result["finished"]
         assert '<span>Latest release</span><strong>1.21</strong>' in result["comparison"]
-        assert '<h2 id="update-heading">Update status unverified</h2>' == result["changed"]
+        assert '<h2 id="update-heading">Update Status Unverified</h2>' == result["changed"]
     else:
-        assert '<h2 id="update-heading">Update status unverified</h2>' == result["finished"]
+        assert '<h2 id="update-heading">Update Status Unverified</h2>' == result["finished"]
 
 
 def test_prelaunch_status_cannot_clear_the_new_worker():
@@ -1780,7 +1780,7 @@ def test_update_page_cannot_offer_install_for_invalid_or_stale_nightly_verdict(c
         check_status={"last_success_id": "checked", **check}, settings={"update_channel": "nightly"},
         install={"kind": "git", "can_apply": True},
     ))["html"]
-    assert 'id="update-heading">Update status unverified</h2>' in html
+    assert 'id="update-heading">Update Status Unverified</h2>' in html
     assert 'id="up-apply"' not in html
 
 @pytest.mark.parametrize("catalog", ["#up-releases", "#up-pr-list"])
@@ -2137,7 +2137,7 @@ return {during,applyAfterPoll:!!$('#up-apply'),reads,message:$(message).innerHTM
               install={"kind": "git", "can_apply": True}, worker_reserved=False,
               check_status={"state": "available", "channel": "stable", "last_success_id": "old"}),
         timer="const timers=[];const setTimeout=callback=>timers.push(callback);")
-    assert "Checking for updates" in result["during"]["heading"]
+    assert "Checking for Updates" in result["during"]["heading"]
     assert result["during"]["scheduled"] and result["during"]["checkDisabled"]
     assert not result["during"]["apply"] and "Check reply lost" in result["during"]["message"]
     assert result["applyAfterPoll"] is receipt_matches and result["reads"] == 3
@@ -2188,7 +2188,7 @@ def test_compact_git_update_method_keeps_the_service_prerequisite():
     """An eligible Git installation still explains the service prerequisite on mobile."""
     html = _update(_payload(install={"kind": "git", "can_apply": True}))["html"]
     assert ('Update method<span class="update-package-mobile">'
-            'Select Install now when an update is available. The ROMarr systemd service must be active.'
+            'Select Update now when an update is available. The ROMarr systemd service must be active.'
             '</span></th><td>In-app</td>') in html
 
 
@@ -2794,7 +2794,7 @@ return {heading:$('#up-update-heading').innerHTML,poll:timers.length>0,
               install={"kind":"git","can_apply":True},
               check_status={"state":"available","last_success_id":"old"}),
         timer="const timers=[];const setTimeout=callback=>timers.push(callback);")
-    assert "Checking for updates" in result["heading"]
+    assert "Checking for Updates" in result["heading"]
     assert result["poll"] and result["checkDisabled"] and not result["apply"]
 
 
@@ -2863,7 +2863,7 @@ return {warning,after:$('#up-poll-msg').innerHTML,command:$('#up-msg').innerHTML
   retry:!!$('#up-status-retry')};
 """, _payload(worker_reserved=None),
         timer="let now=Date.now();Date.now=()=>now;const timers=[];const setTimeout=cb=>timers.push(cb);")
-    assert "<h2>Update status unavailable</h2>" in result["warning"]
+    assert '<h2 class="update-action-error">Update Status Unavailable</h2>' in result["warning"]
     assert result["after"] == "" and result["command"] == "Previous command result"
     assert not result["retry"]
 
@@ -3316,7 +3316,7 @@ const failure='Update check failed';
 const j=async url=>url==='/api/v1/update'?data:{error:failure};
 """, """
 await click('#up-lxc-check');
-const lxcOnly=$('#up-lxc-status').innerHTML.includes(failure)&&!$('#page').innerHTML.includes('id="up-lxc-message"');
+const lxcOnly=$('#up-lxc-status').innerHTML.includes('Update Check Failed')&&!$('#page').innerHTML.includes('id="up-lxc-message"');
 await click('#up-releases');
 const releaseOnly=$('#up-release-message').innerHTML.includes(failure)&&!$('#up-lxc-status').innerHTML;
 await click('#up-pr-list');
@@ -3394,9 +3394,9 @@ return {html:$('#up-settings-card').innerHTML};
 
 
 @pytest.mark.parametrize("channel,tag,expected", [
-    ("stable", "v1.9.0", "Available · v1.9.0"),
-    ("beta", "v1.9.0-beta.1", "New build available"),
-    ("nightly", "", "New build available"),
+    ("stable", "v1.9.0", "New Update Available"),
+    ("beta", "v1.9.0-beta.1", "New Update Available"),
+    ("nightly", "", "New Update Available"),
 ])
 def test_lxc_check_shows_channel_specific_copy_and_confirms_the_exact_build(channel, tag, expected):
     result = _update_actions("""
@@ -3569,9 +3569,9 @@ await click('#up-lxc-check');
 const lxcCard=$('#page').innerHTML.split('id="up-lxc-section"')[1].split('</section>')[0];
 return {channel:channel.value,
   showsInstalledBuild:$('#up-version-comparison').innerHTML.includes('<span>Installed build</span><strong>1.8.1</strong>'),
-  showsChannelCopy:lxcCard.includes('aria-label="LXC channel"')&&lxcCard.includes('Switch LXC channel')
+  showsChannelCopy:lxcCard.includes('aria-label="LXC channel"')&&lxcCard.includes('Switch LXC Channel')
     &&lxcCard.includes('Choose a channel below and click Check now.')
-    &&lxcCard.includes('>Install this build</button>'),
+    &&lxcCard.includes('click Update now at the top of this page.'),
   cleanCopy:!lxcCard.includes('<strong>')&&!lxcCard.includes('Installed build'),
   message:$('#up-lxc-status').innerHTML,extra:$('#page').innerHTML.includes('id="up-lxc-message"'),hidden:$('#up-lxc-apply').hidden};
 """, _payload(
@@ -3704,7 +3704,7 @@ return {calls,heading:$('#up-update-heading').innerHTML,
     assert "Updates</h2>" in result["heading"]
     assert "<span>Installed build</span><strong>Development</strong>" in result["identity"]
     assert "<span>Source revision</span>" in result["identity"] and "aaaaaaaa" in result["identity"]
-    assert 'data-state="current"' in result["status"] and "Confirmed current preview." in result["status"]
+    assert 'data-state="current"' in result["status"] and "Up to Date" in result["status"]
     assert not result["apply"]
 
 
@@ -3742,7 +3742,7 @@ return {before,after:{reads,blocked:$('#up-plugins').disabled},
     ), plugin_update=True)
     assert result["before"] == {"reads": 1, "blocked": True}
     assert result["after"] == {"reads": 2, "blocked": False}
-    assert "Confirmed current preview." in result["status"]
+    assert "Up to Date" in result["status"]
 
 
 def test_channel_save_clears_the_previous_inline_release_verdict():
@@ -3773,7 +3773,7 @@ return {before,after:$('#up-check-indicator').innerHTML,heading:$('#up-update-he
 """, _payload())
     assert 'data-state="current"' in result["before"]
     assert not result["after"]
-    assert "Update available" in result["heading"]
+    assert "New Update Available" in result["heading"]
     assert "✓</span> Channel saved" in result["confirmation"]
 
 
@@ -3796,7 +3796,7 @@ $('#up-channel').value='beta';
 await click('#up-channel-save');
 return {heading:$('#up-update-heading').innerHTML, status:$('#up-channel-saved').innerHTML};
 """, _payload())
-    assert "Up to date" in result["heading"]
+    assert "Up to Date" in result["heading"]
     assert "✓</span> Channel saved" in result["status"]
     assert "Up to date" not in result["status"]
 

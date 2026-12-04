@@ -76,7 +76,7 @@ def test_simple_advanced_ui_mode_and_progressive_disclosure():
 
     assert (
         '<details class="card adv update-advanced">'
-        '<summary>Advanced: Release channels &amp; PR previews</summary>'
+        '<summary>Advanced: Release Channels &amp; PR Previews</summary>'
     ) in html
 
 
