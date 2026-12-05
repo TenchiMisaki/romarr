@@ -12348,7 +12348,7 @@ RENDER.update=async()=>{
         :pr.checks_state==='failed'?'Some checks failed':'Couldn’t verify all checks';
       $('#up-pr-result').innerHTML='<div class="update-result-box update-pr-card"><div><h4><a href="'+esc(pr.url)+'" target="_blank" rel="noopener">'+esc(pr.title)+'</a></h4>'
         +'<p class="help">PR #'+esc(String(pr.number))+' · '+esc(pr.author)+(pr.draft?' · Draft':'')+'</p>'
-        +(pr.highlights?.length?'<ul>'+pr.highlights.map(line=>'<li>'+esc(line)+'</li>').join('')+'</ul>':'')
+        +(pr.highlights?.length?'<ul class="update-release-items">'+pr.highlights.map(line=>'<li>'+esc(line)+'</li>').join('')+'</ul>':'')
         +'<details class="update-pr-details"><summary>'+esc(checkLabel)+(checks.length?' ('+checks.length+')':'')+'</summary>'
         +'<p>Exact head: <code>'+esc(pr.head)+'</code><br>Base: <code>'+esc(pr.base)+'</code></p>'
         +(checks.length?'<ul class="update-pr-checks">'+checks.map(c=>'<li>'+esc(c.name)+': '+esc(c.conclusion||c.status)+'</li>').join('')+'</ul>':'<p class="help">No check runs reported.</p>')

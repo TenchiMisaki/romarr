@@ -933,7 +933,7 @@ let finishLaunch,rejectLaunch,guardChanged=false;
 const j=async(url,options)=>{
   if(url==='/api/v1/update/pr'){
     const {number}=JSON.parse(options.body);
-    return {number,title:'Review '+number,checks_passed:true};
+    return {number,title:'Review '+number,checks_passed:true,highlights:['Summary '+number]};
   }
   if(url==='/api/v1/update/pr/apply')return new Promise((resolve,reject)=>{
     finishLaunch=resolve;
@@ -959,6 +959,7 @@ await launching;
 return {details:$('#up-pr-result').innerHTML};
 """, _payload(lost=lost, install={"kind": "git", "can_apply": True}))
     assert "PR #23" in result["details"] and ">Review 23</a>" in result["details"]
+    assert '<ul class="update-release-items"><li>Summary 23</li></ul>' in result["details"]
 
 
 def test_plugin_command_displays_no_updates_found():
