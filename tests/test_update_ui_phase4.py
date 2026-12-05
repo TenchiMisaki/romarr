@@ -228,7 +228,9 @@ def test_update_page_git_eligible_keeps_manual_action():
     assert "Automatic Stable updates are enabled. Installation requires an active ROMarr systemd service." in html
     assert 'id="up-apply"' in html
     header = html.split('class="update-head"', 1)[1].split('id="up-update-actions"', 1)[0]
-    assert 'class="update-heading-group"><div id="up-update-heading" aria-live="polite"></div><div id="up-msg"' in header
+    assert '<div id="up-update-heading" aria-live="polite"></div>' in header
+    assert 'id="up-advanced-toggle"' in header
+    assert '<div id="up-msg"' in header
     assert '<span id="up-check-indicator" aria-hidden="true"></span>' in header
 
 
@@ -4025,10 +4027,9 @@ let toggle, writes=0;
 const j=async url=>{
   if(url.endsWith('channel=alpha'))return {items:[{stage:data.stage}]};
   if(url==='/api/v1/config')writes++;
-  root.querySelector=()=>({
-    open:true,
-    addEventListener:(name,handler)=>{if(name==='toggle')toggle=handler;},
-  });
+  $('#up-advanced-card').addEventListener=(name,handler)=>{
+    if(name==='updateadvancedshown')toggle=handler;
+  };
   return data;
 };
 """, """

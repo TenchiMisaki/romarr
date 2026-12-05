@@ -74,10 +74,9 @@ def test_simple_advanced_ui_mode_and_progressive_disclosure():
     ):
         assert summary in html, summary
 
-    assert (
-        '<details class="card adv update-advanced">'
-        '<summary>Advanced: Release Channels &amp; PR Previews</summary>'
-    ) in html
+    assert 'id="up-advanced-toggle" aria-expanded="false" aria-controls="up-advanced-card"' in html
+    assert 'id="up-advanced-card" aria-labelledby="up-advanced-heading" hidden' in html
+    assert '<h3 id="up-advanced-heading">Release Channels &amp; PR Previews</h3>' in html
 
 
 def test_update_check_row_centers_against_the_heading_and_status():
