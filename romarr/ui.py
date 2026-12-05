@@ -753,6 +753,7 @@ html:not(.sidebar-ready):has(#fallback-accent-5:checked){--accent:#7bd88f;}
 .update-settings tr>:nth-child(2){text-align:center}
 .update-settings tbody th{font-size:.8125rem;font-weight:550;color:var(--fg);text-transform:none;letter-spacing:normal;background:transparent}
 .update-settings tbody td:last-child{color:var(--fg-2)}
+.update-settings tbody tr:hover td{background:transparent}
 .update-settings tbody tr:last-child>*{border-bottom:0}
 .update-package-mobile,.update-pause-mobile{display:none}
 @container (max-width:34rem){
@@ -789,7 +790,8 @@ html:not(.sidebar-ready):has(#fallback-accent-5:checked){--accent:#7bd88f;}
 .update-pr-lookup{display:grid;gap:6px;margin-block:12px 8px}
 .update-pr-lookup .update-advanced-controls{margin:0}
 .update-pr-inspection-controls{align-items:flex-start}
-.update-pr-inspection-controls label{padding-block:7px}
+.update-pr-number-field{display:flex;align-items:center;gap:8px;min-width:0}
+.update-pr-number-field label{margin:0}
 #up-pr-inspection-message{flex:1 1 8rem;min-width:0;padding-block:6px;overflow-wrap:anywhere}
 #up-pr-inspection-message p{margin:0}
 .update-advanced-result{overflow-wrap:anywhere}
@@ -10482,8 +10484,8 @@ RENDER.update=async()=>{
     +'<div id="up-release-pages" class="update-release-pages" role="group" aria-label="Release pages" hidden><button type="button" class="btn ghost" id="up-releases-newer" aria-label="Previous releases">‹ Previous</button><span id="up-releases-range" role="status"></span><button type="button" class="btn ghost" id="up-releases-older" aria-label="Next releases">Next ›</button></div></div></div>'
     +'<div class="update-advanced-section"><h3>Pull Request Previews</h3><p class="help">Inspect an open PR targeting official ROMarr main. Review its changes and checks before applying a preview.</p>'
     +'<div class="update-advanced-controls"><button class="btn ghost" id="up-pr-list" aria-controls="up-pr-browser" aria-expanded="false">Browse Pull Requests</button><div class="update-action-status" id="up-pr-catalogue-message" role="status" aria-live="polite"></div></div>'
-    +'<div id="up-pr-browser" class="update-result-box" hidden><div class="update-advanced-controls update-pr-inspection-controls"><label for="up-pr-number">PR number</label>'
-    +'<input id="up-pr-number" type="number" min="1" max="999999"><button class="btn ghost" id="up-pr-inspect">Inspect PR</button>'
+    +'<div id="up-pr-browser" class="update-result-box" hidden><div class="update-advanced-controls update-pr-inspection-controls"><div class="update-pr-number-field"><label for="up-pr-number">PR number</label>'
+    +'<input id="up-pr-number" type="number" min="1" max="999999"></div><button class="btn ghost" id="up-pr-inspect">Inspect PR</button>'
     +'<div class="update-action-status" id="up-pr-inspection-message" role="status" aria-live="polite"></div></div>'
     +'<div id="up-pr-home"><div id="up-pr-result" class="update-advanced-result"></div></div>'
     +'<div id="up-pr-choices" aria-label="Open pull requests" hidden></div>'
