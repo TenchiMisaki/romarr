@@ -172,8 +172,8 @@ def test_update_page_available_uses_positive_check_not_legacy_boolean(channel, e
     assert 'id="update-heading">New Update Available</h2>' in html
     if channel == "stable":
         assert '<span>Installed build</span><strong>1.8.1</strong>' in html
-        assert ('<span>Latest release</span><strong class="update-newer">1.8.2'
-                '<span class="update-release-date">12/3/2026</span></strong>') in html
+        assert ('<span>Latest release</span><strong class="update-newer">1.8.2 '
+                '<span class="update-release-date">· 12/3/2026</span></strong>') in html
     else:
         assert '<span>Installed build date</span><strong>12/1/2026</strong>' in html
         assert '<span>Latest build date</span><strong class="update-newer">12/3/2026</strong>' in html
@@ -291,8 +291,8 @@ return {before,after:$('#up-check-indicator').innerHTML,heading:$('#up-update-he
 """, _payload(check_status={"state": "current", "channel": "stable"}))
     assert not rendered["before"] and not rendered["after"]
     assert rendered["heading"] == '<h2 id="update-heading">New Update Available</h2>'
-    assert ('<strong class="update-newer">1.8.2'
-            '<span class="update-release-date">12/3/2026</span></strong>') in rendered["comparison"]
+    assert ('<strong class="update-newer">1.8.2 '
+            '<span class="update-release-date">· 12/3/2026</span></strong>') in rendered["comparison"]
     assert "2026-12-03" not in rendered["comparison"]
     checking = _update(_payload(check_status={"state": "current", "in_progress": True}))["html"]
     assert 'data-state="checking"' not in checking
@@ -3730,20 +3730,20 @@ return {first,last,returned,beforeSwitch,cleared,switched,requests,empty:$('#up-
 """, _payload(rows=[{"tag": f"v2.0.{index}", "stage": "stable",
                       "url": f"https://github.com/BlizzHacker/romarr/releases/tag/v2.0.{index}"}
                      for index in range(7, 0, -1)]))
-    assert result["first"]["html"].count('<li class="update-release-details">') == 5
-    assert re.findall(r'<strong>(v[\d.]+)', result["first"]["html"]) == [
+    assert result["first"]["html"].count('aria-label="Details for ') == 5
+    assert re.findall(r'<td>(v[\d.]+)</td>', result["first"]["html"]) == [
         "v2.0.7", "v2.0.6", "v2.0.5", "v2.0.4", "v2.0.3",
     ]
     assert result["first"]["range"] == "1–5 of 7"
     assert result["first"]["newer"] and not result["first"]["older"]
-    assert result["last"]["html"].count('<li class="update-release-details">') == 2
-    assert re.findall(r'<strong>(v[\d.]+)', result["last"]["html"]) == ["v2.0.2", "v2.0.1"]
+    assert result["last"]["html"].count('aria-label="Details for ') == 2
+    assert re.findall(r'<td>(v[\d.]+)</td>', result["last"]["html"]) == ["v2.0.2", "v2.0.1"]
     assert result["last"]["range"] == "6–7 of 7"
     assert result["last"]["older"] and not result["last"]["newer"]
     assert result["returned"] == result["first"]
     assert result["beforeSwitch"] == result["last"]
     assert result["cleared"] and result["requests"] == 4
-    assert re.findall(r'<strong>(v[\d.]+)', result["switched"]["html"]) == [
+    assert re.findall(r'<td>(v[\d.]+)</td>', result["switched"]["html"]) == [
         "v3.0.7", "v3.0.6", "v3.0.5", "v3.0.4", "v3.0.3",
     ]
     assert result["switched"]["range"] == "1–5 of 7"

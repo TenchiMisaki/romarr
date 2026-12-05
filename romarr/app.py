@@ -9739,7 +9739,7 @@ class ROMarr:
                 settings["_update_last_success_request_id"] = request_id
                 settings["_update_last_success_channel"] = checked_channel
                 settings["_update_last_success_version"] = latest
-                build_at = normalise_timestamp(build_date) if checked_channel == "nightly" else ""
+                build_at = normalise_timestamp(build_date)
                 installed_at = normalise_timestamp(installed_build_date) if checked_channel == "nightly" else ""
                 settings["_update_last_success_build_at"] = build_at
                 settings["_update_last_success_installed_build_at"] = installed_at

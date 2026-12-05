@@ -661,7 +661,9 @@ html:not(.sidebar-ready):has(#fallback-accent-5:checked){--accent:#7bd88f;}
 .update-install-dialog::backdrop{background:rgba(0,0,0,.6)}
 .update-install-dialog h2{display:flex;align-items:center;gap:12px;margin:0;font-size:20px}
 .update-install-dialog .btn{margin-top:16px}
-.update-install-dialog .btn[hidden]{display:none}
+.update-install-dialog [hidden]{display:none}
+.update-install-actions{display:flex;justify-content:flex-end;gap:8px}
+.update-install-actions .btn{margin-top:12px}
 .update-head h2{margin:0;font-size:24px;line-height:1.2;overflow-wrap:anywhere}
 .card .update-head p.help{margin:6px 0 0;line-height:1.45}
 #up-update-actions{grid-column:1/-1}
@@ -724,7 +726,9 @@ html:not(.sidebar-ready):has(#fallback-accent-5:checked){--accent:#7bd88f;}
 .update-comparison .update-build-clock{white-space:nowrap}
 @media(max-width:420px){.update-comparison .update-build-separator{visibility:hidden}}
 .update-comparison .update-newer{color:var(--warn)}
-.update-comparison .update-release-date{display:block;margin-top:4px;font-size:12px;font-weight:400}
+.update-comparison strong:has(.update-release-date){white-space:nowrap}
+.update-comparison .update-release-date{display:inline;color:var(--fg-2)}
+@media(max-width:620px){.update-comparison strong:has(.update-release-date){font-size:.82rem}}
 .card p.update-install{margin:8px 0 0;line-height:1.4;overflow-wrap:anywhere}
 .card p.update-install+p.update-install{margin-top:4px}
 #page:has(>.update-overview){max-width:1200px}
@@ -823,6 +827,7 @@ html:not(.sidebar-ready):has(#fallback-accent-5:checked){--accent:#7bd88f;}
 #up-plugin-progress .update-check-icon{display:inline-block;vertical-align:middle}
 :is(#up-check-indicator,#up-plugin-progress) .update-check-icon[data-state="checking"]{border-color:currentColor;border-right-color:transparent}
 .update-plugin-table th:last-child{width:42%}
+.update-plugin-table tbody tr:hover td{background:transparent}
 .update-plugin-table :is(th,td):not(:first-child){text-align:center}
 .update-plugin-table td{vertical-align:middle;overflow-wrap:anywhere}
 .update-plugin-details-box{max-width:26rem;margin:8px auto 0;padding:10px 12px;background:var(--surface-2);border:1px solid var(--line);border-radius:var(--r-sm);text-align:start}
@@ -9980,16 +9985,45 @@ RENDER.update=async()=>{
       if(!installDialog.showModal)return false;
       installDialog.className='update-install-dialog';
       installDialog.setAttribute('aria-labelledby','up-install-progress-title');
-      installDialog.innerHTML='<h2 id="up-install-progress-title" aria-live="polite"></h2><button class="btn ghost" type="button" hidden>Close</button>';
+      installDialog.innerHTML='<h2 id="up-install-progress-title" aria-live="polite"></h2>'
+        +'<p class="help" data-switch-note hidden>ROMarr will restart.</p>'
+        +'<div class="update-install-actions" hidden><button class="btn ghost" type="button">Cancel</button>'
+        +'<button class="btn ghost" type="button">Switch now</button></div>'
+        +'<button class="btn ghost" type="button" data-install-close hidden>Close</button>';
       installDialog.addEventListener('cancel',event=>{if(verifyingInstall)event.preventDefault();});
-      installDialog.querySelector('button').onclick=()=>{installDialog.close();installDialog.remove();};
+      installDialog.addEventListener('close',()=>installDialog.remove());
+      installDialog.querySelector('[data-install-close]').onclick=()=>installDialog.close();
       document.body.append(installDialog);
-      installDialog.showModal();
     }
     const spinner='<span class="update-check-icon" data-state="checking" aria-hidden="true"></span>';
     installDialog.querySelector('h2').innerHTML=(failed?'':spinner)+esc(heading);
-    installDialog.querySelector('button').hidden=!failed;
+    installDialog.querySelector('[data-switch-note]').hidden=true;
+    installDialog.querySelector('.update-install-actions').hidden=true;
+    installDialog.querySelector('[data-install-close]').hidden=!failed;
+    if(!installDialog.open)installDialog.showModal();
     return true;
+  };
+  const confirmChannelSwitch=target=>{
+    if(!showInstallDialog('Switch to '+updateChannelName(target.channel)+'?'))
+      return globalThis.confirm('Install '+target.label+'? ROMarr will restart.');
+    const dialog=installDialog;
+    dialog.querySelector('h2').textContent='Switch to '+updateChannelName(target.channel)+'?';
+    dialog.querySelector('[data-switch-note]').hidden=false;
+    const actions=dialog.querySelector('.update-install-actions');
+    const [cancel,confirm]=actions.querySelectorAll('button');
+    actions.hidden=false;
+    cancel.focus();
+    return new Promise(resolve=>{
+      const finish=accepted=>{
+        dialog.removeEventListener('close',dismiss);
+        cancel.onclick=confirm.onclick=null;
+        resolve(accepted);
+      };
+      const dismiss=()=>finish(false);
+      dialog.addEventListener('close',dismiss,{once:true});
+      cancel.onclick=()=>dialog.close();
+      confirm.onclick=()=>finish(true);
+    });
   };
   const resumedInstall=installRecord();
   if(resumedInstall)verifyingInstall=showInstallDialog('Installing');
@@ -10078,7 +10112,7 @@ RENDER.update=async()=>{
   };
   const publicationDate=value=>buildDate(typeof value==='string'?value.slice(0,10):'',value).label;
   const releaseVersionDetail=(version,date)=>esc(version)
-    +(date&&date!=='—'?'<span class="update-release-date">'+esc(date)+'</span>':'');
+    +(date&&date!=='—'?' <span class="update-release-date">· '+esc(date)+'</span>':'');
   const comparisonCell=(title,value,valueClass='')=>'<div><span>'+esc(title)+'</span><strong'
     +(valueClass?' class="'+valueClass+'"':'')+'>'+value+'</strong></div>';
   const timeLabel=value=>{
@@ -10168,6 +10202,7 @@ RENDER.update=async()=>{
       &&(status==='available'||status==='unavailable'&&plugin.source)
       &&retainedPluginResult(name,plugin)?.tone!=='current';
   });
+  const updateDetailsButton=(label,attributes)=>'<button type="button" class="btn ghost" aria-label="'+esc(label)+'" '+attributes+'>Details</button>';
   const pluginMarkup=data=>{
     const installed=Object.entries(data.plugins||{});
     const plugins=Object.entries({...checkedPlugins,...data.plugins});
@@ -10189,13 +10224,13 @@ RENDER.update=async()=>{
             ?persistedPluginStatus[plugin.update_check?.status]:null);
         const icon=result&&(result.icon||busy)?'<span class="update-check-icon" aria-hidden="true" data-state="'+result.tone+'">'+result.icon+'</span>':'';
         const expanded=expandedPlugins.has(name), id='up-plugin-details-'+index;
+        const versionDate=publicationDate(plugin.published_at||plugin.build_at);
         return '<tr><td>'+esc(name)+'</td><td data-label="Installed version">'+esc(plugin.version||'Version not listed')
-          +(plugin.published_at&&publicationDate(plugin.published_at)!=='—'
-            ?' <span>· '+esc(publicationDate(plugin.published_at))+'</span>':'')
+          +(versionDate!=='—'?' <span'+(plugin.published_at?'':' title="Build date"')+'>· '+esc(versionDate)+'</span>':'')
           +'</td><td class="update-plugin-status" data-label="Status" role="status"><span class="update-plugin-status-label">'
           +icon+esc(result?.text||'—')+'</span>'
-          +'</td><td class="update-plugin-details-cell"><button type="button" class="btn ghost" data-plugin-details="'+esc(name)+'" aria-label="Details for '
-          +esc(name)+'" aria-expanded="'+expanded+'" aria-controls="'+id+'">Details</button>'
+          +'</td><td class="update-plugin-details-cell">'
+          +updateDetailsButton('Details for '+name,'data-plugin-details="'+esc(name)+'" aria-expanded="'+expanded+'" aria-controls="'+id+'"')
           +'<div class="update-plugin-details-box" id="'+id+'"'+(expanded?'':' hidden')+'>'
           +pluginDetailsMarkup(plugin)+'</div></td></tr>';
       }).join('')
@@ -10398,7 +10433,7 @@ RENDER.update=async()=>{
     +'<div id="up-release-message" role="status" aria-live="polite"></div></div>'
     +'<p class="help" id="up-nightly-guidance" hidden></p>'
     +'<div id="up-release-box" class="update-result-box" hidden><div id="up-release-list"></div>'
-    +'<div id="up-release-pages" class="update-release-pages" role="group" aria-label="Release pages" hidden><button type="button" class="update-release-page-link" id="up-releases-newer" aria-label="Newer releases">‹ Newer</button><span id="up-releases-range" role="status"></span><button type="button" class="update-release-page-link" id="up-releases-older" aria-label="Older releases">Older ›</button></div></div></div>'
+    +'<div id="up-release-pages" class="update-release-pages" role="group" aria-label="Release pages" hidden><button type="button" class="btn ghost" id="up-releases-newer" aria-label="Previous releases">‹ Previous</button><span id="up-releases-range" role="status"></span><button type="button" class="btn ghost" id="up-releases-older" aria-label="Next releases">Next ›</button></div></div></div>'
     +'<div class="update-advanced-section"><h3>Pull Request Previews</h3><p class="help">Inspect an open PR targeting official ROMarr main. Review its changes and checks before applying a preview.</p>'
     +'<div class="update-advanced-controls"><button class="btn ghost" id="up-pr-list" aria-controls="up-pr-browser" aria-expanded="false">Browse Pull Requests</button><div class="update-action-status" id="up-pr-catalogue-message" role="status" aria-live="polite"></div></div>'
     +'<div id="up-pr-browser" class="update-result-box" hidden><div class="update-advanced-controls"><label for="up-pr-number">PR number</label>'
@@ -11435,8 +11470,15 @@ RENDER.update=async()=>{
         else clearLxcUpdate();
         return;
       }
-      if(!globalThis.confirm('Install '+target.label+'? ROMarr will restart.'))return;
+      const confirmed=switching?await confirmChannelSwitch(target):
+        globalThis.confirm('Install '+target.label+'? ROMarr will restart.');
+      if(!confirmed)return;
+      if(!currentUpdate()||applyBlocked()||(switching&&(sameChannel()||channel.value!==target.channel))){
+        if(switching&&installDialog?.open)installDialog.close();
+        return;
+      }
       if(Date.now()>=target.expiresAt){
+        if(switching&&installDialog?.open)installDialog.close();
         if(switching)lxcStatus('The build check expired. Select Switch now to try again.',true);
         else clearLxcUpdate();
         return;
@@ -11493,14 +11535,26 @@ RENDER.update=async()=>{
   const renderReleasePage=()=>{
     const visible=releaseRows.slice(releaseOffset,releaseOffset+releasesPerPage);
     releaseBox.hidden=!visible.length;
-    releaseList.innerHTML=visible.length?'<ul class="update-result-options">'+visible.map(r=>
-      '<li class="update-release-details"><details><summary class="update-release-summary" aria-label="Details for '+esc(r.tag)+'">'
-      +'<span class="update-release-heading"><strong>'+esc(r.tag)+'</strong><span>'+esc(updateChannelName(r.stage))
-      +(publicationDate(r.published)!=='—'?' · '+esc(publicationDate(r.published)):'')
-      +'</span></span><span class="update-details-toggle">Details</span></summary><div class="update-result-box">'
-      +(r.highlights?.length?'<ul>'+r.highlights.map(line=>'<li>'+esc(line)+'</li>').join('')+'</ul>'
-        :'<p class="help">No release notes were published.</p>')
-      +'<a href="'+esc(r.url)+'" target="_blank" rel="noopener noreferrer">View Full Release Notes</a></div></details></li>').join('')+'</ul>':'';
+    releaseList.innerHTML=visible.length?'<div class="update-plugin-table"><table><thead><tr>'
+      +'<th scope="col">Version</th><th scope="col">Release Date</th><th scope="col">Channel</th>'
+      +'<th scope="col">Details</th></tr></thead><tbody>'+visible.map((r,index)=>{
+        const id='up-release-details-'+index;
+        return '<tr><td>'+esc(r.tag)+'</td><td data-label="Release Date">'+esc(publicationDate(r.published))
+          +'</td><td data-label="Channel">'+esc(updateChannelName(r.stage))+'</td><td class="update-plugin-details-cell">'
+          +updateDetailsButton('Details for '+r.tag,'aria-expanded="false" aria-controls="'+id+'"')
+          +'<div id="'+id+'" class="update-plugin-details-box" hidden>'
+          +(r.highlights?.length?'<ul class="update-release-items">'+r.highlights.map(line=>'<li>'+esc(line)+'</li>').join('')+'</ul>'
+            :'<p class="help">No release notes were published.</p>')
+          +'<a href="'+esc(r.url)+'" target="_blank" rel="noopener noreferrer">View Full Release Notes</a></div></td></tr>';
+      }).join('')+'</tbody></table></div>':'';
+    for(const button of releaseList.querySelectorAll?.('button[aria-controls]')||[]){
+      button.onclick=()=>{
+        const details=$('#'+button.getAttribute('aria-controls'));
+        const expanded=details.hidden;
+        details.hidden=!expanded;
+        button.setAttribute('aria-expanded',String(expanded));
+      };
+    }
     releasePages.hidden=releaseRows.length<=releasesPerPage;
     releaseRange.textContent=releasePages.hidden?'':(releaseOffset+1)+'–'+(releaseOffset+visible.length)+' of '+releaseRows.length;
     newerReleases.disabled=releaseOffset===0;
