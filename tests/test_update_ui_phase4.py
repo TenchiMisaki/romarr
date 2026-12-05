@@ -1654,11 +1654,12 @@ const j=async url=>{
 await click('#up-plugins');
 return {inventory:$('#up-plugin-panel').innerHTML,settings:$('#up-settings-card').innerHTML,
   hasButton:!!$('#up-plugins'),persistentRegion:root.innerHTML.includes('id="up-plugin-msg" role="status"'),
-  message:$('#up-plugin-msg').innerHTML};
+  message:$('#up-plugin-msg').innerHTML,detached:$('#up-plugin-detached-result').innerHTML};
 """, _payload(plugins={"Example": {"source": "test"}}), plugin_update=True)
     assert result["persistentRegion"] and not result["hasButton"]
     assert "No ROM Hub plugins are installed." in result["settings"]
-    assert "Example" in result["inventory"] and "Update failed" in result["inventory"]
+    assert not result["inventory"]
+    assert "Example: Update failed" in result["detached"]
     assert not result["message"]
 
 
