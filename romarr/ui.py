@@ -652,6 +652,18 @@ html:not(.sidebar-ready):has(#fallback-accent-5:checked){--accent:#7bd88f;}
 #up-msg:has(>.update-check-status-text){position:absolute}
 .update-lxc-controls{display:flex;align-items:center;flex-wrap:wrap;gap:8px}
 .update-lxc-controls select{max-width:100%}
+.update-channel-picker{min-width:0;flex:1 1 14rem}
+.update-channel-picker[hidden],.update-channel-picker [hidden],.update-lxc-controls select[hidden]{display:none}
+.update-channel-trigger{display:flex;align-items:center;justify-content:space-between;gap:10px;width:100%;text-align:start}
+.update-channel-trigger::after{content:'▾'}
+.update-channel-options{display:grid;gap:2px;padding:4px;margin-top:4px;border:1px solid var(--line);
+  border-radius:var(--r-sm);background:var(--surface-2)}
+.update-channel-option{display:block;width:100%;padding:8px 12px;text-align:start;color:var(--fg);
+  background:transparent;border:0;border-radius:var(--r-sm);font:inherit;cursor:pointer}
+.update-channel-option:hover:not(:disabled){background:var(--surface)}
+.update-channel-option[aria-pressed=true]{color:var(--accent);background:var(--surface)}
+.update-channel-option:disabled{color:var(--dim);cursor:default}
+.update-channel-option:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
 .update-lxc-action{display:flex;align-items:center;flex-wrap:wrap;gap:16px;min-width:0}
 .update-lxc-action .btn{white-space:nowrap}
 .update-lxc-action :is(.btn,#up-lxc-installing)[hidden]{display:none}
@@ -10430,7 +10442,11 @@ RENDER.update=async()=>{
         return '<option value="'+value+'"'+(installed?' disabled':'')
           +(value==='stable'&&!installed?' selected':'')+'>'+label+(installed?' — Installed':'')+'</option>';
       }).join('')
-      +'</select><div class="update-lxc-action"><button class="btn ghost" id="up-lxc-check">Switch now</button>'
+      +'</select><div class="update-channel-picker" id="up-lxc-picker" hidden>'
+      +'<button class="btn ghost update-channel-trigger" type="button" id="up-lxc-trigger" aria-expanded="false"'
+      +' aria-controls="up-lxc-options"></button><div class="update-channel-options" id="up-lxc-options"'
+      +' role="group" aria-label="LXC channels" hidden></div></div>'
+      +'<div class="update-lxc-action"><button class="btn ghost" id="up-lxc-check">Switch now</button>'
       +'<span id="up-lxc-installing" class="update-status-inline" role="status" hidden>'
       +checkIndicatorMarkup('checking')+'Installing</span></div></div></section>':'')
     +'<details class="card adv update-advanced"><summary>Advanced: Release Channels &amp; PR Previews</summary>'
@@ -11406,12 +11422,64 @@ RENDER.update=async()=>{
     const installedChannel=()=>d.settings?.update_channel_managed===true?d.settings.update_channel:'';
     const sameChannel=()=>channel.value===installedChannel();
     let availableLxcStages=null, renderedInstalledChannel=installedChannel();
+    let syncPicker=()=>{};
+    if(typeof HTMLElement!=='undefined'&&channel instanceof HTMLElement){
+      const picker=$('#up-lxc-picker'), trigger=$('#up-lxc-trigger'), options=$('#up-lxc-options');
+      const close=()=>{
+        options.hidden=true;
+        trigger.setAttribute('aria-expanded','false');
+        document.removeEventListener('pointerdown',dismissOutside);
+        window.removeEventListener('hashchange',close);
+      };
+      const dismissOutside=event=>{if(!picker.contains(event.target))close();};
+      let markup='';
+      syncPicker=()=>{
+        const label=channel.selectedOptions[0]?.textContent||'Choose a channel';
+        trigger.textContent=label;
+        trigger.setAttribute('aria-label','LXC channel: '+label);
+        trigger.disabled=channel.disabled;
+        if(trigger.disabled)close();
+        if(options.hidden)return;
+        const next=Array.from(channel.options).filter(option=>!option.hidden).map(option=>
+          '<button class="update-channel-option" type="button" data-channel="'+esc(option.value)
+          +'" aria-pressed="'+option.selected+'"'+(option.disabled?' disabled':'')+'>'
+          +esc(option.textContent)+'</button>').join('');
+        if(next!==markup){options.innerHTML=next;markup=next;}
+      };
+      trigger.onclick=()=>{
+        if(!options.hidden){close();return;}
+        options.hidden=false;
+        trigger.setAttribute('aria-expanded','true');
+        document.addEventListener('pointerdown',dismissOutside);
+        window.addEventListener('hashchange',close,{once:true});
+        syncPicker();
+      };
+      options.onclick=event=>{
+        const button=event.target.closest('button[data-channel]');
+        const option=button&&Array.from(channel.options).find(item=>item.value===button.dataset.channel);
+        if(channel.disabled||!option||option.disabled||option.hidden)return;
+        channel.value=option.value;
+        channel.onchange();
+        close();
+        trigger.focus();
+      };
+      picker.onkeydown=event=>{
+        if(event.key==='Escape'&&!options.hidden){
+          event.preventDefault();
+          close();
+          trigger.focus();
+        }
+      };
+      picker.onfocusout=event=>{if(event.relatedTarget&&!picker.contains(event.relatedTarget))close();};
+      channel.hidden=true;
+      picker.hidden=false;
+    }
     syncLxcSwitch=()=>{
       if(renderedInstalledChannel!==installedChannel())renderChannelAvailability(true);
       const blocked=operationBlocked(true);
       channel.disabled=blocked;
       check.disabled=blocked||sameChannel()||!channel.value;
-
+      syncPicker();
     };
     const lxcStatus=(text,bad=false,action=gitHubAction)=>say(text,bad,'#up-lxc-status','',false,action);
     const renderChannelAvailability=(installedChanged=false)=>{
