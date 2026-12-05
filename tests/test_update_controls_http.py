@@ -424,7 +424,9 @@ def test_lxc_check_requires_auth_and_apply_consumes_confirmed_exact_receipt(endp
         return {"sha": target.revision}
 
     monkeypatch.setattr(release_controls, "_get", commit)
-    monkeypatch.setattr(lxc_update, "launch", lambda target, *, attempt_id: started.append(target))
+    monkeypatch.setattr(lxc_update, "launch", lambda target, *, attempt_id: started.append((target, attempt_id)))
+    restored = "ROMarr has been restored to the previous build."
+    monkeypatch.setattr(lxc_update, "last_result", lambda: (restored, started[-1][1]) if started else ("", ""))
     base = endpoint + "/api/v1/update/lxc/"
     headers = {"X-Api-Key": "test-update-owner"}
     assert requests.post(base + "check", json={"channel": "stable"}, timeout=5).status_code == 401
@@ -452,9 +454,11 @@ def test_lxc_check_requires_auth_and_apply_consumes_confirmed_exact_receipt(endp
         assert rejected.status_code == 409
         assert not started
     assert requests.post(base + "apply", headers=headers, json=confirmation, timeout=5).status_code == 200
-    assert started == [target]
+    assert started == [(target, result["receipt"])]
+    update = requests.get(base.removesuffix("/lxc/"), headers=headers, timeout=5).json()
+    assert update["lxc_update_result"] == restored and update["lxc_update_attempt"] == result["receipt"]
     assert requests.post(base + "apply", headers=headers, json=confirmation, timeout=5).status_code == 409
-    assert started == [target]
+    assert started == [(target, result["receipt"])]
 
 
 @pytest.mark.parametrize("reservation", [True, None, False])

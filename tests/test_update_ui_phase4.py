@@ -97,12 +97,23 @@ const toast=()=>{},go=()=>{},confirm=()=>false;
 """
 
 
-def _update(payload: dict, *, status: int = 200) -> dict:
+def _update(payload: dict, *, status: int = 200, browser_clock: tuple[str, str] | None = None) -> dict:
     """Execute the real Update renderer, including its conditional controls."""
     start = ui.JS.index("RENDER.update=async()=>")
     stop = ui.JS.index("RENDER.logs=async()=>", start)
     date_helpers = ui.JS[ui.JS.index("const _parseUtc="):ui.JS.index("let PLATFORMS=")]
-    script = (_BASE + date_helpers + _helpers() + ui.JS[start:stop]
+    clock_setup = ""
+    if browser_clock:
+        locale, zone = map(json.dumps, browser_clock)
+        clock_setup = f"""
+const DateTimeFormat=Intl.DateTimeFormat;
+Intl.DateTimeFormat=class extends DateTimeFormat {{
+  constructor(locales,options){{
+    super(locales??{locale},{{timeZone:{zone},...options}});
+  }}
+}};
+"""
+    script = (_BASE + clock_setup + date_helpers + _helpers() + ui.JS[start:stop]
               + f"\nupdateResponseStatus={json.dumps(status)};" + """
 RENDER.update().then(()=>console.log(JSON.stringify({
   html:root.innerHTML+Object.values(controls).map(control=>control.innerHTML).join(''),
@@ -663,13 +674,11 @@ def test_nightly_update_page_shows_dates_for_verified_revisions(
 
 
 @pytest.mark.parametrize(("locale", "zone", "installed", "latest", "last_check"), [
-    ("en_US.UTF-8", "America/Los_Angeles", "12/2/2026 · 1:15 AM",
+    ("en-US", "America/Los_Angeles", "12/2/2026 · 1:15 AM",
      "12/2/2026 · 10:42 PM", "12/3/2026 · 5:18 AM"),
-    ("de_DE.UTF-8", "Europe/Berlin", "2.12.2026", "3.12.2026", "3.12.2026 · 14:18"),
+    ("de-DE", "Europe/Berlin", "2.12.2026", "3.12.2026", "3.12.2026 · 14:18"),
 ])
-def test_nightly_comparison_uses_the_browser_calendar_day(monkeypatch, locale, zone, installed, latest, last_check):
-    monkeypatch.setenv("LC_ALL", locale)
-    monkeypatch.setenv("TZ", zone)
+def test_nightly_comparison_uses_the_browser_calendar_day(locale, zone, installed, latest, last_check):
     html = _update(_payload(
         check_status={"state": "available", "channel": "nightly",
                       "running_revision": "a" * 40, "latest_revision": "b" * 40,
@@ -678,7 +687,7 @@ def test_nightly_comparison_uses_the_browser_calendar_day(monkeypatch, locale, z
                       "last_success_build_at": "2026-12-03T06:42:00+00:00",
                       "last_success_channel": "nightly", "last_success_at": "2026-12-03T13:18:00Z"},
         settings={"update_channel": "nightly"},
-    ))["html"]
+    ), browser_clock=(locale, zone))["html"]
     assert f"<span>Installed build date</span><strong>{_build_detail_markup(installed)}</strong>" in html
     assert f'<span>Latest build date</span><strong class="update-newer">{_build_detail_markup(latest)}</strong>' in html
     assert f">{last_check}</time>" in html
