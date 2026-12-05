@@ -3357,7 +3357,8 @@ const j=async url=>url==='/api/v1/update'?data:{error:failure};
 """, """
 $('#up-lxc-channel').value='stable';
 await click('#up-lxc-check');
-const lxcOnly=$('#up-lxc-status').innerHTML.includes('Update Check Failed')&&!$('#page').innerHTML.includes('id="up-lxc-message"');
+const lxcOnly=$('#up-lxc-retry-message').textContent.includes('Click Switch Now to try again.')
+  &&!$('#up-lxc-status').innerHTML;
 $('#up-channel').value='stable';
 $('#up-channel').onchange();
 await click('#up-releases');
@@ -4109,10 +4110,10 @@ const j=async url=>{
 const check=$('#up-lxc-check');
 $('#up-lxc-channel').value='stable';
 await click('#up-lxc-check');
-return {restored:!check.disabled,applies,status:$('#up-lxc-status').innerHTML};
+return {restored:!check.disabled,applies,status:$('#up-lxc-retry-message').textContent};
 """, _payload(lxc_channel_switch=True, worker_reserved=False))
     assert got["restored"] and not got["applies"]
-    assert "The build check expired. Select Switch Now to try again." in got["status"]
+    assert got["status"] == "Something went wrong. Click Switch Now to try again."
 
 
 @pytest.mark.parametrize("move_focus", [False, True])
@@ -4257,12 +4258,15 @@ return {during,reads,checking:$('#up-plugin-progress').innerHTML.includes('Check
     }
 
 
-@pytest.mark.parametrize("worker,reserved,expected", [
-    ("git", True, "The update stopped. Check the self-update log."),
-    ("lxc", True, "The installation stopped."),
-    ("lxc", False, "The installation stopped."),
+@pytest.mark.parametrize("worker,reserved,expected,detail", [
+    ("git", True, "The update stopped. Check the self-update log.", ""),
+    ("lxc", True, "Update Failed", "The installation stopped. Check the system log for details."),
+    ("lxc", False, "Update Failed", "The installation stopped. Check the system log for details."),
+    ("restored", False, "Update Failed", "ROMarr has been restored to the previous build."),
+    ("recovery", True, "Recovery Required",
+     "ROMarr couldn’t recover after the update failed. Check the system log for details."),
 ])
-def test_install_dialog_reports_terminal_worker_failure(worker, reserved, expected):
+def test_install_dialog_reports_terminal_worker_failure(worker, reserved, expected, detail):
     """A terminal worker failure is actionable even when recovery holds a reservation."""
     result = _update_actions("""
 const heading={}, close={}, note={}, actions={};
@@ -4277,19 +4281,55 @@ const sessionStorage={getItem:()=>pending,removeItem(){pending=null;},setItem(_,
 const j=async()=>data;
 """, """
 await new Promise(resolve=>setImmediate(resolve));
-return {heading:heading.innerHTML,closeVisible:close.hidden===false,cleared:pending===null};
+return {heading:heading.innerHTML,detail:note.textContent,closeVisible:close.hidden===false,cleared:pending===null};
 """, _payload(
         worker_reserved=reserved,
         test_run_id="current" if worker == "git" else None,
-        lxc_channel_switch=worker == "lxc",
+        lxc_channel_switch=worker != "git",
         install={"kind": "git", "can_apply": True} if worker == "git"
         else {"kind": "none", "method": "lxc", "can_apply": False},
         update_log="START: current; test\nSTATUS: CODE ROLLED BACK; RECOVERY REQUIRED"
         if worker == "git" else "",
-        lxc_update_result="The LXC update stopped. Inspect the worker journal."
-        if worker == "lxc" else "",
+        lxc_update_result="The LXC update stopped. Inspect the worker journal." if worker == "lxc" else detail,
     ))
     assert result == {
-        "heading": expected,
+        "heading": expected, "detail": detail,
         "closeVisible": True, "cleared": True,
+    }
+
+def test_lxc_switch_stops_after_three_failed_starts_for_the_selected_channel():
+    """A different channel can still be checked after three failed starts."""
+    got = _update_actions("""
+const checks=[];
+const j=async(url,options)=>{
+  if(url.endsWith('/lxc/check')){
+    checks.push(JSON.parse(options.body).channel);
+    return {ok:false,error:'Unexpected response'};
+  }
+  return data;
+};
+""", """
+const channel=$('#up-lxc-channel'),button=$('#up-lxc-check'),message=$('#up-lxc-retry-message');
+channel.value='nightly';
+channel.onchange();
+const states=[];
+for(let attempt=0;attempt<4;attempt++){
+  await click('#up-lxc-check');
+  states.push({disabled:button.disabled,message:message.textContent});
+}
+channel.value='beta';
+channel.onchange();
+const other={disabled:button.disabled,message:message.textContent};
+await click('#up-lxc-check');
+channel.value='nightly';
+channel.onchange();
+return {states,other,checks,lockedAgain:button.disabled};
+""", _payload(lxc_channel_switch=True, worker_reserved=False))
+    retry = {"disabled": False, "message": "Something went wrong. Click Switch Now to try again."}
+    locked = {"disabled": True, "message": "ROMarr is unable to switch channels. Check the system log for details."}
+    assert got == {
+        "states": [retry, retry, locked, locked],
+        "other": {"disabled": False, "message": ""},
+        "checks": ["nightly", "nightly", "nightly", "beta"],
+        "lockedAgain": True,
     }

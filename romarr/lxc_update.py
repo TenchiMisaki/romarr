@@ -39,6 +39,10 @@ class ActivationRefused(WorkerError):
     """Activation stopped before modifying the installed build."""
 
 
+class ActivationRestored(WorkerError):
+    """The previous build passed the health checks after rollback."""
+
+
 class Target(NamedTuple):
     """The user-facing channel, published tag (if any), and exact source commit."""
     channel: str
@@ -196,10 +200,14 @@ def last_result():
     """Expose pending and failed worker states that need attention."""
     try:
         with os.fdopen(os.open(ROOT / RESULT, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)) as handle:
-            return {
-                "pending": "An LXC update was requested. Check worker status before retrying.",
-                "failed": "The LXC update stopped. Inspect the worker journal.",
-            }.get(handle.read(20), "")
+            state = handle.read(20)
+        if state == "failed" and os.path.lexists(ROOT / RECOVERY):
+            return "ROMarr couldn’t recover after the update failed. Check the system log for details."
+        return {
+            "pending": "An LXC update was requested. Check worker status before retrying.",
+            "failed": "The installation stopped. Check the system log for details.",
+            "restored": "ROMarr has been restored to the previous build.",
+        }.get(state, "")
     except OSError:
         return ""
 
@@ -366,7 +374,7 @@ def _activate(txn, source, pid, health):
             installed.append(name)
         _run("systemctl", "start", SERVICE, timeout=60)
         _health(health)
-    except BaseException:
+    except BaseException as exc:
         # Do not overwrite code under a service that could not be stopped.
         _run("systemctl", "stop", SERVICE, timeout=60)
         snapshot = backup / data.name
@@ -384,6 +392,8 @@ def _activate(txn, source, pid, health):
         _run("systemctl", "start", SERVICE, timeout=60)
         _health(health)
         recovery.unlink()
+        if isinstance(exc, Exception):
+            raise ActivationRestored("The previous build was restored.") from exc
         raise
     recovery.unlink()
 
@@ -432,7 +442,9 @@ if __name__ == "__main__":
         channel, tag, revision, pid, health = sys.argv[1:]
         run_worker(Target(channel, tag, revision), int(pid), health)
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
-        _result("failed")
+        _result("restored" if isinstance(exc, ActivationRestored) else "failed")
+        if isinstance(exc, ActivationRestored) and exc.__cause__ is not None:
+            exc = exc.__cause__
         if isinstance(exc, WorkerError):
             reason = str(exc)
         elif isinstance(exc, (subprocess.CalledProcessError, subprocess.TimeoutExpired)):

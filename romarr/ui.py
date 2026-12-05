@@ -817,7 +817,7 @@ html:not(.sidebar-ready):has(#fallback-accent-5:checked){--accent:#7bd88f;}
 #up-pr-catalogue-message .update-check-icon:not([data-state]){color:var(--warn)}
 .update-pr-table tbody{cursor:default}
 .update-pr-table th:last-child{width:42%}
-:is(#up-release-list,#up-pr-choices) .update-expanded-row td{padding-top:0}
+:is(#up-release-list,#up-pr-choices) .update-expanded-row td{padding:0 0 8px}
 :is(#up-release-list,#up-pr-choices) .update-expanded-row .update-plugin-details-box{max-width:none;margin:0;text-align:start}
 .update-pr-table .update-pr-card{margin:0;background:transparent;border:0;padding:0}
 .update-pr-card{display:grid;grid-template-columns:minmax(0,1fr);gap:6px;padding:12px}
@@ -10011,7 +10011,20 @@ RENDER.update=async()=>{
   const currentUpdate=()=>((typeof activePage!=='string'||activePage==='update')
     &&(viewVersion===null||pageVersion===viewVersion));
   if(!currentUpdate())return;
+  const view=RENDER.update.view??={expandedPlugins:new Set(),releaseDetails:new Set(),switchFailures:new Map()};
   const installStorageKey='romarr-update-install';
+  const systemLogMessage='Check the system log for details.';
+  const lxcOfflineMessage='ROMarr didn’t come back online. Open the ROMarr container’s console in Proxmox to check the update log.';
+  const lxcStoppedMessage='The installation stopped. '+systemLogMessage;
+  const lxcRestoredMessage='ROMarr has been restored to the previous build.';
+  const lxcRecoveryMessage='ROMarr couldn’t recover after the update failed. '+systemLogMessage;
+  const lxcFailure=status=>{
+    const message=status?.lxc_update_result;
+    if(message===lxcRestoredMessage)return ['Update Failed',message];
+    if(message===lxcRecoveryMessage)return ['Recovery Required',message];
+    if(message?.startsWith('The LXC update stopped')||message===lxcStoppedMessage)return ['Update Failed',lxcStoppedMessage];
+    return null;
+  };
   const installDeadline=25*60*1000;
   const installRecord=()=>{
     try{
@@ -10027,7 +10040,7 @@ RENDER.update=async()=>{
     }catch{}
   };
   let installDialog=null, verifyingInstall=false, waitingInstall=null;
-  const showInstallDialog=(heading,failed=false)=>{
+  const showInstallDialog=(heading,failed=false,detail='')=>{
     if(typeof document==='undefined'||!document.createElement)return false;
     if(!installDialog?.isConnected){
       installDialog=document.createElement('dialog');
@@ -10058,7 +10071,9 @@ RENDER.update=async()=>{
     const markup=progressive?spinner+'<span>'+esc(heading)
       +'<span class="update-progress-dots" aria-hidden="true"></span></span>':esc(heading);
     if(title.innerHTML!==markup)title.innerHTML=markup;
-    installDialog.querySelector('[data-switch-note]').hidden=true;
+    const note=installDialog.querySelector('[data-switch-note]');
+    note.textContent=detail;
+    note.hidden=!detail;
     installDialog.querySelector('.update-install-actions').hidden=true;
     installDialog.querySelector('[data-install-close]').hidden=!failed;
     if(!installDialog.open)installDialog.showModal();
@@ -10111,7 +10126,8 @@ RENDER.update=async()=>{
     $('#up-retry-load').onclick=()=>{if(currentUpdate())go('update');};
     if(resumedInstall){
       saveInstallRecord(null);
-      showInstallDialog('Couldn’t confirm the installed build.',true);
+      if(resumedInstall.lxc)showInstallDialog('ROMarr Isn’t Responding',true,lxcOfflineMessage);
+      else showInstallDialog('Couldn’t confirm the installed build.',true);
     }
     return;
   }
@@ -10136,6 +10152,7 @@ RENDER.update=async()=>{
   const pluginBatchActive=data=>updatingPlugins||pluginStatusUnverified||data.plugin_update_pending===true;
   const applyBlocked=()=>operationBlocked()||pluginBatchActive(d);
   const lxcSwitchBlocked=(queued=false)=>(!queued&&lxcCheckPending)||channelSavePending||applyPending||previewPending
+    ||d.lxc_update_result===lxcRecoveryMessage
     ||verifyingInstall||pendingWorker!==null||workerStatusBlocks(d)||(statusRetryRequired&&!legacyCheckReady)
     ||(d.check_status?.in_progress===true&&!manualCheckPending&&!topCheckRun)||pluginBatchActive(d);
   const pluginBlocked=()=>pluginBatchActive(d)||pluginInventoryStale
@@ -10238,7 +10255,7 @@ RENDER.update=async()=>{
   };
   let pluginResults=new Map(), checkedPlugins={}, checkingPlugins=false, updatingPlugins=false, pluginCheckCurrent=false;
   let checkedPluginObservations=new Map();
-  const expandedPlugins=new Set();
+  const expandedPlugins=view.expandedPlugins;
   const persistedPluginStatus={
     current:{text:'Up to Date',tone:'current',icon:'✓'},
     available:{text:'Update available',tone:'available',icon:'↑'},
@@ -10505,7 +10522,8 @@ RENDER.update=async()=>{
       +'</select>'+channelPickerMarkup('up-lxc','LXC channels')
       +'<div class="update-lxc-action"><button class="btn ghost" id="up-lxc-check">Switch Now</button>'
       +'<span id="up-lxc-installing" class="update-status-inline" role="status" hidden>'
-      +checkIndicatorMarkup('checking')+'<span>Installing<span class="update-progress-dots" aria-hidden="true"></span></span></span></div></div></section>':'')
+      +checkIndicatorMarkup('checking')+'<span>Installing<span class="update-progress-dots" aria-hidden="true"></span></span></span></div></div>'
+      +'<p class="help update-action-error" id="up-lxc-retry-message" role="status" hidden></p></section>':'')
     +'<section class="card update-advanced" id="up-advanced-card" aria-labelledby="up-advanced-heading" hidden><h3 id="up-advanced-heading">Release Channels &amp; PR Previews</h3>'
     +(browseOnly()
       ?'<div class="update-advanced-section"><h3>Browse Releases by Channel</h3><p class="help">Choose a channel to see its published releases.</p>'
@@ -10816,17 +10834,19 @@ RENDER.update=async()=>{
       let requestId=record.requestId||'';
       let requestStartedAt=record.requestStartedAt||0, retries=record.retries||0;
       const verificationTimeout=20000;
-      let verified=false, failure='';
+      let verified=false, failure='', failedLxc=null, reachable=false;
       try{
         while(currentUpdate()&&Date.now()-record.started<installDeadline){
           const status=await readUpdateStatus(4000);
           if(!currentUpdate())return;
+          reachable=!!status;
           if(workerLogOutcome(status?.update_log,record.runId).recovery){
             failure='The update stopped. Check the self-update log.';
             break;
           }
-          if(status?.lxc_update_result?.startsWith('The LXC update stopped')&&!sameInstalledBuild(status,record)){
-            failure='The installation stopped.';
+          const outcome=lxcFailure(status);
+          if(outcome&&(!record.unacknowledged||!sameInstalledBuild(status,record))){
+            failedLxc=outcome;
             break;
           }
           if(status?.worker_reserved===false){
@@ -10869,7 +10889,13 @@ RENDER.update=async()=>{
         if(!currentUpdate())return;
         saveInstallRecord(null);
         if(verified){location.reload();return;}
-        showInstallDialog(failure||'Couldn’t confirm the installed build.',true);
+        if(failedLxc){
+          const [heading,detail]=failedLxc;
+          showInstallDialog(heading,true,detail);
+        }
+        else if(record.lxc&&!failure&&!reachable)showInstallDialog('ROMarr Isn’t Responding',true,lxcOfflineMessage);
+        else if(record.lxc)showInstallDialog('Something Went Wrong',true,systemLogMessage);
+        else showInstallDialog(failure||'Couldn’t confirm the installed build.',true);
       }finally{
         waitingInstall=null;
         if(currentUpdate()&&!verified){
@@ -11580,13 +11606,32 @@ RENDER.update=async()=>{
     const topApply=$('#up-lxc-update');
     const installedChannel=()=>d.settings?.update_channel_managed===true?d.settings.update_channel:'';
     const sameChannel=()=>channel.value===installedChannel();
+    const selectedOption=Array.from(channel.options||[]).find(option=>option.value===view.lxcChannel&&!option.disabled);
+    if(selectedOption)channel.value=selectedOption.value;
+    const retryMessage=$('#up-lxc-retry-message');
+    const retryLimit=3;
+    const retryCount=()=>view.switchFailures.get(channel.value)||0;
+    const showSwitchFailure=()=>{
+      const count=retryCount();
+      retryMessage.hidden=count===0;
+      retryMessage.textContent=count>=retryLimit
+        ?'ROMarr is unable to switch channels. '+systemLogMessage
+        :count?'Something went wrong. Click Switch Now to try again.':'';
+    };
+    const failedSwitch=selected=>{
+      if(channel.value!==selected)return;
+      view.switchFailures.set(selected,retryCount()+1);
+      lxcStatus('');
+      showSwitchFailure();
+      syncLxcSwitch();
+    };
     let availableLxcStages=null, renderedInstalledChannel=installedChannel();
     const syncPicker=enhanceChannelPicker(channel,'up-lxc');
     syncLxcSwitch=()=>{
       if(renderedInstalledChannel!==installedChannel())renderChannelAvailability(true);
       const blocked=lxcSwitchBlocked();
       channel.disabled=blocked;
-      check.disabled=blocked||sameChannel()||!channel.value;
+      check.disabled=blocked||sameChannel()||!channel.value||retryCount()>=retryLimit;
       syncPicker();
     };
     const lxcStatus=(text,bad=false,action=gitHubAction)=>say(text,bad,'#up-lxc-status','',false,action);
@@ -11604,7 +11649,9 @@ RENDER.update=async()=>{
       if(installedChanged||channel.selectedOptions?.[0]?.disabled){
         const stable=options.find(option=>option.value==='stable'&&!option.disabled);
         channel.value=stable?.value||'';
+        view.lxcChannel=channel.value;
         lxcStatus('');
+        showSwitchFailure();
       }
     };
     const setChannelAvailability=items=>{
@@ -11649,10 +11696,16 @@ RENDER.update=async()=>{
       },expiresAt-Date.now());
       return true;
     };
-    channel.onchange=()=>{lxcStatus('');syncLxcSwitch();};
+    channel.onchange=()=>{
+      view.lxcChannel=channel.value;
+      lxcStatus('');
+      showSwitchFailure();
+      syncLxcSwitch();
+    };
+    showSwitchFailure();
     syncLxcSwitch();
     check.onclick=async()=>{
-      if(!currentUpdate()||!d.lxc_channel_switch||lxcSwitchBlocked()||sameChannel()||!channel.value)return;
+      if(!currentUpdate()||!d.lxc_channel_switch||lxcSwitchBlocked()||sameChannel()||!channel.value||retryCount()>=retryLimit)return;
       const selected=channel.value;
       let checked, action;
       lxcCheckPending=true;
@@ -11690,9 +11743,11 @@ RENDER.update=async()=>{
               if(wasVerified)lxcStatus(updateChannelName(selected)+' is no longer available. Choose another channel.');
               const stable=Array.from(channel.options).find(option=>option.value==='stable'&&!option.disabled);
               channel.value=stable?.value||'';
+              view.lxcChannel=channel.value;
+              showSwitchFailure();
             }
           }else{
-            lxcStatus(error.message,true,action);
+            failedSwitch(selected);
           }
         }
       }
@@ -11707,7 +11762,7 @@ RENDER.update=async()=>{
       if(switching&&(channel.value!==target.channel||sameChannel()||channel.selectedOptions?.[0]?.disabled))return;
       if(!switching&&d.settings?.update_channel!==target.channel){clearLxcUpdate();return;}
       if(Date.now()>=target.expiresAt){
-        if(switching)lxcStatus('The build check expired. Select Switch Now to try again.',true);
+        if(switching)failedSwitch(target.channel);
         else clearLxcUpdate();
         return;
       }
@@ -11720,12 +11775,12 @@ RENDER.update=async()=>{
       }
       if(Date.now()>=target.expiresAt){
         if(switching&&installDialog?.open)installDialog.close();
-        if(switching)lxcStatus('The build check expired. Select Switch Now to try again.',true);
+        if(switching)failedSwitch(target.channel);
         else clearLxcUpdate();
         return;
       }
       applyPending=true;
-      const record={channel:target.channel,revision:target.revision,started:Date.now()};
+      const record={channel:target.channel,revision:target.revision,started:Date.now(),lxc:true};
       const showsProgress=startInstallVerification(record);
       clearLxcUpdate();
       lxcInstallSnapshot=d;
@@ -11737,7 +11792,15 @@ RENDER.update=async()=>{
         const result=await lxcRequest('apply',{receipt:target.receipt,channel:target.channel,
           tag:target.tag,revision:target.revision,confirm:true});
         if(!currentUpdate())return;
-        if(!result.ok)throw Error(result.error||'Could not start the LXC installer.');
+        if(!result.ok){
+          const error=Error(result.error||'Could not start the LXC installer.');
+          error.responseStatus=200;
+          throw error;
+        }
+        if(switching){
+          view.switchFailures.delete(target.channel);
+          showSwitchFailure();
+        }
         lxcStatus('');
         statusRetryRequired=true;
         if(showsProgress)void finishInstallVerification(record);
@@ -11749,6 +11812,13 @@ RENDER.update=async()=>{
             const uncertain={...record,unacknowledged:Date.now()};
             saveInstallRecord(uncertain);
             void finishInstallVerification(uncertain);
+          }
+          else if(switching&&error.responseStatus){
+            saveInstallRecord(null);
+            verifyingInstall=false;
+            if(installDialog?.open)installDialog.close();
+            failedSwitch(target.channel);
+            void poll();
           }
           else if(showsProgress){
             saveInstallRecord(null);
@@ -11776,7 +11846,14 @@ RENDER.update=async()=>{
   const releasePages=$('#up-release-pages'), releaseRange=$('#up-releases-range');
   const newerReleases=$('#up-releases-newer'), olderReleases=$('#up-releases-older');
   const releasesPerPage=5;
-  let releaseRequest=0, pendingReleaseRequest=null, releaseRows=[], releaseOffset=0;
+  const savedReleaseChannel=Array.from(channelSelect.options||[]).find(option=>option.value===view.releaseChannel);
+  if(savedReleaseChannel){
+    channelSelect.value=savedReleaseChannel.value;
+    channelEdited=channelSelect.value!==(d.settings?.update_channel||'stable');
+  }
+  const restoreReleaseList=view.releaseChannel===channelSelect.value;
+  let releaseRequest=0, pendingReleaseRequest=null;
+  let releaseRows=(restoreReleaseList&&view.releaseRows)||[], releaseOffset=(restoreReleaseList&&view.releaseOffset)||0;
   const renderReleasePage=()=>{
     const visible=releaseRows.slice(releaseOffset,releaseOffset+releasesPerPage);
     const dates=releaseRows.map(release=>publicationBuildDate(release.published));
@@ -11788,26 +11865,30 @@ RENDER.update=async()=>{
       +'<th scope="col">Details</th></tr></thead><tbody>'+visible.map((r,index)=>{
         const id='up-release-details-'+index;
         const date=dates[releaseOffset+index];
+        const expanded=view.releaseDetails.has(r.tag);
         const clock=date.instant&&releasesByDate.get(date.label)>1
           ?' <span class="update-release-clock">'+esc(localClock.format(date.instant))+'</span>':'';
         return '<tr><td>'+esc(r.tag)+'</td><td data-label="Release Date">'+esc(date.label)+clock
           +'</td><td class="update-release-channel" data-label="Channel">'+esc(updateChannelName(r.stage))+'</td><td class="update-plugin-details-cell">'
-          +updateDetailsButton('Details for '+r.tag,'aria-expanded="false" aria-controls="'+id+'"')
-          +'</td></tr><tr id="'+id+'" class="update-expanded-row" hidden><td colspan="4"><div class="update-plugin-details-box">'
+          +updateDetailsButton('Details for '+r.tag,'aria-expanded="'+expanded+'" aria-controls="'+id+'"')
+          +'</td></tr><tr id="'+id+'" class="update-expanded-row"'+(expanded?'':' hidden')+'><td colspan="4"><div class="update-plugin-details-box">'
           +'<dl class="update-plugin-details-list"><div><dt>Release notes</dt><dd>'
           +(r.highlights?.length?'<ul class="update-release-items">'+r.highlights.map(line=>'<li>'+esc(line)+'</li>').join('')+'</ul>'
             :'<p class="help">No release notes were published.</p>')
           +'<a href="'+esc(r.url)+'" target="_blank" rel="noopener noreferrer">View Full Release Notes</a>'
           +'</dd></div></dl></div></td></tr>';
       }).join('')+'</tbody></table></div>':'';
-    for(const button of releaseList.querySelectorAll?.('button[aria-controls]')||[]){
+    Array.from(releaseList.querySelectorAll?.('button[aria-controls]')||[]).forEach((button,index)=>{
       button.onclick=()=>{
         const details=$('#'+button.getAttribute('aria-controls'));
+        const tag=visible[index].tag;
         const expanded=details.hidden;
+        if(expanded)view.releaseDetails.add(tag);
+        else view.releaseDetails.delete(tag);
         details.hidden=!expanded;
         button.setAttribute('aria-expanded',String(expanded));
       };
-    }
+    });
     releasePages.hidden=releaseRows.length<=releasesPerPage;
     releaseRange.textContent=releasePages.hidden?'':(releaseOffset+1)+'–'+(releaseOffset+visible.length)+' of '+releaseRows.length;
     newerReleases.disabled=releaseOffset===0;
@@ -11816,6 +11897,7 @@ RENDER.update=async()=>{
   const turnReleasePage=(button,other,step)=>{
     if(!currentUpdate()||button.disabled)return;
     releaseOffset+=step*releasesPerPage;
+    view.releaseOffset=releaseOffset;
     renderReleasePage();
     if(button.disabled)other.focus();
   };
@@ -11824,8 +11906,10 @@ RENDER.update=async()=>{
   const releaseSay=(message,bad,action)=>say(message,bad,'#up-release-message','',false,action);
   const resetReleaseList=()=>{
     releaseRequest++;
-    releaseRows=[];
-    releaseOffset=0;
+    view.releaseChannel=channelSelect.value;
+    view.releaseDetails.clear();
+    view.releaseRows=releaseRows=[];
+    view.releaseOffset=releaseOffset=0;
     renderReleasePage();
     releaseSay('');
     syncReleaseControl();
@@ -11844,6 +11928,7 @@ RENDER.update=async()=>{
         :channelManaged()?'Install a Nightly build to follow that channel.':'Click Save and Check to look for a Nightly build.');
   };
   syncReleaseControl();
+  if(releaseRows.length)renderReleasePage();
   const advanced=$('#up-advanced-card');
   let releaseChannelsVerified=false, checkingReleaseChannels=false;
   const loadReleaseChannels=async()=>{
@@ -11907,7 +11992,7 @@ RENDER.update=async()=>{
       const result=await updateRequest('/api/v1/update/releases?channel='+encodeURIComponent(channel));
       if(!isCurrent())return;
       if(result.error)throw Error(result.error);
-      releaseRows=result.items||[];
+      view.releaseRows=releaseRows=result.items||[];
       renderReleasePage();
       if(!releaseRows.length){
         releaseChannelsVerified=false;
@@ -11922,10 +12007,12 @@ RENDER.update=async()=>{
   };
   const prChoices=$('#up-pr-choices'), prBrowser=$('#up-pr-browser'),prHome=$('#up-pr-home');
   const prNumber=$('#up-pr-number'),prResult=$('#up-pr-result'),inspectButton=$('#up-pr-inspect');
-  const prPages=$('#up-pr-pages'),prNewer=$('#up-pr-newer'),prOlder=$('#up-pr-older');
-  let inspection=0, pendingInspection=null, prRows=[], prOffset=0, expandedPr=null;
+  const prPages=$('#up-pr-pages'),prNewer=$('#up-pr-newer'),prOlder=$('#up-pr-older'),prList=$('#up-pr-list');
+  let inspection=0, pendingInspection=null, prRows=view.prRows||[], prOffset=view.prOffset||0, expandedPr=null;
+  prNumber.value=view.prNumber||'';
   const inspectionSay=(message,bad,action)=>say(message,bad,'#up-pr-inspection-message','',false,action);
   const clearInspection=()=>{
+    view.inspectedPr=null;
     inspection++;
     pendingInspection=null;
     inspectButton.disabled=false;
@@ -11959,19 +12046,31 @@ RENDER.update=async()=>{
     if(!currentUpdate()||button.disabled)return;
     clearInspection();
     prOffset+=step*releasesPerPage;
+    view.prOffset=prOffset;
     renderPrPage();
     if(button.disabled)other.focus();
   };
   prNewer.onclick=()=>turnPrPage(prNewer,prOlder,-1);
   prOlder.onclick=()=>turnPrPage(prOlder,prNewer,1);
-  let prBrowseOpen=false, prBrowseRequest=0;
-  $('#up-pr-list').onclick=async e=>{
+  let prBrowseOpen=prRows.length>0, prBrowseRequest=0;
+  if(prBrowseOpen){
+    renderPrPage();
+    prBrowser.hidden=false;
+    prList.setAttribute?.('aria-expanded','true');
+  }
+  prList.onclick=async e=>{
     const action=beginGitHubAction(), generation=++prBrowseRequest;
     const catalogueSay=(message,bad)=>say(message,bad,'#up-pr-catalogue-message','',false,action);
     prBrowseOpen=!prBrowseOpen;
     prBrowser.hidden=true;
     e.target.setAttribute?.('aria-expanded','false');
-    if(!prBrowseOpen){clearInspection();catalogueSay('');return;}
+    if(!prBrowseOpen){
+      view.prRows=[];
+      view.prOffset=0;
+      clearInspection();
+      catalogueSay('');
+      return;
+    }
     clearInspection();
     prChoices.hidden=true;
     prPages.hidden=true;
@@ -11980,8 +12079,8 @@ RENDER.update=async()=>{
       const result=await updateRequest('/api/v1/update/prs');
       if(!currentUpdate()||generation!==prBrowseRequest)return;
       if(result.error)throw Error(result.error);
-      prRows=result.items||[];
-      prOffset=0;
+      view.prRows=prRows=result.items||[];
+      view.prOffset=prOffset=0;
       renderPrPage();
       if(prRows.length){
         prBrowser.hidden=false;
@@ -11994,7 +12093,10 @@ RENDER.update=async()=>{
       if(currentUpdate()&&generation===prBrowseRequest){prBrowseOpen=false;catalogueSay(error.message,true);}
     }
   };
-  prNumber.oninput=clearInspection;
+  prNumber.oninput=()=>{
+    view.prNumber=prNumber.value;
+    clearInspection();
+  };
   prChoices.onclick=e=>{
     const option=e.target.closest?.('button[data-pr-number]');
     if(!option||!prChoices.contains(option))return;
@@ -12081,6 +12183,7 @@ RENDER.update=async()=>{
       const pr=await previewPost('',{number});
       if(!currentUpdate()||inspected!==inspection)return;
       if(pr.error)throw Error(pr.error);
+      view.inspectedPr={number,fromList:!!details};
       const checks=pr.checks||[];
       const checkLabel=pr.checks_passed?'All checks passed':pr.checks_state==='running'?'Checks are still running'
         :pr.checks_state==='failed'?'Some checks failed':'Couldn’t verify all checks';
@@ -12140,6 +12243,14 @@ RENDER.update=async()=>{
     };
   }
   renderPreview();
+  const savedPr=view.inspectedPr;
+  const restoreInspection=()=>{
+    if(!savedPr||!prBrowseOpen||inspection!==0)return;
+    const button=savedPr.fromList?prChoices.querySelector?.('button[data-pr-number="'+savedPr.number+'"]'):inspectButton;
+    if(button)void inspectPr(savedPr.number,button);
+  };
+  if(!advanced?.hidden)restoreInspection();
+  else advanced?.addEventListener?.('updateadvancedshown',restoreInspection,{once:true});
   if(resumedInstall&&startInstallVerification(resumedInstall,resumedInstall.requestId?'Verifying':'Installing'))
     void finishInstallVerification(resumedInstall);
   if(typeof window!=='undefined'&&typeof window.setInterval==='function'){

@@ -13447,8 +13447,10 @@ def make_handler(service: ROMarr):
                 except lxc_update.NoChannelBuild as exc:
                     return self._json(409, {"ok": False, "error": str(exc), "code": "no_channel_build"})
                 except ValueError as exc:
+                    log.warning("LXC update request stopped (%s)", type(exc).__name__)
                     return self._json(409, {"ok": False, "error": str(exc)})
-                except (OSError, subprocess.SubprocessError):
+                except (OSError, subprocess.SubprocessError) as exc:
+                    log.warning("LXC update request failed (%s)", type(exc).__name__)
                     return self._json(409, {"ok": False, "error": "ROMarr couldn’t confirm whether the update finished."})
                 return self._json(200, result)
             if route.path in ("/api/v1/update/pr", "/api/v1/update/pr/apply", "/api/v1/update/pr/restore"):

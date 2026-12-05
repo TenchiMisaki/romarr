@@ -10,12 +10,19 @@ from romarr import lxc_update, release_controls
 @pytest.mark.parametrize("state,expected", [
     ("applied", ""),
     ("pending", "An LXC update was requested. Check worker status before retrying."),
-    ("failed", "The LXC update stopped. Inspect the worker journal."),
+    ("failed", "The installation stopped. Check the system log for details."),
+    ("restored", "ROMarr has been restored to the previous build."),
 ])
 def test_lxc_result_only_reports_states_that_need_attention(tmp_path, monkeypatch, state, expected):
     monkeypatch.setattr(lxc_update, "ROOT", tmp_path)
     (tmp_path / lxc_update.RESULT).write_text(state)
     assert lxc_update.last_result() == expected
+
+    if state == "failed":
+        (tmp_path / lxc_update.RECOVERY).touch()
+        assert lxc_update.last_result() == (
+            "ROMarr couldn’t recover after the update failed. Check the system log for details."
+        )
 
 
 @pytest.mark.parametrize("channel,tag,ref", [
@@ -119,8 +126,9 @@ def test_lxc_activation_keeps_old_environment_and_recovers(tmp_path, monkeypatch
         assert [args[1] for args in actions] == ["stop", "start", "stop"]
         return
     if outcome == "rollback":
-        with pytest.raises(RuntimeError, match="unhealthy"):
+        with pytest.raises(lxc_update.ActivationRestored) as restored:
             lxc_update._activate(txn, source, 123, "http://127.0.0.1:6868/api/health")
+        assert str(restored.value.__cause__) == "new build unhealthy"
         assert (root / "romarr" / "identity").read_text() == "old"
         assert (root / "requirements.txt").read_text() == "old"
         assert not (root / ".venv").is_symlink()
