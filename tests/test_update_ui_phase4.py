@@ -3434,8 +3434,9 @@ const j=async()=>data;
 """, """
 return {html:$('#up-settings-card').innerHTML};
 """, _payload(lxc_channel_switch=True, install={"kind": "git", "can_apply": False}))
-    assert '<td>Manual</td>' in result["html"]
-    assert result["html"].count('Use Check now for updates or Switch LXC Channel to change channels.') == 2
+    assert '<th scope="row">Update method</th><td>Manual</td>' in result["html"]
+    assert 'update-package-mobile' not in result["html"]
+    assert result["html"].count('Use Check now for updates or Switch LXC Channel to change channels.') == 1
     assert 'Official upgrade guide' not in result["html"]
 
 

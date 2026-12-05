@@ -10346,7 +10346,9 @@ RENDER.update=async()=>{
       :method==='docker'?'Update the container image from your Docker host.'
       :install.detail)||'ROMarr couldn’t identify the update method.';
     const methodLinks=packageDetail?.[1]||(kind==='Unknown installation'?' '+upgradeGuide:'');
-    const mobileMethod=managedContainer||packageDetail||methodLinks||method==='git'||method==='lxc'
+    const showMobileMethod=!(method==='lxc'&&data.lxc_channel_switch)
+      &&(managedContainer||packageDetail||methodLinks||method==='git'||method==='lxc');
+    const mobileMethod=showMobileMethod
       ?'<span class="update-package-mobile">'+esc(methodDetail)+methodLinks+'</span>':'';
     const offeredTarget=!data.lxc_channel_switch&&!updateRunning&&!previewBuild&&canApply&&!freshCheckRequired&&verdict.state==='available'
       &&!check.in_progress&&!data.preview?displayedTarget(data):null;
