@@ -9948,8 +9948,8 @@ RENDER.update=async()=>{
   let d=await readUpdateStatus();
   if(!currentUpdate())return;
   if(!d||d.error||typeof d.running_version!=='string'){
-    $('#page').innerHTML='<section class="card update-heading-group"><h2 role="status">Update Check Failed</h2> <button class="btn ghost" id="up-status-retry">Try again</button></section>';
-    $('#up-status-retry').onclick=()=>{if(currentUpdate())go('update');};
+    $('#page').innerHTML='<section class="card update-heading-group"><h2 role="status">Update Check Failed</h2> <button class="btn ghost" id="up-retry-load">Try again</button></section>';
+    $('#up-retry-load').onclick=()=>{if(currentUpdate())go('update');};
     return;
   }
   const CHECK_MINIMUM_MS=2000;
@@ -10240,19 +10240,17 @@ RENDER.update=async()=>{
       +(updateRunning?'<span class="update-check-icon update-install-spinner" data-state="checking" aria-hidden="true"></span>':'')
       +(installReady?'<span class="update-restart-note">ROMarr will restart briefly.</span>':'');
     const focusedAction=typeof document==='undefined'?null:
-      ['#up-check','#up-apply','#up-status-retry','#up-preview-retry','#up-preview-dismiss'].find(selector=>{
+      ['#up-check','#up-apply','#up-preview-retry','#up-preview-dismiss'].find(selector=>{
         const action=$(selector);
         return action&&action===document.activeElement;
       });
     $('#up-check-button').innerHTML='<button class="btn ghost" id="up-check"'+(check.in_progress||operationBlocked(true)?' disabled':'')+'>Check now</button>';
     $('#up-update-actions').innerHTML=(offeredTarget
       ?'<button class="btn" id="up-apply"'+(installReady?'':' disabled')+'>Update now</button>':'')
-      +((pendingWorker||statusRetryRequired||workerStatusBlocks(data)||data.plugin_update_pending===true||pluginStatusUnverified||pluginInventoryStale||check.in_progress||checkRecovery)&&!actionPending()
-        ?'<button class="btn ghost" id="up-status-retry">Refresh status</button>':'')
       +(canRetryPreview(data)&&!actionPending()
         ?'<button class="btn ghost" id="up-preview-retry"'+(canInstall(data.install)?'':' disabled')+'>Retry preview action</button>'
           +'<button class="btn ghost" id="up-preview-dismiss">Dismiss preview retry</button>':'');
-    const focusTarget=focusedAction&&[focusedAction,'#up-apply','#up-status-retry','#up-check']
+    const focusTarget=focusedAction&&[focusedAction,'#up-apply','#up-check']
       .map(selector=>$(selector)).find(action=>action&&!action.disabled);
     if(focusTarget)focusTarget.focus({preventScroll:true});
     $('#up-version-comparison').innerHTML='<div class="update-comparison'+(!previewBuild&&showDates?' has-build-dates':'')+'">'
@@ -10570,7 +10568,7 @@ RENDER.update=async()=>{
       if(generation===pollGeneration){
         polling=false;
         if(currentUpdate()&&pendingWorker){
-          say('The updater has not reported a result yet. Use Refresh status to check again.',false,'#up-poll-msg');
+          say('The updater has not reported a result yet.',false,'#up-poll-msg');
         }else if(currentUpdate()){
           if(statusRetryRequired||workerStatusUnverified()||d.check_status?.in_progress){
             say('Unable to load update information.',true,'#up-poll-msg');
@@ -10649,7 +10647,7 @@ RENDER.update=async()=>{
           if(!refreshed&&['available','current'].includes(result.state)&&freshCheckRequest){
             checkRecovery={id:freshCheckRequest,selector,text:'Update check complete.'};
           }
-          say('Couldn’t confirm the update check. '+(checkRecovery?'Use Refresh status to check again.':'Try Check now again.'),true,selector);
+          say('Couldn’t confirm the update check.'+(checkRecovery?'':' Try Check now again.'),true,selector);
           return;
         }
       }else if(result.stale){
@@ -10692,7 +10690,7 @@ RENDER.update=async()=>{
         if(recovered)say('Update check complete.',false,selector);
         else{
           if(recoveringRequest)checkRecovery={id:recoveringRequest,selector,text:'Update check complete.'};
-          say(error.message+(!refreshed?' Use Refresh status to check again.':''),true,selector,'',false,action);
+          say(error.message,true,selector,'',false,action);
         }
       }else{
         if(![400,401,403].includes(error.responseStatus))requireFreshCheck();
@@ -10720,7 +10718,7 @@ RENDER.update=async()=>{
           renderSummary(d);
           bindCheck();
           if(restoreFocus&&(focused===document.body||focused===button)){
-            const focusTarget=['#up-apply','#up-status-retry','#up-check']
+            const focusTarget=['#up-apply','#up-check']
               .map(selector=>$(selector)).find(action=>action&&!action.disabled);
             if(focusTarget&&focusTarget!==document.activeElement)focusTarget.focus({preventScroll:true});
           }
@@ -10750,7 +10748,7 @@ RENDER.update=async()=>{
   function restoreCheckFocus(button,focused){
     if(focused!==document.body&&focused!==button)return;
     const apply=$('#up-apply'), check=$('#up-check');
-    const target=apply&&!apply.disabled?apply:check.disabled?$('#up-status-retry'):check;
+    const target=apply&&!apply.disabled?apply:check;
     if(target&&!target.disabled&&target!==document.activeElement)target.focus({preventScroll:true});
   }
   function bindCheck(){
@@ -10797,8 +10795,6 @@ RENDER.update=async()=>{
         }
       }
     };
-    const retry=$('#up-status-retry');
-    if(retry)retry.onclick=()=>{if(currentUpdate()&&!actionPending())void poll(true);};
     const previewRetry=$('#up-preview-retry');
     if(previewRetry)previewRetry.onclick=()=>{
       if(!currentUpdate()||actionPending()||!canInstall(d.install)||!canRetryPreview(d))return;
@@ -10831,8 +10827,8 @@ RENDER.update=async()=>{
     const panel=$('#up-plugin-panel'), markup=pluginMarkup(data);
     const inventoryNote=$('#up-plugin-inventory-note');
     inventoryNote.hidden=!pluginInventoryStale&&!pluginPollWarning;
-    inventoryNote.textContent=pluginPollWarning?'Plugin status is still unverified. Use Refresh status to check again.':pluginInventoryStale?
-      'Installed plugin revisions could not be refreshed. Use Refresh status.':'';
+    inventoryNote.textContent=pluginPollWarning?'Plugin status is still unverified.':pluginInventoryStale?
+      'Installed plugin revisions could not be refreshed.':'';
     const button=$('#up-plugins');
     if(markup!==pluginPanelMarkup){
       const restoreFocus=button&&typeof document!=='undefined'&&document.activeElement===button;
@@ -10858,7 +10854,7 @@ RENDER.update=async()=>{
   }
   function restorePluginFocus(button,focused){
     if(focused!==document.body&&focused!==button)return;
-    const target=['#up-plugins','#up-status-retry','#up-check']
+    const target=['#up-plugins','#up-check']
       .map(selector=>$(selector)).find(action=>action&&!action.disabled);
     if(target&&target!==document.activeElement)target.focus({preventScroll:true});
   }
@@ -10959,7 +10955,7 @@ RENDER.update=async()=>{
         }));
         if(batchBlocked){
           pluginResults=new Map();
-          if(!result.busy)say('Couldn’t start plugin updates. Refresh status before trying again.',true,'#up-plugin-msg');
+          if(!result.busy)say('Couldn’t start plugin updates.',true,'#up-plugin-msg');
         }
       }catch(error){
         if(currentUpdate()){
@@ -10969,7 +10965,7 @@ RENDER.update=async()=>{
           if(actionPending())pluginRefreshPending=true;
           else await refresh(false,5000);
           pluginResults=new Map(Object.keys(checkedPlugins).map(name=>[name,{text:'Result unconfirmed',tone:'warning',icon:'⚠'}]));
-          say('Couldn’t confirm the plugin update. Refresh status before trying again.',true,'#up-plugin-msg');
+          say('Couldn’t confirm the plugin update.',true,'#up-plugin-msg');
         }
       }finally{
         updatingPlugins=false;
@@ -11087,7 +11083,7 @@ RENDER.update=async()=>{
           if(!currentUpdate())return;
           statusRetryRequired=true;
           invalidateCheck(d.check_status?.in_progress===true);
-          advancedSay('The check will start when the current check finishes. Use Refresh status to check again.',true);
+          advancedSay('The check will start when the current check finishes.',true);
           return;
         }
       }
@@ -11110,7 +11106,7 @@ RENDER.update=async()=>{
       if(!refreshed&&result.ok!==false&&['available','current'].includes(result.state)&&freshCheckRequest){
         checkRecovery={id:freshCheckRequest,selector:'#up-msg',text:'Update check complete.'};
       }
-      const unverified='Couldn’t verify the update status.'+(checkRecovery?' Use Refresh status to check again.':'');
+      const unverified='Couldn’t verify the update status.';
       const previewLookup=result.reason==='pull_request_preview'&&result.ok!==false;
       const noBuild=previewLookup&&/^No .+ build is available\.$/.test(result.message||'');
       const message=noBuild||verified&&result.ok!==false&&result.state==='current'?''
@@ -11505,7 +11501,7 @@ RENDER.update=async()=>{
         const uncertain=request.id&&![400,401,403].includes(error.responseStatus);
         if(uncertain){
           unverifiedPreviewRequest=request;
-          previewSay('Couldn’t confirm the preview action. Refresh status before trying again.',true);
+          previewSay('Couldn’t confirm the preview action.',true);
         }else{
           previewSay(error.message,true,action);
         }
@@ -11520,7 +11516,7 @@ RENDER.update=async()=>{
         renderSummary(d);
         bindCheck();
         if(restoreFocus&&(focused===document.body||focused===button)){
-          const focusTarget=['#up-preview-retry','#up-status-retry','#up-check']
+          const focusTarget=['#up-preview-retry','#up-check']
             .map(selector=>$(selector)).find(action=>action&&!action.disabled);
           if(focusTarget&&focusTarget!==document.activeElement)focusTarget.focus({preventScroll:true});
         }

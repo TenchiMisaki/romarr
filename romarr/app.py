@@ -10052,7 +10052,7 @@ class ROMarr:
                 if request_id and request_id == self._last_preview_request_id:
                     return {"ok": False, "error": "This preview request was already processed. Check update status."}
                 if guard and guard != self._preview_request_guard:
-                    return {"ok": False, "error": "Preview status changed. Refresh status before trying again."}
+                    return {"ok": False, "error": "The preview status changed before ROMarr could continue."}
                 if not self._preview_request_lock.acquire(blocking=False):
                     return {"ok": False, "busy": True, "error": "A preview request is still running"}
                 if not admission.enter_context(hub.plugin_update_guard()):
@@ -13434,7 +13434,7 @@ def make_handler(service: ROMarr):
                 except ValueError as exc:
                     return self._json(409, {"ok": False, "error": str(exc)})
                 except (OSError, subprocess.SubprocessError):
-                    return self._json(409, {"ok": False, "error": "ROMarr couldn’t tell whether the update finished. Select Refresh status before trying again."})
+                    return self._json(409, {"ok": False, "error": "ROMarr couldn’t confirm whether the update finished."})
                 return self._json(200, result)
             if route.path in ("/api/v1/update/pr", "/api/v1/update/pr/apply", "/api/v1/update/pr/restore"):
                 try:

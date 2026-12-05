@@ -767,16 +767,17 @@ def _update_actions(setup: str, exercise: str, payload: dict, *, timer=None, exp
     date_helpers = ui.JS[ui.JS.index("const _parseUtc="):ui.JS.index("let PLATFORMS=")]
     # Action-state tests use manual clocks for polling and bypass the visual hold.
     renderer = ui.JS[start:stop].replace("const CHECK_MINIMUM_MS=2000;", "const CHECK_MINIMUM_MS=0;")
-    if expose_poll:
+    if expose_poll or "startStatusRead()" in exercise:
         anchor = "  function bindCheck(){"
         assert renderer.count(anchor) == 1
-        renderer = renderer.replace(anchor, "  globalThis.pollUpdateStatus=poll;\n" + anchor)
+        renderer = renderer.replace(anchor, "  globalThis.pollUpdateStatus=poll;\n  globalThis.startStatusRead=()=>{if(currentUpdate()&&!actionPending())void poll(true);};\n" + anchor)
     script = fixture + date_helpers + _helpers() + renderer + """
 (async()=>{
   const click=selector=>{
     const button=$(selector);
     return button.onclick({target:button,currentTarget:button});
   };
+  const startStatusRead=async()=>{globalThis.startStatusRead();};
   await RENDER.update();
 """ + exercise + """
 })().then(result=>console.log(JSON.stringify(result)))
@@ -815,10 +816,10 @@ return {reads,initiallyAvailable,afterFailure,retry,afterPoll};
                             "last_success_id": "first-check"}),
         timer="const timers=[];const setTimeout=callback=>timers.push(callback);")
     assert result == {"reads": 3, "initiallyAvailable": True,
-                      "afterFailure": False, "retry": True, "afterPoll": fresh}
+                      "afterFailure": False, "retry": False, "afterPoll": fresh}
 
 
-@pytest.mark.parametrize("action", ["#up-status-retry", "#up-check"])
+@pytest.mark.parametrize("action", ["#up-check"])
 def test_update_actions_keep_keyboard_focus_when_polling_rerenders(action):
     result = _update_actions("""
 const document={activeElement:null};
@@ -1019,7 +1020,7 @@ return {aborted:signal.aborted,reads,checkDisabled:$('#up-check').disabled,
               check_status={"state": "available", "last_success_id": "checked"}))
     assert result["aborted"] and "The request timed out." in result["message"]
     assert result["reads"] == 2 and result["checkDisabled"]
-    assert not result["applyVisible"] and result["retry"]
+    assert not result["applyVisible"] and not result["retry"]
 
 
 @pytest.mark.parametrize("completion_id", ["test-update", "different"])
@@ -1182,7 +1183,7 @@ return {checkDisabled:$('#up-check').disabled,
   retry:!!$('#up-status-retry'),apply:!!$('#up-apply'),pollQueued:timers.length>0};
 """, _payload(check_status={"state": "current"}),
         timer="const timers=[];const setTimeout=callback=>timers.push(callback);")
-    assert result == {"checkDisabled": True, "retry": True, "apply": False, "pollQueued": True}
+    assert result == {"checkDisabled": True, "retry": False, "apply": False, "pollQueued": True}
 
 
 @pytest.mark.parametrize("receipt", [None, "", "   "])
@@ -1223,13 +1224,13 @@ return {reads,writes,retry:!!$('#up-status-retry'),apply:!!$('#up-apply'),
                             "last_success_channel": "stable", "last_success_id": "old-check"}))
     message = result.pop("message")
     assert ("Update check complete" if receipt == "this-check" else "Check reply lost") in message
-    assert result == {"reads": 2, "writes": 1, "retry": receipt != "this-check",
+    assert result == {"reads": 2, "writes": 1, "retry": False,
                       "apply": receipt == "this-check", "generated": True}
 
 
 @pytest.mark.parametrize("busy", [False, True])
 def test_manual_check_keyboard_focus_follows_the_enabled_action(busy):
-    """Restore keyboard focus to Check now or the available Refresh status."""
+    """Restore focus to Check now when it is available."""
     result = _update_actions("""
 const document={activeElement:null,body:{}};
 let reads=0, commandStarted, finishCheck;
@@ -1251,12 +1252,12 @@ const wasDisabled=$('#up-check').disabled;
 document.activeElement=document.body;
 finishCheck(data.busy?{ok:false,busy:true}:{ok:true,state:'current'});
 await pending;
-return {wasDisabled,focused:['#up-check','#up-status-retry'].find(id=>document.activeElement===$(id)),
+return {wasDisabled,focused:document.activeElement===$('#up-check')?'#up-check':null,
   enabled:document.activeElement?.disabled===false};
 """, _payload(busy=busy, check_status={"state": "current"}))
     assert result["wasDisabled"]
-    assert result["focused"] == ("#up-status-retry" if busy else "#up-check")
-    assert result["enabled"]
+    assert result["focused"] == (None if busy else "#up-check")
+    assert result["enabled"] is (not busy)
 
 
 def test_stale_manual_status_cannot_unlock_an_unverified_plugin_batch():
@@ -1288,12 +1289,12 @@ finishCheck();
 await check;
 await new Promise(resolve=>setImmediate(resolve));
 const blocked=$('#up-plugins').disabled,retry=!!$('#up-status-retry');
-await click('#up-status-retry');
+await startStatusRead();
 await new Promise(resolve=>setImmediate(resolve));
 return {blocked,retry,unlocked:!$('#up-plugins').disabled,writes,reads};
 """, _payload(plugin_update_pending=False, worker_reserved=False,
               plugins={"Example":{"source":"fixture"}}, check_status={"state":"current"}), plugin_update=True)
-    assert result == {"blocked": True, "retry": True, "unlocked": True,
+    assert result == {"blocked": True, "retry": False, "unlocked": True,
                       "writes": 1, "reads": 4}
 
 
@@ -1369,7 +1370,7 @@ const blocked=[$('#up-channel-save').disabled,$(previewAction).disabled];
 await click('#up-channel-save');
 await click(previewAction);
 checkActive=false;
-await click('#up-status-retry');
+await startStatusRead();
 await new Promise(resolve=>setImmediate(resolve));
 return {blocked,writes,enabled:[!$('#up-channel-save').disabled,!$(previewAction).disabled]};
 """, _payload(install={"kind": "git", "can_apply": True}, worker_reserved=False,
@@ -1478,11 +1479,11 @@ const j=async(url,options)=>{
 await click('#up-pr-restore');
 const blockedWithIdleWorker=$('#up-channel-save').disabled;
 receipt='b'.repeat(32);
-await click('#up-status-retry');
+await startStatusRead();
 await new Promise(resolve=>setImmediate(resolve));
 const blockedWithDifferentReceipt=$('#up-channel-save').disabled;
 receipt=requestId;
-await click('#up-status-retry');
+await startStatusRead();
 await new Promise(resolve=>setImmediate(resolve));
 return {blockedWithIdleWorker,blockedWithDifferentReceipt,
   unlocked:!$('#up-channel-save').disabled,hasId:/^[0-9a-f]{32}$/.test(requestId),
@@ -1512,7 +1513,7 @@ return {writes,restoreDisabled:$('#up-active-preview').innerHTML.includes('id="u
               worker_reserved=True,
               preview={"number": 11, "head": "a" * 40, "backup_id": "backup-a"}))
     assert result["writes"] == 0 and result["restoreDisabled"]
-    assert result["refresh"]
+    assert not result["refresh"]
 
 
 @pytest.mark.parametrize("saved,action", [("stable", "Save and check"), ("nightly", "Check now")])
@@ -1556,7 +1557,7 @@ return {reads,message:$('#up-msg').innerHTML,retry:!!$('#up-status-retry')};
 """, _payload(terminal=terminal, install={"kind": "git", "can_apply": True},
               check_status={"state": "available", "last_success_id": "checked"}),
         timer="let now=Date.now();Date.now=()=>now;const timers=[];const setTimeout=callback=>timers.push(callback);")
-    assert result["reads"] == 4 and result["retry"]
+    assert result["reads"] == 4 and not result["retry"]
     assert terminal in result["message"] and "update-action-error" in result["message"]
 
 
@@ -1666,7 +1667,7 @@ if(data.change_selection){
   $('#up-channel').onchange();
 }
 idle=true;
-await click('#up-status-retry');
+await startStatusRead();
 await new Promise(resolve=>setImmediate(resolve));
 return {before,checks,selected:$('#up-channel').value};
 """, _payload(change_selection=change_selection, settings={"update_channel": "stable"},
@@ -1717,7 +1718,7 @@ return {applies,reads,afterLoss,afterCheck:!!$('#up-apply')};
     assert result["applies"] == 1
     assert result["reads"] == (3 if worker_status == "idle" else 2)
     assert 'id="up-apply"' not in result["afterLoss"]
-    assert ("Refresh status" in result["afterLoss"]) == (worker_status != "idle")
+    assert "Refresh status" not in result["afterLoss"]
     assert result["afterCheck"] == (worker_status == "idle")
 
 
@@ -1833,8 +1834,8 @@ return {budget,reads,saveEnabled:!$('#up-channel').disabled,
 """, _payload(settings={"update_channel":"stable"}),
         timer="const timers=[];const setTimeout=callback=>timers.push(callback);")
     assert result["budget"] == 14000 and result["reads"] == 2
-    assert result["saveEnabled"] and result["retry"]
-    assert "Refresh status" in result["message"]
+    assert result["saveEnabled"] and not result["retry"]
+    assert "Refresh status" not in result["message"]
 
 
 @pytest.mark.parametrize("same_guard", [True, False])
@@ -1900,7 +1901,7 @@ const blocked=$('#up-plugins').disabled;
 const message=$('#up-plugin-msg').innerHTML;
 await click('#up-plugins');
 failStatus=false;
-await click('#up-status-retry');
+await startStatusRead();
 await new Promise(resolve=>setImmediate(resolve));
 return {batchTimeout,blocked,message,writes,unlocked:!$('#up-plugins').disabled};
 """, _payload(plugins={"Example":{"source":"fixture"}},plugin_update_pending=False), plugin_update=True)
@@ -1909,33 +1910,19 @@ return {batchTimeout,blocked,message,writes,unlocked:!$('#up-plugins').disabled}
     assert "Couldn’t confirm the plugin update." in result["message"]
 
 
-def test_check_now_takes_focus_when_refresh_status_disappears():
-    """Keep keyboard focus in the update actions after the worker becomes idle."""
+def test_check_now_recovers_without_a_status_refresh_button():
+    """The automatic status read unlocks Check now without another user action."""
     result = _update_actions("""
-const document={activeElement:null};
 let reads=0;
-const j=async()=>({...data,plugin_update_pending:++reads===1});
+const j=async()=>({...data,check_status:{...data.check_status,in_progress:++reads===1}});
 """, """
-document.activeElement=$('#up-status-retry');
-const panel=$('#up-update-actions'), previous=$('#up-check');
-let markup=panel.innerHTML, focused=0;
-previous.focus=()=>{throw Error('Focus sent to detached Check now button');};
-Object.defineProperty(panel,'innerHTML',{get:()=>markup,set:value=>{
-  markup=value;
-  document.activeElement=null;
-  delete controls['#up-check'];
-  delete controls['#up-status-retry'];
-  const replacement=$('#up-check');
-  replacement.focus=()=>{focused++;document.activeElement=replacement;};
-}});
+const initialDisabled=$('#up-check').disabled;
 timers.shift()();
 await new Promise(resolve=>setImmediate(resolve));
-return {focused,retry:!!$('#up-status-retry'),
-  replacementFocused:document.activeElement===$('#up-check')&&$('#up-check')!==previous};
+return {initialDisabled,retry:!!$('#up-status-retry'),enabled:!$('#up-check').disabled};
 """, _payload(worker_reserved=False),
         timer="const timers=[];const setTimeout=callback=>timers.push(callback);")
-    assert result == {"focused": 1, "retry": False, "replacementFocused": True}
-
+    assert result == {"initialDisabled": True, "retry": False, "enabled": True}
 
 
 @pytest.mark.parametrize("reply_lost", [False, True])
@@ -1963,14 +1950,14 @@ const oldInventory=$('#up-plugin-panel').innerHTML??$('#page').innerHTML;
 const retry=!!$('#up-status-retry');
 const blocked=$('#up-plugins').disabled;
 failInventory=false;
-await click('#up-status-retry');
+await startStatusRead();
 await new Promise(resolve=>setImmediate(resolve));
 return {warning,oldInventory,retry,blocked,enabled:!$('#up-plugins').disabled,
   cleared:note.hidden,writes,message:$('#up-plugin-msg').innerHTML,inventory:$('#up-plugin-panel').innerHTML};
 """, _payload(plugins={"Example":{"source":"fixture","commit":"a"*40,"version":"1.0.0"}},
               plugin_update_pending=False, replyLost=reply_lost), plugin_update=True)
-    assert result["warning"] == "Installed plugin revisions could not be refreshed. Use Refresh status."
-    assert result["retry"] and result["cleared"] and result["writes"] == 1
+    assert result["warning"] == "Installed plugin revisions could not be refreshed."
+    assert not result["retry"] and result["cleared"] and result["writes"] == 1
     assert result["blocked"] and result["enabled"]
     assert "1.0.0" in result["oldInventory"] and "2.0.0" in result["inventory"]
     expected = "Result unconfirmed" if reply_lost else "Updated"
@@ -2051,7 +2038,7 @@ def test_apply_replacement_in_final_markup_stays_disabled_while_worker_is_reserv
     html = _update(_payload(install={"kind": "git", "can_apply": True},
                             check_status={"state": "available", "last_success_id": "checked"}, worker_reserved=True))["html"]
     assert 'id="up-apply" disabled' in html
-    assert 'id="up-status-retry"' in html
+    assert 'id="up-status-retry"' not in html
 
 
 @pytest.mark.parametrize("action,region", [
@@ -2264,7 +2251,7 @@ await new Promise(resolve=>setImmediate(resolve));
 return {warning:$('#up-plugin-inventory-note').textContent,
   result:$('#up-plugin-panel').innerHTML,retry:!!$('#up-status-retry'),statusReads};
 """, _payload(plugins={"Example":{"source":"fixture","commit":"a"*40}},plugin_update_pending=False), plugin_update=True)
-    assert result["statusReads"] >= 3 and result["retry"]
+    assert result["statusReads"] >= 3 and not result["retry"]
     assert "could not be refreshed" in result["warning"]
     assert "Updated" in result["result"]
 
@@ -2278,8 +2265,8 @@ const j=async()=>{
   return new Promise(resolve=>{resolvePending=resolve;});
 };
 """, """
-click('#up-status-retry');
-click('#up-status-retry');
+startStatusRead();
+startStatusRead();
 const whilePending=reads;
 resolvePending({...data,plugin_update_pending:false});
 await new Promise(resolve=>setImmediate(resolve));
@@ -2343,7 +2330,7 @@ await new Promise(resolve=>setImmediate(resolve));
 const note=$('#up-plugin-inventory-note'),warning=note.textContent;
 const before=$('#up-plugin-panel').innerHTML;
 failInventory=false;
-await click('#up-status-retry');
+await startStatusRead();
 await new Promise(resolve=>setImmediate(resolve));
 return {release:$('#up-msg').innerHTML,warning,before,after:$('#up-plugin-panel').innerHTML,hideWarning:note.hidden};
 """, _payload(worker_reserved=False, plugin_update_pending=False,
@@ -2402,13 +2389,13 @@ const j=async(url,options)=>{
 $('#up-channel').value='beta';
 await click('#up-channel-save');
 const retry=!!$('#up-status-retry');
-await click('#up-status-retry');
+await startStatusRead();
 await new Promise(resolve=>setImmediate(resolve));
 return {puts,commands,retry,channel:$('#up-channel').value,
     notice:$('#up-advanced-message').innerHTML};
 """, _payload(persisted=persisted, worker_reserved=False,
               settings={"update_channel":"stable","update_check":False}))
-    assert result["puts"] == 1 and result["retry"]
+    assert result["puts"] == 1 and not result["retry"]
     assert result["commands"] == (1 if persisted == "beta" else 0)
     assert result["channel"] == persisted
     assert ("Update check complete." in result["notice"]) is (persisted == "beta")
@@ -2460,14 +2447,14 @@ const j=async url=>{
 """, """
 await click('#up-check');
 const retry=!!$('#up-status-retry');
-await click('#up-status-retry');
+await startStatusRead();
 await new Promise(resolve=>setImmediate(resolve));
 const markup=$('#up-update-actions').innerHTML;
 return {retry,commands,checkEnabled:!$('#up-check').disabled,
   applyEnabled:markup.includes('id="up-apply">'),saveDisabled:$('#up-channel-save').disabled};
 """, _payload(install={"kind":"git","can_apply":True},
               check_status={"state":"available","last_success_id":"old"}))
-    assert result == {"retry":True,"commands":1,"checkEnabled":True,
+    assert result == {"retry": False,"commands":1,"checkEnabled":True,
                       "applyEnabled":False,"saveDisabled":True}
 
 
@@ -2489,7 +2476,7 @@ $('#up-pr-number').value='22';
 await click('#up-pr-inspect');
 const unavailable=$('#up-pr-result').innerHTML.includes('Restore the active preview before applying another PR');
 await click('#up-pr-restore');
-await click('#up-status-retry');
+await startStatusRead();
 await new Promise(resolve=>setImmediate(resolve));
 const notice=$('#up-pr-inspection-message').innerHTML;
 await click('#up-pr-inspect');
@@ -2521,7 +2508,7 @@ const j=async url=>{
 $('#up-pr-number').value='22';
 const pending=click('#up-pr-inspect');
 await click('#up-pr-restore');
-await click('#up-status-retry');
+await startStatusRead();
 await new Promise(resolve=>setImmediate(resolve));
 finishInspection();
 await pending;
@@ -2765,7 +2752,7 @@ const blocked=$('#up-plugins').disabled;
 await click('#up-plugins');
 const beforeRecovery=writes;
 unavailable=false;
-await click('#up-status-retry');
+await startStatusRead();
 await new Promise(resolve=>setImmediate(resolve));
 const unlocked=!$('#up-plugins').disabled;
 await click('#up-plugins');
@@ -2862,7 +2849,7 @@ timers.shift()();
 await new Promise(resolve=>setImmediate(resolve));
 const warning=$('#up-poll-msg').innerHTML;
 ready=true;
-await click('#up-status-retry');
+await startStatusRead();
 await new Promise(resolve=>setImmediate(resolve));
 return {warning,after:$('#up-poll-msg').innerHTML,command:$('#up-msg').innerHTML,
   retry:!!$('#up-status-retry')};
@@ -2894,7 +2881,7 @@ channel.value='beta';
 channel.onchange();
 await click('#up-channel-save');
 if(data.editedAgain){channel.value='rc';channel.onchange();}
-await click('#up-status-retry');
+await startStatusRead();
 await new Promise(resolve=>setImmediate(resolve));
 const reconciled=channel.value;
 finishCheck?.();
@@ -2934,17 +2921,17 @@ await click('#up-pr-apply');
 const before=!!$('#up-preview-retry'),refresh=!!$('#up-status-retry');
 blocked=false;
 checkActive=true;
-await click('#up-status-retry');
+await startStatusRead();
 await new Promise(resolve=>setImmediate(resolve));
 const whileChecking=!!$('#up-preview-retry');
 checkActive=false;
-await click('#up-status-retry');
+await startStatusRead();
 await new Promise(resolve=>setImmediate(resolve));
 return {before,refresh,whileChecking,after:!!$('#up-preview-retry'),attempts};
 """, _payload(install={"kind": "git", "can_apply": True}, worker_reserved=False,
               preview_request_pending=False),
         timer="const timers=[];const setTimeout=cb=>timers.push(cb);")
-    assert result == {"before": False, "refresh": True, "whileChecking": False,
+    assert result == {"before": False, "refresh": False, "whileChecking": False,
                       "after": True, "attempts": 1}
 
 
@@ -2963,13 +2950,13 @@ const pending=click('#up-apply');
 if(data.movedFocus)document.activeElement=other;
 finish(data.launched?{ok:true,state:'launched',run_id:'run'}:{ok:false,error:'Update was declined'});
 await pending;
-return {retryFocused:document.activeElement===$('#up-status-retry'),
+return {retryFocused:!!$('#up-status-retry')&&document.activeElement===$('#up-status-retry'),
   applyFocused:document.activeElement===$('#up-apply'),
   otherFocused:document.activeElement===other,applyVisible:!!$('#up-apply')};
 """, _payload(movedFocus=moved_focus, launched=launched, worker_reserved=False,
               install={"kind": "git", "can_apply": True},
               check_status={"state": "available", "last_success_id": "checked"}))
-    assert result == {"retryFocused": launched and not moved_focus, "otherFocused": moved_focus,
+    assert result == {"retryFocused": False, "otherFocused": moved_focus,
                       "applyFocused": not launched and not moved_focus,
                       "applyVisible": not launched}
 
@@ -3056,12 +3043,12 @@ const resumed=click('#up-preview-retry');
 if(data.movedFocus)document.activeElement=other;
 finish({ok:true,run_id:'preview'});
 await resumed;
-return {attempts,refresh:document.activeElement===$('#up-status-retry'),
+return {attempts,refresh:!!$('#up-status-retry')&&document.activeElement===$('#up-status-retry'),
   other:document.activeElement===other};
 """, _payload(install={"kind": "git", "can_apply": True},
               movedFocus=moved_focus, worker_reserved=False, preview_request_pending=False,
               preview={"number": 11, "head": "a" * 40, "backup_id": "backup-a"}))
-    assert result == {"attempts": 2, "refresh": not moved_focus, "other": moved_focus}
+    assert result == {"attempts": 2, "refresh": False, "other": moved_focus}
 
 
 @pytest.mark.parametrize("restore", [False, True])
@@ -3230,7 +3217,7 @@ return {offered,startApply,unrelatedApply,checks,endApply:!!$('#up-apply'),
               install={"kind": "git", "can_apply": True},
               check_status={"state": "available", "channel": "stable", "last_success_id": "old"}),
         timer="const timers=[];const setTimeout=callback=>timers.push(callback);")
-    assert result == {"offered": True, "startApply": False, "unrelatedApply": False,
+    assert result == {"offered": False, "startApply": False, "unrelatedApply": False,
                       "checks": 1, "endApply": True, "recovered": True}
 
 
@@ -3251,7 +3238,7 @@ const j=async(url,options)=>{
 await click('#up-plugins');
 const disabled=$('#up-apply').disabled, checkEnabled=!$('#up-check').disabled;
 await click('#up-apply');
-await click('#up-status-retry');
+await startStatusRead();
 await new Promise(resolve=>setImmediate(resolve));
 return {disabled,checkEnabled,applies,enabled:!$('#up-apply').disabled};
 """, _payload(plugins={"Example": {"source": "test"}}, worker_reserved=False,
@@ -3300,7 +3287,7 @@ const j=async url=>{
 """, """
 await click('#up-pr-restore');
 const initiallyHidden=!$('#up-preview-dismiss');
-await click('#up-status-retry');
+await startStatusRead();
 await new Promise(resolve=>setImmediate(resolve));
 const dismiss=$('#up-preview-dismiss');
 document.activeElement=dismiss;
@@ -3694,7 +3681,7 @@ return {summary:$('#up-update-actions').innerHTML,lxcChecks};
         install={"kind": "none", "method": "lxc", "can_apply": False},
         settings={"update_channel": "stable", "update_channel_managed": True},
     ))
-    assert "Refresh status" in result["summary"]
+    assert "Refresh status" not in result["summary"]
     assert result["lxcChecks"] == 1
 
 
@@ -3967,7 +3954,7 @@ const j=async url=>{
   throw Error('Unexpected request '+url);
 };
 """, """
-await click('#up-status-retry');
+await startStatusRead();
 await new Promise(resolve=>setImmediate(resolve));
 return {selected:$('#up-channel').value,hidden:$('#up-releases').hidden,
   guidance:$('#up-nightly-guidance').textContent};
@@ -4078,7 +4065,7 @@ await click('#up-plugins');
 const inventory=$('#up-plugin-inventory-note');
 return {checks,retry:!!$('#up-status-retry'),stale:!inventory.hidden,note:inventory.textContent};
 """, _payload(plugins={"fixture":{"source":"fixture"}},worker_reserved=False,plugin_update_pending=False))
-    assert got["checks"] == 1 and got["retry"] and got["stale"]
+    assert got["checks"] == 1 and not got["retry"] and got["stale"]
     assert "could not be refreshed" in got["note"]
 
 
