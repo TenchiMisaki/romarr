@@ -1,5 +1,6 @@
 """Regression coverage for authenticated revalidation and shared cooldowns."""
 
+from concurrent.futures import Future
 import json
 import sys
 from threading import Event, Thread
@@ -450,12 +451,21 @@ def test_android_timeout_still_returns_an_observed_rate_limit(monkeypatch):
     entered_log, release_log = Event(), Event()
     original_failure = github_metadata._github_failure
 
+    # Trigger the caller's timeout only after the worker has published the response.
+    class DeadlineAfterResponse(Future):
+        def result(self, timeout=None):
+            if timeout is not None:
+                assert entered_log.wait(5)
+                return super().result(timeout=0)
+            return super().result()
+
     def blocked_log(url, reason, response=None):
         if reason == "rate_limited":
             entered_log.set()
             assert release_log.wait(5)
         return original_failure(url, reason, response)
 
+    monkeypatch.setattr(github_metadata, "Future", DeadlineAfterResponse)
     monkeypatch.setattr(github_metadata, "_android_runtime", lambda: True)
     monkeypatch.setattr(github_metadata, "_fetch_response", subprocess_fetch)
     monkeypatch.setattr(github_metadata, "_github_failure", blocked_log)
@@ -463,7 +473,7 @@ def test_android_timeout_still_returns_an_observed_rate_limit(monkeypatch):
                         _github_reply(429, headers={"Retry-After": "90"}))
     try:
         with pytest.raises(github_metadata.GitHubMetadataRateLimited) as error:
-            github_metadata.read_json(MAIN, timeout=0.5)
+            github_metadata.read_json(MAIN)
         assert entered_log.is_set()
         assert error.value.retry_after == 90
     finally:
