@@ -818,24 +818,20 @@ html:not(.sidebar-ready):has(#fallback-accent-5:checked){--accent:#7bd88f;}
 .update-action-status:empty{display:none}
 .update-status-inline{display:flex;align-items:center;gap:6px}
 .update-status-inline p{margin:0}
-.update-plugin-header #up-plugin-status-slot{margin-inline-start:auto;text-align:right}
 .update-plugin-header #up-plugin-msg .update-check-status{justify-content:flex-end}
 .update-release-items,.update-pr-checks{padding-inline-start:20px;margin:8px 0}
 .update-release-items li,.update-pr-checks li{margin:4px 0}
 .update-pr-details{margin:8px 0}
 .update-pr-details summary{cursor:pointer}
-.update-plugin-header{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px}
+.update-plugin-header{display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:8px}
+.update-plugin-header .update-check-row{margin-inline-start:auto}
+.update-plugin-header #up-plugin-status-slot{text-align:end}
+#up-plugin-progress:empty{display:none}
 .update-plugin-header h3{margin:0;min-width:0}
 .update-plugin-header .btn{flex:none;white-space:nowrap}
 .update-plugin-header #up-plugin-status-slot{min-width:0;overflow-wrap:anywhere}
 .update-plugin-header #up-plugin-msg p{margin:0}
 .update-plugins{container-type:inline-size}
-@container (max-width:560px){
-  .update-plugin-header{display:grid;grid-template-columns:minmax(0,1fr) auto}
-  .update-plugin-header .update-check-row{grid-column:2;grid-row:1}
-  .update-plugin-header #up-plugin-status-slot{grid-column:1/-1;grid-row:2;margin-inline-start:0;text-align:start}
-  .update-plugin-header #up-plugin-msg .update-check-status{justify-content:flex-start}
-}
 #up-plugin-progress .update-check-icon{display:inline-block;vertical-align:middle}
 :is(#up-check-indicator,#up-plugin-progress) .update-check-icon[data-state="checking"]{border-color:currentColor;border-right-color:transparent}
 .update-plugin-table th:last-child{width:42%}
@@ -10232,11 +10228,10 @@ RENDER.update=async()=>{
     const canUpdate=!checkingPlugins&&pluginCanUpdate(data);
     return '<section class="card update-plugins" aria-labelledby="up-plugin-heading">'
       +'<div class="update-plugin-header"><h3 id="up-plugin-heading">ROM Hub Plugins</h3>'
-      +'<div id="up-plugin-status-slot"></div>'
-      +(installed.length?'<div class="update-check-row">'
-        +'<span id="up-plugin-progress" role="status"></span>'
+      +'<div class="update-check-row"><div id="up-plugin-status-slot"></div>'
+      +(installed.length?'<span id="up-plugin-progress" role="status"></span>'
         +'<button class="btn'+(canUpdate?'':' ghost')+'" id="up-plugins">'+(canUpdate?'Update plugins':'Check now')
-        +'</button></div>':'')+'</div>'
+        +'</button>':'')+'</div></div>'
       +'<div class="update-plugin-table" role="region" tabindex="0" aria-label="Installed plugin details"><table role="table"><thead><tr>'
       +'<th scope="col">Plugin</th><th scope="col">Installed version</th><th scope="col">Status</th><th scope="col">Details</th></tr></thead><tbody>'
       +plugins.map(([name,plugin],index)=>{
