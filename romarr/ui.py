@@ -10294,7 +10294,9 @@ RENDER.update=async()=>{
       unknown:'Updates',never_checked:'Updates',checking:'Checking for Updates'};
     const build=data.build||{};
     const previewBuild=hasUpdateBuildIdentity(build)&&build.type==='development'&&build.source_ref.startsWith('refs/pull/');
-    if(!previewBuild&&state!=='current'&&manualResultCurrent){
+    const receipt=successId(data);
+    const confirmedCurrent=state==='current'&&receipt&&receipt!==loadedCheckId&&check.last_success_channel===channel;
+    if(!previewBuild&&!confirmedCurrent&&manualResultCurrent){
       manualResultCurrent=false;
       paintCheckIndicator('');
     }
@@ -10366,7 +10368,8 @@ RENDER.update=async()=>{
     const offeredTarget=!data.lxc_channel_switch&&!updateRunning&&!previewBuild&&canApply&&!freshCheckRequired&&verdict.state==='available'
       &&!check.in_progress&&!data.preview?displayedTarget(data):null;
     const installReady=offeredTarget&&!applyBlocked();
-    const heading=topCheckPending?'Checking for Updates…':updateRunning?'Updating ROMarr':completedTarget?labels.current:previewBuild||state==='current'&&manualResultCurrent?'Updates':labels[state];
+    const heading=topCheckPending?'Checking for Updates…':updateRunning?'Updating ROMarr':
+      previewBuild||state==='current'&&!confirmedCurrent?'Updates':labels[state];
     $('#up-update-heading').innerHTML='<h2 id="update-heading"'+(updateRunning?' data-installing':'')+'>'
       +esc(heading)+'</h2>'
       +(updateRunning?'<span class="update-check-icon update-install-spinner" data-state="checking" aria-hidden="true"></span>':'')
@@ -10599,6 +10602,7 @@ RENDER.update=async()=>{
   let pluginStatusUnverified=false, pluginInventoryStale=false, pluginInventoryGeneration=0, pluginPollWarning=false;
   let pendingPluginCheck=false;
   const successId=data=>data.check_status?.last_success_id||'';
+  const loadedCheckId=successId(d);
   const requireFreshCheck=(requestId='')=>{
     freshCheckAfter=successId(d);
     freshCheckRequest=requestId;
@@ -10926,7 +10930,7 @@ RENDER.update=async()=>{
           if(!currentUpdate())return;
         }
       }
-      const text=inlineResult?(result.state==='available'?'Update available.':'ROMarr is up to date.')
+      const text=inlineResult?(result.state==='available'?'Update available.':'')
         :completed?'Update check complete.':result.error||result.message||'Done.';
       say(text,result.ok===false&&!result.busy,selector,inlineResult?result.state:'',false,action,inlineResult);
     }catch(error){

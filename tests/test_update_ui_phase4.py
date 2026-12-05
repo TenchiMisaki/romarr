@@ -141,12 +141,14 @@ def _payload(**overrides) -> dict:
 
 
 @pytest.mark.parametrize("state,label", [
-    ("current", "ROMarr is up to date"), ("never_checked", "Updates"),
+    ("current", "Updates"), ("never_checked", "Updates"),
     ("unknown", "Updates"), ("error", "Update Check Failed"),
 ])
 def test_update_page_renders_each_nonavailable_verdict(state, label):
     """A false Boolean alone must never mean a successful current check."""
-    html = _update(_payload(check_status={"state": state}))["html"]
+    html = _update(_payload(check_status={"state": state, "channel": "stable",
+                                              "last_success_channel": "stable",
+                                              "last_success_id": "cached"}))["html"]
     assert f'id="update-heading">{label}</h2>' in html
     assert f'id="update-heading">{label}</h2><p' not in html
     assert "<span>Last known release</span>" in html or state == "current"
@@ -264,9 +266,45 @@ return {spinner,runningText,runningHeading,icon:$('#up-check-indicator').innerHT
         assert ("✓" if finished == "current" else "✕") in rendered["icon"]
     else:
         assert not rendered["icon"]
-    message = {"available": "New Update Available", "current": "Updates", "error": "Could not check releases."}[result]
+    message = {"available": "New Update Available", "current": "ROMarr is up to date", "error": "Could not check releases."}[result]
     assert message in rendered["heading"] + rendered["message"]
     assert message not in rendered["icon"]
+
+
+def test_current_heading_requires_a_new_confirmed_check_for_this_channel():
+    """Loading and rereading a cached verdict cannot confirm a new check."""
+    rendered = _update_actions("""
+let state=data.check_status, writes=0;
+const j=async(url,options)=>{
+  if(options?.method==='POST')writes++;
+  return {...data,check_status:state};
+};
+""", """
+const heading=()=>$('#up-update-heading').innerHTML;
+const loaded=heading();
+await pollUpdateStatus(true);
+const cached=heading();
+state={...state,last_success_id:'unrelated',last_success_channel:'beta'};
+await pollUpdateStatus(true);
+const unrelated=heading();
+state={...state,last_success_id:'confirmed',last_success_channel:'stable'};
+await pollUpdateStatus(true);
+const confirmed=heading();
+state={...state,state:'unknown',reason:'build_or_channel_changed'};
+await pollUpdateStatus(true);
+return {loaded,cached,unrelated,confirmed,invalidated:heading(),writes};
+""", _payload(worker_reserved=False, settings={"update_channel": "stable", "update_check": False},
+              check_status={"state": "current", "channel": "stable",
+                            "last_success_channel": "stable", "last_success_id": "cached"}),
+              expose_poll=True)
+    assert rendered == {
+        "loaded": '<h2 id="update-heading">Updates</h2>',
+        "cached": '<h2 id="update-heading">Updates</h2>',
+        "unrelated": '<h2 id="update-heading">Updates</h2>',
+        "confirmed": '<h2 id="update-heading">ROMarr is up to date</h2>',
+        "invalidated": '<h2 id="update-heading">Updates</h2>',
+        "writes": 0,
+    }
 
 
 def test_background_update_changes_heading_without_painting_a_button_indicator(english_update_dates):
@@ -682,7 +720,7 @@ def test_update_page_matching_nightly_revision_keeps_installed_identity(build_ty
         settings={"update_channel": "nightly"},
         install={"kind": "git", "can_apply": True},
     ))["html"]
-    assert 'id="update-heading">ROMarr is up to date</h2>' in html
+    assert 'id="update-heading">Updates</h2>' in html
     assert 'id="up-apply"' not in html
     assert "<span>Latest build date</span><strong>12/2/2026</strong>" in html
     assert "<span>Installed build date</span><strong>12/2/2026</strong>" in html
@@ -1071,7 +1109,7 @@ return {restarting,unrelated,duringComparison,finished,comparison,changed:$('#up
     assert result["unrelated"] == result["restarting"]
     assert '<span>Latest release</span><strong class="update-newer">1.21</strong>' in result["duringComparison"]
     if completion_id == "test-update":
-        assert '<h2 id="update-heading">ROMarr is up to date</h2>' == result["finished"]
+        assert '<h2 id="update-heading">Updates</h2>' == result["finished"]
         assert '<span>Latest release</span><strong>1.21</strong>' in result["comparison"]
         assert '<h2 id="update-heading">Updates</h2>' == result["changed"]
     else:
