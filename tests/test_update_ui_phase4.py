@@ -3575,11 +3575,13 @@ const j=async(url,options)=>{
 };
 """, """
 const channel=$('#up-channel');
-const hiddenBeforeChoice=$('#up-releases').hidden;
+const browse=$('#up-releases');
+const visibleBeforeChoice=!browse.hidden,disabledBeforeChoice=browse.disabled;
 channel.value='';
 await click('#up-releases');
 channel.value='beta';
 channel.onchange();
+const enabledAfterChoice=!browse.disabled;
 await click('#up-channel-save');
 await click('#up-releases');
 const markup=$('#page').innerHTML;
@@ -3587,7 +3589,7 @@ const picker=id=>markup.split('id="'+id+'"')[1].split('</select>')[0];
 return {requests,heading:markup.includes('Browse Releases by Channel'),
   label:markup.includes('<label for="up-channel">Release Channel</label>'),
   saveHidden:markup.includes('id="up-channel-save" hidden disabled'),
-  hiddenBeforeChoice,placeholder:picker('up-channel').includes('<option value="" selected hidden>Choose a channel</option>'),
+  visibleBeforeChoice,disabledBeforeChoice,enabledAfterChoice,placeholder:picker('up-channel').includes('<option value="" selected hidden>Choose a channel</option>'),
   advancedNightly:picker('up-channel').includes('value="nightly"'),
   switchNightly:picker('up-lxc-channel').includes('value="nightly"')};
 """, _payload(lxc_channel_switch=True, worker_reserved=False))
@@ -3595,7 +3597,8 @@ return {requests,heading:markup.includes('Browse Releases by Channel'),
         "requests": [["/api/v1/update/releases?channel=beta", "GET"],
                      ["/api/v1/update/releases?channel=alpha", "GET"]],
         "heading": True, "label": True, "saveHidden": True,
-        "hiddenBeforeChoice": True, "placeholder": True,
+        "visibleBeforeChoice": True, "disabledBeforeChoice": True,
+        "enabledAfterChoice": True, "placeholder": True,
         "advancedNightly": False, "switchNightly": True,
     }
 
