@@ -141,7 +141,7 @@ def _payload(**overrides) -> dict:
 
 
 @pytest.mark.parametrize("state,label", [
-    ("current", "Up to Date"), ("never_checked", "Update Check Pending"),
+    ("current", "Up to Date"), ("never_checked", "Updates"),
     ("unknown", "Update Status Unverified"), ("error", "Update Check Failed"),
 ])
 def test_update_page_renders_each_nonavailable_verdict(state, label):

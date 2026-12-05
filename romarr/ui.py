@@ -10156,7 +10156,7 @@ RENDER.update=async()=>{
       state:stale||(positive&&(freshCheckRequired||(nightly&&!nightlyMatch)))?'unknown':check.state});
     const state=check.in_progress?'checking':verdict.state;
     const labels={available:'New Update Available',current:'Up to Date',error:'Update Check Failed',
-      unknown:'Update Status Unverified',never_checked:'Update Check Pending',checking:'Checking for Updates'};
+      unknown:'Update Status Unverified',never_checked:'Updates',checking:'Checking for Updates'};
     const build=data.build||{};
     const previewBuild=hasUpdateBuildIdentity(build)&&build.type==='development'&&build.source_ref.startsWith('refs/pull/');
     if(!previewBuild&&state!=='current'&&manualResultCurrent){
