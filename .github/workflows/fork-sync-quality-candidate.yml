@@ -155,11 +155,21 @@ jobs:
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: '3.13'
+      - name: Read Archive.org fixture pin
+        id: archive_org_fixture
+        shell: bash
+        run: |
+          test -f locks/archive-org-fixture.txt && test ! -L locks/archive-org-fixture.txt
+          mapfile -t pins < locks/archive-org-fixture.txt
+          [[ ${#pins[@]} -eq 1 && "${pins[0]}" =~ ^[0-9a-f]{40}$ ]]
+          printf 'sha=%s\n' "${pins[0]}" >> "$GITHUB_OUTPUT"
+
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           repository: BlizzHacker/rom-hub-archive-org
-          ref: 3b49c1c67ccedfc5f072c19e3dd4990fec0b0d5f
+          ref: ${{ steps.archive_org_fixture.outputs.sha }}
           path: .archive-org-proof
+          fetch-depth: 0
           persist-credentials: false
       - name: Install candidate dependencies on the hosted runner
         shell: bash
@@ -192,8 +202,12 @@ jobs:
           python -m playwright install --with-deps chromium
       - name: Run Linux regression and verify required coverage
         shell: bash
+        env:
+          EXPECTED_ARCHIVE_ORG_FIXTURE: ${{ steps.archive_org_fixture.outputs.sha }}
         run: |
           set -euo pipefail
+          test "$(git -C .archive-org-proof rev-parse HEAD)" = "$EXPECTED_ARCHIVE_ORG_FIXTURE"
+          git -C .archive-org-proof merge-base --is-ancestor HEAD refs/remotes/origin/main
           mv .archive-org-proof "$RUNNER_TEMP/archive-org-proof"
           export ROMARR_ARCHIVE_ORG_PLUGIN_SOURCE="$RUNNER_TEMP/archive-org-proof"
           python -m pytest tests/ -q -rfEs --no-fold-skipped | tee "$RUNNER_TEMP/pytest.log"
