@@ -3651,6 +3651,52 @@ return {rows:$('#up-plugin-panel').innerHTML,summary:$('#up-plugin-msg').innerHT
     assert not result["summary"]
 
 
+@pytest.mark.parametrize("returned_tag", ["v1.8.2", "v1.8.3"])
+def test_lxc_check_now_offers_the_exact_release_selected_by_the_update_check(returned_tag):
+    """A managed Beta install can accept the Stable build that its update check selected."""
+    result = _update_actions("""
+const checks=[], applies=[];
+let requestId;
+globalThis.confirm=()=>true;
+const j=async(url,options)=>{
+  if(url==='/api/v1/command'){
+    requestId=JSON.parse(options.body).request_id;
+    return {ok:true,state:'available'};
+  }
+  if(url.endsWith('/lxc/check')){
+    const {channel}=JSON.parse(options.body);
+    checks.push(channel);
+    const tag=channel==='stable'?data.returned_tag:'v1.8.2-beta.1';
+    return {ok:true,channel,tag,label:tag,revision:'a'.repeat(40),receipt:'b'.repeat(32)};
+  }
+  if(url.endsWith('/lxc/apply')){
+    applies.push(JSON.parse(options.body));
+    return {ok:true,message:'Installing'};
+  }
+  if(url.includes('/update/releases'))return {items:[]};
+  if(!requestId)return data;
+  return {...data,check_status:{state:'available',channel:'beta',last_success_channel:'beta',
+    last_success_id:'new-check',last_success_request_id:requestId}};
+};
+""", """
+await click('#up-check');
+const offered=!$('#up-lxc-update').hidden;
+if(offered)await click('#up-lxc-update');
+return {checks, applies, offered};
+""", _payload(
+        returned_tag=returned_tag, lxc_channel_switch=True, worker_reserved=False,
+        running_version="1.8.1b1", latest_version="1.8.2",
+        install={"kind": "none", "method": "lxc", "can_apply": False},
+        settings={"update_channel": "beta", "update_channel_managed": True},
+    ))
+    assert result["checks"] == ["stable"]
+    assert result["offered"] is (returned_tag == "v1.8.2")
+    assert result["applies"] == ([{
+        "channel": "stable", "tag": returned_tag, "revision": "a" * 40,
+        "receipt": "b" * 32, "confirm": True,
+    }] if returned_tag == "v1.8.2" else [])
+
+
 def test_lxc_channel_switch_checks_separately_and_sends_exact_confirmed_target():
     """The shipped controls send an install only after confirming the checked build."""
     result = _update_actions("""
