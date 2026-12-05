@@ -654,7 +654,8 @@ html:not(.sidebar-ready):has(#fallback-accent-5:checked){--accent:#7bd88f;}
 .update-lxc-controls select{max-width:100%}
 .update-lxc-action{min-width:0}
 .update-lxc-action .btn{white-space:nowrap}
-.update-lxc-action .btn[hidden]{display:none}
+.update-lxc-action :is(.btn,#up-lxc-installing)[hidden]{display:none}
+#up-lxc-installing{display:inline-flex;align-items:center;gap:6px}
 .update-head h2{margin:0;font-size:24px;line-height:1.2;overflow-wrap:anywhere}
 .card .update-head p.help{margin:6px 0 0;line-height:1.45}
 #up-update-actions{grid-column:1/-1}
@@ -9958,6 +9959,7 @@ RENDER.update=async()=>{
   };
   let topCheckPending=false, manualResultCurrent=false;
   let prepareLxcUpdate=null, clearLxcUpdate=null, syncLxcSwitch=null;
+  let latestPreview=null, lxcInstallSnapshot=null;
   let manualCheckPending=false, channelSavePending=false, applyPending=false, previewPending=false;
   let pendingInstallTarget=null, updatedTarget=null;
   let freshCheckRequired=false, freshCheckAfter='', freshCheckRequest='', checkRecovery=null;
@@ -10134,9 +10136,15 @@ RENDER.update=async()=>{
     const lxcSection=$('#up-lxc-section'), lxcResult=$('#up-lxc-result');
     if(lxcSection)lxcSection.hidden=!data.lxc_channel_switch;
     const workerMessage=data.lxc_update_result;
-    // Older installers report successful startup after ROMarr has returned.
-    if(lxcResult)lxcResult.innerHTML=!topCheckPending&&data.lxc_channel_switch&&workerMessage
-      &&workerMessage!=='The checked LXC build started successfully.'?'<h2>'+esc(workerMessage)+'</h2>':'';
+    const lxcPending=workerMessage==='An LXC update was requested. Check worker status before retrying.';
+    if(lxcInstallSnapshot&&data!==lxcInstallSnapshot&&data.worker_reserved===false)lxcInstallSnapshot=null;
+    const installing=!!lxcInstallSnapshot||(lxcPending&&data.worker_reserved===true);
+    const installIndicator=$('#up-lxc-installing');
+    if(installIndicator)installIndicator.hidden=!installing;
+    const warning=lxcPending?(data.worker_reserved===true?'':'Couldn’t confirm the installation.'):
+      workerMessage==='The checked LXC build started successfully.'?'':workerMessage;
+    if(lxcResult)lxcResult.innerHTML=!topCheckPending&&data.lxc_channel_switch&&warning
+      ?'<h2>'+esc(warning)+'</h2>':'';
     const channel=settings.update_channel||check.channel||'stable';
     const nightly=channel==='nightly', hasPlugins=Object.keys(data.plugins||{}).length>0;
     const stale=(check.channel&&check.channel!==channel)
@@ -10254,6 +10262,8 @@ RENDER.update=async()=>{
           (state==='available'||updateTarget?.channel===channel)&&latest!=='—'?'update-newer':'')
           +comparisonCell('Build type',esc(buildType)))
       +comparisonCell('Source revision',known?'<code title="'+esc(build.source_revision)+'">'+esc(build.source_revision.slice(0,8))+'</code>':'—')
+      +(previewBuild&&latestPreview?.installed===build.source_revision
+        ?comparisonCell('Latest Preview Build',releaseVersionDetail(latestPreview.revision.slice(0,8),latestPreview.date),'update-newer'):'')
       +'</div>'
       +(previewBuild?'':'<p class="help update-install">'+esc(kind)
         +(known?' · <code>'+esc(build.source_ref)+'</code>':'')+'</p>')
@@ -10295,10 +10305,15 @@ RENDER.update=async()=>{
       +'<p class="help">Choose a different channel and click Switch now. ROMarr will ask you to confirm the build before installing it.</p>'
       +'<p class="help">If no build is available, use the '+upgradeGuide+'.</p>'
       +'<h4>Switch LXC Channel</h4><div class="update-lxc-controls">'
-      +'<select id="up-lxc-channel" aria-label="LXC channel">'
-      +channels.map(([value,label])=>'<option value="'+value+'"'
-        +(value===d.settings?.update_channel?' selected':'')+'>'+label+'</option>').join('')
-      +'</select><div class="update-lxc-action"><button class="btn ghost" id="up-lxc-check">Switch now</button><button class="btn" id="up-lxc-apply" hidden>Confirm switch</button></div></div></section>':'')
+      +'<select id="up-lxc-channel" aria-label="LXC channel"><option value="">Choose a channel</option>'
+      +channels.map(([value,label])=>{
+        const installed=d.settings?.update_channel_managed===true&&value===d.settings.update_channel;
+        return '<option value="'+value+'"'+(installed?' disabled':'')
+          +(value==='stable'&&!installed?' selected':'')+'>'+label+(installed?' — Installed':'')+'</option>';
+      }).join('')
+      +'</select><div class="update-lxc-action"><button class="btn ghost" id="up-lxc-check">Switch now</button>'
+      +'<span id="up-lxc-installing" class="update-status-inline" role="status" hidden>'
+      +checkIndicatorMarkup('checking')+'Installing</span></div></div></section>':'')
     +'<details class="card adv update-advanced"><summary>Advanced: Release Channels &amp; PR Previews</summary>'
     +(browseOnly()
       ?'<div class="update-advanced-section"><h3>Browse Releases by Channel</h3><p class="help">Choose a channel to see its published releases.</p>'
@@ -10759,6 +10774,9 @@ RENDER.update=async()=>{
         if(!currentUpdate())return;
         await finishCheckFeedback(started);
         if(!currentUpdate())return;
+        latestPreview=result.state==='available'&&validSha(result.latest_revision)
+          ?{installed:build.source_revision,revision:result.latest_revision,
+            date:buildDate(result.latest_date,result.latest_at).label}:null;
         const label={available:'New Update Available',current:'Updates'}[result.state]||result.message;
         say(label,false,'#up-msg',result.state,false,action);
       }catch(error){
@@ -11146,34 +11164,44 @@ RENDER.update=async()=>{
       return catalogue.items;
     }).catch(error=>{releaseCatalogue=null;throw error;});
   if(d.lxc_channel_switch){
-    const channel=$('#up-lxc-channel'), check=$('#up-lxc-check'), apply=$('#up-lxc-apply');
+    const channel=$('#up-lxc-channel'), check=$('#up-lxc-check');
     const topApply=$('#up-lxc-update');
-    const sameChannel=()=>d.settings?.update_channel_managed===true&&channel.value===d.settings.update_channel;
+    const installedChannel=()=>d.settings?.update_channel_managed===true?d.settings.update_channel:'';
+    const sameChannel=()=>channel.value===installedChannel();
+    let availableLxcStages=null, renderedInstalledChannel=installedChannel();
     syncLxcSwitch=()=>{
+      if(renderedInstalledChannel!==installedChannel())renderChannelAvailability(true);
       const blocked=operationBlocked(true);
       channel.disabled=blocked;
       check.disabled=blocked||sameChannel()||!channel.value;
-      apply.disabled=applyBlocked()||sameChannel();
+
     };
     const lxcStatus=(text,bad=false,action=gitHubAction)=>say(text,bad,'#up-lxc-status','',false,action);
-    let availableLxcStages=new Set();
+    const renderChannelAvailability=(installedChanged=false)=>{
+      renderedInstalledChannel=installedChannel();
+      const options=Array.from(channel.options||[]);
+      for(const option of options){
+        if(!option.value)continue;
+        const installed=option.value===renderedInstalledChannel;
+        if(availableLxcStages)option.hidden=!installed&&option.value!=='nightly'&&!availableLxcStages.has(option.value);
+        if(installed)option.hidden=false;
+        option.disabled=installed||!!option.hidden;
+        option.textContent=updateChannelName(option.value)+(installed?' — Installed':'');
+      }
+      if(installedChanged||channel.selectedOptions?.[0]?.disabled){
+        const stable=options.find(option=>option.value==='stable'&&!option.disabled);
+        channel.value=stable?.value||'';
+        lxcStatus('');
+      }
+    };
     const setChannelAvailability=items=>{
-      const stages=availableLxcStages=new Set(items.map(item=>item.stage));
-      for(const option of channel.options||[]){
-        option.hidden=option.disabled=option.value!=='nightly'&&!stages.has(option.value);
-      }
-      if(channel.selectedOptions?.[0]?.disabled){
-        const replacement=Array.from(channel.options).find(option=>!option.disabled);
-        if(replacement){
-          channel.value=replacement.value;
-          reset();
-        }
-      }
+      availableLxcStages=new Set(items.map(item=>item.stage));
+      renderChannelAvailability();
+      syncLxcSwitch();
     };
     if(channel.options?.length)void readReleaseCatalogue().then(items=>{
       if(currentUpdate())setChannelAvailability(items);
     }).catch(()=>{}); // The background catalogue lookup is optional; explicit actions report failures.
-    let offer=null, offerTimer=null;
     const lxcRequest=(path,body)=>updateRequest('/api/v1/update/lxc/'+path,
       {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
     let topOffer=null, topOfferTimer=null;
@@ -11184,7 +11212,6 @@ RENDER.update=async()=>{
     };
     prepareLxcUpdate=async target=>{
       if(!target||target.channel!==d.settings?.update_channel)return;
-      if(offer)reset();
       const started=Date.now();
       const result=await lxcRequest('check',{channel:target.channel});
       if(!currentUpdate()||d.settings?.update_channel!==target.channel)return;
@@ -11204,28 +11231,13 @@ RENDER.update=async()=>{
         if(focused)$('#up-check').focus({preventScroll:true});
       },expiresAt-Date.now());
     };
-    const reset=()=>{
-      if(offerTimer!==null){clearTimeout(offerTimer);offerTimer=null;}
-      offer=null;
-      apply.hidden=true;
-      check.hidden=false;
-      lxcStatus('');
-    };
-    const expire=target=>{
-      if(!currentUpdate()||offer!==target)return;
-      const restoreFocus=typeof document!=='undefined'&&document.activeElement===apply;
-      reset();
-      lxcStatus('This LXC check expired. Click Check now again.');
-      if(restoreFocus)check.focus({preventScroll:true});
-    };
-    channel.onchange=()=>{reset();syncLxcSwitch();};
+    channel.onchange=()=>{lxcStatus('');syncLxcSwitch();};
     syncLxcSwitch();
     check.onclick=async()=>{
       if(!currentUpdate()||!d.lxc_channel_switch||operationBlocked(true)||sameChannel()||!channel.value)return;
       clearLxcUpdate();
       const selected=channel.value, action=beginGitHubAction(), started=Date.now();
-      reset();
-      const restoreFocus=typeof document!=='undefined'&&document.activeElement===check;
+      let checked;
       manualCheckPending=true;
       check.disabled=channel.disabled=true;
       bindCheck();
@@ -11236,28 +11248,19 @@ RENDER.update=async()=>{
         if(!result.ok||result.channel!==selected||!validSha(result.revision)
             ||!validPreviewGuard(result.receipt))throw Error(result.error||'Could not verify the checked build.');
         const ttl=Number.isFinite(result.expires_in)&&result.expires_in>0?result.expires_in:300;
-        const checked={...result,expiresAt:started+ttl*1000};
-        offer=checked;
-        const remaining=checked.expiresAt-Date.now();
-        if(remaining<=0){expire(checked);return;}
-        offerTimer=setTimeout(()=>expire(checked),remaining);
+        checked={...result,expiresAt:started+ttl*1000};
         lxcStatus('');
-        apply.hidden=false;
-        apply.disabled=false;
-        check.hidden=true;
-        if(restoreFocus&&(document.activeElement===document.body||document.activeElement===check))
-          apply.focus({preventScroll:true});
       }catch(error){
         if(currentUpdate()){
           if(error.code==='no_channel_build'){
             lxcStatus('');
             const unavailable=Array.from(channel.options||[]).find(option=>option.value===selected);
             if(unavailable){
-              const wasVerified=availableLxcStages.has(selected);
+              const wasVerified=availableLxcStages?.has(selected);
               unavailable.hidden=unavailable.disabled=true;
               if(wasVerified)lxcStatus(updateChannelName(selected)+' is no longer available. Choose another channel.');
-              const replacement=Array.from(channel.options).find(option=>!option.disabled);
-              if(replacement)channel.value=replacement.value;
+              const stable=Array.from(channel.options).find(option=>option.value==='stable'&&!option.disabled);
+              channel.value=stable?.value||'';
             }
           }else{
             lxcStatus(error.message,true,action);
@@ -11266,21 +11269,30 @@ RENDER.update=async()=>{
       }
       finally{
         manualCheckPending=false;
-        if(currentUpdate()){check.disabled=channel.disabled=false;bindCheck();}
+        if(currentUpdate())bindCheck();
       }
+      if(checked)await installLxc(checked,true);
     };
     const installLxc=async(target,switching)=>{
       if(!currentUpdate()||!d.lxc_channel_switch||!target||applyBlocked())return;
-      if(switching&&(channel.value!==target.channel||sameChannel())){reset();return;}
+      if(switching&&(channel.value!==target.channel||sameChannel()||channel.selectedOptions?.[0]?.disabled))return;
       if(!switching&&d.settings?.update_channel!==target.channel){clearLxcUpdate();return;}
-      if(Date.now()>=target.expiresAt){if(switching)expire(target);else clearLxcUpdate();return;}
+      if(Date.now()>=target.expiresAt){
+        if(switching)lxcStatus('The build check expired. Select Switch now to try again.',true);
+        else clearLxcUpdate();
+        return;
+      }
       if(!globalThis.confirm('Install '+target.label+'? ROMarr will restart.'))return;
-      if(Date.now()>=target.expiresAt){if(switching)expire(target);else clearLxcUpdate();return;}
+      if(Date.now()>=target.expiresAt){
+        if(switching)lxcStatus('The build check expired. Select Switch now to try again.',true);
+        else clearLxcUpdate();
+        return;
+      }
       applyPending=true;
       clearLxcUpdate();
-      reset();
-      $('#up-lxc-result').textContent='';
-      lxcStatus('Installing LXC build…');
+      lxcInstallSnapshot=d;
+      lxcStatus('');
+      renderSummary(d);
       check.disabled=channel.disabled=true;
       bindCheck();
       try{
@@ -11306,7 +11318,6 @@ RENDER.update=async()=>{
         }
       }
     };
-    apply.onclick=()=>installLxc(offer,true);
     topApply.onclick=()=>installLxc(topOffer,false);
   }
   const channelSelect=$('#up-channel'), releaseButton=$('#up-releases'), releaseList=$('#up-release-list');

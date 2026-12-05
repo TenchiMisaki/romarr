@@ -226,6 +226,22 @@ def preview_revision(repository, number, ref_kind):
     return state, latest
 
 
+def preview_commit_date(repository, revision):
+    """Read the commit date for the exact revision returned by the PR lookup."""
+    if not SHA.fullmatch(revision):
+        return ""
+    try:
+        row = _get(f"/commits/{revision}", repository=repository, deadline=time.monotonic() + 3)
+    except GitHubMetadataError:
+        return ""
+    if not isinstance(row, dict) or row.get("sha") != revision:
+        return ""
+    commit = row.get("commit")
+    committer = commit.get("committer") if isinstance(commit, dict) else None
+    stamp = committer.get("date") if isinstance(committer, dict) else None
+    return stamp[:10] if isinstance(stamp, str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z", stamp) else ""
+
+
 def _release_highlights(body):
     """Keep a small plain-text excerpt from published release notes."""
     if not isinstance(body, str):

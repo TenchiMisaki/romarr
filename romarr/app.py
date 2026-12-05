@@ -12585,7 +12585,11 @@ def make_handler(service: ROMarr):
                     state, message = "current", "You’re up to date."
                 else:
                     state, message = "available", "Different PR build on GitHub."
-                return self._json(200, {"state": state, "message": message})
+                result = {"state": state, "message": message}
+                if state == "available":
+                    result["latest_revision"] = latest
+                    result["latest_date"] = release_controls.preview_commit_date(repository, latest)
+                return self._json(200, result)
             if route.path == "/api/v1/update":
                 return self._json(200, service.update_status())
             if route.path == "/api/v1/asset":

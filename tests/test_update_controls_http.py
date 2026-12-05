@@ -51,10 +51,20 @@ def test_preview_check_reports_the_installed_pull_request(endpoint, monkeypatch,
         return pull_state, revision
 
     monkeypatch.setattr(release_controls, "preview_revision", preview_revision)
+    def preview_commit_date(repository, latest):
+        assert (repository, latest) == ("Example/romarr", "b" * 40)
+        return "2026-12-04"
+
+    monkeypatch.setattr(release_controls, "preview_commit_date", preview_commit_date)
     response = requests.get(endpoint + "/api/v1/update/pr-preview/check",
                             headers={"X-Api-Key": "test-update-owner"}, timeout=5)
     assert response.status_code == 200
     assert response.json()["state"] == expected
+    if expected == "available":
+        assert response.json()["latest_revision"] == "b" * 40
+        assert response.json()["latest_date"] == "2026-12-04"
+    else:
+        assert "latest_revision" not in response.json()
 
 
 @pytest.mark.parametrize("channel,tag,expected", [

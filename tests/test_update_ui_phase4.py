@@ -3392,7 +3392,8 @@ return {releaseReads,selected:select.value,
 def test_lxc_catalogue_only_keeps_an_offer_for_the_selected_channel(beta_available):
     """A late catalogue must invalidate an offer when it replaces the selection."""
     result = _update_actions("""
-let finishCatalogue, applyCalls=0;
+let finishCatalogue, finishCheck, applyCalls=0;
+const checked=new Promise(resolve=>{finishCheck=resolve;});
 const catalogue=new Promise(resolve=>{finishCatalogue=resolve;});
 const j=async url=>{
   if(url==='/api/v1/update'){
@@ -3404,27 +3405,23 @@ const j=async url=>{
     }});
   }
   if(url==='/api/v1/update/releases?channel=alpha')return catalogue;
-  if(url.endsWith('/lxc/check'))return {ok:true,channel:'beta',tag:'v1.9.0-beta.1',
-    label:'v1.9.0-beta.1',revision:'a'.repeat(40),receipt:'b'.repeat(32)};
+  if(url.endsWith('/lxc/check'))return checked;
   if(url.endsWith('/lxc/apply')){applyCalls++;return {ok:true};}
   return data;
 };
 globalThis.confirm=()=>true;
 """, """
-const apply=$('#up-lxc-apply'), check=$('#up-lxc-check');
-await click('#up-lxc-check');
-const wasOffered=!apply.hidden;
+const switching=click('#up-lxc-check');
+await new Promise(resolve=>setImmediate(resolve));
 finishCatalogue({items:data.beta_available?[{stage:'stable'},{stage:'beta'}]:[{stage:'stable'}]});
 await new Promise(resolve=>setImmediate(resolve));
-const verdict={wasOffered,selected:$('#up-lxc-channel').value,offerVisible:!apply.hidden,
-  checkVisible:!check.hidden};
-if(!data.beta_available)await click('#up-lxc-apply');
-return {...verdict,applyCalls};
+finishCheck({ok:true,channel:'beta',tag:'v1.9.0-beta.1',label:'v1.9.0-beta.1',
+  revision:'a'.repeat(40),receipt:'b'.repeat(32)});
+await switching;
+return {selected:$('#up-lxc-channel').value,applyCalls};
 """, _payload(lxc_channel_switch=True, beta_available=beta_available))
-    assert result == {
-        "wasOffered": True, "selected": "beta" if beta_available else "stable",
-        "offerVisible": beta_available, "checkVisible": not beta_available, "applyCalls": 0,
-    }
+    assert result == {"selected": "beta" if beta_available else "stable",
+                      "applyCalls": int(beta_available)}
 
 
 @pytest.mark.parametrize("message,expected", [
@@ -3464,19 +3461,17 @@ const j=async url=>url.endsWith('/lxc/check')?{
   ok:true,receipt:'b'.repeat(32),channel:data.selected,tag:data.tag,revision:'a'.repeat(40),label,
 }:data;
 """, """
-const channel=$('#up-lxc-channel'),check=$('#up-lxc-check'),apply=$('#up-lxc-apply');
+const channel=$('#up-lxc-channel'),check=$('#up-lxc-check');
 channel.value=data.selected;
 await click('#up-lxc-check');
-const replaced=check.hidden&&!apply.hidden;
-await click('#up-lxc-apply');
 const status=$('#up-lxc-status').innerHTML;
 channel.value=data.selected==='stable'?'beta':'stable';
 channel.onchange();
-return {status,extra:$('#page').innerHTML.includes('id="up-lxc-message"'),prompt,replaced,
-  reset:!check.hidden&&apply.hidden&&!$('#up-lxc-status').innerHTML};
+return {status,extra:$('#page').innerHTML.includes('id="up-lxc-message"'),prompt,
+  reset:!check.disabled&&!$('#up-lxc-status').innerHTML};
 """, _payload(lxc_channel_switch=True, selected=channel, tag=tag, worker_reserved=False))
     assert result["status"] == expected and not result["extra"]
-    assert result["replaced"] and result["reset"]
+    assert result["reset"]
     if channel != "stable" and tag:
         assert tag not in result["status"]
     assert (tag or "Nightly " + "a" * 40) in result["prompt"]
@@ -3619,19 +3614,17 @@ const j=async(url,options)=>{
 """, """
 $('#up-lxc-channel').value='beta';
 await click('#up-lxc-check');
-const offered=$('#up-lxc-apply').hidden===false;
-await click('#up-lxc-apply');
 const cancelled=calls.length===1;
 allowLxcInstall=true;
-await click('#up-lxc-apply');
-return {offered,cancelled,calls,running:$('#up-version-comparison').innerHTML};
+await click('#up-lxc-check');
+return {cancelled,calls,running:$('#up-version-comparison').innerHTML};
 """, _payload(
         lxc_channel_switch=True, worker_reserved=False,
         install={"kind": "none", "method": "lxc", "can_apply": False},
         settings={"update_channel": "stable", "update_channel_managed": True},
     ))
-    assert result["offered"] and result["cancelled"]
-    assert result["calls"] == [{"channel": "beta"}, {
+    assert result["cancelled"]
+    assert result["calls"] == [{"channel": "beta"}, {"channel": "beta"}, {
         "receipt": "b" * 32, "channel": "beta", "tag": "v1.9.0-beta.1",
         "revision": "a" * 40, "confirm": True,
     }]
@@ -3658,9 +3651,9 @@ return {channel:channel.value,
   showsInstalledBuild:$('#up-version-comparison').innerHTML.includes('<span>Installed build</span><strong>1.8.1</strong>'),
   showsChannelCopy:lxcCard.includes('aria-label="LXC channel"')&&lxcCard.includes('Switch LXC Channel')
     &&lxcCard.includes('Choose a different channel and click Switch now.')
-    &&lxcCard.includes('>Confirm switch</button>'),
+    &&!lxcCard.includes('>Confirm switch</button>'),
   cleanCopy:!lxcCard.includes('<strong>')&&!lxcCard.includes('Installed build'),
-  message:$('#up-lxc-status').innerHTML,extra:$('#page').innerHTML.includes('id="up-lxc-message"'),hidden:$('#up-lxc-apply').hidden};
+  message:$('#up-lxc-status').innerHTML,extra:$('#page').innerHTML.includes('id="up-lxc-message"')};
 """, _payload(
         lxc_channel_switch=True, worker_reserved=False, selected_channel=channel,
         install={"kind": "none", "method": "lxc", "can_apply": False},
@@ -3671,7 +3664,7 @@ return {channel:channel.value,
     assert not result.pop("message")
     assert result == {
         "channel": channel, "showsInstalledBuild": True, "showsChannelCopy": True,
-        "cleanCopy": True, "hidden": True, "extra": False,
+        "cleanCopy": True, "extra": False,
     }
 
 
@@ -3694,7 +3687,6 @@ const j=async(url,options)=>{
 """, """
 $('#up-lxc-channel').value='beta';
 await click('#up-lxc-check');
-await click('#up-lxc-apply');
 await click('#up-lxc-check');
 return {summary:$('#up-update-actions').innerHTML,lxcChecks};
 """, _payload(
@@ -4007,8 +3999,7 @@ return {inspect:$('#up-pr-inspection-message').innerHTML,release:$('#up-release-
     assert not got["release"]
 
 
-@pytest.mark.parametrize("expiry", ["timer", "in_confirmation"])
-def test_lxc_offer_expires_without_submitting_the_receipt(expiry):
+def test_lxc_switch_receipt_expires_during_confirmation():
     """An expired offer restores Check now, including during a confirmation."""
     got = _update_actions("""
 let time=1000, applies=0;
@@ -4021,24 +4012,13 @@ const j=async url=>{
   return data;
 };
 """, """
-const check=$('#up-lxc-check'), apply=$('#up-lxc-apply');
+const check=$('#up-lxc-check');
 $('#up-lxc-channel').value='stable';
 await click('#up-lxc-check');
-const shown=check.hidden&&!apply.hidden;
-const expiry=timers.find(timer=>timer.delay===2000);
-if(data.expiry==='timer'){
-  time+=2000;
-  expiry.callback();
-}else{
-  await click('#up-lxc-apply');
-}
-return {shown,scheduled:!!expiry,restored:!check.hidden&&apply.hidden,applies,
-  status:$('#up-lxc-status').innerHTML};
-""", _payload(lxc_channel_switch=True, worker_reserved=False, expiry=expiry),
-        timer="const timers=[];const setTimeout=(callback,delay)=>{timers.push({callback,delay});};")
-    assert got["shown"] and got["scheduled"] and got["restored"]
-    assert not got["applies"]
-    assert "This LXC check expired. Click Check now again." in got["status"]
+return {restored:!check.disabled,applies,status:$('#up-lxc-status').innerHTML};
+""", _payload(lxc_channel_switch=True, worker_reserved=False))
+    assert got["restored"] and not got["applies"]
+    assert "The build check expired. Select Switch now to try again." in got["status"]
 
 
 @pytest.mark.parametrize("move_focus", [False, True])
