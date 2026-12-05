@@ -10986,7 +10986,8 @@ RENDER.update=async()=>{
   }
   function restoreCheckFocus(button,focused){
     if(focused!==document.body&&focused!==button)return;
-    const target=['#up-lxc-update','#up-apply','#up-check'].map(selector=>$(selector))
+    const lxcApply=d.lxc_channel_switch?$('#up-lxc-update'):null;
+    const target=[lxcApply,$('#up-apply'),$('#up-check')]
       .find(action=>action&&!action.hidden&&!action.disabled);
     if(target&&!target.disabled&&target!==document.activeElement)target.focus({preventScroll:true});
   }
