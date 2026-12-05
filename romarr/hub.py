@@ -580,7 +580,7 @@ def _installed_plugin_build_at(name: str, revision: str) -> str:
     except (OSError, subprocess.SubprocessError):
         return ""
     if (len(lines) == 2 and lines[0] == revision.lower()
-            and re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}[+-]\d{2}:\d{2}", lines[1])):
+            and re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:Z|[+-]\d{2}:\d{2})", lines[1])):
         return lines[1]
     return ""
 

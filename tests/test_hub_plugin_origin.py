@@ -150,3 +150,17 @@ def test_plugin_metadata_does_not_probe_unrecognized_hosts(monkeypatch, tmp_path
     monkeypatch.setattr(release_controls, "_get", lambda *args, **kwargs: pytest.fail("Unexpected fetch"))
     assert hub.check_plugin_updates()["ok"]
     assert hub.installed_plugin_details()["private"]["update_check"]["status"] == "unavailable"
+
+
+def test_installed_plugin_build_date_requires_the_pinned_revision(monkeypatch, tmp_path):
+    """An exact installed checkout may report either UTC spelling."""
+    revision = "a" * 40
+    git_dir = tmp_path / "plugins" / "example" / ".git"
+    git_dir.mkdir(parents=True)
+    monkeypatch.setattr(hub, "HOME", tmp_path)
+    for timestamp in ("2026-11-22T16:42:34Z", "2026-11-22T16:42:34+00:00"):
+        monkeypatch.setattr(hub.subprocess, "run", lambda *args, **kwargs:
+                            SimpleNamespace(stdout=f"{revision}\n{timestamp}\n"))
+        assert hub._installed_plugin_build_at("example", revision) == timestamp
+        assert hub._installed_plugin_build_at("example", "b" * 40) == ""
+        assert hub._installed_plugin_build_at("../example", revision) == ""
