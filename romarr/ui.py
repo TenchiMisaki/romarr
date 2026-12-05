@@ -10741,11 +10741,11 @@ RENDER.update=async()=>{
         while(currentUpdate()&&Date.now()-record.started<installDeadline){
           const status=await readUpdateStatus(4000);
           if(!currentUpdate())return;
+          if(workerLogOutcome(status?.update_log,record.runId).recovery){
+            failure='The update stopped. Check the self-update log.';
+            break;
+          }
           if(status?.worker_reserved===false){
-            if(workerLogOutcome(status.update_log,record.runId).recovery){
-              failure='The update stopped. Check the self-update log.';
-              break;
-            }
             if(status.lxc_update_result?.startsWith('The LXC update stopped')&&!sameInstalledBuild(status,record)){
               failure='The installation stopped.';
               break;

@@ -4158,3 +4158,30 @@ return {initial,checked,checkOnly,focused,finished,newer,writes,message};
         assert warning == ""
     assert got == {"initial": True, "checked": True, "checkOnly": True, "focused": True,
                    "finished": True, "newer": False, "writes": ["PluginUpdateCheck", "PluginUpdate"]}
+
+
+def test_install_dialog_reports_git_recovery_with_a_retained_reservation():
+    """A matching terminal Git failure needs no idle reservation to be actionable."""
+    result = _update_actions("""
+const heading={}, close={}, note={}, actions={};
+const dialog={isConnected:true,open:false,setAttribute(){},addEventListener(){},
+  querySelector(selector){return {'h2':heading,'[data-install-close]':close,
+    '[data-switch-note]':note,'.update-install-actions':actions}[selector];},
+  showModal(){this.open=true;}};
+const document={body:{append(){}},createElement:()=>dialog};
+const window={addEventListener(){}};
+let pending=JSON.stringify({channel:'stable',version:'1.8.2',runId:'current',started:Date.now()});
+const sessionStorage={getItem:()=>pending,removeItem(){pending=null;},setItem(_,item){pending=item;}};
+const j=async()=>data;
+""", """
+await new Promise(resolve=>setImmediate(resolve));
+return {heading:heading.innerHTML,closeVisible:close.hidden===false,cleared:pending===null};
+""", _payload(
+        worker_reserved=True,
+        install={"kind": "git", "can_apply": True},
+        update_log="START: current; test\nSTATUS: CODE ROLLED BACK; RECOVERY REQUIRED",
+    ))
+    assert result == {
+        "heading": "The update stopped. Check the self-update log.",
+        "closeVisible": True, "cleared": True,
+    }
