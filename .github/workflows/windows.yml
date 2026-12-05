@@ -80,6 +80,7 @@ jobs:
         with:
           python-version: ${{ matrix.python }}
       - name: Prepare the native launcher
+        id: prepare-native
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -90,6 +91,7 @@ jobs:
           & .\scripts\start-windows.ps1 -PythonPath (Get-Command python).Source -DataDirectory $data -LibraryPath $library -VenvDirectory $venv -CheckOnly
           if ($LASTEXITCODE -ne 0) { throw 'Native preparation failed' }
       - name: Test file reports without writing antivirus fixtures
+        id: source-reports
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -125,6 +127,7 @@ jobs:
           }
 
       - name: Prove loopback health, authentication and persisted settings
+        id: native-http
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -305,6 +308,7 @@ jobs:
           "ROMARR_DESKTOP_OUTPUT=$output" | Out-File -FilePath $env:GITHUB_ENV -Append
           "ROMARR_DESKTOP_VERSION=$version" | Out-File -FilePath $env:GITHUB_ENV -Append
       - name: Run the real native EXE with no external Python or Git
+        id: native-exe
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
