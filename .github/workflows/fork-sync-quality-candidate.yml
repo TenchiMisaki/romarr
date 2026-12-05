@@ -165,10 +165,30 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          python -I - <<'PYTHON'
+          from pathlib import Path
+          import re
+
+          archive = r"https://github\.com/BlizzHacker/rom-hub/archive/[0-9a-f]{40}\.tar\.gz"
+          pins = {}
+          for filename in ("Dockerfile", "Dockerfile.browser", "locks/ci.in", "locks/ci.txt"):
+              text = Path(filename).read_text(encoding="utf-8")
+              requirements = re.findall(r'rom-hub[ \t]+@[ \t]+([^"\s]+)', text)
+              if len(requirements) != 1 or not re.fullmatch(archive, requirements[0]):
+                  raise SystemExit(f"{filename} must contain one official ROM Hub commit pin")
+              pins[filename] = requirements[0]
+          if len(set(pins.values())) != 1:
+              raise SystemExit(f"ROM Hub pins disagree: {pins}")
+          print(f"Candidate ROM Hub pin: {pins['locks/ci.txt']}")
+          PYTHON
           sudo apt-get update
           sudo apt-get install -y libarchive-tools p7zip-full unar
-          python -m pip install -r requirements.txt pytest 'mcp==1.30.0' 'playwright==1.62.0'
-          python -m pip install 'rom-hub @ https://github.com/BlizzHacker/rom-hub/archive/2936ffa8861b7768d7888670587ba6e15c8c3929.tar.gz'
+          cat > "$RUNNER_TEMP/romarr-browser-requirements.txt" <<'REQUIREMENTS'
+          playwright==1.62.0 --hash=sha256:ba33bae6a13b3d9d354c751cb618af357d20fe1d57767cbcce52079bbef17ad3
+          greenlet==3.2.4 --hash=sha256:23768528f2911bcd7e475210822ffb5254ed10d71f4028387e5a99b4c6699671 --hash=sha256:d76383238584e9711e20ebe14db6c88ddcedc1829a9ad31a584389463b5aa504
+          pyee==13.0.0 --hash=sha256:48195a3cddb3b1515ce0695ed76036b5ccc2ef3a9f963ff9f77aec0139845498
+          REQUIREMENTS
+          python -m pip install --require-hashes -r locks/ci.txt -r "$RUNNER_TEMP/romarr-browser-requirements.txt"
           python -m playwright install --with-deps chromium
       - name: Run Linux regression and verify required coverage
         shell: bash
