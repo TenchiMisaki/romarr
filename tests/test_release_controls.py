@@ -319,6 +319,7 @@ def test_malformed_preview_marker_is_not_active(tmp_path, value):
 
 @pytest.mark.parametrize("path,value", [("/pulls/201", []), ("/pulls/201", {"number": 201, "head": []}),
     ("/check-runs?", []), ("/check-runs?", {"check_runs": [None], "total_count": 1}),
+    ("/check-runs?", {"check_runs": [{"conclusion": []}], "total_count": 1}),
     ("/status?", []), ("/status?", {"statuses": [None], "total_count": 1})])
 def test_malformed_metadata_fails_with_validation_error(monkeypatch, path, value):
     metadata(monkeypatch)
