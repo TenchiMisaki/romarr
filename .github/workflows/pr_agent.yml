@@ -6,50 +6,47 @@ jobs:
     if: github.repository == 'TenchiMisaki/romarr' && github.ref == 'refs/heads/diagnostic/openrabbit-pr77-model'
     runs-on: ubuntu-24.04
     timeout-minutes: 3
+    concurrency:
+      group: openrabbit-openrouter
+      queue: max
     steps:
       - uses: actions/setup-node@v5
         with:
           node-version: '24'
           package-manager-cache: false
-      - name: Check OpenRouter key metadata and published free endpoints
+      - name: Check OpenRouter recovery with one free completion
         env:
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
         run: |
           node --input-type=module <<'OPENROUTER_METADATA'
           const api = 'https://openrouter.ai/api/v1';
-          const model = 'google/gemma-4-26b-a4b-it:free';
           if (process.env.GITHUB_REPOSITORY !== 'TenchiMisaki/romarr' ||
               process.env.GITHUB_REF !== 'refs/heads/diagnostic/openrabbit-pr77-model' ||
               !process.env.OPENROUTER_API_KEY) {
             throw new Error('Missing expected repository, branch, or credential.');
           }
-          const settings = { redirect: 'error', signal: AbortSignal.timeout(15000) };
-          const [key, endpoints] = await Promise.allSettled([
-            fetch(`${api}/key`, {
-              ...settings,
-              headers: { authorization: `Bearer ${process.env.OPENROUTER_API_KEY}` },
+          const response = await fetch(`${api}/chat/completions`, {
+            method: 'POST',
+            redirect: 'error',
+            signal: AbortSignal.timeout(45000),
+            headers: {
+              authorization: `Bearer ${process.env.OPENROUTER_API_KEY}`,
+              'content-type': 'application/json',
+            },
+            body: JSON.stringify({
+              model: 'openrouter/free',
+              messages: [{ role: 'user', content: 'Reply with the single word OK.' }],
+              max_completion_tokens: 256,
+              stream: false,
             }),
-            fetch(`${api}/models/${model}/endpoints`, settings),
-          ]);
-          if (key.status !== 'fulfilled') throw new Error('Key metadata collection failed.');
-          console.log(`Key metadata HTTP status: ${key.value.status}`);
-          if (!key.value.ok) throw new Error('Unable to verify the Actions credential.');
-          const { data } = await key.value.json();
-          if (typeof data?.is_free_tier !== 'boolean' ||
-              !('limit' in data) || !('limit_remaining' in data)) {
-            throw new Error('Key metadata format unrecognized.');
+          });
+          const body = await response.json().catch(() => ({}));
+          const error = body.error ?? body.choices?.[0]?.error;
+          const sources = ['openrouter_free_tier_per_minute', 'openrouter_free_tier_daily', 'upstream_provider_shared_pool'];
+          const source = sources.includes(error?.metadata?.limit_source) ? error.metadata.limit_source : 'unclassified';
+          console.log(`OpenRouter recovery probe HTTP ${response.status}; source: ${source}.`);
+          if (!response.ok || error || !body.choices?.[0]?.message?.content?.trim()) {
+            throw new Error('Recovery was not verified.');
           }
-          console.log(JSON.stringify({
-            credentialAccepted: true,
-            freeTier: data.is_free_tier,
-            spendingCapConfigured: typeof data.limit === 'number',
-            spendingCapReached: typeof data.limit === 'number' && typeof data.limit_remaining === 'number'
-              ? data.limit_remaining <= 0 : null,
-          }));
-          if (endpoints.status !== 'fulfilled') throw new Error('Model endpoint collection failed.');
-          console.log(`Public model endpoints HTTP status: ${endpoints.value.status}`);
-          if (!endpoints.value.ok) throw new Error('Unable to verify the public model endpoints.');
-          const listing = await endpoints.value.json();
-          if (!Array.isArray(listing.data?.endpoints)) throw new Error('Model endpoint format unrecognized.');
-          console.log(`Published endpoints for ${model}: ${listing.data.endpoints.length}`);
+          console.log('PASS: One free OpenRouter request returned usable output.');
           OPENROUTER_METADATA
