@@ -437,3 +437,13 @@ def test_pr_inspection_explains_ineligible_target(monkeypatch, state, branch, me
     row["base"]["ref"] = branch
     with pytest.raises(ValueError, match=message):
         controls.inspect_pr(201)
+
+def test_release_highlights_use_published_notes(monkeypatch):
+    monkeypatch.setattr(controls, "_get", lambda path: [{
+        "tag_name": "v1.9.0",
+        "body": "Download instructions\n\n## Highlights\n"
+                "- Better [release browsing](https://example.com)\n"
+                "- Clearer update status\n\n## Contributors\n- Example",
+    }])
+    rows = controls.releases("stable")
+    assert rows[0]["highlights"] == ["Better release browsing", "Clearer update status"]

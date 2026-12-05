@@ -226,6 +226,34 @@ def preview_revision(repository, number, ref_kind):
     return state, latest
 
 
+def _release_highlights(body):
+    """Keep a small plain-text excerpt from published release notes."""
+    if not isinstance(body, str):
+        return []
+    lines = body[:16000].splitlines()
+    heading = re.compile(r"^\s*#{1,6}\s+")
+    for index, line in enumerate(lines):
+        title = heading.sub("", line).strip().lower().replace("’", "'")
+        if heading.match(line) and title in {"highlights", "what's changed", "what's new"}:
+            section = lines[index + 1:]
+            end = next((i for i, item in enumerate(section) if heading.match(item)), len(section))
+            if any(item.strip() for item in section[:end]):
+                lines = section[:end]
+                break
+    highlights = []
+    for line in lines:
+        line = line.strip()
+        if not line or heading.match(line) or line.startswith(("<!--", "![", "**Full Changelog**")):
+            continue
+        line = re.sub(r"^(?:[-*+] |\d+\. )", "", line)
+        line = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", line)
+        if line:
+            highlights.append(line if len(line) <= 240 else line[:239].rstrip() + "…")
+        if len(highlights) == 5:
+            break
+    return highlights
+
+
 def releases(channel="stable"):
     """Inspect at most three pages (180 releases) for the selected stability stage."""
     if channel not in RANK:
@@ -248,7 +276,8 @@ def releases(channel="stable"):
             continue
         result.append({"tag": tag, "stage": kind, "name": str(row.get("name") or tag)[:200],
                        "url": "https://github.com/" + REPO + "/releases/tag/" + tag,
-                       "published": str(row.get("published_at") or "")[:40]})
+                       "published": str(row.get("published_at") or "")[:40],
+                       "highlights": _release_highlights(row.get("body"))})
     return sorted(result, key=lambda row: version_key(row["tag"]), reverse=True)
 
 

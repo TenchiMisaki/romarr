@@ -229,7 +229,7 @@ def test_update_page_git_eligible_keeps_manual_action():
     assert '<span id="up-check-indicator" aria-hidden="true"></span>' in header
 
 
-@pytest.mark.parametrize("result, finished", [("available", "current"), ("error", "warning")])
+@pytest.mark.parametrize("result, finished", [("available", ""), ("current", "current"), ("error", "warning")])
 def test_update_check_replaces_the_heading_and_keeps_only_icon_by_button(result, finished):
     rendered = _update_actions("""
 const document={activeElement:null,body:{}};
@@ -249,7 +249,7 @@ const spinner=$('#up-check-indicator').innerHTML;
 const runningText=$('#up-msg').innerHTML;
 const runningHeading=$('#up-update-heading').innerHTML;
 finish(data.result==='error'?{ok:false,state:'error',error:'Could not check releases.'}:
-  {ok:true,state:'available'});
+  {ok:true,state:data.result});
 await checking;
 return {spinner,runningText,runningHeading,icon:$('#up-check-indicator').innerHTML,
   heading:$('#up-update-heading').innerHTML,message:$('#up-msg').innerHTML};
@@ -258,9 +258,12 @@ return {spinner,runningText,runningHeading,icon:$('#up-check-indicator').innerHT
     assert "Checking for Updates…" in rendered["runningHeading"]
     assert "Up to date" not in rendered["runningHeading"]
     assert not rendered["runningText"]
-    assert f'data-state="{finished}" aria-hidden="true">' in rendered["icon"]
-    assert ("✓" if finished == "current" else "✕") in rendered["icon"]
-    message = "New Update Available" if result == "available" else "Could not check releases."
+    if finished:
+        assert f'data-state="{finished}" aria-hidden="true">' in rendered["icon"]
+        assert ("✓" if finished == "current" else "✕") in rendered["icon"]
+    else:
+        assert not rendered["icon"]
+    message = {"available": "New Update Available", "current": "Updates", "error": "Could not check releases."}[result]
     assert message in rendered["heading"] + rendered["message"]
     assert message not in rendered["icon"]
 
@@ -293,9 +296,9 @@ return {before,after:$('#up-check-indicator').innerHTML,heading:$('#up-update-he
     assert 'data-state="checking"' not in checking
 
 
-@pytest.mark.parametrize("enabled, label", [(True, "Paused"), (False, "OFF")])
+@pytest.mark.parametrize("enabled", [True, False])
 @pytest.mark.parametrize("kind", ["none", "git", "docker"])
-def test_pr_build_auto_install_status_reflects_the_saved_preference(kind, enabled, label):
+def test_pr_build_auto_install_status_is_off(kind, enabled):
     """Build provenance identifies a preview even without an in-app preview record."""
     html = _update(_payload(
         build={"type": "development", "source_repository": "TenchiMisaki/romarr",
@@ -307,8 +310,8 @@ def test_pr_build_auto_install_status_reflects_the_saved_preference(kind, enable
         plugins={"test-plugin": {"version": "1.0.0"}},
     ))["html"]
     row = html.split("Install ROMarr updates automatically</th>", 1)[1].split("</tr>", 1)[0]
-    assert f">{label}</span>" in row
-    assert ("Automatic installation is paused during a pull request preview." in row) == enabled
+    assert ">OFF</span>" in row
+    assert "Automatic installation is off during a pull request preview." in row
     plugin_row = html.split("Update ROM Hub plugins automatically</th>", 1)[1].split("</tr>", 1)[0]
     assert ">ON</span>" in plugin_row
     assert 'id="up-apply"' not in html
@@ -3315,6 +3318,7 @@ def test_github_error_moves_to_the_most_recent_update_action():
 const failure='Update check failed';
 const j=async url=>url==='/api/v1/update'?data:{error:failure};
 """, """
+$('#up-lxc-channel').value='stable';
 await click('#up-lxc-check');
 const lxcOnly=$('#up-lxc-status').innerHTML.includes('Update Check Failed')&&!$('#page').innerHTML.includes('id="up-lxc-message"');
 await click('#up-releases');
@@ -3429,14 +3433,14 @@ const j=async()=>data;
 return {html:$('#up-settings-card').innerHTML};
 """, _payload(lxc_channel_switch=True, install={"kind": "git", "can_apply": False}))
     assert '<td>Manual</td>' in result["html"]
-    assert result["html"].count('Use Switch LXC channel below to install updates.') == 2
+    assert result["html"].count('Use Check now for updates or Switch LXC Channel to change channels.') == 2
     assert 'Official upgrade guide' not in result["html"]
 
 
 @pytest.mark.parametrize("channel,tag,expected", [
-    ("stable", "v1.9.0", "New Update Available"),
-    ("beta", "v1.9.0-beta.1", "New Update Available"),
-    ("nightly", "", "New Update Available"),
+    ("stable", "v1.9.0", ""),
+    ("beta", "v1.9.0-beta.1", ""),
+    ("nightly", "", ""),
 ])
 def test_lxc_check_shows_channel_specific_copy_and_confirms_the_exact_build(channel, tag, expected):
     result = _update_actions("""
@@ -3458,7 +3462,7 @@ channel.onchange();
 return {status,extra:$('#page').innerHTML.includes('id="up-lxc-message"'),prompt,replaced,
   reset:!check.hidden&&apply.hidden&&!$('#up-lxc-status').innerHTML};
 """, _payload(lxc_channel_switch=True, selected=channel, tag=tag, worker_reserved=False))
-    assert expected in result["status"] and not result["extra"]
+    assert result["status"] == expected and not result["extra"]
     assert result["replaced"] and result["reset"]
     if channel != "stable" and tag:
         assert tag not in result["status"]
@@ -3640,8 +3644,8 @@ const lxcCard=$('#page').innerHTML.split('id="up-lxc-section"')[1].split('</sect
 return {channel:channel.value,
   showsInstalledBuild:$('#up-version-comparison').innerHTML.includes('<span>Installed build</span><strong>1.8.1</strong>'),
   showsChannelCopy:lxcCard.includes('aria-label="LXC channel"')&&lxcCard.includes('Switch LXC Channel')
-    &&lxcCard.includes('Choose a channel below and click Check now.')
-    &&lxcCard.includes('click Update now at the top of this page.'),
+    &&lxcCard.includes('Choose a different channel and click Switch now.')
+    &&lxcCard.includes('>Confirm switch</button>'),
   cleanCopy:!lxcCard.includes('<strong>')&&!lxcCard.includes('Installed build'),
   message:$('#up-lxc-status').innerHTML,extra:$('#page').innerHTML.includes('id="up-lxc-message"'),hidden:$('#up-lxc-apply').hidden};
 """, _payload(
@@ -3729,20 +3733,20 @@ return {first,last,returned,beforeSwitch,cleared,switched,requests,empty:$('#up-
 """, _payload(rows=[{"tag": f"v2.0.{index}", "stage": "stable",
                       "url": f"https://github.com/BlizzHacker/romarr/releases/tag/v2.0.{index}"}
                      for index in range(7, 0, -1)]))
-    assert result["first"]["html"].count("<li>") == 5
-    assert re.findall(r'<a[^>]*>(v[\d.]+)', result["first"]["html"]) == [
+    assert result["first"]["html"].count('<li class="update-release-details">') == 5
+    assert re.findall(r'<strong>(v[\d.]+)', result["first"]["html"]) == [
         "v2.0.7", "v2.0.6", "v2.0.5", "v2.0.4", "v2.0.3",
     ]
     assert result["first"]["range"] == "1–5 of 7"
     assert result["first"]["newer"] and not result["first"]["older"]
-    assert result["last"]["html"].count("<li>") == 2
-    assert re.findall(r'<a[^>]*>(v[\d.]+)', result["last"]["html"]) == ["v2.0.2", "v2.0.1"]
+    assert result["last"]["html"].count('<li class="update-release-details">') == 2
+    assert re.findall(r'<strong>(v[\d.]+)', result["last"]["html"]) == ["v2.0.2", "v2.0.1"]
     assert result["last"]["range"] == "6–7 of 7"
     assert result["last"]["older"] and not result["last"]["newer"]
     assert result["returned"] == result["first"]
     assert result["beforeSwitch"] == result["last"]
     assert result["cleared"] and result["requests"] == 4
-    assert re.findall(r'<a[^>]*>(v[\d.]+)', result["switched"]["html"]) == [
+    assert re.findall(r'<strong>(v[\d.]+)', result["switched"]["html"]) == [
         "v3.0.7", "v3.0.6", "v3.0.5", "v3.0.4", "v3.0.3",
     ]
     assert result["switched"]["range"] == "1–5 of 7"
@@ -3774,7 +3778,7 @@ return {calls,heading:$('#up-update-heading').innerHTML,
     assert "Updates</h2>" in result["heading"]
     assert "<span>Installed build</span><strong>Development</strong>" in result["identity"]
     assert "<span>Source revision</span>" in result["identity"] and "aaaaaaaa" in result["identity"]
-    assert 'data-state="current"' in result["status"] and "Up to Date" in result["status"]
+    assert 'data-state="current"' in result["status"] and "Updates" in result["status"]
     assert not result["apply"]
 
 
@@ -3812,7 +3816,7 @@ return {before,after:{reads,blocked:$('#up-plugins').disabled},
     ), plugin_update=True)
     assert result["before"] == {"reads": 1, "blocked": True}
     assert result["after"] == {"reads": 2, "blocked": False}
-    assert "Up to Date" in result["status"]
+    assert "Updates" in result["status"]
 
 
 def test_channel_save_clears_the_previous_inline_release_verdict():

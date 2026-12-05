@@ -677,8 +677,8 @@ html:not(.sidebar-ready):has(#fallback-accent-5:checked){--accent:#7bd88f;}
 #up-poll-msg:not(:empty){margin-top:4px}
 .update-check-row{display:flex;align-items:center;align-self:center;justify-content:flex-end;gap:10px;min-width:0;max-width:100%}
 .update-head:has(#up-apply:not(:disabled),#update-heading[data-installing]) .update-check-row,
-.update-check-row:has(#up-lxc-apply:not([hidden])) :is(#up-check-indicator,#up-check-button),
-#up-lxc-apply[hidden]{display:none}
+.update-check-row:has(#up-lxc-update:not([hidden])) :is(#up-check-indicator,#up-check-button),
+#up-lxc-update[hidden]{display:none}
 .update-check-row .btn{white-space:nowrap}
 #up-lxc-section h4{margin-bottom:10px}
 .update-check-label{color:var(--fg-2);font:inherit;font-size:12px;font-weight:400;white-space:nowrap}
@@ -773,6 +773,10 @@ html:not(.sidebar-ready):has(#fallback-accent-5:checked){--accent:#7bd88f;}
 .update-result-options :is(a,button):hover{background:var(--surface)}
 .update-result-options :is(a,button):focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
 .update-result-options span{color:var(--fg-2)}
+.update-release-heading{display:inline-flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;max-width:100%;overflow-wrap:anywhere}
+.update-release-details{padding:8px;border-bottom:1px solid var(--line)}
+.update-release-details summary{cursor:pointer}
+.update-release-details ul{padding-inline-start:20px;overflow-wrap:anywhere}
 .update-pr-card{display:grid;grid-template-columns:minmax(0,1fr);gap:6px;padding:12px}
 .update-pr-card h4{margin:0 0 4px}
 .update-pr-install{padding-block-start:8px}
@@ -9951,7 +9955,8 @@ RENDER.update=async()=>{
     const remaining=CHECK_MINIMUM_MS-(performance.now()-started);
     if(remaining>0)return new Promise(resolve=>setTimeout(resolve,remaining));
   };
-  let topCheckPending=false;
+  let topCheckPending=false, manualResultCurrent=false;
+  let prepareLxcUpdate=null, clearLxcUpdate=null, syncLxcSwitch=null;
   let manualCheckPending=false, channelSavePending=false, applyPending=false, previewPending=false;
   let pendingInstallTarget=null, updatedTarget=null;
   let freshCheckRequired=false, freshCheckAfter='', freshCheckRequest='', checkRecovery=null;
@@ -10021,8 +10026,7 @@ RENDER.update=async()=>{
     return candidate?{channel,candidate,check_id:receipt}:null;
   };
   const automatic=(settings,install,preview)=>{
-    if(preview&&settings.auto_update===true)return 'Paused';
-    if(preview&&settings.auto_update===false)return 'OFF';
+    if(preview)return 'OFF';
     if(!install.method&&(!install.kind||install.kind==='none'))return 'Unknown';
     if(install.can_apply!==true)return 'N/A';
     if(['nightly','rc','beta','alpha'].includes(settings.update_channel))return 'N/A';
@@ -10032,8 +10036,8 @@ RENDER.update=async()=>{
   };
   const automaticDetail=(label,settings,install,preview)=>{
     if(label==='ON')return 'Automatic Stable updates are enabled. Installation requires an active ROMarr systemd service.';
+    if(preview)return 'Automatic installation is off during a pull request preview.';
     if(label==='OFF')return 'Automatic installation is off.';
-    if(preview&&label==='Paused')return 'Automatic installation is paused during a pull request preview.';
     if(install.method==='windows')return 'On Windows, install ROMarr updates manually.';
     if(install.kind==='docker')return 'Update the container image from your Docker host.';
     if(label==='Unknown')return 'ROMarr couldn’t verify automatic update support.';
@@ -10139,6 +10143,10 @@ RENDER.update=async()=>{
       unknown:'Update Status Unverified',never_checked:'Update Check Pending',checking:'Checking for Updates'};
     const build=data.build||{};
     const previewBuild=hasUpdateBuildIdentity(build)&&build.type==='development'&&build.source_ref.startsWith('refs/pull/');
+    if(!previewBuild&&state!=='current'&&manualResultCurrent){
+      manualResultCurrent=false;
+      paintCheckIndicator('');
+    }
     if(updatedTarget&&(updatedTarget.channel!==channel||updatedTarget.runningVersion!==data.running_version
         ||updatedTarget.runningRevision!==runningBuildRevision(data)))updatedTarget=null;
     const completedTarget=state==='unknown'&&stale&&!previewBuild&&!data.preview?updatedTarget:null;
@@ -10200,7 +10208,7 @@ RENDER.update=async()=>{
     const mobilePause=auto==='Paused'?'<span class="update-pause-mobile">'+esc(autoDetail)+'</span>':'';
     const packageDetail=packageDetails[method];
     const methodDetail=managedContainerGuide||packageDetail?.[0]||(method==='lxc'?(data.lxc_channel_switch
-      ?'Use Switch LXC channel below to install updates.':'Run the Proxmox LXC updater.')
+      ?'Use Check now for updates or Switch LXC Channel to change channels.':'Run the Proxmox LXC updater.')
       :canApply?'Select Update now when an update is available. The ROMarr systemd service must be active.'
       :method==='git'?'Install updates using your original setup. In-app updates require Git and systemd tools.'
       :method==='docker'?'Update the container image from your Docker host.'
@@ -10208,10 +10216,10 @@ RENDER.update=async()=>{
     const methodLinks=packageDetail?.[1]||(kind==='Unknown installation'?' '+upgradeGuide:'');
     const mobileMethod=managedContainer||packageDetail||methodLinks||method==='git'||method==='lxc'
       ?'<span class="update-package-mobile">'+esc(methodDetail)+methodLinks+'</span>':'';
-    const offeredTarget=!updateRunning&&!previewBuild&&canApply&&!freshCheckRequired&&verdict.state==='available'
+    const offeredTarget=!data.lxc_channel_switch&&!updateRunning&&!previewBuild&&canApply&&!freshCheckRequired&&verdict.state==='available'
       &&!check.in_progress&&!data.preview?displayedTarget(data):null;
     const installReady=offeredTarget&&!applyBlocked();
-    const heading=topCheckPending?'Checking for Updates…':updateRunning?'Updating ROMarr':completedTarget?'Up to Date':previewBuild?'Updates':labels[state];
+    const heading=topCheckPending?'Checking for Updates…':updateRunning?'Updating ROMarr':completedTarget?'Up to Date':previewBuild||state==='current'&&manualResultCurrent?'Updates':labels[state];
     $('#up-update-heading').innerHTML='<h2 id="update-heading"'+(updateRunning?' data-installing':'')+'>'
       +esc(heading)+'</h2>'
       +(updateRunning?'<span class="update-check-icon update-install-spinner" data-state="checking" aria-hidden="true"></span>':'')
@@ -10270,20 +10278,20 @@ RENDER.update=async()=>{
   const shell='<section class="card update-overview" aria-label="Updates"><div class="update-head">'
     +'<div class="update-heading-group"><div id="up-update-heading" aria-live="polite"></div><div id="up-msg" role="status" aria-live="polite"></div><div id="up-poll-msg" role="status" aria-live="polite"></div><div id="up-lxc-status" role="status"></div><div id="up-lxc-result" role="status"></div></div>'
     +'<div class="update-check-row"><span id="up-check-indicator" aria-hidden="true"></span><div id="up-check-button"></div>'
-    +(d.lxc_channel_switch?'<button class="btn" id="up-lxc-apply" hidden>Update now</button>':'')+'</div>'
+    +(d.lxc_channel_switch?'<button class="btn" id="up-lxc-update" hidden>Update now</button>':'')+'</div>'
     +'<div id="up-update-actions" class="row"></div>'
     +'</div>'
     +'<div id="up-version-comparison"></div></section><div id="up-settings-card"></div>';
   $('#page').innerHTML=shell
     +(d.lxc_channel_switch?'<section class="card" id="up-lxc-section" aria-labelledby="up-lxc-heading">'
       +'<h3 id="up-lxc-heading">How to Update ROMarr in Proxmox LXC</h3>'
-      +'<p class="help">Choose a channel below and click Check now. If ROMarr finds a build, click Update now at the top of this page.</p>'
+      +'<p class="help">Choose a different channel and click Switch now. ROMarr will ask you to confirm the build before installing it.</p>'
       +'<p class="help">If no build is available, use the '+upgradeGuide+'.</p>'
       +'<h4>Switch LXC Channel</h4><div class="update-lxc-controls">'
       +'<select id="up-lxc-channel" aria-label="LXC channel">'
       +channels.map(([value,label])=>'<option value="'+value+'"'
         +(value===d.settings?.update_channel?' selected':'')+'>'+label+'</option>').join('')
-      +'</select><div class="update-lxc-action"><button class="btn ghost" id="up-lxc-check">Check now</button></div></div></section>':'')
+      +'</select><div class="update-lxc-action"><button class="btn ghost" id="up-lxc-check">Switch now</button><button class="btn" id="up-lxc-apply" hidden>Confirm switch</button></div></div></section>':'')
     +'<details class="card adv update-advanced"><summary>Advanced: Release Channels &amp; PR Previews</summary>'
     +(browseOnly()
       ?'<div class="update-advanced-section"><h3>Browse Releases by Channel</h3><p class="help">Choose a channel to see its published releases.</p>'
@@ -10354,7 +10362,7 @@ RENDER.update=async()=>{
     }else if(gitHubFailureTarget===selector)gitHubFailureTarget='';
     message.removeAttribute?.('title');
     if(selector==='#up-msg'){
-      const tone=bad?'warning':state==='checking'?'checking':['available','current'].includes(state)||state&&text?'current':'';
+      const tone=bad?'warning':state==='checking'?'checking':state==='current'?'current':'';
       paintCheckIndicator(tone);
       const messageClass=bad?'update-action-error':screenReaderOnly?'update-check-status-text':'';
       const tag=screenReaderOnly?'p':'h2';
@@ -10561,6 +10569,7 @@ RENDER.update=async()=>{
   };
   const showTopCheck=()=>{
     topCheckPending=true;
+    manualResultCurrent=false;
     $('#up-update-heading').innerHTML='<h2 id="update-heading">Checking for Updates…</h2>';
     say('',false,'#up-poll-msg');
     say('',false,'#up-lxc-status');
@@ -10589,7 +10598,7 @@ RENDER.update=async()=>{
     syncAdvancedActions();
     button.disabled=true;
     const started=topCheck?performance.now():null;
-    if(topCheck)showTopCheck();
+    if(topCheck){clearLxcUpdate?.();showTopCheck();}
     else say(manualCheck?'Checking for updates…':'',false,selector,manualCheck?'checking':'');
     if(target){
       pendingInstallTarget=target;
@@ -10635,6 +10644,13 @@ RENDER.update=async()=>{
       }
       const completed=name==='UpdateCheck'&&result.ok!==false&&['available','current'].includes(result.state);
       const inlineResult=completed&&selector==='#up-msg';
+      if(topCheck){
+        manualResultCurrent=inlineResult&&result.state==='current';
+        if(inlineResult&&result.state==='available'&&d.settings?.update_channel_managed===true){
+          await prepareLxcUpdate?.(displayedTarget(d));
+          if(!currentUpdate())return;
+        }
+      }
       const text=inlineResult?(result.state==='available'?'Update available.':'ROMarr is up to date.')
         :completed?'Update check complete.':result.error||result.message||'Done.';
       say(text,result.ok===false&&!result.busy,selector,inlineResult?result.state:'',false,action,inlineResult);
@@ -10704,8 +10720,9 @@ RENDER.update=async()=>{
       if(help)help.hidden=toolsAvailable;
     }
     if(preview)preview.disabled=previewBlocked||!canInstall(d.install)||!!d.preview;
-    const lxcApply=$('#up-lxc-apply');
+    const lxcApply=$('#up-lxc-update');
     if(lxcApply&&!lxcApply.hidden)lxcApply.disabled=applyBlocked();
+    syncLxcSwitch?.();
     syncPluginActions();
   }
   function restoreCheckFocus(button,focused){
@@ -10735,7 +10752,7 @@ RENDER.update=async()=>{
         if(!currentUpdate())return;
         await finishCheckFeedback(started);
         if(!currentUpdate())return;
-        const label={available:'New Update Available',current:'Up to Date'}[result.state]||result.message;
+        const label={available:'New Update Available',current:'Updates'}[result.state]||result.message;
         say(label,false,'#up-msg',result.state,false,action);
       }catch(error){
         if(!currentUpdate())return;
@@ -11123,6 +11140,14 @@ RENDER.update=async()=>{
     }).catch(error=>{releaseCatalogue=null;throw error;});
   if(d.lxc_channel_switch){
     const channel=$('#up-lxc-channel'), check=$('#up-lxc-check'), apply=$('#up-lxc-apply');
+    const topApply=$('#up-lxc-update');
+    const sameChannel=()=>d.settings?.update_channel_managed===true&&channel.value===d.settings.update_channel;
+    syncLxcSwitch=()=>{
+      const blocked=operationBlocked(true);
+      channel.disabled=blocked;
+      check.disabled=blocked||sameChannel()||!channel.value;
+      apply.disabled=applyBlocked()||sameChannel();
+    };
     const lxcStatus=(text,bad=false,action=gitHubAction)=>say(text,bad,'#up-lxc-status','',false,action);
     let availableLxcStages=new Set();
     const setChannelAvailability=items=>{
@@ -11144,6 +11169,34 @@ RENDER.update=async()=>{
     let offer=null, offerTimer=null;
     const lxcRequest=(path,body)=>updateRequest('/api/v1/update/lxc/'+path,
       {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+    let topOffer=null, topOfferTimer=null;
+    clearLxcUpdate=()=>{
+      clearTimeout(topOfferTimer);
+      topOffer=null;
+      topApply.hidden=true;
+    };
+    prepareLxcUpdate=async target=>{
+      if(!target||target.channel!==d.settings?.update_channel)return;
+      if(offer)reset();
+      const started=Date.now();
+      const result=await lxcRequest('check',{channel:target.channel});
+      if(!currentUpdate()||d.settings?.update_channel!==target.channel)return;
+      const revisionMatches=target.channel==='nightly'?result.revision===target.candidate:
+        typeof result.tag==='string'&&result.tag.replace(/^v/,'')===String(target.candidate).replace(/^v/,'');
+      if(!result.ok||result.channel!==target.channel||!revisionMatches||
+          !validSha(result.revision)||!validPreviewGuard(result.receipt))return;
+      const ttl=Number.isFinite(result.expires_in)&&result.expires_in>0?result.expires_in:300;
+      const expiresAt=started+ttl*1000;
+      if(expiresAt<=Date.now())return;
+      topOffer={...result,expiresAt};
+      topApply.hidden=false;
+      topOfferTimer=setTimeout(()=>{
+        if(!currentUpdate())return;
+        const focused=typeof document!=='undefined'&&document.activeElement===topApply;
+        clearLxcUpdate();
+        if(focused)$('#up-check').focus({preventScroll:true});
+      },expiresAt-Date.now());
+    };
     const reset=()=>{
       if(offerTimer!==null){clearTimeout(offerTimer);offerTimer=null;}
       offer=null;
@@ -11156,11 +11209,13 @@ RENDER.update=async()=>{
       const restoreFocus=typeof document!=='undefined'&&document.activeElement===apply;
       reset();
       lxcStatus('This LXC check expired. Click Check now again.');
-      if(restoreFocus)$('#up-check').focus({preventScroll:true});
+      if(restoreFocus)check.focus({preventScroll:true});
     };
-    channel.onchange=reset;
+    channel.onchange=()=>{reset();syncLxcSwitch();};
+    syncLxcSwitch();
     check.onclick=async()=>{
-      if(!currentUpdate()||!d.lxc_channel_switch||operationBlocked(true))return;
+      if(!currentUpdate()||!d.lxc_channel_switch||operationBlocked(true)||sameChannel()||!channel.value)return;
+      clearLxcUpdate();
       const selected=channel.value, action=beginGitHubAction(), started=Date.now();
       reset();
       const restoreFocus=typeof document!=='undefined'&&document.activeElement===check;
@@ -11179,7 +11234,7 @@ RENDER.update=async()=>{
         const remaining=checked.expiresAt-Date.now();
         if(remaining<=0){expire(checked);return;}
         offerTimer=setTimeout(()=>expire(checked),remaining);
-        lxcStatus('New Update Available');
+        lxcStatus('');
         apply.hidden=false;
         apply.disabled=false;
         check.hidden=true;
@@ -11207,14 +11262,15 @@ RENDER.update=async()=>{
         if(currentUpdate()){check.disabled=channel.disabled=false;bindCheck();}
       }
     };
-    apply.onclick=async()=>{
-      const target=offer;
+    const installLxc=async(target,switching)=>{
       if(!currentUpdate()||!d.lxc_channel_switch||!target||applyBlocked())return;
-      if(channel.value!==target.channel){reset();return;}
-      if(Date.now()>=target.expiresAt){expire(target);return;}
+      if(switching&&(channel.value!==target.channel||sameChannel())){reset();return;}
+      if(!switching&&d.settings?.update_channel!==target.channel){clearLxcUpdate();return;}
+      if(Date.now()>=target.expiresAt){if(switching)expire(target);else clearLxcUpdate();return;}
       if(!globalThis.confirm('Install '+target.label+'? ROMarr will restart.'))return;
-      if(Date.now()>=target.expiresAt){expire(target);return;}
+      if(Date.now()>=target.expiresAt){if(switching)expire(target);else clearLxcUpdate();return;}
       applyPending=true;
+      clearLxcUpdate();
       reset();
       $('#up-lxc-result').textContent='';
       lxcStatus('Installing LXC build…');
@@ -11243,6 +11299,8 @@ RENDER.update=async()=>{
         }
       }
     };
+    apply.onclick=()=>installLxc(offer,true);
+    topApply.onclick=()=>installLxc(topOffer,false);
   }
   const channelSelect=$('#up-channel'), releaseButton=$('#up-releases'), releaseList=$('#up-release-list');
   const releaseBox=$('#up-release-box'), nightlyGuidance=$('#up-nightly-guidance');
@@ -11254,7 +11312,12 @@ RENDER.update=async()=>{
     const visible=releaseRows.slice(releaseOffset,releaseOffset+releasesPerPage);
     releaseBox.hidden=!visible.length;
     releaseList.innerHTML=visible.length?'<ul class="update-result-options">'+visible.map(r=>
-      '<li><a href="'+esc(r.url)+'" target="_blank" rel="noopener">'+esc(r.tag)+' <span>· '+esc(updateChannelName(r.stage))+'</span></a></li>').join('')+'</ul>':'';
+      '<li class="update-release-details"><details><summary aria-label="Details for '+esc(r.tag)+'">'
+      +'<span class="update-release-heading"><strong>'+esc(r.tag)+'</strong><span>'+esc(updateChannelName(r.stage))
+      +' · Details</span></span></summary>'
+      +(r.highlights?.length?'<ul>'+r.highlights.map(line=>'<li>'+esc(line)+'</li>').join('')+'</ul>'
+        :'<p class="help">No release notes were published.</p>')
+      +'<a href="'+esc(r.url)+'" target="_blank" rel="noopener noreferrer">View Full Release Notes</a></details></li>').join('')+'</ul>':'';
     releasePages.hidden=releaseRows.length<=releasesPerPage;
     releaseRange.textContent=releasePages.hidden?'':(releaseOffset+1)+'–'+(releaseOffset+visible.length)+' of '+releaseRows.length;
     newerReleases.disabled=releaseOffset===0;
@@ -11283,7 +11346,7 @@ RENDER.update=async()=>{
     const nightly=channelSelect.value==='nightly';
     releaseButton.hidden=nightly||!channelSelect.value||!!channelSelect.selectedOptions?.[0]?.disabled;
     nightlyGuidance.hidden=!nightly;
-    nightlyGuidance.textContent=d.lxc_channel_switch?'Select Nightly under Switch LXC channel, then click Check now.'
+    nightlyGuidance.textContent=d.lxc_channel_switch?'Select Nightly under Switch LXC Channel, then click Switch now.'
       :(d.settings?.update_channel==='nightly'?'Click Check now to look for a Nightly build.'
         :channelManaged()?'Install a Nightly build to follow that channel.':'Click Save and check to look for a Nightly build.');
   };
@@ -11299,7 +11362,10 @@ RENDER.update=async()=>{
       if(!currentUpdate())return;
       const available=new Set(items.map(item=>item.stage));
       for(const option of channelSelect.options){
-        option.hidden=option.disabled=option.value!=='nightly'&&!available.has(option.value);
+        const missing=option.value!=='nightly'&&!available.has(option.value);
+        option.disabled=missing;
+        if(d.lxc_channel_switch)option.textContent=updateChannelName(option.value)+(missing?' — No releases yet':'');
+        else option.hidden=missing;
       }
       if(channelSelect.selectedOptions?.[0]?.disabled){
         const replacement=Array.from(channelSelect.options).find(option=>!option.disabled);
