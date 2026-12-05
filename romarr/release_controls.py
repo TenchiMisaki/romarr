@@ -315,6 +315,8 @@ def inspect_pr(number):
     if (not isinstance(checks, list) or any(not isinstance(check, dict) for check in checks)
             or type(count) is not int or not 0 <= count <= 100 or count != len(checks)):
         raise ValueError("Couldn’t verify all checks for this PR.")
+    if any(check.get("conclusion") is not None and not isinstance(check["conclusion"], str) for check in checks):
+        raise ValueError("Couldn’t verify all checks for this PR.")
     passed = any(c.get("name") == "test" and c.get("conclusion") == "success" for c in checks)
     passed = passed and all(c.get("status") == "completed" and c.get("conclusion") in ("success", "neutral", "skipped") for c in checks)
     status = _get("/commits/" + head["sha"] + "/status?per_page=100")

@@ -176,6 +176,18 @@ def test_installed_plugin_dates_only_use_the_manifest(monkeypatch, tmp_path, pub
     assert hub.installed_plugin_details() == {"example": expected}
 
 
+def test_update_inventory_keeps_sources_if_manifest_inspection_fails(monkeypatch):
+    sources = {"plugin": {"source": "fixture", "ref": "main", "commit": "a" * 40}}
+    monkeypatch.setattr(hub, "plugin_sources", lambda: sources)
+    monkeypatch.setattr(hub, "_import", lambda: (None, object()))
+
+    def denied(_registry):
+        raise OSError("cannot read manifests")
+
+    monkeypatch.setattr(hub, "_installed_slugs", denied)
+    assert hub.installed_plugin_details() == sources
+
+
 def test_missing_plugin_keeps_catalogue_and_search_usable(tmp_path, monkeypatch, caplog):
     import json
     from rom_hub import registry

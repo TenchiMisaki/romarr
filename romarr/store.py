@@ -248,6 +248,16 @@ class SeerrRequest:
 _UPDATE_TOGGLES = ("update_check", "auto_update", "auto_update_plugins")
 
 
+def normalize_legacy_update_toggles(settings: dict[str, Any]) -> list[str]:
+    """Disable ambiguous update flags from older persisted settings."""
+    disabled = []
+    for key in _UPDATE_TOGGLES:
+        if key in settings and not isinstance(settings[key], bool):
+            settings[key] = False
+            disabled.append(key)
+    return disabled
+
+
 def _validate_update_toggles(settings: dict[str, Any]) -> None:
     """Prevent a truthy non-boolean value from enabling scheduled work."""
     for key in _UPDATE_TOGGLES:
@@ -602,10 +612,8 @@ class Store:
             # Merged rather than replaced, so a setting added in a later
             # version has its default instead of being absent.
             self.settings = {**copy.deepcopy(DEFAULT_SETTINGS), **(raw.get("settings") or {})}
-            for key in _UPDATE_TOGGLES:
-                if not isinstance(self.settings[key], bool):
-                    self.settings[key] = False
-                    log.warning("Invalid stored setting %s; disabled it", key)
+            for key in normalize_legacy_update_toggles(self.settings):
+                log.warning("Invalid stored setting %s; disabled it", key)
             self.events = _rows(raw.get("events"), Event)
             self.wanted = _rows(raw.get("wanted"), WantedItem)
             # Absent in files written before the queue was persisted, which is

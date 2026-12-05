@@ -645,9 +645,10 @@ def installed_plugin_details() -> dict:
                                       ("status", "last_success", "last_success_status") if key in check}
     try:
         _, registry = _import()
+        installed = _installed_slugs(registry)
     except Exception:
+        log.warning("Could not read installed plugin manifests")
         return sources
-    installed = _installed_slugs(registry)
     for name, source in sources.items():
         version = installed.get(name, {}).get("version")
         if isinstance(version, str) and version.strip():

@@ -166,6 +166,17 @@ def test_config_backups_cannot_carry_update_receipts_or_build_dates():
     assert read_backup({"kind": "romarr-backup", "settings": old_settings})[0] == config
 
 
+def test_version_one_backup_disables_legacy_non_boolean_update_toggles():
+    settings = {"auto_update": "false", "update_check": 1, "auto_update_plugins": True,
+                "update_channel": "beta"}
+    restored, warning = read_backup(make_backup(settings))
+    assert restored == {"auto_update": False, "update_check": False,
+                        "auto_update_plugins": True, "update_channel": "beta"}
+    assert "without credentials" in warning
+    assert "update_check, auto_update" in warning
+    assert settings["auto_update"] == "false"
+
+
 def test_a_backup_keeps_everything_that_is_not_a_credential():
     backup = make_backup(SETTINGS)
     assert backup["settings"]["library_path"] == "/roms"
