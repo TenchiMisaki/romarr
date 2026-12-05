@@ -2,107 +2,54 @@ name: OpenRabbit PR review
 on: workflow_dispatch
 permissions: {}
 jobs:
-  review:
+  metadata:
     if: github.repository == 'TenchiMisaki/romarr' && github.ref == 'refs/heads/diagnostic/openrabbit-pr77-model'
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
-    concurrency:
-      group: openrabbit-openrouter
-      queue: max
-    permissions:
-      contents: read
-      pull-requests: read
-      statuses: write
+    timeout-minutes: 3
     steps:
-      - uses: actions/checkout@v6
-        with:
-          ref: 6361fcad9e8a82b4a7f45cffd58f4a2d0110886b
-          path: romarr
-          persist-credentials: false
       - uses: actions/setup-node@v5
         with:
           node-version: '24'
           package-manager-cache: false
-      - uses: actions/checkout@v6
-        with:
-          repository: aryanbrite/openrabbit
-          ref: 0350c5ff79e6efb3ba92898a46a2e420ae1c526c
-          path: .openrabbit-source
-          persist-credentials: false
-      - name: Build the OpenRabbit revision used in run 119
-        working-directory: .openrabbit-source
-        run: |
-          npm ci --ignore-scripts
-          npm run build
-      - name: Review PR 77 with a fixed free model
-        working-directory: romarr
+      - name: Check OpenRouter key metadata and published free endpoints
         env:
-          GITHUB_TOKEN: ${{ github.token }}
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
         run: |
-          node --input-type=module <<'OPENRABBIT_DIAGNOSTIC'
-          import { run } from './.github/openrabbit/review.mjs';
-          import { runReview } from '../.openrabbit-source/dist/reviewer.js';
-          
-          const repo = 'TenchiMisaki/romarr';
-          const head = '542cd24acb19cad8568d0d28809f625dcf1479c5';
-          const base = 'd85ff611225def0b3d9ca5d111dcbdd845e83747';
+          node --input-type=module <<'OPENROUTER_METADATA'
+          const api = 'https://openrouter.ai/api/v1';
           const model = 'google/gemma-4-26b-a4b-it:free';
-          const pullUrl = 'https://api.github.com/repos/TenchiMisaki/romarr/pulls/77';
-          const providerUrl = 'https://openrouter.ai/api/v1/chat/completions';
-          const originalFetch = globalThis.fetch;
-          const env = { ...process.env, OPENRABBIT_PR: '77', OPENRABBIT_HEAD: head };
-          if (env.GITHUB_REPOSITORY !== repo || env.GITHUB_REF !== 'refs/heads/diagnostic/openrabbit-pr77-model' ||
-              !env.OPENROUTER_API_KEY || !env.GITHUB_TOKEN) throw new Error('Diagnostic preflight failed.');
-          
-          const prResponse = await originalFetch(pullUrl, {
-            headers: { authorization: `Bearer ${env.GITHUB_TOKEN}` },
-            signal: AbortSignal.timeout(15_000),
-          });
-          if (!prResponse.ok) throw new Error(`Cannot verify PR identity (HTTP ${prResponse.status}).`);
-          const pr = await prResponse.json();
-          if (pr.state !== 'open' || pr.draft !== false || pr.head?.sha !== head ||
-              pr.head.repo?.full_name !== repo || pr.base?.sha !== base ||
-              pr.base.repo?.full_name !== repo || pr.base.ref !== 'main') {
-            throw new Error('PR identity changed.');
+          if (process.env.GITHUB_REPOSITORY !== 'TenchiMisaki/romarr' ||
+              process.env.GITHUB_REF !== 'refs/heads/diagnostic/openrabbit-pr77-model' ||
+              !process.env.OPENROUTER_API_KEY) {
+            throw new Error('Missing expected repository, branch, or credential.');
           }
-          
-          const safe = value => typeof value === 'string' && /^[\w./: -]{1,120}$/.test(value) ? value : null;
-          let attempts = 0;
-          let completed = 0;
-          let captured = false;
-          async function diagnosticFetch(input, init) {
-            if (input instanceof Request && input.url === `${pullUrl}/reviews` && input.method === 'POST') {
-              const review = await input.json();
-              if (review.commit_id !== head || review.event !== 'COMMENT' || !review.body?.trim()) {
-                throw new Error('Invalid diagnostic review receipt.');
-              }
-              captured = true;
-              console.log('Review generated for the expected head. Publication intercepted.');
-              return Response.json({ html_url: 'diagnostic-only' }, { status: 201 });
-            }
-            if (input !== providerUrl) return originalFetch(input, init);
-            const index = ++attempts;
-            const started = performance.now();
-            const response = await originalFetch(input, init);
-            console.log(JSON.stringify({ request: index, http: response.status, headersMs: Math.round(performance.now() - started) }));
-            void response.clone().json().then(payload => {
-              completed += 1;
-              console.log(JSON.stringify({
-                request: index, totalMs: Math.round(performance.now() - started),
-                id: safe(payload.id), model: safe(payload.model), provider: safe(payload.provider),
-                finishReason: safe(payload.choices?.[0]?.finish_reason),
-              }));
-            }).catch(() => {});
-            return response;
+          const settings = { redirect: 'error', signal: AbortSignal.timeout(15000) };
+          const [key, endpoints] = await Promise.allSettled([
+            fetch(`${api}/key`, {
+              ...settings,
+              headers: { authorization: `Bearer ${process.env.OPENROUTER_API_KEY}` },
+            }),
+            fetch(`${api}/models/${model}/endpoints`, settings),
+          ]);
+          if (key.status !== 'fulfilled') throw new Error('Key metadata collection failed.');
+          console.log(`Key metadata HTTP status: ${key.value.status}`);
+          if (!key.value.ok) throw new Error('Unable to verify the Actions credential.');
+          const { data } = await key.value.json();
+          if (typeof data?.is_free_tier !== 'boolean' ||
+              !('limit' in data) || !('limit_remaining' in data)) {
+            throw new Error('Key metadata format unrecognized.');
           }
-          
-          const preflight = await run({ mode: 'check', env, fetch: diagnosticFetch, review: runReview });
-          if (preflight) throw new Error(preflight);
-          const result = await run({
-            mode: 'review', env, fetch: diagnosticFetch,
-            review: context => runReview({ ...context, llmModel: model }),
-          });
-          if (!captured) throw new Error(result);
-          console.log(`PASS: ${completed} completed provider responses across ${attempts} requests. Review generated for ${head}.`);
-          OPENRABBIT_DIAGNOSTIC
+          console.log(JSON.stringify({
+            credentialAccepted: true,
+            freeTier: data.is_free_tier,
+            spendingCapConfigured: typeof data.limit === 'number',
+            spendingCapReached: typeof data.limit === 'number' && typeof data.limit_remaining === 'number'
+              ? data.limit_remaining <= 0 : null,
+          }));
+          if (endpoints.status !== 'fulfilled') throw new Error('Model endpoint collection failed.');
+          console.log(`Public model endpoints HTTP status: ${endpoints.value.status}`);
+          if (!endpoints.value.ok) throw new Error('Unable to verify the public model endpoints.');
+          const listing = await endpoints.value.json();
+          if (!Array.isArray(listing.data?.endpoints)) throw new Error('Model endpoint format unrecognized.');
+          console.log(`Published endpoints for ${model}: ${listing.data.endpoints.length}`);
+          OPENROUTER_METADATA
