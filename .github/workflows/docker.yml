@@ -4,11 +4,9 @@ name: docker
 # than no published image, because somebody else is now running it.
 
 on:
-  push:
-    branches: [main]
-    tags: ["v*"]
   pull_request:
-  workflow_dispatch:
+    branches: [review-base/shared-github-metadata-ci]
+    types: [opened, synchronize, reopened, edited]
 
 # Jobs that publish ask for packages: write themselves; nothing else needs it.
 permissions:
@@ -16,6 +14,9 @@ permissions:
 
 jobs:
   test:
+    if: >-
+      github.repository == 'TenchiMisaki/romarr' &&
+      (github.event.action != 'edited' || github.event.changes.base.ref.from != '')
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -44,10 +45,21 @@ jobs:
           path: .archive-org-proof
           persist-credentials: false
 
+      - name: Check out the fork source verifier
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: TenchiMisaki/romarr
+          ref: 57d22f2ec285a02b270d548b377e4cfcbbd8a8e4
+          path: .fork-ci-source
+          sparse-checkout: scripts/ci_evidence.py
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
       - name: Prepare private test evidence
         run: |
           mv .archive-org-proof "$RUNNER_TEMP/archive-org-proof"
-          cp scripts/ci_evidence.py "$RUNNER_TEMP/romarr-ci-evidence.py"
+          mv .fork-ci-source "$RUNNER_TEMP/fork-ci-source"
+          cp "$RUNNER_TEMP/fork-ci-source/scripts/ci_evidence.py" "$RUNNER_TEMP/romarr-ci-evidence.py"
 
       - name: Pin source before tests
         id: source_pin
