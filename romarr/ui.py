@@ -10816,10 +10816,12 @@ RENDER.update=async()=>{
   };
   const verifiedInstallStatus=(status,record,requestId)=>{
     const check=status.check_status||{};
+    const installedChannel=(!record.revision&&status.settings?.update_channel_managed===true
+      &&channels.some(([value])=>value===status.settings.update_channel))?status.settings.update_channel:record.channel;
     return sameInstalledBuild(status,record)&&status.worker_reserved===false&&!check.in_progress
-      &&check.channel===record.channel&&check.last_success_request_id===requestId
+      &&check.channel===installedChannel&&check.last_success_request_id===requestId
       &&['current','available'].includes(check.state)
-      &&(!['nightly','alpha','beta','rc'].includes(record.channel)
+      &&(!['nightly','alpha','beta','rc'].includes(installedChannel)
         ||(check.installed_build_date&&check.last_success_build_date));
   };
   const startInstallVerification=(record,heading='Installing')=>{
@@ -10845,7 +10847,8 @@ RENDER.update=async()=>{
             break;
           }
           const outcome=lxcFailure(status);
-          if(outcome&&(!record.unacknowledged||!sameInstalledBuild(status,record))){
+          if(outcome&&(record.attempt?status.lxc_update_attempt===record.attempt
+            :!record.unacknowledged||!sameInstalledBuild(status,record))){
             failedLxc=outcome;
             break;
           }
@@ -11570,7 +11573,15 @@ RENDER.update=async()=>{
         '<button class="update-channel-option" type="button" data-channel="'+esc(option.value)
         +'" aria-pressed="'+option.selected+'"'+(option.disabled?' disabled':'')+'>'
         +esc(option.textContent)+'</button>').join('');
-      if(next!==markup){options.innerHTML=next;markup=next;}
+      if(next!==markup){
+        const focused=options.contains(document.activeElement)?document.activeElement.dataset.channel:'';
+        options.innerHTML=next;
+        markup=next;
+        if(focused){
+          const replacement=Array.from(options.children).find(choice=>choice.dataset.channel===focused&&!choice.disabled);
+          (replacement||trigger).focus({preventScroll:true});
+        }
+      }
     };
     trigger.onclick=()=>{
       if(!options.hidden){close();return;}
@@ -11780,8 +11791,8 @@ RENDER.update=async()=>{
         return;
       }
       applyPending=true;
-      const record={channel:target.channel,revision:target.revision,started:Date.now(),lxc:true};
-      const showsProgress=startInstallVerification(record);
+      const record={channel:target.channel,revision:target.revision,started:Date.now(),lxc:true,attempt:target.receipt};
+      const showsProgress=startInstallVerification({...record,unacknowledged:record.started});
       clearLxcUpdate();
       lxcInstallSnapshot=d;
       lxcStatus('');
@@ -11803,12 +11814,14 @@ RENDER.update=async()=>{
         }
         lxcStatus('');
         statusRetryRequired=true;
-        if(showsProgress)void finishInstallVerification(record);
-        else void poll();
+        if(showsProgress){
+          saveInstallRecord(record);
+          void finishInstallVerification(record);
+        }else void poll();
       }catch(error){
         if(currentUpdate()){
           statusRetryRequired=true;
-          if(showsProgress&&!error.responseStatus){
+          if(showsProgress&&(!error.responseStatus||error.code==='launch_unconfirmed')){
             const uncertain={...record,unacknowledged:Date.now()};
             saveInstallRecord(uncertain);
             void finishInstallVerification(uncertain);

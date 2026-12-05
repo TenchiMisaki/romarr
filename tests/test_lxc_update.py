@@ -16,12 +16,14 @@ from romarr import lxc_update, release_controls
 def test_lxc_result_only_reports_states_that_need_attention(tmp_path, monkeypatch, state, expected):
     monkeypatch.setattr(lxc_update, "ROOT", tmp_path)
     (tmp_path / lxc_update.RESULT).write_text(state)
-    assert lxc_update.last_result() == expected
+    assert lxc_update.last_result() == (expected, "")
+    (tmp_path / lxc_update.RESULT).write_text(f"{state} {'a' * 32}")
+    assert lxc_update.last_result() == (expected, "a" * 32)
 
     if state == "failed":
         (tmp_path / lxc_update.RECOVERY).touch()
         assert lxc_update.last_result() == (
-            "ROMarr couldn’t recover after the update failed. Check the system log for details."
+            "ROMarr couldn’t recover after the update failed. Check the system log for details.", "a" * 32
         )
 
 
@@ -189,9 +191,9 @@ def test_lxc_worker_reports_launch_rejection_but_preserves_ambiguous_state(
     monkeypatch.setattr(lxc_update.update_safety, "_health_url",
                         lambda: "http://127.0.0.1:6868/api/health")
     with pytest.raises(error_type):
-        lxc_update.launch(target)
+        lxc_update.launch(target, attempt_id="b" * 32)
     assert (tmp_path / lxc_update.RESULT).read_text() == (
-        "failed" if definitive_failure else "pending")
+        f"{'failed' if definitive_failure else 'pending'} {'b' * 32}")
 
 
 def test_manual_import_holds_slot_and_exclusive_update_refuses_new_imports(tmp_path, monkeypatch):
@@ -274,12 +276,12 @@ def test_lxc_worker_cleans_only_confirmed_pre_swap_refusals(tmp_path, monkeypatc
         with lxc_update._import_slot(exclusive=False) as admitted:
             assert admitted
             with pytest.raises(RuntimeError, match="Manual imports are active"):
-                lxc_update.run_worker(stable, 123, "http://127.0.0.1:6868/api/health")
+                lxc_update.run_worker(stable, 123, "http://127.0.0.1:6868/api/health", "b" * 32)
     else:
         monkeypatch.setattr(lxc_update, "_same_unit", lambda _: True)
         (tmp_path / "romarr.json").write_text('{"queue":[{"state":"importing"}]}')
         with pytest.raises(RuntimeError, match="Downloads or imports are active"):
-            lxc_update.run_worker(stable, 123, "http://127.0.0.1:6868/api/health")
+            lxc_update.run_worker(stable, 123, "http://127.0.0.1:6868/api/health", "b" * 32)
     assert not list((tmp_path / lxc_update.STATE).iterdir())
     assert not (tmp_path / lxc_update.RECOVERY).exists()
 

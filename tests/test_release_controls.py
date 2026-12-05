@@ -386,7 +386,7 @@ def test_preview_revision_checks_the_named_github_repository(monkeypatch, status
 @pytest.mark.parametrize("mergeable,expected", [(True, "b" * 40), (False, None), (None, None)])
 def test_preview_merge_does_not_fall_back_to_the_pr_head(monkeypatch, mergeable, expected):
     """Use GitHub's generated merge revision only after GitHub verifies it."""
-    monkeypatch.setattr(controls, "_get", lambda path, *, repository: {
+    monkeypatch.setattr(controls, "_get", lambda path, *, repository, deadline: {
         "number": 42, "state": "open", "head": {"sha": "a" * 40},
         "mergeable": mergeable, "merge_commit_sha": "b" * 40,
     })
@@ -447,3 +447,21 @@ def test_release_highlights_use_published_notes(monkeypatch):
     }])
     rows = controls.releases("stable")
     assert rows[0]["highlights"] == ["Better release browsing", "Clearer update status"]
+
+
+def test_preview_commit_dates_share_the_remaining_budget(monkeypatch):
+    """Optional dates cannot extend a PR check past its overall deadline."""
+    now = 100
+    deadlines = []
+
+    def get(path, *, repository, deadline):
+        nonlocal now
+        deadlines.append(deadline)
+        now = deadline
+        raise controls.GitHubMetadataError()
+
+    monkeypatch.setattr(controls.time, "monotonic", lambda: now)
+    monkeypatch.setattr(controls, "_get", get)
+    assert controls.preview_commit_time("Example/romarr", "b" * 40, deadline=102) == ""
+    assert controls.preview_commit_time("Example/romarr", "a" * 40, deadline=102) == ""
+    assert deadlines == [102]

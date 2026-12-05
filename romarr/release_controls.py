@@ -202,11 +202,11 @@ def _get(path, *, repository=REPO, token=None, deadline=None):
         raise GitHubMetadataError() from None
 
 
-def preview_revision(repository, number, ref_kind):
+def preview_revision(repository, number, ref_kind, *, deadline=None):
     """Return the PR state and its comparable head or test merge revision."""
     if not re.fullmatch(r"[A-Za-z0-9_-]+/[A-Za-z0-9_-][A-Za-z0-9_.-]*", repository):
         raise ValueError("Invalid preview repository")
-    pull = _get(f"/pulls/{number}", repository=repository)
+    pull = _get(f"/pulls/{number}", repository=repository, deadline=deadline)
     if not isinstance(pull, dict) or pull.get("number") != number:
         raise ValueError("Invalid preview pull request")
     state = pull.get("state")
@@ -226,12 +226,13 @@ def preview_revision(repository, number, ref_kind):
     return state, latest
 
 
-def preview_commit_time(repository, revision):
-    """Read the commit date for the exact revision returned by the PR lookup."""
-    if not SHA.fullmatch(revision):
+def preview_commit_time(repository, revision, *, deadline):
+    """Look up the exact commit date within the remaining PR check budget."""
+    now = time.monotonic()
+    if not SHA.fullmatch(revision) or now >= deadline:
         return ""
     try:
-        row = _get(f"/commits/{revision}", repository=repository, deadline=time.monotonic() + 3)
+        row = _get(f"/commits/{revision}", repository=repository, deadline=min(deadline, now + 3))
     except (GitHubMetadataError, GitHubMetadataBusy):
         return ""
     if not isinstance(row, dict) or row.get("sha") != revision:

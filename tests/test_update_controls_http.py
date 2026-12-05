@@ -46,13 +46,17 @@ def test_preview_check_reports_the_installed_pull_request(endpoint, monkeypatch,
         "source_repository": "Example/romarr", "source_revision": "a" * 40,
     })
 
-    def preview_revision(repository, number, kind):
+    deadlines = []
+
+    def preview_revision(repository, number, kind, *, deadline):
         assert (repository, number, kind) == ("Example/romarr", 42, ref_kind)
+        deadlines.append(deadline)
         return pull_state, revision
 
     monkeypatch.setattr(release_controls, "preview_revision", preview_revision)
-    def preview_commit_time(repository, revision):
+    def preview_commit_time(repository, revision, *, deadline):
         assert repository == "Example/romarr" and revision in ("a" * 40, "b" * 40)
+        assert deadlines == [deadline]
         return "2026-12-04T17:00:00Z" if revision.startswith("b") else "2026-12-04T15:00:00Z"
 
     monkeypatch.setattr(release_controls, "preview_commit_time", preview_commit_time)
@@ -420,7 +424,7 @@ def test_lxc_check_requires_auth_and_apply_consumes_confirmed_exact_receipt(endp
         return {"sha": target.revision}
 
     monkeypatch.setattr(release_controls, "_get", commit)
-    monkeypatch.setattr(lxc_update, "launch", started.append)
+    monkeypatch.setattr(lxc_update, "launch", lambda target, *, attempt_id: started.append(target))
     base = endpoint + "/api/v1/update/lxc/"
     headers = {"X-Api-Key": "test-update-owner"}
     assert requests.post(base + "check", json={"channel": "stable"}, timeout=5).status_code == 401

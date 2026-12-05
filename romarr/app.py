@@ -10127,7 +10127,7 @@ class ROMarr:
                 raise ValueError("An LXC update is running or its status cannot be verified.")
             self._lxc_update_offer = None
             try:
-                lxc_update.launch(target)
+                lxc_update.launch(target, attempt_id=offer[0])
             except (ValueError, OSError, subprocess.SubprocessError) as exc:
                 log.warning("LXC update launch failed (%s)", type(exc).__name__)
                 raise
@@ -10281,6 +10281,7 @@ class ROMarr:
             preview_pending = self._preview_request_lock.locked()
             last_preview_request_id = self._last_preview_request_id
             preview_request_guard = self._preview_request_guard
+        lxc_result, lxc_attempt = lxc_update.last_result() if lxc_switch else ("", "")
         return {
             "running_version": VERSION,
             "preview": release_controls.active_preview(env),
@@ -10289,7 +10290,8 @@ class ROMarr:
             "preview_request_guard": preview_request_guard,
             "worker_reserved": worker_reserved,
             "lxc_channel_switch": lxc_switch,
-            "lxc_update_result": lxc_update.last_result() if lxc_switch else "",
+            "lxc_update_result": lxc_result,
+            "lxc_update_attempt": lxc_attempt,
             "channels": list(release_controls.CHANNELS),
             "build": get_build_info(VERSION),
             "latest_version": check["latest_version"],
@@ -12578,9 +12580,12 @@ def make_handler(service: ROMarr):
                         or not re.fullmatch(r"[A-Za-z0-9_-]+/[A-Za-z0-9_-][A-Za-z0-9_.-]*", repository)
                         or not re.fullmatch(r"[0-9a-f]{40}", revision)):
                     return self._json(409, {"error": "Update status is unavailable."})
+                # Leave room for the server reply inside the browser's 12-second timeout.
+                deadline = time.monotonic() + 10
                 try:
-                    pull_state, latest = release_controls.preview_revision(repository, int(ref[1]), ref[2])
-                except release_controls.GitHubMetadataError as exc:
+                    pull_state, latest = release_controls.preview_revision(
+                        repository, int(ref[1]), ref[2], deadline=deadline)
+                except (release_controls.GitHubMetadataError, release_controls.GitHubMetadataBusy) as exc:
                     return self._json(502, {"error": str(exc)})
                 except ValueError:
                     return self._json(502, {"error": "Couldn’t check for updates."})
@@ -12595,14 +12600,14 @@ def make_handler(service: ROMarr):
                 result = {"state": state, "message": message}
                 if state == "available":
                     result["latest_revision"] = latest
-                    latest_at = release_controls.preview_commit_time(repository, latest)
+                    latest_at = release_controls.preview_commit_time(repository, latest, deadline=deadline)
                     result["latest_at"] = latest_at
                     result["latest_date"] = latest_at[:10]
                 if state in ("current", "available"):
                     result["installed_at"] = (
                         build.get("source_committed_at") or
                         (result.get("latest_at") if revision == latest else None) or
-                        release_controls.preview_commit_time(repository, revision)
+                        release_controls.preview_commit_time(repository, revision, deadline=deadline)
                     )
                 return self._json(200, result)
             if route.path == "/api/v1/update":
@@ -13449,6 +13454,11 @@ def make_handler(service: ROMarr):
                 except ValueError as exc:
                     log.warning("LXC update request stopped (%s)", type(exc).__name__)
                     return self._json(409, {"ok": False, "error": str(exc)})
+                except subprocess.TimeoutExpired:
+                    log.warning("LXC update request did not receive a launch reply")
+                    return self._json(409, {"ok": False,
+                                            "error": "ROMarr couldn’t confirm whether the update started.",
+                                            "code": "launch_unconfirmed"})
                 except (OSError, subprocess.SubprocessError) as exc:
                     log.warning("LXC update request failed (%s)", type(exc).__name__)
                     return self._json(409, {"ok": False, "error": "ROMarr couldn’t confirm whether the update finished."})

@@ -4333,3 +4333,66 @@ return {states,other,checks,lockedAgain:button.disabled};
         "checks": ["nightly", "nightly", "nightly", "beta"],
         "lockedAgain": True,
     }
+
+
+def test_git_install_verifies_a_promotion_on_the_installed_channel():
+    """A fresh Stable comparison finishes a Beta-to-Stable promotion."""
+    result = _update_actions("""
+const heading={}, close={}, note={}, actions={};
+const dialog={isConnected:true,open:false,setAttribute(){},addEventListener(){},
+  querySelector(selector){return {'h2':heading,'[data-install-close]':close,
+    '[data-switch-note]':note,'.update-install-actions':actions}[selector];},
+  showModal(){this.open=true;}};
+const document={body:{append(){}},createElement:()=>dialog};
+const window={addEventListener(){}};
+let pending=JSON.stringify({channel:'beta',version:'1.8.2',runId:'promotion',
+  started:Date.now(),requestId:'verified'});
+const sessionStorage={getItem:()=>pending,removeItem(){pending=null;},setItem(_,item){pending=item;}};
+let reloaded=false;
+const location={reload(){reloaded=true;}};
+const j=async()=>data;
+""", """
+await new Promise(resolve=>setImmediate(resolve));
+return {reloaded,cleared:pending===null};
+""", _payload(
+        running_version="1.8.2", worker_reserved=False,
+        install={"kind": "git", "can_apply": True},
+        settings={"update_channel": "stable", "update_channel_managed": True},
+        check_status={"state": "current", "channel": "stable",
+                      "last_success_request_id": "verified", "in_progress": False},
+    ))
+    assert result == {"reloaded": True, "cleared": True}
+
+
+def test_lxc_retry_ignores_a_rollback_message_from_the_previous_attempt():
+    """A reload before the launch reply keeps waiting for the selected attempt."""
+    result = _update_actions("""
+const heading={}, close={}, note={}, actions={};
+const dialog={isConnected:true,open:false,setAttribute(){},addEventListener(){},
+  querySelector(selector){return {'h2':heading,'[data-switch-note]':note,
+    '[data-install-close]':close,'.update-install-actions':actions}[selector];},
+  showModal(){this.open=true;}};
+const document={body:{append(){}},createElement:()=>dialog};
+const window={addEventListener(){}};
+const attempt='b'.repeat(32);
+let pending=JSON.stringify({channel:'nightly',revision:'c'.repeat(40),lxc:true,attempt,
+  started:Date.now(),unacknowledged:Date.now()});
+const sessionStorage={getItem:()=>pending,removeItem(){pending=null;},setItem(_,item){pending=item;}};
+let matching=false;
+const j=async()=>({...data,lxc_update_attempt:matching?attempt:'a'.repeat(32)});
+""", """
+const turn=()=>new Promise(resolve=>setImmediate(resolve));
+await turn();
+const waiting=!!pending&&heading.innerHTML.includes('Installing');
+matching=true;
+timers.find(([,delay])=>delay===2000)?.[0]();
+await turn();
+return {waiting,heading:heading.innerHTML,detail:note.textContent,cleared:pending===null};
+""", _payload(
+        worker_reserved=False, lxc_channel_switch=True,
+        lxc_update_result="ROMarr has been restored to the previous build.",
+    ), timer="const timers=[];const setTimeout=(callback,delay)=>timers.push([callback,delay]);")
+    assert result == {
+        "waiting": True, "heading": "Update Failed",
+        "detail": "ROMarr has been restored to the previous build.", "cleared": True,
+    }
