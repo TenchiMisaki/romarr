@@ -153,11 +153,13 @@ def _commit_date(revision: dict) -> str:
 
 def exact_commit_date(revision: str, request_get, headers: dict) -> str:
     """Recover missing date metadata from the exact official commit."""
+    from .github_metadata import GitHubMetadataBusy
+
     if not _SHA.fullmatch(revision):
         return ""
     try:
         row = _github_json(request_get, MAIN_URL.removesuffix("main") + revision, headers)
-    except NightlyCheckError:
+    except (GitHubMetadataBusy, NightlyCheckError):
         return ""
     return _commit_date(row) if row.get("sha") == revision else ""
 

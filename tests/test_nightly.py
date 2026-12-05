@@ -8,7 +8,7 @@ from types import SimpleNamespace
 import pytest
 import requests
 
-from romarr import nightly, selfupdate
+from romarr import github_metadata, nightly, selfupdate
 from romarr.app import ROMarr
 from romarr.scheduler import Scheduler
 
@@ -261,6 +261,18 @@ def test_scheduled_nightly_check_never_applies_or_notifies(service, monkeypatch)
     check = service.update_status()["check_status"]
     assert check["installed_build_date"] == check["last_success_build_date"] == "2026-12-04"
     assert not invoked
+
+
+def test_busy_optional_date_lookup_keeps_verified_nightly_current(service, monkeypatch):
+    """A verified current revision remains current when its optional date cannot load."""
+    def get(url, **kwargs):
+        if url.endswith("/commits/main"):
+            return Reply({"sha": RUNNING})
+        assert url.endswith("/commits/" + RUNNING)
+        raise github_metadata.GitHubMetadataBusy("metadata request in progress")
+
+    monkeypatch.setattr(github_metadata, "request_response", get)
+    assert service.check_update(manual=True)["state"] == "current"
 
 
 def test_saved_channel_does_not_change_in_flight_nightly(service, monkeypatch):

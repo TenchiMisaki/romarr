@@ -332,7 +332,7 @@ def test_busy_worker_cannot_remove_existing_preview_marker(tmp_path, monkeypatch
 
 
 def test_transport_errors_never_echo_authentication_values(monkeypatch):
-    def denied(path, *, repository, token, credential, deadline):
+    def denied(path, *, repository, token, deadline):
         raise controls.requests.exceptions.InvalidHeader("invalid private-fixture-key")
     monkeypatch.setattr(controls, "_read", denied)
     with pytest.raises(ValueError) as caught:

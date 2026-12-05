@@ -9999,7 +9999,8 @@ class ROMarr:
                 installed_date = verdict.get("installed_build_date", "") or build.get("source_committed_at", "")
                 if state == "current":
                     if not latest_date and not installed_date:
-                        installed_date = nightly.exact_commit_date(running, _requests.get, headers)
+                        installed_date = nightly.exact_commit_date(
+                            running, github_metadata.request_response, headers)
                     latest_date = latest_date or installed_date
                     installed_date = installed_date or latest_date
                 self._record_update_check(
@@ -10055,8 +10056,7 @@ class ROMarr:
             except github_metadata.GitHubMetadataError as err:
                 if err.reason == "request_denied":
                     return failed("request_denied", str(err))
-                return failed("request_failed",
-                              "Couldn’t load information from GitHub. Please try again later.")
+                return failed("request_failed", str(err))
             except Exception as err:
                 return failed("request_failed", str(release_controls._github_failure(
                     "/releases/latest", release_controls.REPO, type(err).__name__)))
