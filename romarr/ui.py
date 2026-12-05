@@ -10424,14 +10424,13 @@ RENDER.update=async()=>{
   });
   const updateDetailsButton=(label,attributes)=>'<button type="button" class="btn ghost" aria-label="'+esc(label)+'" '+attributes+'>Details</button>';
   const pluginMarkup=data=>{
-    const installed=Object.entries(data.plugins||{});
-    const plugins=Object.entries({...checkedPlugins,...data.plugins});
+    const plugins=Object.entries(data.plugins||{});
     if(!plugins.length)return '';
     const canUpdate=!checkingPlugins&&pluginCanUpdate(data);
     return '<section class="card update-plugins" aria-labelledby="up-plugin-heading">'
       +'<div class="update-plugin-header"><h3 id="up-plugin-heading">ROM Hub Plugins</h3>'
       +'<div class="update-check-row"><div id="up-plugin-status-slot"></div>'
-      +(installed.length?'<span id="up-plugin-progress" role="status"></span>'
+      +(plugins.length?'<span id="up-plugin-progress" role="status"></span>'
         +'<button class="btn'+(canUpdate?'':' ghost')+'" id="up-plugins">'+(canUpdate?'Update Plugins':'Check Now')
         +'</button>':'')+'</div></div>'
       +'<div class="update-plugin-table" role="region" tabindex="0" aria-label="Installed plugin details"><table role="table"><thead><tr>'
