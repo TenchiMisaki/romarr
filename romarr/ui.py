@@ -717,6 +717,7 @@ html:not(.sidebar-ready):has(#fallback-accent-5:checked){--accent:#7bd88f;}
 .update-comparison .update-build-clock{white-space:nowrap}
 @media(max-width:420px){.update-comparison .update-build-separator{visibility:hidden}}
 .update-comparison .update-newer{color:var(--warn)}
+.update-comparison .update-release-date{display:block;margin-top:4px;font-size:12px;font-weight:400}
 .card p.update-install{margin:8px 0 0;line-height:1.4;overflow-wrap:anywhere}
 .card p.update-install+p.update-install{margin-top:4px}
 #page:has(>.update-overview){max-width:1200px}
@@ -10002,6 +10003,10 @@ RENDER.update=async()=>{
     const instant=typeof stamp==='string'&&stamp.startsWith(value+'T')?_parseUtc(stamp):null;
     return {label:instant?localDay.format(instant):calendarDay.format(date),instant};
   };
+  const releaseVersionDetail=(version,date)=>esc(version)
+    +(date&&date!=='—'?'<span class="update-release-date">'+esc(date)+'</span>':'');
+  const comparisonCell=(title,value,valueClass='')=>'<div><span>'+esc(title)+'</span><strong'
+    +(valueClass?' class="'+valueClass+'"':'')+'>'+value+'</strong></div>';
   const timeLabel=value=>{
     if(typeof value!=='string')return '';
     const date=_parseUtc(value);
@@ -10170,7 +10175,8 @@ RENDER.update=async()=>{
     const installed=showDates?installedDate.label:displayStableVersion(installedVersion)||'—';
     const latest=showDates?latestDate.label:verifiedStableRelease?displayStableVersion(verifiedStableRelease)
       :!stale&&comparable&&release?displayStableVersion(release):'—';
-    let installedDetail=esc(installed), latestDetail=esc(latest);
+    let installedDetail=esc(installed);
+    let latestDetail=showDates?esc(latest):releaseVersionDetail(latest,latest==='—'?'':latestDate.label);
     if(nightly&&state==='available'&&installed===latest&&latest!=='—'){
       const installedTime=installedDate.instant&&localClock.format(installedDate.instant);
       const latestTime=latestDate.instant&&localClock.format(latestDate.instant);
@@ -10189,8 +10195,6 @@ RENDER.update=async()=>{
     const method=managedContainer||install.method||(install.detail?.startsWith('Android app bundle;')?'android':packaged||install.kind);
     const kind={git:'Git checkout',docker:'Docker / Docker Compose',windows:'Windows',
       android:'Android',lxc:'Proxmox LXC',homeassistant:'Home Assistant',truenas:'TrueNAS SCALE'}[method]||'Unknown installation';
-    const info=(title,value,valueClass='')=>'<div><span>'+esc(title)+'</span><strong'
-      +(valueClass?' class="'+valueClass+'"':'')+'>'+value+'</strong></div>';
     const releaseTag=hasUpdateBuildIdentity(build)&&build.type==='release'
       ?/^refs\/tags\/v?\d+\.\d+\.\d+(?:-(alpha|beta|rc)(?:\.\d+)?)?$/.exec(build.source_ref):null;
     const releaseChannel=releaseTag?(releaseTag[1]||'stable'):'';
@@ -10241,12 +10245,12 @@ RENDER.update=async()=>{
       .map(selector=>$(selector)).find(action=>action&&!action.disabled);
     if(focusTarget)focusTarget.focus({preventScroll:true});
     $('#up-version-comparison').innerHTML='<div class="update-comparison'+(!previewBuild&&showDates?' has-build-dates':'')+'">'
-      +info(!previewBuild&&showDates?'Installed build date':'Installed build',previewBuild?'Development':installedDetail)
-      +(previewBuild?info('Release date','Unreleased')
-        :info(showDates?'Latest build date':verified||verifiedStableRelease?'Latest release':'Last known release',latestDetail,
+      +comparisonCell(!previewBuild&&showDates?'Installed build date':'Installed build',previewBuild?'Development':installedDetail)
+      +(previewBuild?comparisonCell('Release date','Unreleased')
+        :comparisonCell(showDates?'Latest build date':verified||verifiedStableRelease?'Latest release':'Last known release',latestDetail,
           (state==='available'||updateTarget?.channel===channel)&&latest!=='—'?'update-newer':'')
-          +info('Build type',esc(buildType)))
-      +info('Source revision',known?'<code title="'+esc(build.source_revision)+'">'+esc(build.source_revision.slice(0,8))+'</code>':'—')
+          +comparisonCell('Build type',esc(buildType)))
+      +comparisonCell('Source revision',known?'<code title="'+esc(build.source_revision)+'">'+esc(build.source_revision.slice(0,8))+'</code>':'—')
       +'</div>'
       +(previewBuild?'':'<p class="help update-install">'+esc(kind)
         +(known?' · <code>'+esc(build.source_ref)+'</code>':'')+'</p>')
