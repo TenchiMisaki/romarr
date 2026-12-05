@@ -3636,10 +3636,13 @@ const j=async url=>{
 };
 """, """
 const channel=$('#up-lxc-channel');
+const unavailable={value:data.selected_channel,disabled:false};
+channel.options=[{value:'stable',disabled:true},unavailable,{value:'nightly',disabled:false}];
+Object.defineProperty(channel,'selectedOptions',{get:()=>channel.options.filter(option=>option.value===channel.value)});
 channel.value=data.selected_channel;
 await click('#up-lxc-check');
 const lxcCard=$('#page').innerHTML.split('id="up-lxc-section"')[1].split('</section>')[0];
-return {channel:channel.value,
+return {channel:channel.value,unavailable:unavailable.disabled&&unavailable.hidden,
   showsInstalledBuild:$('#up-version-comparison').innerHTML.includes('<span>Installed build</span><strong>1.8.1</strong>'),
   showsChannelCopy:lxcCard.includes('aria-label="LXC channel"')&&lxcCard.includes('Switch LXC Channel')
     &&lxcCard.includes('Choose a different channel and click Switch now.')
@@ -3655,7 +3658,7 @@ return {channel:channel.value,
     ))
     assert not result.pop("message")
     assert result == {
-        "channel": channel, "showsInstalledBuild": True, "showsChannelCopy": True,
+        "channel": "", "unavailable": True, "showsInstalledBuild": True, "showsChannelCopy": True,
         "cleanCopy": True, "extra": False,
     }
 

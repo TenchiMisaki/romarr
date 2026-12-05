@@ -10061,7 +10061,7 @@ RENDER.update=async()=>{
     if(remaining>0)return new Promise(resolve=>setTimeout(resolve,remaining));
   };
   let topCheckPending=false, manualResultCurrent=false;
-  let prepareLxcUpdate=null, clearLxcUpdate=null, syncLxcSwitch=null;
+  let prepareLxcUpdate=null, clearLxcUpdate=null, syncLxcSwitch=null, refreshLxcCatalogue=null;
   let latestPreview=null, previewInstalledAt='', lxcInstallSnapshot=null;
   let manualCheckPending=false, channelSavePending=false, applyPending=false, previewPending=false;
   let pendingInstallTarget=null, updatedTarget=null;
@@ -10573,6 +10573,7 @@ RENDER.update=async()=>{
   let request=0, pollGeneration=0, polling=false, pollRequestInFlight=false;
   let pluginRefreshPending=false;
   let pluginStatusUnverified=false, pluginInventoryStale=false, pluginInventoryGeneration=0, pluginPollWarning=false;
+  let pendingPluginCheck=false;
   const successId=data=>data.check_status?.last_success_id||'';
   const requireFreshCheck=(requestId='')=>{
     freshCheckAfter=successId(d);
@@ -10626,6 +10627,7 @@ RENDER.update=async()=>{
     if(inventoryGeneration===pluginInventoryGeneration&&!d.plugin_update_pending){
       if(d.plugin_update_pending===false)pluginStatusUnverified=false;
       pluginInventoryStale=false;
+      if(pendingPluginCheck)recordPluginCheck();
     }
     if(!pluginStatusUnverified&&!pluginInventoryStale&&d.plugin_update_pending!==true)pluginPollWarning=false;
     legacyCheckReady=d.worker_reserved===undefined;
@@ -10746,6 +10748,10 @@ RENDER.update=async()=>{
             }
             if(status.lxc_update_result?.startsWith('The LXC update stopped')&&!sameInstalledBuild(status,record)){
               failure='The installation stopped.';
+              break;
+            }
+            if(record.unacknowledged&&Date.now()-record.unacknowledged>=15000&&!sameInstalledBuild(status,record)){
+              failure='Couldn’t confirm the installation.';
               break;
             }
             if(sameInstalledBuild(status,record)){
@@ -10886,7 +10892,13 @@ RENDER.update=async()=>{
       if(topCheck){
         manualResultCurrent=inlineResult&&result.state==='current';
         if(inlineResult&&result.state==='available'&&d.settings?.update_channel_managed===true){
-          await prepareLxcUpdate?.(displayedTarget(d));
+          try{
+            if(prepareLxcUpdate&&!await prepareLxcUpdate(displayedTarget(d)))
+              throw Error('Couldn’t prepare the update.');
+          }catch{
+            if(currentUpdate())say('Couldn’t prepare the update. Try Check now again.',true,selector);
+            return;
+          }
           if(!currentUpdate())return;
         }
       }
@@ -10947,6 +10959,14 @@ RENDER.update=async()=>{
       if(currentUpdate())flushPluginRefresh();
     }
   };
+  function recordPluginCheck(){
+    pendingPluginCheck=false;
+    checkedPluginObservations=new Map(Object.entries(d.plugins||{}).map(([name,plugin])=>[name,pluginObservation(plugin)]));
+    const statuses=Object.values(d.plugins||{}).map(plugin=>plugin.update_check?.status);
+    if(statuses.includes('failed'))say('Plugin check failed.',true,'#up-plugin-msg');
+    else if(statuses.length&&statuses.every(status=>status==='current'))pluginCheckCurrent=true;
+    else if(!statuses.includes('available'))say('Plugin check incomplete.',false,'#up-plugin-msg','info');
+  }
   function syncAdvancedActions(){
     $('#up-channel-save').disabled=browseOnly()||operationBlocked()
       ||!!$('#up-channel').selectedOptions?.[0]?.disabled;
@@ -10966,8 +10986,8 @@ RENDER.update=async()=>{
   }
   function restoreCheckFocus(button,focused){
     if(focused!==document.body&&focused!==button)return;
-    const apply=$('#up-apply'), check=$('#up-check');
-    const target=apply&&!apply.disabled?apply:check;
+    const target=['#up-lxc-update','#up-apply','#up-check'].map(selector=>$(selector))
+      .find(action=>action&&!action.hidden&&!action.disabled);
     if(target&&!target.disabled&&target!==document.activeElement)target.focus({preventScroll:true});
   }
   function bindCheck(){
@@ -11108,6 +11128,7 @@ RENDER.update=async()=>{
           if(!currentUpdate())return;
           if(result.ok){
             pluginResults=new Map();
+            pendingPluginCheck=true;
             pluginInventoryStale=true;
             pluginInventoryGeneration++;
             await refreshPlugins();
@@ -11115,18 +11136,7 @@ RENDER.update=async()=>{
           if(!currentUpdate())return;
           await finishCheckFeedback(started);
           if(!currentUpdate())return;
-          if(result.ok){
-            if(!pluginInventoryStale){
-              checkedPluginObservations=new Map(Object.entries(d.plugins||{}).map(([name,plugin])=>[name,pluginObservation(plugin)]));
-              const statuses=Object.values(d.plugins||{}).map(plugin=>plugin.update_check?.status);
-              if(statuses.includes('failed'))
-                say('Plugin check failed.',true,'#up-plugin-msg');
-              else if(statuses.length&&statuses.every(status=>status==='current'))
-                pluginCheckCurrent=true;
-              else if(!statuses.includes('available'))
-                say('Plugin check incomplete.',false,'#up-plugin-msg','info');
-            }
-          }else if(!result.busy)say(result.message,true,'#up-plugin-msg');
+          if(!result.ok&&!result.busy)say(result.message,true,'#up-plugin-msg');
         }catch(error){
           if(!currentUpdate())return;
           await finishCheckFeedback(started);
@@ -11374,12 +11384,19 @@ RENDER.update=async()=>{
       }
     }
   };
-  let releaseCatalogue;
-  const readReleaseCatalogue=()=>releaseCatalogue??=updateRequest('/api/v1/update/releases?channel=alpha')
-    .then(catalogue=>{
-      if(!Array.isArray(catalogue.items))throw Error(gitHubFailure);
-      return catalogue.items;
-    }).catch(error=>{releaseCatalogue=null;throw error;});
+  let releaseCatalogue, releaseCatalogueExpires=0;
+  const readReleaseCatalogue=()=>{
+    if(releaseCatalogueExpires&&Date.now()>=releaseCatalogueExpires){
+      releaseCatalogue=null;
+      releaseCatalogueExpires=0;
+    }
+    return releaseCatalogue??=updateRequest('/api/v1/update/releases?channel=alpha')
+      .then(catalogue=>{
+        if(!Array.isArray(catalogue.items))throw Error(gitHubFailure);
+        releaseCatalogueExpires=Date.now()+300000;
+        return catalogue.items;
+      }).catch(error=>{releaseCatalogue=null;releaseCatalogueExpires=0;throw error;});
+  };
   if(d.lxc_channel_switch){
     const channel=$('#up-lxc-channel'), check=$('#up-lxc-check');
     const topApply=$('#up-lxc-update');
@@ -11416,9 +11433,13 @@ RENDER.update=async()=>{
       renderChannelAvailability();
       syncLxcSwitch();
     };
-    if(channel.options?.length)void readReleaseCatalogue().then(items=>{
-      if(currentUpdate())setChannelAvailability(items);
-    }).catch(()=>{}); // The background catalogue lookup is optional; explicit actions report failures.
+    refreshLxcCatalogue=()=>{
+      if(!channel.options?.length||(releaseCatalogueExpires&&Date.now()<releaseCatalogueExpires))return;
+      void readReleaseCatalogue().then(items=>{
+        if(currentUpdate())setChannelAvailability(items);
+      }).catch(()=>{}); // Explicit actions report catalogue failures.
+    };
+    refreshLxcCatalogue();
     const lxcRequest=(path,body)=>updateRequest('/api/v1/update/lxc/'+path,
       {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
     let topOffer=null, topOfferTimer=null;
@@ -11447,6 +11468,7 @@ RENDER.update=async()=>{
         clearLxcUpdate();
         if(focused)$('#up-check').focus({preventScroll:true});
       },expiresAt-Date.now());
+      return true;
     };
     channel.onchange=()=>{lxcStatus('');syncLxcSwitch();};
     syncLxcSwitch();
@@ -11534,7 +11556,11 @@ RENDER.update=async()=>{
       }catch(error){
         if(currentUpdate()){
           statusRetryRequired=true;
-          if(showsProgress&&!error.responseStatus)void finishInstallVerification(record);
+          if(showsProgress&&!error.responseStatus){
+            const uncertain={...record,unacknowledged:Date.now()};
+            saveInstallRecord(uncertain);
+            void finishInstallVerification(uncertain);
+          }
           else if(showsProgress){
             saveInstallRecord(null);
             verifyingInstall=false;
@@ -11714,26 +11740,29 @@ RENDER.update=async()=>{
   };
   prNewer.onclick=()=>turnPrPage(prNewer,prOlder,-1);
   prOlder.onclick=()=>turnPrPage(prOlder,prNewer,1);
+  let prBrowseOpen=false, prBrowseRequest=0;
   $('#up-pr-list').onclick=async e=>{
-    const action=beginGitHubAction();
+    const action=beginGitHubAction(), generation=++prBrowseRequest;
     const catalogueSay=(message,bad)=>say(message,bad,'#up-pr-catalogue-message','',false,action);
-    prBrowser.hidden=false;
-    e.target.setAttribute?.('aria-expanded','true');
-    e.target.disabled=true;
+    prBrowseOpen=!prBrowseOpen;
+    prBrowser.hidden=!prBrowseOpen;
+    e.target.setAttribute?.('aria-expanded',String(prBrowseOpen));
+    if(!prBrowseOpen){clearInspection();catalogueSay('');return;}
     clearInspection();
     prChoices.hidden=true;
     prPages.hidden=true;
     catalogueSay('');
     try{
       const result=await updateRequest('/api/v1/update/prs');
-      if(!currentUpdate())return;
+      if(!currentUpdate()||generation!==prBrowseRequest)return;
       if(result.error)throw Error(result.error);
       prRows=result.items||[];
       prOffset=0;
       renderPrPage();
       if(!prRows.length)say('No open pull requests are available to review right now.',false,'#up-pr-catalogue-message','info');
-    }catch(error){if(currentUpdate())catalogueSay(error.message,true);}
-    finally{if(currentUpdate())e.target.disabled=false;}
+    }catch(error){
+      if(currentUpdate()&&generation===prBrowseRequest)catalogueSay(error.message,true);
+    }
   };
   prNumber.oninput=clearInspection;
   prChoices.onclick=e=>{
@@ -11885,7 +11914,9 @@ RENDER.update=async()=>{
   if(typeof window!=='undefined'&&typeof window.setInterval==='function'){
     const timer=window.setInterval(()=>{
       if(!currentUpdate()){window.clearInterval(timer);return;}
-      if(!document.hidden&&(d.settings?.update_check===true||waitingForCheck())&&!actionPending()&&!polling)
+      if(document.hidden||actionPending()||polling)return;
+      refreshLxcCatalogue?.();
+      if(d.settings?.update_check===true||waitingForCheck())
         void refresh(true,5000,!RENDER.update.deferredChannelCheck);
     },60000);
   }
