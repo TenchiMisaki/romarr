@@ -9996,7 +9996,7 @@ RENDER.update=async()=>{
       installDialog.innerHTML='<h2 id="up-install-progress-title" aria-live="polite"></h2>'
         +'<p class="help" data-switch-note hidden>ROMarr will restart.</p>'
         +'<div class="update-install-actions" hidden><button class="btn ghost" type="button">Cancel</button>'
-        +'<button class="btn ghost" type="button">Switch now</button></div>'
+        +'<button class="btn ghost" type="button">Switch Now</button></div>'
         +'<button class="btn ghost" type="button" data-install-close hidden>Close</button>';
       installDialog.addEventListener('cancel',event=>{if(verifyingInstall)event.preventDefault();});
       const dialog=installDialog;
@@ -10055,7 +10055,7 @@ RENDER.update=async()=>{
   }
   if(!currentUpdate())return;
   if(!d||d.error||typeof d.running_version!=='string'){
-    $('#page').innerHTML='<section class="card update-heading-group"><h2 role="status">Update Check Failed</h2> <button class="btn ghost" id="up-retry-load">Try again</button></section>';
+    $('#page').innerHTML='<section class="card update-heading-group"><h2 role="status">Update Check Failed</h2> <button class="btn ghost" id="up-retry-load">Try Again</button></section>';
     $('#up-retry-load').onclick=()=>{if(currentUpdate())go('update');};
     if(resumedInstall){
       saveInstallRecord(null);
@@ -10175,7 +10175,7 @@ RENDER.update=async()=>{
     if(install.method==='android')return 'Google Play handles beta updates. Update APK installs manually.';
     if(install.method==='lxc')return 'Run the Proxmox LXC updater.';
     if(!install.can_apply)return 'Install ROMarr updates using your original installer.';
-    if(label==='N/A')return 'Use Update now when an update is available.';
+    if(label==='N/A')return 'Use Update Now when an update is available.';
     if(settings.auto_update_reason==='update_check_disabled')return 'Turn on daily checks to install updates automatically.';
     if(settings.auto_update_reason==='development_build')return 'Switch to a Stable release build to use automatic installation.';
     return autoApplyDetail(settings,install);
@@ -10184,7 +10184,7 @@ RENDER.update=async()=>{
   let checkedPluginObservations=new Map();
   const expandedPlugins=new Set();
   const persistedPluginStatus={
-    current:{text:'Up to date',tone:'current',icon:'✓'},
+    current:{text:'Up to Date',tone:'current',icon:'✓'},
     available:{text:'Update available',tone:'available',icon:'↑'},
     failed:{text:'Check failed',tone:'warning',icon:'⚠'},
     unavailable:{text:'Check unavailable',tone:'info',icon:''},
@@ -10230,7 +10230,7 @@ RENDER.update=async()=>{
       +'<div class="update-plugin-header"><h3 id="up-plugin-heading">ROM Hub Plugins</h3>'
       +'<div class="update-check-row"><div id="up-plugin-status-slot"></div>'
       +(installed.length?'<span id="up-plugin-progress" role="status"></span>'
-        +'<button class="btn'+(canUpdate?'':' ghost')+'" id="up-plugins">'+(canUpdate?'Update plugins':'Check now')
+        +'<button class="btn'+(canUpdate?'':' ghost')+'" id="up-plugins">'+(canUpdate?'Update Plugins':'Check Now')
         +'</button>':'')+'</div></div>'
       +'<div class="update-plugin-table" role="region" tabindex="0" aria-label="Installed plugin details"><table role="table"><thead><tr>'
       +'<th scope="col">Plugin</th><th scope="col">Installed version</th><th scope="col">Status</th><th scope="col">Details</th></tr></thead><tbody>'
@@ -10347,8 +10347,8 @@ RENDER.update=async()=>{
     const mobilePause=auto==='Paused'?'<span class="update-pause-mobile">'+esc(autoDetail)+'</span>':'';
     const packageDetail=packageDetails[method];
     const methodDetail=managedContainerGuide||packageDetail?.[0]||(method==='lxc'?(data.lxc_channel_switch
-      ?'Use Check now for updates or Switch LXC Channel to change channels.':'Run the Proxmox LXC updater.')
-      :canApply?'Select Update now when an update is available. The ROMarr systemd service must be active.'
+      ?'Use Check Now for updates or Switch LXC Channel to change channels.':'Run the Proxmox LXC updater.')
+      :canApply?'Select Update Now when an update is available. The ROMarr systemd service must be active.'
       :method==='git'?'Install updates using your original setup. In-app updates require Git and systemd tools.'
       :method==='docker'?'Update the container image from your Docker host.'
       :install.detail)||'ROMarr couldn’t identify the update method.';
@@ -10370,12 +10370,12 @@ RENDER.update=async()=>{
         const action=$(selector);
         return action&&action===document.activeElement;
       });
-    $('#up-check-button').innerHTML='<button class="btn ghost" id="up-check"'+(check.in_progress||operationBlocked(true)?' disabled':'')+'>Check now</button>';
+    $('#up-check-button').innerHTML='<button class="btn ghost" id="up-check"'+(check.in_progress||operationBlocked(true)?' disabled':'')+'>Check Now</button>';
     $('#up-update-actions').innerHTML=(offeredTarget
-      ?'<button class="btn" id="up-apply"'+(installReady?'':' disabled')+'>Update now</button>':'')
+      ?'<button class="btn" id="up-apply"'+(installReady?'':' disabled')+'>Update Now</button>':'')
       +(canRetryPreview(data)&&!actionPending()
-        ?'<button class="btn ghost" id="up-preview-retry"'+(canInstall(data.install)?'':' disabled')+'>Retry preview action</button>'
-          +'<button class="btn ghost" id="up-preview-dismiss">Dismiss preview retry</button>':'');
+        ?'<button class="btn ghost" id="up-preview-retry"'+(canInstall(data.install)?'':' disabled')+'>Retry Preview Action</button>'
+          +'<button class="btn ghost" id="up-preview-dismiss">Dismiss Preview Retry</button>':'');
     const focusTarget=focusedAction&&[focusedAction,'#up-apply','#up-check']
       .map(selector=>$(selector)).find(action=>action&&!action.disabled);
     if(focusTarget)focusTarget.focus({preventScroll:true});
@@ -10401,7 +10401,7 @@ RENDER.update=async()=>{
       +'<tr><th scope="row">Update method'+mobileMethod+'</th>'
       +cell(canApply?'In-app':method==='lxc'?'Manual':kind==='Unknown installation'?'Unknown':'External',methodDetail,methodLinks)
       +'<tr><th scope="row">Daily update check</th>'+cell(badge(boolLabel(settings.update_check)),settings.update_check===true?'Checks in the background while ROMarr is running.'
-        :settings.update_check===false?'Use Check now to check manually.':'Schedule could not be verified.')
+        :settings.update_check===false?'Use Check Now to check manually.':'Schedule could not be verified.')
       +'<tr><th scope="row">Install ROMarr updates automatically</th>'+cell(badge(auto)+mobilePause,autoDetail)
       +'<tr><th scope="row">Installed channel</th>'+cell(esc(installedChannel),installedChannelDetail)
       +'<tr><th scope="row">Update ROM Hub plugins automatically</th>'+cell(badge(hasPlugins?boolLabel(settings.auto_update_plugins):'N/A'),hasPlugins
@@ -10425,24 +10425,24 @@ RENDER.update=async()=>{
   const shell='<section class="card update-overview" aria-label="Updates"><div class="update-head">'
     +'<div class="update-heading-group"><div id="up-update-heading" aria-live="polite"></div><div id="up-msg" role="status" aria-live="polite"></div><div id="up-poll-msg" role="status" aria-live="polite"></div><div id="up-lxc-status" role="status"></div><div id="up-lxc-result" role="status"></div></div>'
     +'<div class="update-check-row"><span id="up-check-indicator" aria-hidden="true"></span><div id="up-check-button"></div>'
-    +(d.lxc_channel_switch?'<button class="btn" id="up-lxc-update" hidden>Update now</button>':'')+'</div>'
+    +(d.lxc_channel_switch?'<button class="btn" id="up-lxc-update" hidden>Update Now</button>':'')+'</div>'
     +'<div id="up-update-actions" class="row"></div>'
     +'</div>'
     +'<div id="up-version-comparison"></div></section><div id="up-settings-card"></div>';
   $('#page').innerHTML=shell
     +(d.lxc_channel_switch?'<section class="card" id="up-lxc-section" aria-labelledby="up-lxc-heading">'
       +'<h3 id="up-lxc-heading">How to Update ROMarr in Proxmox LXC</h3>'
-      +'<p class="help">Choose a different channel and click Switch now. ROMarr will ask you to confirm the build before installing it.</p>'
+      +'<p class="help">Choose a different channel and click Switch Now. ROMarr will ask you to confirm the build before installing it.</p>'
       +'<p class="help">If no build is available, use the '+upgradeGuide+'.</p>'
       +'<h4>Switch LXC Channel</h4><div class="update-lxc-controls">'
-      +'<select id="up-lxc-channel" aria-label="LXC channel"><option value="">Choose a channel</option>'
+      +'<select id="up-lxc-channel" aria-label="LXC channel"><option value="" hidden>Choose a channel</option>'
       +channels.map(([value,label])=>{
         const installed=d.settings?.update_channel_managed===true&&value===d.settings.update_channel;
         return '<option value="'+value+'"'+(installed?' disabled':'')
           +(value==='stable'&&!installed?' selected':'')+'>'+label+(installed?' — Installed':'')+'</option>';
       }).join('')
       +'</select>'+channelPickerMarkup('up-lxc','LXC channels')
-      +'<div class="update-lxc-action"><button class="btn ghost" id="up-lxc-check">Switch now</button>'
+      +'<div class="update-lxc-action"><button class="btn ghost" id="up-lxc-check">Switch Now</button>'
       +'<span id="up-lxc-installing" class="update-status-inline" role="status" hidden>'
       +checkIndicatorMarkup('checking')+'Installing</span></div></div></section>':'')
     +'<details class="card adv update-advanced"><summary>Advanced: Release Channels &amp; PR Previews</summary>'
@@ -10452,7 +10452,11 @@ RENDER.update=async()=>{
           +esc(updateChannelName(d.settings.update_channel))+'</strong>.</p>':'')
       :'<div class="update-advanced-section"><h3>Choose a Release Channel</h3><p class="help">Choose which channel ROMarr checks for updates. Stable is the default. Nightly tracks the latest development build. Install prerelease and Nightly builds manually.</p>')
     +'<div class="update-advanced-controls">'+(browseOnly()?'<label for="up-channel">Release Channel</label>':'')
-      +'<select id="up-channel" aria-label="'+(browseOnly()?'Release Channel':'Channel')+'">'+[['stable','Stable'],['rc','Release candidate'],['beta','Beta'],['alpha','Alpha'],['nightly','Nightly']].filter(([value])=>!d.lxc_channel_switch||value!=='nightly').map(([value,label])=>'<option value="'+value+'"'+(value===(d.settings?.update_channel||'stable')?' selected':'')+'>'+label+'</option>').join('')+'</select>'+channelPickerMarkup('up-release','Release channels')+'<button class="btn ghost" id="up-channel-save"'+(browseOnly()?' hidden disabled':'')+'>Save and check</button><span id="up-channel-saved" role="status"></span><button class="btn ghost" id="up-releases">Browse releases</button></div>'
+      +'<select id="up-channel" aria-label="'+(browseOnly()?'Release Channel':'Channel')+'">'
+      +(browseOnly()?'<option value="" selected hidden>Choose a channel</option>':'')
+      +channels.filter(([value])=>!d.lxc_channel_switch||value!=='nightly').map(([value,label])=>
+        '<option value="'+value+'"'+(!browseOnly()&&value===(d.settings?.update_channel||'stable')?' selected':'')+'>'
+        +label+'</option>').join('')+'</select>'+channelPickerMarkup('up-release','Release channels')+'<button class="btn ghost" id="up-channel-save"'+(browseOnly()?' hidden disabled':'')+'>Save and Check</button><span id="up-channel-saved" role="status"></span><button class="btn ghost" id="up-releases">Browse Releases</button></div>'
     +'<div class="update-advanced-feedback"><div id="up-advanced-message" role="status" aria-live="polite"></div>'
     +'<div id="up-release-message" role="status" aria-live="polite"></div></div>'
     +'<p class="help" id="up-nightly-guidance" hidden></p>'
@@ -10538,7 +10542,7 @@ RENDER.update=async()=>{
       message.title=text;
       const icon=Object.hasOwn(icons,tone)
         ?'<span class="update-check-icon" aria-hidden="true" data-state="'+tone+'">'+icons[tone]+'</span>':'';
-      const shortLabel={checking:'Checking…',current:'Up to date',available:'Available',warning:'Failed',
+      const shortLabel={checking:'Checking…',current:'Up to Date',available:'Available',warning:'Failed',
         unavailable:'No build'}[tone];
       const label=showDetail?'<span class="update-check-label detail">'+esc(text)+'</span>'
         :(shortLabel?'<span class="update-check-label" aria-hidden="true">'+shortLabel+'</span>':'')
@@ -10611,7 +10615,7 @@ RENDER.update=async()=>{
       if(channelSelect.value===savedChannel)channelEdited=false;
     }
     d=data;
-    if(!d.lxc_channel_switch&&!channelSavePending&&!channelEdited&&channelSelect.value!==savedChannel){
+    if(!browseOnly()&&!channelSavePending&&!channelEdited&&channelSelect.value!==savedChannel){
       channelSelect.value=savedChannel;
       resetReleaseList();
     }
@@ -10881,7 +10885,7 @@ RENDER.update=async()=>{
           if(!refreshed&&['available','current'].includes(result.state)&&freshCheckRequest){
             checkRecovery={id:freshCheckRequest,selector,text:'Update check complete.'};
           }
-          say('Couldn’t confirm the update check.'+(checkRecovery?'':' Try Check now again.'),true,selector);
+          say('Couldn’t confirm the update check.'+(checkRecovery?'':' Try Check Now again.'),true,selector);
           return;
         }
       }else if(result.stale){
@@ -10910,7 +10914,7 @@ RENDER.update=async()=>{
             if(prepareLxcUpdate&&!await prepareLxcUpdate(displayedTarget(d)))
               throw Error('Couldn’t prepare the update.');
           }catch{
-            if(currentUpdate())say('Couldn’t prepare the update. Try Check now again.',true,selector);
+            if(currentUpdate())say('Couldn’t prepare the update. Try Check Now again.',true,selector);
             return;
           }
           if(!currentUpdate())return;
@@ -10940,7 +10944,7 @@ RENDER.update=async()=>{
       }else{
         if(![400,401,403].includes(error.responseStatus))requireFreshCheck();
         await verifyWorkerStatus();
-        say(error.message+(freshCheckRequired?' Check status and run Check now before trying again.':''),true,selector,'',false,action);
+        say(error.message+(freshCheckRequired?' Check status and run Check Now before trying again.':''),true,selector,'',false,action);
       }
     }
     finally{
@@ -11196,7 +11200,7 @@ RENDER.update=async()=>{
             const before=checkedPlugins[name]?.version, after=d.plugins?.[name]?.version;
             return [name,{text:before&&after&&before!==after?'Updated from '+before:'Updated',tone:'current',icon:'✓',observation}];
           }
-          if(result.unchanged?.includes(name))return [name,{text:'Up to date',tone:'current',icon:'✓',observation}];
+          if(result.unchanged?.includes(name))return [name,{text:'Up to Date',tone:'current',icon:'✓',observation}];
           return [name,{text:'Result unconfirmed',tone:'warning',icon:'⚠'}];
         }));
         if(batchBlocked){
@@ -11592,7 +11596,7 @@ RENDER.update=async()=>{
       if(switching&&(channel.value!==target.channel||sameChannel()||channel.selectedOptions?.[0]?.disabled))return;
       if(!switching&&d.settings?.update_channel!==target.channel){clearLxcUpdate();return;}
       if(Date.now()>=target.expiresAt){
-        if(switching)lxcStatus('The build check expired. Select Switch now to try again.',true);
+        if(switching)lxcStatus('The build check expired. Select Switch Now to try again.',true);
         else clearLxcUpdate();
         return;
       }
@@ -11605,7 +11609,7 @@ RENDER.update=async()=>{
       }
       if(Date.now()>=target.expiresAt){
         if(switching&&installDialog?.open)installDialog.close();
-        if(switching)lxcStatus('The build check expired. Select Switch now to try again.',true);
+        if(switching)lxcStatus('The build check expired. Select Switch Now to try again.',true);
         else clearLxcUpdate();
         return;
       }
@@ -11715,9 +11719,9 @@ RENDER.update=async()=>{
     const nightly=channelSelect.value==='nightly';
     releaseButton.hidden=nightly||!channelSelect.value||!!channelSelect.selectedOptions?.[0]?.disabled;
     nightlyGuidance.hidden=!nightly;
-    nightlyGuidance.textContent=d.lxc_channel_switch?'Select Nightly under Switch LXC Channel, then click Switch now.'
-      :(d.settings?.update_channel==='nightly'?'Click Check now to look for a Nightly build.'
-        :channelManaged()?'Install a Nightly build to follow that channel.':'Click Save and check to look for a Nightly build.');
+    nightlyGuidance.textContent=d.lxc_channel_switch?'Select Nightly under Switch LXC Channel, then click Switch Now.'
+      :(d.settings?.update_channel==='nightly'?'Click Check Now to look for a Nightly build.'
+        :channelManaged()?'Install a Nightly build to follow that channel.':'Click Save and Check to look for a Nightly build.');
   };
   syncReleaseControl();
   const advanced=$('#page').querySelector?.('.update-advanced');
@@ -11731,17 +11735,23 @@ RENDER.update=async()=>{
       if(!currentUpdate())return;
       const available=new Set(items.map(item=>item.stage));
       for(const option of channelSelect.options){
+        if(!option.value)continue;
         const missing=option.value!=='nightly'&&!available.has(option.value);
         option.disabled=missing;
         if(d.lxc_channel_switch)option.textContent=updateChannelName(option.value)+(missing?' — No releases yet':'');
         else option.hidden=missing;
       }
       if(channelSelect.selectedOptions?.[0]?.disabled){
-        const replacement=Array.from(channelSelect.options).find(option=>!option.disabled);
-        if(replacement){
-          channelSelect.value=replacement.value;
-          channelEdited=true;
+        if(browseOnly()){
+          channelSelect.value='';
           resetReleaseList();
+        }else{
+          const replacement=Array.from(channelSelect.options).find(option=>!option.disabled);
+          if(replacement){
+            channelSelect.value=replacement.value;
+            channelEdited=true;
+            resetReleaseList();
+          }
         }
       }
       releaseChannelsVerified=true;
@@ -11764,7 +11774,7 @@ RENDER.update=async()=>{
     resetReleaseList();
     const channel=channelSelect.value, generation=releaseRequest;
     const isCurrent=()=>currentUpdate()&&generation===releaseRequest&&channel===channelSelect.value;
-    if(channel==='nightly')return;
+    if(!channel||channel==='nightly')return;
     releaseButton.disabled=true;
     try{
       const result=await updateRequest('/api/v1/update/releases?channel='+encodeURIComponent(channel));
@@ -11940,7 +11950,7 @@ RENDER.update=async()=>{
           +'<div class="update-pr-confirmation"><p class="help">Revision <code>'+esc(pr.head)+'</code></p>'
           +'<label for="up-pr-ack">Type <code>APPLY PR #'+esc(String(pr.number))+'</code> to confirm.</label>'
           +'<div class="update-advanced-controls"><input id="up-pr-ack" autocomplete="off" style="width:12rem">'
-          +'<button class="btn" id="up-pr-apply">Apply preview</button></div></div></details></div>'
+          +'<button class="btn" id="up-pr-apply">Apply Preview</button></div></div></details></div>'
           :d.preview&&pr.checks_passed&&!pr.draft?'<p class="help">Restore the active preview before applying another PR.</p>':'')+'</div>';
       if($('#up-pr-apply'))$('#up-pr-apply').onclick=async event=>{
         if(!currentUpdate()||inspected!==inspection||event.target.disabled||applyBlocked()||!canInstall(d.install)||d.preview)return;
@@ -11973,7 +11983,7 @@ RENDER.update=async()=>{
     $('#up-active-preview').innerHTML=preview
       ?'<div class="panel-note"><b>Active preview: PR #'+esc(String(preview.number))+'</b> · '+esc(preview.head.slice(0,12))
        +'<p>Automatic ROMarr installation was turned off for this preview. After restoring, you can turn it back on in Settings → General. Restoring keeps your current settings.</p>'
-       +'<button class="btn ghost" id="up-pr-restore"'+(applyBlocked()||!canInstall(d.install)||!validPreviewGuard(d.preview_request_guard)?' disabled':'')+'>Restore previous code</button>'
+       +'<button class="btn ghost" id="up-pr-restore"'+(applyBlocked()||!canInstall(d.install)||!validPreviewGuard(d.preview_request_guard)?' disabled':'')+'>Restore Previous Code</button>'
        +'<p class="help" id="up-pr-restore-help"'+(canInstall(d.install)?' hidden':'')+'>Restore the updater tools before trying again. '+upgradeGuide+'</p></div>'
       :'';
     const restore=$('#up-pr-restore');
