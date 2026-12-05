@@ -11833,19 +11833,28 @@ RENDER.update=async()=>{
       topOffer=null;
       topApply.hidden=true;
     };
+    const matchesDisplayedLxcTarget=target=>{
+      const shown=displayedTarget(d);
+      return !!shown&&shown.channel===target.channel&&shown.candidate===target.candidate
+        &&shown.check_id===target.check_id&&d.settings?.update_channel===target.channel;
+    };
     prepareLxcUpdate=async target=>{
-      if(!target||target.channel!==d.settings?.update_channel)return;
+      if(!target||!matchesDisplayedLxcTarget(target))return;
+      const nightly=target.channel==='nightly';
+      const release=nightly?null:/^v?\d+\.\d+\.\d+(?:-(alpha|beta|rc)\.\d+)?$/.exec(target.candidate);
+      if(!nightly&&!release)return;
+      const offerChannel=nightly?'nightly':release[1]||'stable';
       const started=Date.now();
-      const result=await lxcRequest('check',{channel:target.channel});
-      if(!currentUpdate()||d.settings?.update_channel!==target.channel)return;
-      const revisionMatches=target.channel==='nightly'?result.revision===target.candidate:
+      const result=await lxcRequest('check',{channel:offerChannel});
+      if(!currentUpdate()||!matchesDisplayedLxcTarget(target))return;
+      const matchesCandidate=nightly?result.revision===target.candidate:
         typeof result.tag==='string'&&result.tag.replace(/^v/,'')===String(target.candidate).replace(/^v/,'');
-      if(!result.ok||result.channel!==target.channel||!revisionMatches||
+      if(!result.ok||result.channel!==offerChannel||!matchesCandidate||
           !validSha(result.revision)||!validPreviewGuard(result.receipt))return;
       const ttl=Number.isFinite(result.expires_in)&&result.expires_in>0?result.expires_in:300;
       const expiresAt=started+ttl*1000;
       if(expiresAt<=Date.now())return;
-      topOffer={...result,expiresAt};
+      topOffer={...result,expiresAt,checkedTarget:target};
       topApply.hidden=false;
       topOfferTimer=setTimeout(()=>{
         if(!currentUpdate())return;
@@ -11919,7 +11928,7 @@ RENDER.update=async()=>{
     const installLxc=async(target,switching)=>{
       if(!currentUpdate()||!d.lxc_channel_switch||!target||(switching?lxcSwitchBlocked():applyBlocked()))return;
       if(switching&&(channel.value!==target.channel||sameChannel()||channel.selectedOptions?.[0]?.disabled))return;
-      if(!switching&&d.settings?.update_channel!==target.channel){clearLxcUpdate();return;}
+      if(!switching&&!matchesDisplayedLxcTarget(target.checkedTarget)){clearLxcUpdate();return;}
       if(Date.now()>=target.expiresAt){
         if(switching)failedSwitch(target.channel);
         else clearLxcUpdate();
