@@ -665,7 +665,7 @@ html:not(.sidebar-ready):has(#fallback-accent-5:checked){--accent:#7bd88f;}
 .update-channel-option{display:block;width:100%;padding:8px 12px;text-align:start;color:var(--fg);
   background:transparent;border:0;border-radius:var(--r-sm);font:inherit;cursor:pointer}
 .update-channel-option:hover:not(:disabled){background:var(--surface)}
-.update-channel-option[aria-pressed=true]{color:var(--accent)}
+.update-channel-option[aria-pressed=true]{font-weight:700}
 .update-channel-option:disabled{color:var(--dim);cursor:default}
 .update-channel-option:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
 .update-lxc-action{display:flex;align-items:center;flex-wrap:wrap;gap:16px;min-width:0;margin-inline-start:auto}
@@ -11490,7 +11490,8 @@ RENDER.update=async()=>{
             const before=checkedPlugins[name]?.version, after=d.plugins?.[name]?.version;
             return [name,{text:before&&after&&before!==after?'Updated from '+before:'Updated',tone:'current',icon:'✓',observation}];
           }
-          if(result.unchanged?.includes(name))return [name,{text:'Up to Date',tone:'current',icon:'✓',observation}];
+          if(result.unchanged?.includes(name))return [name,{text:'Up to Date',tone:'current',icon:'✓',observation,
+            identity:pluginIdentity(checkedPlugins[name])}];
           return [name,{text:'Result unconfirmed',tone:'warning',icon:'⚠'}];
         }));
         if(batchBlocked){
@@ -12244,8 +12245,8 @@ RENDER.update=async()=>{
     const action=beginGitHubAction(), generation=++prBrowseRequest;
     const catalogueSay=(message,bad)=>say(message,bad,'#up-pr-catalogue-message','',false,action);
     prBrowseOpen=!prBrowseOpen;
-    prBrowser.hidden=true;
-    e.target.setAttribute?.('aria-expanded','false');
+    prBrowser.hidden=!prBrowseOpen;
+    e.target.setAttribute?.('aria-expanded',String(prBrowseOpen));
     if(!prBrowseOpen){
       view.prRows=[];
       view.prOffset=0;
@@ -12264,15 +12265,11 @@ RENDER.update=async()=>{
       view.prRows=prRows=result.items||[];
       view.prOffset=prOffset=0;
       renderPrPage();
-      if(prRows.length){
-        prBrowser.hidden=false;
-        e.target.setAttribute?.('aria-expanded','true');
-      }else{
-        prBrowseOpen=false;
+      if(!prRows.length){
         say('No open pull requests are available to review right now.',false,'#up-pr-catalogue-message','info');
       }
     }catch(error){
-      if(currentUpdate()&&generation===prBrowseRequest){prBrowseOpen=false;catalogueSay(error.message,true);}
+      if(currentUpdate()&&generation===prBrowseRequest)catalogueSay(error.message,true);
     }
   };
   prNumber.oninput=()=>{

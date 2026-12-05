@@ -1884,6 +1884,31 @@ return {message:$(message).innerHTML,enabled:!$(data.catalog).disabled};
     assert "There are no" not in result["message"]
 
 
+@pytest.mark.parametrize("catalogue_error", [False, True])
+def test_manual_pr_lookup_stays_available_without_browse_results(catalogue_error):
+    """Opening the PR browser enables direct lookups even when the list is unavailable."""
+    result = _update_actions("""
+let number;
+const j=async(url,options)=>{
+  if(url==='/api/v1/update/prs')return data.catalogue_error?{error:'Catalogue unavailable'}:{items:[]};
+  if(url==='/api/v1/update/pr'){
+    number=JSON.parse(options.body).number;
+    return {number,title:'Known pull request',author:'Contributor',head:'a'.repeat(40),base:'b'.repeat(40),
+      url:'https://github.com/BlizzHacker/romarr/pull/42'};
+  }
+  return data;
+};
+""", """
+await click('#up-pr-list');
+const lookupVisible=!$('#up-pr-browser').hidden;
+$('#up-pr-number').value='42';
+await click('#up-pr-inspect');
+return {lookupVisible,number,inspection:$('#up-pr-result').innerHTML};
+""", _payload(catalogue_error=catalogue_error))
+    assert result["lookupVisible"] and result["number"] == 42
+    assert "Known pull request" in result["inspection"]
+
+
 def test_channel_wait_spends_one_deadline_on_a_stalled_status_read():
     result = _update_actions("""
 let now=0, saved=false, reads=0, expire, statusTimeout;
