@@ -849,15 +849,17 @@ html:not(.sidebar-ready):has(#fallback-accent-5:checked){--accent:#7bd88f;}
 }
 .update-plugin-table{min-width:0}
 .update-plugin-table table{table-layout:fixed;width:100%}
-.update-plugin-status{font-size:.875rem}
+.update-plugin-status,.update-release-channel{font-size:.875rem}
+.update-release-clock{white-space:nowrap}
+#up-release-list .update-plugin-details-box :is(.update-release-items,.help){margin:0 0 8px}
 .update-plugin-status-label{display:inline-flex;align-items:center;gap:5px}
 @media(max-width:620px){
   .update-plugin-table thead{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
-  .update-plugin-table tbody tr{display:grid;grid-template-columns:minmax(0,1fr);padding:8px 0;border-bottom:1px solid var(--line)}
+  .update-plugin-table tbody tr{display:grid;grid-template-columns:minmax(0,1fr);padding:8px 0}
+  .update-plugin-table tbody tr:not(:last-child){border-bottom:1px solid var(--line)}
   .update-plugin-table tbody td{display:block;padding:2px 0;border:0}
-  #up-release-list tbody tr:last-child{border-bottom:0}
   .update-plugin-table tbody td:not(.update-plugin-details-cell){text-align:start}
-  .update-plugins tr:not(:has(.update-plugin-details-box:not([hidden]))) .update-plugin-status{text-align:center}
+  .update-plugin-table tr:not(:has(.update-plugin-details-box:not([hidden]))) :is(.update-plugin-status,.update-release-channel){text-align:center}
   .update-plugin-table td[data-label]::before{content:attr(data-label) ": ";color:var(--fg-2)}
 }
 @media(max-width:620px){
@@ -10131,7 +10133,8 @@ RENDER.update=async()=>{
       return validSha(revision)?date+' <code class="update-build-revision">'+esc(revision.slice(0,8))+'</code>':date;
     });
   };
-  const publicationDate=value=>buildDate(typeof value==='string'?value.slice(0,10):'',value).label;
+  const publicationBuildDate=value=>buildDate(typeof value==='string'?value.slice(0,10):'',value);
+  const publicationDate=value=>publicationBuildDate(value).label;
   const releaseVersionDetail=(version,date)=>esc(version)
     +(date&&date!=='—'?' <span class="update-release-date">· '+esc(date)+'</span>':'');
   const comparisonCell=(title,value,valueClass='')=>'<div><span>'+esc(title)+'</span><strong'
@@ -11672,18 +11675,26 @@ RENDER.update=async()=>{
   let releaseRequest=0, releaseRows=[], releaseOffset=0;
   const renderReleasePage=()=>{
     const visible=releaseRows.slice(releaseOffset,releaseOffset+releasesPerPage);
+    const dates=releaseRows.map(release=>publicationBuildDate(release.published));
+    const releasesByDate=new Map();
+    for(const {label} of dates)releasesByDate.set(label,(releasesByDate.get(label)||0)+1);
     releaseBox.hidden=!visible.length;
     releaseList.innerHTML=visible.length?'<div class="update-plugin-table"><table><thead><tr>'
       +'<th scope="col">Version</th><th scope="col">Release Date</th><th scope="col">Channel</th>'
       +'<th scope="col">Details</th></tr></thead><tbody>'+visible.map((r,index)=>{
         const id='up-release-details-'+index;
-        return '<tr><td>'+esc(r.tag)+'</td><td data-label="Release Date">'+esc(publicationDate(r.published))
-          +'</td><td data-label="Channel">'+esc(updateChannelName(r.stage))+'</td><td class="update-plugin-details-cell">'
+        const date=dates[releaseOffset+index];
+        const clock=date.instant&&releasesByDate.get(date.label)>1
+          ?' <span class="update-release-clock">'+esc(localClock.format(date.instant))+'</span>':'';
+        return '<tr><td>'+esc(r.tag)+'</td><td data-label="Release Date">'+esc(date.label)+clock
+          +'</td><td class="update-release-channel" data-label="Channel">'+esc(updateChannelName(r.stage))+'</td><td class="update-plugin-details-cell">'
           +updateDetailsButton('Details for '+r.tag,'aria-expanded="false" aria-controls="'+id+'"')
           +'<div id="'+id+'" class="update-plugin-details-box" hidden>'
+          +'<dl class="update-plugin-details-list"><div><dt>Release notes</dt><dd>'
           +(r.highlights?.length?'<ul class="update-release-items">'+r.highlights.map(line=>'<li>'+esc(line)+'</li>').join('')+'</ul>'
             :'<p class="help">No release notes were published.</p>')
-          +'<a href="'+esc(r.url)+'" target="_blank" rel="noopener noreferrer">View Full Release Notes</a></div></td></tr>';
+          +'<a href="'+esc(r.url)+'" target="_blank" rel="noopener noreferrer">View Full Release Notes</a>'
+          +'</dd></div></dl></div></td></tr>';
       }).join('')+'</tbody></table></div>':'';
     for(const button of releaseList.querySelectorAll?.('button[aria-controls]')||[]){
       button.onclick=()=>{

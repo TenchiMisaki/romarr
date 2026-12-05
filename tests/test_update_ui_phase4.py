@@ -3705,7 +3705,7 @@ return {summary:$('#up-update-actions').innerHTML,lxcChecks};
     assert result["lxcChecks"] == 1
 
 
-def test_advanced_release_pages_replace_rows_and_reset_for_new_channel():
+def test_advanced_release_pages_replace_rows_and_reset_for_new_channel(english_update_dates):
     """Keep long release histories compact and use one result list per channel."""
     result = _update_actions("""
 let requests=0;
@@ -3743,7 +3743,9 @@ channel.onchange();
 await click('#up-releases');
 return {first,last,returned,beforeSwitch,cleared,switched,requests,empty:$('#up-release-message').innerHTML};
 """, _payload(rows=[{"tag": f"v2.0.{index}", "stage": "stable",
-                      "url": f"https://github.com/BlizzHacker/romarr/releases/tag/v2.0.{index}"}
+                      "url": f"https://github.com/BlizzHacker/romarr/releases/tag/v2.0.{index}",
+                      "published": {7: "2026-12-03T17:05:00Z", 6: "2026-12-02T12:00:00Z",
+                                    2: "2026-12-03T14:00:00Z", 1: "2026-12-03"}.get(index)}
                      for index in range(7, 0, -1)]))
     assert result["first"]["html"].count('aria-label="Details for ') == 5
     assert re.findall(r'<td>(v[\d.]+)</td>', result["first"]["html"]) == [
@@ -3753,6 +3755,12 @@ return {first,last,returned,beforeSwitch,cleared,switched,requests,empty:$('#up-
     assert result["first"]["newer"] and not result["first"]["older"]
     assert result["last"]["html"].count('aria-label="Details for ') == 2
     assert re.findall(r'<td>(v[\d.]+)</td>', result["last"]["html"]) == ["v2.0.2", "v2.0.1"]
+    first_dates = re.findall(r'<td data-label="Release Date">(.*?)</td>', result["first"]["html"])
+    last_dates = re.findall(r'<td data-label="Release Date">(.*?)</td>', result["last"]["html"])
+    assert first_dates == [
+        '12/3/2026 <span class="update-release-clock">5:05 PM</span>', "12/2/2026", "—", "—", "—",
+    ]
+    assert last_dates == ['12/3/2026 <span class="update-release-clock">2:00 PM</span>', "12/3/2026"]
     assert result["last"]["range"] == "6–7 of 7"
     assert result["last"]["older"] and not result["last"]["newer"]
     assert result["returned"] == result["first"]
