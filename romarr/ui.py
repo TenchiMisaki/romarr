@@ -11268,6 +11268,7 @@ RENDER.update=async()=>{
     RENDER.update.channelSave=save;
     submittedChannel=channel;
     select.disabled=true;
+    syncReleasePicker();
     requireFreshCheck();
     renderSummary(d);
     bindCheck();
@@ -11392,6 +11393,7 @@ RENDER.update=async()=>{
       if(currentUpdate()){
         e.target.disabled=false;
         select.disabled=false;
+        syncReleasePicker();
         renderSummary(d);
         bindCheck();
         if(statusRetryRequired||d.check_status?.in_progress||checkRecovery)void poll();
