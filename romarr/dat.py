@@ -229,7 +229,7 @@ class _Digest:
                 "md5": self.md5.hexdigest(), "sha1": self.sha1.hexdigest()}
 
 
-def _stream_digest(stream, suffix: str, chunk: int) -> _Digest:
+def _stream_digests(stream, suffix: str, chunk: int) -> tuple[_Digest, _Digest]:
     """`hash_bytes` for a readable stream, without holding it in memory.
 
     For an archive member piped out of `bsdtar` the length is not known until
@@ -253,15 +253,14 @@ def _stream_digest(stream, suffix: str, chunk: int) -> _Digest:
             past_header.update(block[max(0, candidate - seen):])
         seen += len(block)
     start = header_size(suffix, seen)
-    if start and past_header is not None:
-        return past_header
-    return whole
+    normalized = past_header if start and past_header is not None else whole
+    return normalized, whole
 
 
 
 def hash_stream(stream, *, suffix: str = "", chunk: int = 1024 * 1024) -> dict:
     """Hash a readable stream with bounded memory and copier header handling."""
-    return _stream_digest(stream, suffix, chunk).result()
+    return _stream_digests(stream, suffix, chunk)[0].result()
 
 
 def nds_padded_size(suffix: str, size: int) -> int:
@@ -285,9 +284,12 @@ def zero_blocks(count: int):
 
 
 def cartridge_hashes(stream, suffix: str, *, pad_nds: bool = False) -> tuple[dict, ...]:
-    """Hash the dump and optionally its zero-padded DS identity in one read."""
-    digest = _stream_digest(stream, suffix, 1024 * 1024)
+    """Hash the ROM in one read, including NES and optional DS DAT variants."""
+    digest, whole = _stream_digests(stream, suffix, 1024 * 1024)
     exact = digest.result()
+    if suffix.lower() == ".nes" and digest is not whole:
+        # No-Intro publishes both Headered and Headerless NES DATs.
+        return exact, whole.result()
     padded = nds_padded_size(suffix, digest.size) if pad_nds else 0
     if not padded:
         return (exact,)
@@ -331,6 +333,28 @@ def hash_file(path, *, chunk: int = 1024 * 1024) -> dict:
 
 
 
+def file_hash_variants(path) -> tuple[dict, ...]:
+    """Hash a loose ROM for audit or rename, including both NES DAT variants."""
+    from pathlib import Path
+
+    path = Path(path)
+    if path.suffix.lower() == ".nes":
+        with path.open("rb") as stream:
+            return cartridge_hashes(stream, path.suffix)
+    return (hash_file(path),)
+
+
+def lookup_hash_variants(dats, variants: tuple[dict, ...]) -> tuple[Match, dict]:
+    """Prefer an exact match across hash variants, keeping its matching digest."""
+    match = Match(UNKNOWN)
+    matched = variants[0]
+    for hashes in variants:
+        verdict = dats.lookup(**hashes)
+        if verdict.status == VERIFIED:
+            return verdict, hashes
+        if verdict.status == BAD_DUMP and match.status == UNKNOWN:
+            match, matched = verdict, hashes
+    return match, matched
 
 #: Bracketed groups that identify a *different item* rather than a different
 #: version of the same one. A two-disc game needs both discs, so they must not
@@ -778,7 +802,7 @@ class DatIndex:
                     candidates.append(Match(VERIFIED, name, rom, dat.name))
         return tuple(candidates)
 
-    def game_rom_count(self, match: Match) -> int | None:
+    def game_rom_count(self, match: Match, *, require_named: bool = True) -> int | None:
         """Count all declared ROMs for a uniquely identified, verified DAT game.
 
         A Match carries a display catalog name, not a stable catalog ID.
@@ -786,7 +810,7 @@ class DatIndex:
         Preserve first-match lookup compatibility for legacy import callers.
         """
         if (match.status != VERIFIED or match.rom is None
-                or not match.dat or not match.game):
+                or (require_named and not match.dat) or not match.game):
             return None
         # A repeated game label can hide members in either DAT parser. Do not
         # certify a request from the surviving record, regardless of hash hit.

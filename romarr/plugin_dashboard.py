@@ -15,13 +15,19 @@ from __future__ import annotations
 import logging
 import re
 import threading
+from collections import OrderedDict
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from . import hub
 
 log = logging.getLogger(__name__)
 
 _lock = threading.Lock()
+_sync_jobs = OrderedDict()
+_MAX_ACTIVE_SYNC_JOBS = 4
+_MAX_SAVED_SYNC_JOBS = 48
+_SYNC_URL = re.compile(r"https?://[^\s<>]+", re.I)
 
 #: The README is shown in the page; a runaway one is cut rather than shipped whole.
 MAX_README_CHARS = 40_000
@@ -33,9 +39,12 @@ _GITHUB_HOSTS = ("api.github.com", "raw.githubusercontent.com", "github.com")
 #: What each capability does in ROMarr, and where to use it. Plain words,
 #: because this is the paragraph an operator reads right after installing.
 CAPABILITY_GUIDE = {
+    "sync": ("Refreshes the plugin's configured sources", [
+        "Save settings to sync automatically, or select Sync now to refresh using the saved settings.",
+    ]),
     "search": ("Finds games", [
-        "Its results appear in ROMarr's search and are used for automatic grabs from Wanted.",
-        "Try a search below; results here come from this plugin only.",
+        "Try a search below to see results from this plugin.",
+        "Eligible downloads can appear in Interactive Search and be grabbed from Wanted.",
     ]),
     "importer": ("Downloads what it finds", [
         "Grabbing one of its results downloads through ROM Hub, then ROMarr imports it into your library.",
@@ -57,7 +66,8 @@ CAPABILITY_GUIDE = {
         "List what it offers below. Install one from the server with: rom-hub firmware install <plugin> <id>.",
     ]),
     "stream": ("Plays or opens items in the browser", [
-        "Its results can be opened in the browser from ROMarr's search results.",
+        "In Try it, select Open in browser when a result offers a browser handoff.",
+        "Sign in to the source in the same browser if the source requires it.",
     ]),
 }
 
@@ -138,6 +148,11 @@ def detail(slug: str) -> dict:
             field["value"] = config.get(key, spec.get("default"))
         fields.append(field)
     capabilities = sorted(getattr(manifest, "capabilities", None) or {})
+    guide = CAPABILITY_GUIDE
+    if slug in hub.BROWSER_ONLY_SEARCH_PLUGINS:
+        guide = {**guide, "search": ("Finds games for your browser", [
+            "Search the plugin's catalogue under Try it. Your browser handles downloads.",
+        ])}
     network = list(getattr(manifest, "network", None) or [])
     entry = _catalogue_entry(slug)
     needs = [f"Needs your {f['key'].replace('_', ' ').replace('api', 'API')}: add it under "
@@ -159,8 +174,8 @@ def detail(slug: str) -> dict:
         "platforms": entry.get("platforms") or [],
         "capabilities": capabilities,
         "network": network,
-        "guide": [{"capability": c, "title": CAPABILITY_GUIDE[c][0], "steps": CAPABILITY_GUIDE[c][1]}
-                  for c in capabilities if c in CAPABILITY_GUIDE],
+        "guide": [{"capability": c, "title": guide[c][0], "steps": guide[c][1]}
+                  for c in capabilities if c in guide],
         "fields": fields,
         "needs": needs,
         "uses_github": uses_github,
@@ -189,6 +204,111 @@ def _coerce(kind: str, key: str, value):
     return str(value if value is not None else "").strip()
 
 
+def _can_sync(plugin):
+    return getattr(plugin, "enabled", True) and "sync" in plugin.manifest.capabilities
+
+
+def _sync_unavailable(slug):
+    if _sync_jobs.get(slug, {}).get("state") == "running":
+        return "A sync is already running for this plugin."
+    if sum(job["state"] == "running" for job in _sync_jobs.values()) >= _MAX_ACTIVE_SYNC_JOBS:
+        return "ROMarr is syncing other plugins. Try again when one finishes."
+    return ""
+
+
+def _sync_host(match):
+    try:
+        url = urlsplit(match[0])
+        return f"{url.scheme}://{url.hostname}" if url.hostname else "source URL"
+    except ValueError:
+        return "source URL"
+
+
+def _sync_text(value):
+    if not isinstance(value, str):
+        return ""
+    return _SYNC_URL.sub(_sync_host, value[:4096])[:300]
+
+
+def _sync_result(result):
+    """Return only the fields the dashboard displays."""
+    sources = []
+    rows = result.get("sources")
+    if isinstance(rows, list):
+        for row in rows[:100]:
+            if not isinstance(row, dict):
+                continue
+            sources.append({
+                "name": _sync_text(row.get("name")),
+                "url": _sync_text(row.get("url")),
+                "ok": row.get("ok") is True,
+                "error": _sync_text(row.get("error")),
+                **{key: row[key] for key in ("entries", "skipped", "indexes")
+                   if type(row.get(key)) is int and row[key] >= 0},
+            })
+    return {"ok": result.get("ok", True) is True, "sources": sources}
+
+
+def _start_sync_locked(plugin):
+    slug = plugin.slug
+    job = {"state": "running", "done": 0, "total": 0, "message": "Starting sync"}
+    _sync_jobs[slug] = job
+    _sync_jobs.move_to_end(slug)
+    if len(_sync_jobs) > _MAX_SAVED_SYNC_JOBS:
+        oldest_result = next(key for key, value in _sync_jobs.items() if value["state"] != "running")
+        del _sync_jobs[oldest_result]
+
+    def progress(done, total, message):
+        with _lock:
+            job.update(done=done, total=total, message=_sync_text(message))
+
+    def work():
+        try:
+            # Load the settings that were committed before this job was queued.
+            result = _sync_result(hub.sync_plugin(_registry().get(slug), progress))
+        except Exception as exc:  # noqa: BLE001 - never include plugin stderr or credentials
+            log.warning("plugin sync failed for %s: %s", slug, type(exc).__name__)
+            with _lock:
+                job.update(state="error", message="Sync failed. Check that the plugin is enabled, "
+                           "its settings are valid and its sources are reachable.")
+        else:
+            with _lock:
+                job.update(state="done", result=result,
+                           message="Sync complete." if result["ok"] else "Sync finished with errors.")
+
+    try:
+        threading.Thread(target=work, name=f"plugin-sync-{slug}", daemon=True).start()
+    except RuntimeError:
+        job.update(state="error", message="ROMarr could not start the sync worker.")
+
+
+def sync_status(slug):
+    with _lock:
+        return {"ok": True, **_sync_jobs.get(slug, {"state": "idle"})}
+
+
+def disable(slug):
+    with _lock:
+        if _sync_jobs.get(slug, {}).get("state") == "running":
+            return {"ok": False, "error": "Wait for the current sync before disabling this plugin."}
+        return hub.disable(slug)
+
+
+def start_sync(slug):
+    with _lock:
+        try:
+            plugin = _registry().get(slug)
+        except Exception:  # noqa: BLE001 - registry has platform-specific error types
+            return {"ok": False, "error": "The plugin is no longer installed."}
+        if not _can_sync(plugin):
+            return {"ok": False, "error": "Enable a plugin that supports sync."}
+        unavailable = _sync_unavailable(slug)
+        if unavailable:
+            return {"ok": False, "error": unavailable}
+        _start_sync_locked(plugin)
+    return {"ok": True}
+
+
 def save(slug: str, values: dict | None = None, secrets: dict | None = None,
          clear: list | None = None) -> dict:
     """Save settings. Every value is checked before anything is written."""
@@ -199,6 +319,11 @@ def save(slug: str, values: dict | None = None, secrets: dict | None = None,
             plugin = registry.get(slug)
         except Exception as exc:  # noqa: BLE001
             return {"ok": False, "error": f"{slug} is not installed: {exc}"}
+        should_sync = _can_sync(plugin)
+        if should_sync or _sync_jobs.get(slug, {}).get("state") == "running":
+            unavailable = _sync_unavailable(slug)
+            if unavailable:
+                return {"ok": False, "error": unavailable}
         schema = dict(getattr(plugin.manifest, "config_schema", None) or {})
         kinds = {k: str((s or {}).get("type") or "str") for k, s in schema.items()}
         config = dict(getattr(plugin, "config", None) or {})
@@ -225,6 +350,9 @@ def save(slug: str, values: dict | None = None, secrets: dict | None = None,
             registry.set_config(slug, config)
         except Exception as exc:  # noqa: BLE001 - surfaced to the operator
             return {"ok": False, "error": f"could not save {slug}'s settings: {exc}"}
+        if should_sync:
+            _start_sync_locked(plugin)
+            return {"ok": True, "sync": True}
     return {"ok": True}
 
 
@@ -247,10 +375,14 @@ def run(slug: str, action: str, *, query: str = "", platform: str = "",
         if not query.strip():
             return {"ok": False, "error": "Type something to search for"}
         rows, error = hub.search(query.strip(), platform.strip() or None, TRY_LIMIT, only=slug)
-        return {"ok": not error, "error": error,
-                "rows": [{"title": r.get("title"), "platform": r.get("platform"),
-                          "size_bytes": r.get("size_bytes"), "url": r.get("url")}
-                         for r in rows[:TRY_LIMIT]]}
+        results = []
+        for row in rows[:TRY_LIMIT]:
+            result = {key: row.get(key) for key in ("title", "platform", "size_bytes", "url")}
+            extra = row.get("extra")
+            if isinstance(extra, dict) and extra.get("downloadable") == "browser":
+                result["browser_assisted"] = True
+            results.append(result)
+        return {"ok": not error, "error": error, "rows": results}
     if action == "enrich":
         if "metadata" not in caps:
             return {"ok": False, "error": f"{slug} does not add metadata"}

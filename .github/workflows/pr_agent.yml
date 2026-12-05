@@ -46,6 +46,11 @@ jobs:
       OPENRABBIT_HEAD: ${{ github.event.pull_request.head.sha || inputs.head_sha }}
       OPENRABBIT_PROVIDER_RECOVERED: ${{ github.event_name == 'workflow_dispatch' && inputs.provider_recovered }}
     steps:
+      - name: Record the review time budget
+        run: |
+          # Reserve two minutes from the job limit for runner and finalization overhead.
+          printf 'OPENRABBIT_JOB_DEADLINE_MS=%s\n' "$(( ($(date +%s) + 23 * 60) * 1000 ))" >> "$GITHUB_ENV"
+
       - name: Check the OpenRouter credential
         id: credential
         run: |
