@@ -2,7 +2,6 @@ import { once } from 'node:events';
 import { appendFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { resolve } from 'node:path';
-import { Readable } from 'node:stream';
 import { pathToFileURL } from 'node:url';
 
 const repository = 'TenchiMisaki/romarr';
@@ -12,6 +11,10 @@ const holdContext = 'openrabbit/openrouter-hold';
 // PR #60 installed OpenRabbit. Its commit keeps the account-wide hold across pushes and PRs.
 const holdCommit = 'd4380ebbdd2e58d9b8682932da93dcc3b70afad7';
 const upstreamCooldownMs = 5 * 60_000;
+const relayBudgetMs = 285_000;
+const retryTimeoutMs = 30_000;
+const replyReserveMs = 5_000;
+const maxRequestBytes = 16 * 1024 * 1024;
 const reviewMarker = '<!-- romarr-openrabbit-review:v1 -->\n';
 
 function resetTime(value) {
@@ -104,10 +107,13 @@ export async function run({ mode, env, fetch, review }) {
   const reason = holdReason(status?.description, recovered);
   if (reason) return `OpenRouter hold active: ${reason}.`;
 
-  const existing = await findInPages(reviewsUrl, entry =>
-    entry.commit_id === head && entry.state === 'COMMENTED' &&
-    entry.user?.login === 'github-actions[bot]' && entry.body?.startsWith(reviewMarker));
-  if (existing) return `OpenRabbit already reviewed ${head}.`;
+  function existingReview() {
+    return findInPages(reviewsUrl, entry =>
+      entry.commit_id === head && entry.state === 'COMMENTED' &&
+      entry.user?.login === 'github-actions[bot]' && entry.body?.startsWith(reviewMarker));
+  }
+
+  if (await existingReview()) return `OpenRabbit already reviewed ${head}.`;
   if (mode === 'check') return null;
   if (mode !== 'review' || !env.OPENROUTER_API_KEY) throw new Error('Missing OpenRouter API key.');
 
@@ -124,6 +130,11 @@ export async function run({ mode, env, fetch, review }) {
   let persisted = false;
   let reviewUrl;
   let outdated = false;
+  let duplicate = false;
+  let posting = false;
+  let requestCount = 0;
+  let retryCount = 0;
+  const jobDeadline = resetTime(env.OPENRABBIT_JOB_DEADLINE_MS);
   const originalFetch = globalThis.fetch;
   // OpenRabbit uses its own Undici fetch. Route that client through a loopback endpoint.
   const relay = createServer(async (request, reply) => {
@@ -141,48 +152,92 @@ export async function run({ mode, env, fetch, review }) {
         reply.writeHead(409).end();
         return;
       }
-      // OpenRouter can send headers while the model is still generating the body.
+      // Buffer once so a retry replays the exact request without logging its contents.
       const started = performance.now();
-      // Leave time to reply before OpenRabbit's 300-second Undici header timeout.
-      const signal = AbortSignal.timeout(285_000);
-      const response = await fetch(`${openrouter}/chat/completions`, {
-        method: 'POST',
-        headers: {
-          authorization: `Bearer ${env.OPENROUTER_API_KEY}`,
-          'content-type': 'application/json',
-        },
-        body: Readable.toWeb(request),
-        duplex: 'half',
-        redirect: 'error',
-        signal,
-      });
-      const headersMs = Math.round(performance.now() - started);
-      const payload = await response.clone().json().catch(() => undefined);
-      hold = rateLimit(response, payload);
-      if (hold) {
-        const metadata = (payload?.error ?? payload?.choices?.[0]?.error)?.metadata;
-        const source = [
-          'openrouter_free_tier_daily',
-          'openrouter_free_tier_per_minute',
-          'upstream_provider_shared_pool',
-        ].includes(metadata?.limit_source) ? metadata.limit_source : 'unclassified';
-        console.warn(`OpenRouter rate limit (HTTP ${response.status}, source: ${source}).`);
-        await saveHold(hold);
-        persisted = true;
-        reply.writeHead(429).end();
+      const requestNumber = ++requestCount;
+      const chunks = [];
+      let size = 0;
+      for await (const chunk of request) {
+        size += chunk.length;
+        if (size > maxRequestBytes) {
+          reply.writeHead(413).end();
+          return;
+        }
+        chunks.push(chunk);
+      }
+      const requestBody = Buffer.concat(chunks, size);
+      const remaining = () => Math.floor(Math.min(
+        relayBudgetMs - (performance.now() - started),
+        jobDeadline ? jobDeadline - Date.now() : relayBudgetMs,
+      ));
+      const retryBudgeted = jobDeadline > 0 && remaining() >= relayBudgetMs - replyReserveMs;
+      for (let attempt = 1; attempt <= 2; attempt += 1) {
+        const available = remaining();
+        if (available <= replyReserveMs) throw new Error('Provider time budget exhausted.');
+        const timeout = attempt === 2 ? Math.min(retryTimeoutMs, available - replyReserveMs)
+          : retryBudgeted ? Math.min(relayBudgetMs - retryTimeoutMs - replyReserveMs, available - replyReserveMs)
+            : Math.min(relayBudgetMs, jobDeadline ? available - replyReserveMs : relayBudgetMs);
+        const signal = AbortSignal.timeout(timeout);
+        const response = await fetch(`${openrouter}/chat/completions`, {
+          method: 'POST',
+          headers: {
+            authorization: `Bearer ${env.OPENROUTER_API_KEY}`,
+            'content-type': 'application/json',
+          },
+          body: requestBody,
+          redirect: 'error',
+          signal,
+        });
+        const headersMs = Math.round(performance.now() - started);
+        let body;
+        try {
+          body = await response.text();
+        } catch (error) {
+          const socketClosed = error?.cause?.code === 'UND_ERR_SOCKET' ||
+            error?.cause?.code === 'ECONNRESET';
+          const reason = signal.aborted ? 'relay deadline expired'
+            : socketClosed ? 'upstream socket closed' : 'body read failed';
+          console.warn(`OpenRabbit request ${requestNumber}, attempt ${attempt}: body read failed (HTTP ${response.status}, ${reason}, headers ${headersMs}ms, total ${Math.round(performance.now() - started)}ms).`);
+          if (retryBudgeted && attempt === 1 && response.status === 200 &&
+              (signal.aborted || socketClosed) && remaining() > replyReserveMs + retryTimeoutMs / 2 && !hold) {
+            if (!await isCurrent()) {
+              outdated = true;
+              reply.writeHead(409).end();
+              return;
+            }
+            if (hold || remaining() <= replyReserveMs + retryTimeoutMs / 2) throw error;
+            retryCount += 1;
+            continue;
+          }
+          // A 429 can still carry a usable reset in its headers even if its body failed.
+          if (response.status !== 429) throw error;
+        }
+        let payload;
+        try {
+          payload = JSON.parse(body);
+        } catch {
+          // A non-JSON body carries no embedded rate-limit metadata.
+        }
+        const limit = rateLimit(response, payload);
+        if (limit) {
+          const metadata = (payload?.error ?? payload?.choices?.[0]?.error)?.metadata;
+          const source = [
+            'openrouter_free_tier_daily',
+            'openrouter_free_tier_per_minute',
+            'upstream_provider_shared_pool',
+          ].includes(metadata?.limit_source) ? metadata.limit_source : 'unclassified';
+          console.warn(`OpenRouter rate limit (HTTP ${response.status}, source: ${source}).`);
+          if (!hold) hold = limit;
+          await saveHold(hold);
+          persisted = true;
+          reply.writeHead(429).end();
+          return;
+        }
+        const elapsedMs = Math.round(performance.now() - started);
+        console.log(`OpenRabbit request ${requestNumber}, attempt ${attempt}: read the provider response (HTTP ${response.status}, headers ${headersMs}ms, total ${elapsedMs}ms).`);
+        reply.writeHead(response.status, { 'content-type': 'application/json' }).end(body);
         return;
       }
-      const body = await response.text().catch(error => {
-        const elapsedMs = Math.round(performance.now() - started);
-        const reason = signal.aborted ? 'relay deadline expired'
-          : error?.cause?.code === 'UND_ERR_SOCKET' ? 'upstream socket closed'
-            : 'body read failed';
-        console.warn(`OpenRabbit body read failed (HTTP ${response.status}, ${reason}, headers ${headersMs}ms, total ${elapsedMs}ms).`);
-        throw error;
-      });
-      const elapsedMs = Math.round(performance.now() - started);
-      console.log(`OpenRabbit read the provider response (HTTP ${response.status}, headers ${headersMs}ms, total ${elapsedMs}ms).`);
-      reply.writeHead(response.status, { 'content-type': 'application/json' }).end(body);
     } catch {
       reply.writeHead(502).end();
     }
@@ -195,18 +250,36 @@ export async function run({ mode, env, fetch, review }) {
     const request = new Request(input, init);
     if (request.url.startsWith(`${relayOrigin}/`)) return originalFetch(input, init);
     if (request.url === reviewsUrl && request.method === 'POST') {
-      const body = await request.clone().json();
-      if (body.commit_id !== head || body.event !== 'COMMENT' || !await isCurrent()) {
-        outdated = true;
-        throw new Error('PR head changed before publishing the OpenRabbit review.');
+      if (posting) throw new Error('OpenRabbit review publication is already in progress.');
+      posting = true;
+      try {
+        const body = await request.clone().json();
+        if (body.commit_id !== head || body.event !== 'COMMENT') {
+          outdated = true;
+          throw new Error('PR head changed before publishing the OpenRabbit review.');
+        }
+        const existing = await existingReview();
+        if (reviewUrl || existing) {
+          if (!reviewUrl) {
+            duplicate = true;
+            reviewUrl = existing.html_url;
+          }
+          return Response.json({ html_url: reviewUrl });
+        }
+        if (!await isCurrent()) {
+          outdated = true;
+          throw new Error('PR head changed before publishing the OpenRabbit review.');
+        }
+        const marked = new Request(request, { body: JSON.stringify({
+          ...body, body: reviewMarker + body.body,
+        }) });
+        marked.headers.delete('content-length');
+        const response = await fetch(marked);
+        if (response.ok) reviewUrl = (await response.clone().json()).html_url;
+        return response;
+      } finally {
+        posting = false;
       }
-      const marked = new Request(request, { body: JSON.stringify({
-        ...body, body: reviewMarker + body.body,
-      }) });
-      marked.headers.delete('content-length');
-      const response = await fetch(marked);
-      if (response.ok) reviewUrl = (await response.clone().json()).html_url;
-      return response;
     }
     return fetch(input, init);
   };
@@ -219,15 +292,17 @@ export async function run({ mode, env, fetch, review }) {
       reviewMode: 'summary', toneMode: 'balanced', reviewLens: 'default',
     });
   } catch {
-    if (!hold && !outdated) throw new Error('OpenRabbit review failed. No automatic retry.');
+    if (!hold && !outdated) throw new Error('OpenRabbit review failed. No automatic review rerun.');
   } finally {
     globalThis.fetch = originalFetch;
     relay.close();
+    console.log(`OpenRabbit provider requests: ${requestCount}; request retries: ${retryCount}.`);
   }
 
   if (hold && !persisted) throw new Error('OpenRouter limited the review, but hold verification failed.');
   if (hold) return `OpenRouter hold recorded: ${holdReason(hold, false) ?? 'reset reached'}.`;
   if (outdated) return 'PR head changed during review.';
+  if (duplicate) return `OpenRabbit already reviewed ${head}.`;
   if (!reviewUrl) throw new Error('No OpenRabbit review publication receipt.');
   if (status?.description === 'unknown') await saveHold('cleared');
   return `OpenRabbit reviewed ${head}: ${reviewUrl}`;
