@@ -41,9 +41,12 @@ class Reply:
 def _response_get(*replies):
     """Supply and count a bounded sequence of fake GitHub responses."""
     seen = []
+    owner_thread = get_ident()
 
-    def get(url, *, timeout, headers):
-        """Ensure every request is bounded, official and read-only."""
+    def get(url, *, timeout, headers, **_kwargs):
+        """Keep the synchronous test's responses separate from background checks."""
+        if get_ident() != owner_thread:
+            return Reply({})
         assert url.startswith("https://api.github.com/repos/BlizzHacker/romarr/")
         assert timeout == 10
         assert headers["Accept"] == "application/vnd.github+json"
@@ -201,16 +204,7 @@ def test_manual_nightly_status_uses_verified_revision_and_never_applies(
     """Report a new Nightly in the existing API without launching updates."""
     latest_commit = {"committer": {"date": "2026-12-02T19:42:00-08:00"}}
     get, calls = _response_get(Reply({"sha": LATEST, "commit": latest_commit}), _comparison())
-    owner_thread = get_ident()
-
-    def request(url, **kwargs):
-        # Other services may still have a scheduler running in the suite.
-        # Only the synchronous manual check owns this response sequence.
-        if get_ident() != owner_thread:
-            return Reply({})
-        return get(url, **kwargs)
-
-    monkeypatch.setattr(requests, "get", request)
+    monkeypatch.setattr(requests, "get", get)
     invoked = []
     monkeypatch.setattr(service, "apply_update", lambda **k: invoked.append(k))
     monkeypatch.setattr(service, "notify", lambda *a: invoked.append(a))
