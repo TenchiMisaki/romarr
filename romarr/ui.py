@@ -10560,7 +10560,7 @@ RENDER.update=async()=>{
     +'<p id="up-plugin-inventory-note" class="help" role="status" hidden></p>'
     +'<div id="up-update-log"></div>';
   const gitHubFailure='Update check failed';
-  let gitHubFailureTarget='', gitHubAction=0;
+  let gitHubFailureTarget='', gitHubAction=0, showingPluginCheckFailure=false;
   const clearGitHubFailure=()=>{
     if(!gitHubFailureTarget)return;
     const previous=$(gitHubFailureTarget);
@@ -10576,6 +10576,7 @@ RENDER.update=async()=>{
     if(!currentUpdate())return;
     const message=$(selector);
     if(!message)return;
+    if(selector==='#up-plugin-msg')showingPluginCheckFailure=false;
     const overviewMessages=['#up-msg','#up-poll-msg','#up-lxc-status'];
     const overview=overviewMessages.includes(selector);
     if(overview){
@@ -11068,14 +11069,19 @@ RENDER.update=async()=>{
   };
   const pluginCheckInventory=()=>JSON.stringify(Object.entries(d.plugins||{})
     .map(([name,plugin])=>[name,pluginObservation(plugin)]).sort());
-  const showPluginCheckFailure=()=>{
+  const syncPluginCheckFailure=()=>{
     const failure=view.pluginCheckFailure;
-    if(failure?.inventory===pluginCheckInventory())
-      say('Last check failed · '+new Date(failure.time).toLocaleString(),true,'#up-plugin-msg');
+    if(!failure)return;
+    if(failure.inventory!==pluginCheckInventory()){
+      view.pluginCheckFailure=null;
+      if(showingPluginCheckFailure)say('',false,'#up-plugin-msg');
+    }else if(!checkingPlugins&&!updatingPlugins&&!$('#up-plugin-msg').innerHTML){
+      say('Last check failed · '+localDateTime(new Date(failure.time)),true,'#up-plugin-msg');
+      showingPluginCheckFailure=true;
+    }
   };
   const recordPluginCheckFailure=()=>{
     view.pluginCheckFailure={inventory:pluginCheckInventory(),time:Date.now()};
-    showPluginCheckFailure();
   };
   function recordPluginCheck(){
     pendingPluginCheck=false;
@@ -11236,6 +11242,7 @@ RENDER.update=async()=>{
       positionPluginStatus();
       if(restoreFocus)$('#up-plugins')?.focus?.({preventScroll:true});
     }
+    syncPluginCheckFailure();
     alignPluginStatuses();
     bindPlugins();
   }
@@ -11293,10 +11300,7 @@ RENDER.update=async()=>{
             await refreshPlugins();
           }
           if(!currentUpdate())return;
-          if(!result.ok){
-            if(result.busy)showPluginCheckFailure();
-            else recordPluginCheckFailure();
-          }
+          if(!result.ok&&!result.busy)recordPluginCheckFailure();
         }catch(error){
           if(!currentUpdate())return;
           await finishCheckFeedback(started);
@@ -11375,7 +11379,7 @@ RENDER.update=async()=>{
   renderSummary(d);
   bindCheck();
   positionPluginStatus();
-  showPluginCheckFailure();
+  syncPluginCheckFailure();
   bindPlugins();
   let invalidatedCheckScheduled=false;
   const canRecheck=()=>currentUpdate()&&d.settings?.update_check===true&&!operationBlocked(true)

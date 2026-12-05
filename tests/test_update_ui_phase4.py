@@ -4325,6 +4325,30 @@ return {failed,returned,recovered,cleared:$('#up-plugin-msg').innerHTML==='',
     assert result["checks"] == 2
 
 
+def test_plugin_check_failure_clears_when_installed_plugins_change():
+    """An inventory refresh leaves the warning only while it describes those plugins."""
+    result = _update_actions("""
+let version='1.0';
+const j=async url=>{
+  if(url==='/api/v1/command')return {ok:false};
+  return {...data,plugins:{example:{...data.plugins.example,version}}};
+};
+""", """
+await click('#up-plugins');
+const failed=$('#up-plugin-msg').innerHTML;
+await pollUpdateStatus(true);
+const unchanged=$('#up-plugin-msg').innerHTML;
+version='2.0';
+await pollUpdateStatus(true);
+return {failed,unchanged,cleared:$('#up-plugin-msg').innerHTML==='',
+  refreshed:$('#up-plugin-panel').innerHTML.includes('2.0')};
+""", _payload(plugins={"example": {"source": "fixture"}}, worker_reserved=False,
+              settings={"update_check": False}), expose_poll=True)
+    assert "Last check failed" in result["failed"]
+    assert result["unchanged"] == result["failed"]
+    assert result["cleared"] and result["refreshed"]
+
+
 @pytest.mark.parametrize("worker,reserved,expected,detail", [
     ("git", True, "The update stopped. Check the self-update log.", ""),
     ("git-health", True, "The update stopped. Check the self-update log.", ""),
