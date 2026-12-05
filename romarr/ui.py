@@ -10267,7 +10267,7 @@ RENDER.update=async()=>{
   };
   let topCheckPending=false, manualResultCurrent=false, topCheckRun=null;
   let prepareLxcUpdate=null, clearLxcUpdate=null, syncLxcSwitch=null, refreshLxcCatalogue=null;
-  let latestPreview=null, previewInstalledAt='', lxcInstallSnapshot=null;
+  let latestPreview=null, previewInstalledAt=null, lxcInstallSnapshot=null;
   let manualCheckPending=false, lxcCheckPending=false, channelSavePending=false, applyPending=false, previewPending=false;
   let pendingInstallTarget=null, updatedTarget=null;
   let freshCheckRequired=false, freshCheckAfter='', freshCheckRequest='', checkRecovery=null;
@@ -10411,8 +10411,10 @@ RENDER.update=async()=>{
     plugin?.source,plugin?.ref,plugin?.commit,plugin?.version,
     plugin?.update_check?.status,plugin?.update_check?.last_success,
   ]);
+  const pluginIdentity=plugin=>JSON.stringify([plugin?.source,plugin?.ref,plugin?.commit,plugin?.version]);
   const retainedPluginResult=(name,plugin)=>{
     const result=pluginResults.get(name);
+    if(result?.identity&&result.identity!==pluginIdentity(plugin))return undefined;
     return !plugin.update_check||result?.observation===undefined||result.observation===pluginObservation(plugin)
       ?result:undefined;
   };
@@ -10515,7 +10517,8 @@ RENDER.update=async()=>{
     const latestDateMatches=!stale&&check.last_success_channel===channel
       &&(nightly?verified:release&&check.last_success_version===release);
     const installedDate=buildDate(check.installed_build_date,check.installed_build_at);
-    const installedPreviewStamp=previewInstalledAt||build.source_committed_at||'';
+    const checkedPreviewStamp=previewInstalledAt?.revision===build.source_revision?previewInstalledAt?.stamp:'';
+    const installedPreviewStamp=checkedPreviewStamp||build.source_committed_at||'';
     const installedPreviewDate=buildDate(installedPreviewStamp.slice(0,10),installedPreviewStamp);
     const previewTarget=previewBuild&&latestPreview?.installed===build.source_revision?latestPreview:null;
     const previewDates=pairedBuildDates(installedPreviewDate,previewTarget?.date,
@@ -10932,14 +10935,19 @@ RENDER.update=async()=>{
           }else if(pluginStatusUnverified||pluginInventoryStale||d.plugin_update_pending===true){
             pluginPollWarning=true;
             renderPlugins(d);
+            setTimeout(()=>{
+              if(currentUpdate()&&(pluginStatusUnverified||pluginInventoryStale||d.plugin_update_pending===true))void poll(true);
+            },5000);
           }
         }
       }
     }
   };
   const sameInstalledBuild=(status,record)=>{
-    if(record.revision)return status.build?.source_revision===record.revision
-      ||status.check_status?.running_revision===record.revision;
+    if(record.revision){
+      const revision=status.build?.source_revision||status.check_status?.running_revision;
+      return revision===record.revision;
+    }
     const clean=value=>String(value||'').replace(/^v/i,'');
     return clean(status.running_version)===clean(record.version);
   };
@@ -10949,9 +10957,7 @@ RENDER.update=async()=>{
       &&channels.some(([value])=>value===status.settings.update_channel))?status.settings.update_channel:record.channel;
     return sameInstalledBuild(status,record)&&status.worker_reserved===false&&!check.in_progress
       &&check.channel===installedChannel&&check.last_success_request_id===requestId
-      &&['current','available'].includes(check.state)
-      &&(!['nightly','alpha','beta','rc'].includes(installedChannel)
-        ||(check.installed_build_date&&check.last_success_build_date));
+      &&['current','available'].includes(check.state);
   };
   const startInstallVerification=(record,heading='Installing')=>{
     if(!showInstallDialog(heading))return false;
@@ -11011,7 +11017,7 @@ RENDER.update=async()=>{
                 }
               }else if(requestId&&!status.check_status?.in_progress&&
                   status.check_status?.last_success_request_id===requestId){
-                failure='Couldn’t confirm the build dates.';
+                failure='Couldn’t confirm the installed build.';
                 break;
               }
             }
@@ -11274,7 +11280,7 @@ RENDER.update=async()=>{
         if(!currentUpdate())return;
         await finishCheckFeedback(started);
         if(!currentUpdate())return;
-        previewInstalledAt=result.installed_at||'';
+        previewInstalledAt={revision:build.source_revision,stamp:result.installed_at};
         latestPreview=result.state==='available'&&validSha(result.latest_revision)
           ?{installed:build.source_revision,revision:result.latest_revision,
             date:buildDate(result.latest_date,result.latest_at)}:null;
@@ -11470,7 +11476,8 @@ RENDER.update=async()=>{
         pluginResults=new Map(Object.keys(checkedPlugins).map(name=>{
           if(batchBlocked)return [name,{text:'—',tone:'info',icon:''}];
           if(Object.hasOwn(failed,name))return [name,{
-            text:checkedPlugins[name]?.source?'Update failed':'No update source',tone:'warning',icon:'⚠'}];
+            text:checkedPlugins[name]?.source?'Update failed':'No update source',tone:'warning',icon:'⚠',
+            identity:pluginIdentity(checkedPlugins[name])}];
           const observation=pluginObservation(d.plugins?.[name]);
           if(result.updated?.includes(name)){
             const before=checkedPlugins[name]?.version, after=d.plugins?.[name]?.version;
@@ -11786,6 +11793,7 @@ RENDER.update=async()=>{
     let availableLxcStages=null, renderedInstalledChannel=installedChannel();
     const syncPicker=enhanceChannelPicker(channel,'up-lxc');
     syncLxcSwitch=()=>{
+      if(topOffer&&!matchesDisplayedLxcTarget(topOffer.checkedTarget))clearLxcUpdate();
       if(renderedInstalledChannel!==installedChannel())renderChannelAvailability(true);
       const blocked=lxcSwitchBlocked();
       channel.disabled=blocked;
