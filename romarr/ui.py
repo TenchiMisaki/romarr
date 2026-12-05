@@ -675,6 +675,7 @@ html:not(.sidebar-ready):has(#fallback-accent-5:checked){--accent:#7bd88f;}
 .update-install-dialog h2{display:flex;align-items:center;gap:12px;margin:0;font-size:20px}
 .update-install-dialog .btn{margin-top:16px}
 .update-install-dialog [hidden]{display:none}
+.update-install-dialog [data-switch-note]{margin:8px 0 0;overflow-wrap:anywhere}
 .update-install-actions{display:flex;justify-content:flex-end;gap:8px}
 .update-install-actions .btn{margin-top:12px}
 .update-head h2{margin:0;font-size:24px;line-height:1.2;overflow-wrap:anywhere}
@@ -733,14 +734,13 @@ html:not(.sidebar-ready):has(#fallback-accent-5:checked){--accent:#7bd88f;}
 .update-comparison>div{display:grid;align-content:start;gap:4px;padding:10px 12px;overflow-wrap:anywhere}
 .update-comparison>div+div{border-left:1px solid var(--line)}
 .update-comparison>div>span{font-size:12px;line-height:1.25;color:var(--fg-2)}
-.update-comparison strong{font-size:16px;line-height:1.25}
+.update-comparison strong{min-width:0;font-size:16px;line-height:1.25}
 .update-comparison.has-build-dates{grid-template-columns:repeat(4,minmax(0,1fr))}
 .update-comparison .update-build-revision{white-space:nowrap;font-size:.85em}
 .update-comparison .update-build-clock{white-space:nowrap}
 @media(max-width:420px){.update-comparison .update-build-separator{visibility:hidden}}
 .update-comparison .update-newer{color:var(--warn)}
-.update-comparison strong:has(.update-release-date){white-space:nowrap}
-.update-comparison .update-release-date{display:inline;color:var(--fg-2)}
+.update-comparison .update-release-date{display:inline-block;max-width:100%;color:var(--fg-2)}
 @media(max-width:620px){.update-comparison strong:has(.update-release-date){font-size:.82rem}}
 .card p.update-install{margin:8px 0 0;line-height:1.4;overflow-wrap:anywhere}
 .card p.update-install+p.update-install{margin-top:4px}
@@ -10009,7 +10009,7 @@ RENDER.update=async()=>{
       installDialog.className='update-install-dialog';
       installDialog.setAttribute('aria-labelledby','up-install-progress-title');
       installDialog.innerHTML='<h2 id="up-install-progress-title" aria-live="polite"></h2>'
-        +'<p class="help" data-switch-note hidden>ROMarr will restart.</p>'
+        +'<p class="help" data-switch-note hidden></p>'
         +'<div class="update-install-actions" hidden><button class="btn ghost" type="button">Cancel</button>'
         +'<button class="btn ghost" type="button">Switch Now</button></div>'
         +'<button class="btn ghost" type="button" data-install-close hidden>Close</button>';
@@ -10035,12 +10035,19 @@ RENDER.update=async()=>{
     return true;
   };
   const confirmChannelSwitch=target=>{
-    if(!showInstallDialog('Switch to '+updateChannelName(target.channel)+'?'))
-      return globalThis.confirm('Install '+target.label+'? ROMarr will restart.');
+    const title='Switch to '+updateChannelName(target.channel)+'?';
+    const version=target.tag?displayStableVersion(target.tag):target.revision.slice(0,8);
+    const date=buildDate(target.date).label;
+    const dateSuffix=date==='—'?'':' · '+date;
+    const restart='ROMarr will restart briefly.';
+    const buildLabel=target.tag?'Version ':'Build ';
+    if(!showInstallDialog(title))
+      return globalThis.confirm(title+'\n\n'+buildLabel+version+dateSuffix+'\n'+restart);
     const dialog=installDialog;
-    dialog.querySelector('h2').textContent='Switch to '+updateChannelName(target.channel)+'?';
+    dialog.querySelector('h2').textContent=title;
     const note=dialog.querySelector('[data-switch-note]');
-    note.textContent=target.label+(target.tag?' · '+target.revision.slice(0,8):'')+'. ROMarr will restart.';
+    const build=target.tag?esc(version):'<code>'+esc(version)+'</code>';
+    note.innerHTML=buildLabel+build+esc(dateSuffix)+'<br>'+restart;
     note.hidden=false;
     const actions=dialog.querySelector('.update-install-actions');
     const [cancel,confirm]=actions.querySelectorAll('button');

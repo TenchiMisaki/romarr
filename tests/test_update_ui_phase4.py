@@ -3484,18 +3484,20 @@ return {html:$('#up-settings-card').innerHTML};
     assert 'Official upgrade guide' not in result["html"]
 
 
-@pytest.mark.parametrize("channel,tag,expected", [
-    ("stable", "v1.9.0", ""),
-    ("beta", "v1.9.0-beta.1", ""),
-    ("nightly", "", ""),
+@pytest.mark.parametrize("channel,tag,date,detail", [
+    ("stable", "v1.21.3", "2026-12-03", "Version 1.21.3 · 12/3/2026"),
+    ("beta", "v1.9.0-beta.1", "", "Version 1.9.0-beta.1"),
+    ("nightly", "", "2026-12-04", "Build aaaaaaaa · 12/4/2026"),
 ])
-def test_lxc_check_shows_channel_specific_copy_and_confirms_the_exact_build(channel, tag, expected):
+def test_lxc_check_shows_channel_specific_copy_and_confirms_the_exact_build(
+    channel, tag, date, detail, english_update_dates,
+):
     result = _update_actions("""
 const label=data.tag||'Nightly '+'a'.repeat(40);
 let prompt;
 globalThis.confirm=text=>{prompt=text;return false;};
 const j=async url=>url.endsWith('/lxc/check')?{
-  ok:true,receipt:'b'.repeat(32),channel:data.selected,tag:data.tag,revision:'a'.repeat(40),label,
+  ok:true,receipt:'b'.repeat(32),channel:data.selected,tag:data.tag,revision:'a'.repeat(40),label,date:data.date,
 }:data;
 """, """
 const channel=$('#up-lxc-channel'),check=$('#up-lxc-check');
@@ -3506,12 +3508,10 @@ channel.value=data.selected==='stable'?'beta':'stable';
 channel.onchange();
 return {status,extra:$('#page').innerHTML.includes('id="up-lxc-message"'),prompt,
   reset:!check.disabled&&!$('#up-lxc-status').innerHTML};
-""", _payload(lxc_channel_switch=True, selected=channel, tag=tag, worker_reserved=False))
-    assert result["status"] == expected and not result["extra"]
+""", _payload(lxc_channel_switch=True, selected=channel, tag=tag, date=date, worker_reserved=False))
+    assert result["status"] == "" and not result["extra"]
     assert result["reset"]
-    if channel != "stable" and tag:
-        assert tag not in result["status"]
-    assert (tag or "Nightly " + "a" * 40) in result["prompt"]
+    assert result["prompt"] == f"Switch to {channel.title()}?\n\n{detail}\nROMarr will restart briefly."
 
 
 def test_save_and_check_preview_keeps_every_control_and_reports_official_release():
