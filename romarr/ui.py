@@ -9991,7 +9991,15 @@ RENDER.update=async()=>{
         +'<button class="btn ghost" type="button">Switch now</button></div>'
         +'<button class="btn ghost" type="button" data-install-close hidden>Close</button>';
       installDialog.addEventListener('cancel',event=>{if(verifyingInstall)event.preventDefault();});
-      installDialog.addEventListener('close',()=>installDialog.remove());
+      const dialog=installDialog;
+      const dismissOnNavigation=()=>{
+        if(!currentUpdate()&&dialog.open)dialog.close();
+      };
+      window.addEventListener('hashchange',dismissOnNavigation);
+      dialog.addEventListener('close',()=>{
+        window.removeEventListener('hashchange',dismissOnNavigation);
+        dialog.remove();
+      },{once:true});
       installDialog.querySelector('[data-install-close]').onclick=()=>installDialog.close();
       document.body.append(installDialog);
     }
@@ -10716,6 +10724,8 @@ RENDER.update=async()=>{
     if(waitingInstall)return waitingInstall;
     waitingInstall=(async()=>{
       let requestId=record.requestId||'';
+      let requestStartedAt=record.requestStartedAt||0, retries=record.retries||0;
+      const verificationTimeout=20000;
       let verified=false, failure='';
       try{
         while(currentUpdate()&&Date.now()-record.started<installDeadline){
@@ -10729,14 +10739,22 @@ RENDER.update=async()=>{
             if(sameInstalledBuild(status,record)){
               showInstallDialog('Checking installed build');
               if(requestId&&verifiedInstallStatus(status,record,requestId)){verified=true;break;}
+              const idle=status.check_status?.in_progress===false;
+              if(requestId&&idle&&status.check_status.last_success_request_id!==requestId
+                  &&Date.now()-requestStartedAt>=verificationTimeout){
+                if(retries>=1){failure='Couldn’t confirm the installed build.';break;}
+                retries++;
+                requestId='';
+              }
               if(!requestId&&!status.check_status?.in_progress){
                 requestId=newRequestId();
-                saveInstallRecord({...record,requestId});
-                const reply=await cmd('UpdateCheck',null,20000,requestId).catch(()=>null);
+                requestStartedAt=Date.now();
+                saveInstallRecord({...record,requestId,requestStartedAt,retries});
+                const reply=await cmd('UpdateCheck',null,verificationTimeout,requestId).catch(()=>null);
                 if(!currentUpdate())return;
                 if(reply?.busy){
                   requestId='';
-                  saveInstallRecord(record);
+                  saveInstallRecord({...record,requestId,requestStartedAt:0,retries});
                 }else if(reply?.ok===false||reply?.state==='unknown'){
                   failure='Couldn’t confirm the installed build.';
                   break;
@@ -11855,7 +11873,7 @@ RENDER.update=async()=>{
   if(typeof window!=='undefined'&&typeof window.setInterval==='function'){
     const timer=window.setInterval(()=>{
       if(!currentUpdate()){window.clearInterval(timer);return;}
-      if(!document.hidden&&d.settings?.update_check===true&&!actionPending()&&!polling)
+      if(!document.hidden&&(d.settings?.update_check===true||waitingForCheck())&&!actionPending()&&!polling)
         void refresh(true,5000,true);
     },60000);
   }
