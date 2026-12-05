@@ -134,7 +134,10 @@ def test_rate_backoff_blocks_new_metadata_until_github_window_ends(
     def get(url, **kwargs):
         calls.append(url)
         return Reply()
-    monkeypatch.setattr(controls.requests, "get", get)
+    # Other services can fetch metadata in background threads during the suite.
+    monkeypatch.setattr(controls, "requests", SimpleNamespace(
+        get=get, RequestException=controls.requests.RequestException,
+    ))
     if status == 200:
         assert controls.browse_releases("stable")[0]["tag"] == "v1.10.0"
     else:

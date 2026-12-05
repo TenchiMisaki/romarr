@@ -347,8 +347,12 @@ def test_in_flight_manual_check_returns_busy_without_second_request(
     monkeypatch.setattr("romarr.app.VERSION", "1.8.1")
     started, release = threading.Event(), threading.Event()
     count = []
-    def blocking_get(*args, **kwargs):
-        """Hold the first fetch until another request attempts the check."""
+    original_get = requests.get
+
+    def blocking_get(url, *args, **kwargs):
+        """Hold the release lookup without intercepting other background HTTP calls."""
+        if url != svc.RELEASES_URL:
+            return original_get(url, *args, **kwargs)
         count.append(1)
         started.set()
         assert release.wait(30), "test did not release the mocked fetch"
