@@ -3655,6 +3655,7 @@ return {rows:$('#up-plugin-panel').innerHTML,summary:$('#up-plugin-msg').innerHT
 def test_lxc_check_now_offers_the_exact_release_selected_by_the_update_check(returned_tag):
     """A managed Beta install can accept the Stable build that its update check selected."""
     result = _update_actions("""
+const document={activeElement:null,body:{}};
 const checks=[], applies=[];
 let requestId;
 globalThis.confirm=()=>true;
