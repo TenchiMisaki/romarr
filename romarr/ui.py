@@ -10133,7 +10133,10 @@ RENDER.update=async()=>{
     const settings=data.settings||{}, install=data.install||{}, check=data.check_status||{};
     const lxcSection=$('#up-lxc-section'), lxcResult=$('#up-lxc-result');
     if(lxcSection)lxcSection.hidden=!data.lxc_channel_switch;
-    if(lxcResult)lxcResult.innerHTML=!topCheckPending&&data.lxc_channel_switch&&data.lxc_update_result?'<h2>'+esc(data.lxc_update_result)+'</h2>':'';
+    const workerMessage=data.lxc_update_result;
+    // Older installers report successful startup after ROMarr has returned.
+    if(lxcResult)lxcResult.innerHTML=!topCheckPending&&data.lxc_channel_switch&&workerMessage
+      &&workerMessage!=='The checked LXC build started successfully.'?'<h2>'+esc(workerMessage)+'</h2>':'';
     const channel=settings.update_channel||check.channel||'stable';
     const nightly=channel==='nightly', hasPlugins=Object.keys(data.plugins||{}).length>0;
     const stale=(check.channel&&check.channel!==channel)

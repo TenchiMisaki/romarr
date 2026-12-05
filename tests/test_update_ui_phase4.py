@@ -3427,6 +3427,17 @@ return {...verdict,applyCalls};
     }
 
 
+@pytest.mark.parametrize("message,expected", [
+    ("The checked LXC build started successfully.", ""),
+    ("The LXC update stopped. Inspect the worker journal.",
+     "<h2>The LXC update stopped. Inspect the worker journal.</h2>"),
+])
+def test_lxc_worker_does_not_display_successful_startup_notice(message, expected):
+    rendered = _update_actions("const j=async()=>data;", """
+return $('#up-lxc-result').innerHTML;
+""", _payload(lxc_channel_switch=True, worker_reserved=False, lxc_update_result=message))
+    assert rendered == expected
+
 def test_manual_lxc_details_point_to_the_available_channel_controls():
     result = _update_actions("""
 root.dataset={romarrUpdateMethod:'lxc'};
