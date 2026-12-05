@@ -855,6 +855,7 @@ html:not(.sidebar-ready):has(#fallback-accent-5:checked){--accent:#7bd88f;}
   .update-plugin-table tbody tr{display:grid;grid-template-columns:minmax(0,1fr);padding:8px 0;border-bottom:1px solid var(--line)}
   .update-plugin-table tbody td{display:block;padding:2px 0;border:0}
   .update-plugin-table tbody td:not(.update-plugin-details-cell){text-align:start}
+  .update-plugins tr:not(:has(.update-plugin-details-box:not([hidden]))) .update-plugin-status{text-align:center}
   .update-plugin-table td[data-label]::before{content:attr(data-label) ": ";color:var(--fg-2)}
 }
 @media(max-width:620px){
@@ -10236,7 +10237,7 @@ RENDER.update=async()=>{
       +'<th scope="col">Plugin</th><th scope="col">Installed version</th><th scope="col">Status</th><th scope="col">Details</th></tr></thead><tbody>'
       +plugins.map(([name,plugin],index)=>{
         const busy=updatingPlugins||data.plugin_update_pending===true;
-        const result=busy?{text:'Updating',tone:'checking',icon:''}:
+        const result=busy?{text:'Updating',tone:'checking',icon:''}:checkingPlugins?null:
           retainedPluginResult(name,plugin)||(checkedPluginObservations.get(name)===pluginObservation(plugin)
             ?persistedPluginStatus[plugin.update_check?.status]:null);
         const icon=result&&(result.icon||busy)?'<span class="update-check-icon" aria-hidden="true" data-state="'+result.tone+'">'+result.icon+'</span>':'';
@@ -10284,7 +10285,7 @@ RENDER.update=async()=>{
     const verdict=updateVerdict({...check,channel,
       state:stale||(positive&&(freshCheckRequired||(nightly&&!nightlyMatch)))?'unknown':check.state});
     const state=check.in_progress?'checking':verdict.state;
-    const labels={available:'New Update Available',current:'Up to Date',error:'Update Check Failed',
+    const labels={available:'New Update Available',current:'ROMarr is up to date',error:'Update Check Failed',
       unknown:'Updates',never_checked:'Updates',checking:'Checking for Updates'};
     const build=data.build||{};
     const previewBuild=hasUpdateBuildIdentity(build)&&build.type==='development'&&build.source_ref.startsWith('refs/pull/');
@@ -10360,7 +10361,7 @@ RENDER.update=async()=>{
     const offeredTarget=!data.lxc_channel_switch&&!updateRunning&&!previewBuild&&canApply&&!freshCheckRequired&&verdict.state==='available'
       &&!check.in_progress&&!data.preview?displayedTarget(data):null;
     const installReady=offeredTarget&&!applyBlocked();
-    const heading=topCheckPending?'Checking for Updates…':updateRunning?'Updating ROMarr':completedTarget?'Up to Date':previewBuild||state==='current'&&manualResultCurrent?'Updates':labels[state];
+    const heading=topCheckPending?'Checking for Updates…':updateRunning?'Updating ROMarr':completedTarget?labels.current:previewBuild||state==='current'&&manualResultCurrent?'Updates':labels[state];
     $('#up-update-heading').innerHTML='<h2 id="update-heading"'+(updateRunning?' data-installing':'')+'>'
       +esc(heading)+'</h2>'
       +(updateRunning?'<span class="update-check-icon update-install-spinner" data-state="checking" aria-hidden="true"></span>':'')
@@ -10542,7 +10543,7 @@ RENDER.update=async()=>{
       message.title=text;
       const icon=Object.hasOwn(icons,tone)
         ?'<span class="update-check-icon" aria-hidden="true" data-state="'+tone+'">'+icons[tone]+'</span>':'';
-      const shortLabel={checking:'Checking…',current:'Up to Date',available:'Available',warning:'Failed',
+      const shortLabel={checking:'Checking…',current:'ROMarr is up to date',available:'Available',warning:'Failed',
         unavailable:'No build'}[tone];
       const label=showDetail?'<span class="update-check-label detail">'+esc(text)+'</span>'
         :(shortLabel?'<span class="update-check-label" aria-hidden="true">'+shortLabel+'</span>':'')
@@ -10645,7 +10646,7 @@ RENDER.update=async()=>{
     if(inventoryGeneration===pluginInventoryGeneration&&!d.plugin_update_pending){
       if(d.plugin_update_pending===false)pluginStatusUnverified=false;
       pluginInventoryStale=false;
-      if(pendingPluginCheck)recordPluginCheck();
+      if(pendingPluginCheck&&!checkingPlugins)recordPluginCheck();
     }
     if(!pluginStatusUnverified&&!pluginInventoryStale&&d.plugin_update_pending!==true)pluginPollWarning=false;
     legacyCheckReady=d.worker_reserved===undefined;
@@ -11140,10 +11141,12 @@ RENDER.update=async()=>{
       if(!pluginCanUpdate(d)){
         const started=performance.now();
         checkingPlugins=true;
-        syncPluginActions();
+        renderPlugins(d);
         say('',false,'#up-plugin-msg');
         try{
           const result=await cmd('PluginUpdateCheck',null,65000);
+          if(!currentUpdate())return;
+          await finishCheckFeedback(started);
           if(!currentUpdate())return;
           if(result.ok){
             pluginResults=new Map();
@@ -11153,8 +11156,6 @@ RENDER.update=async()=>{
             await refreshPlugins();
           }
           if(!currentUpdate())return;
-          await finishCheckFeedback(started);
-          if(!currentUpdate())return;
           if(!result.ok&&!result.busy)say(result.message,true,'#up-plugin-msg');
         }catch(error){
           if(!currentUpdate())return;
@@ -11163,6 +11164,7 @@ RENDER.update=async()=>{
         }finally{
           checkingPlugins=false;
           if(currentUpdate()){
+            if(pendingPluginCheck&&!pluginInventoryStale)recordPluginCheck();
             const focused=restoreFocus?document.activeElement:null;
             renderSummary(d);
             bindCheck();

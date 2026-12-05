@@ -141,7 +141,7 @@ def _payload(**overrides) -> dict:
 
 
 @pytest.mark.parametrize("state,label", [
-    ("current", "Up to Date"), ("never_checked", "Updates"),
+    ("current", "ROMarr is up to date"), ("never_checked", "Updates"),
     ("unknown", "Updates"), ("error", "Update Check Failed"),
 ])
 def test_update_page_renders_each_nonavailable_verdict(state, label):
@@ -257,7 +257,7 @@ return {spinner,runningText,runningHeading,icon:$('#up-check-indicator').innerHT
 """, _payload(result=result))
     assert 'data-state="checking" aria-hidden="true"></span>' in rendered["spinner"]
     assert "Checking for Updates…" in rendered["runningHeading"]
-    assert "Up to Date" not in rendered["runningHeading"]
+    assert "ROMarr is up to date" not in rendered["runningHeading"]
     assert not rendered["runningText"]
     if finished:
         assert f'data-state="{finished}" aria-hidden="true">' in rendered["icon"]
@@ -682,7 +682,7 @@ def test_update_page_matching_nightly_revision_keeps_installed_identity(build_ty
         settings={"update_channel": "nightly"},
         install={"kind": "git", "can_apply": True},
     ))["html"]
-    assert 'id="update-heading">Up to Date</h2>' in html
+    assert 'id="update-heading">ROMarr is up to date</h2>' in html
     assert 'id="up-apply"' not in html
     assert "<span>Latest build date</span><strong>12/2/2026</strong>" in html
     assert "<span>Installed build date</span><strong>12/2/2026</strong>" in html
@@ -750,7 +750,7 @@ const j=async(path,options)=>{
 
 
 def _update_actions(setup: str, exercise: str, payload: dict, *, timer=None, expose_poll=False,
-                    plugin_update=False) -> dict:
+                    plugin_update=False, hold_feedback=False) -> dict:
     """Drive renderer event handlers with explicit API and timer fixtures."""
     if plugin_update:
         # These legacy fixtures exercise the install action after availability is known.
@@ -766,7 +766,9 @@ def _update_actions(setup: str, exercise: str, payload: dict, *, timer=None, exp
         fixture = fixture.replace("const setTimeout=()=>{};", timer)
     date_helpers = ui.JS[ui.JS.index("const _parseUtc="):ui.JS.index("let PLATFORMS=")]
     # Action-state tests use manual clocks for polling and bypass the visual hold.
-    renderer = ui.JS[start:stop].replace("const CHECK_MINIMUM_MS=2000;", "const CHECK_MINIMUM_MS=0;")
+    renderer = ui.JS[start:stop]
+    if not hold_feedback:
+        renderer = renderer.replace("const CHECK_MINIMUM_MS=2000;", "const CHECK_MINIMUM_MS=0;")
     if plugin_update:
         seed = "  const shell="
         assert renderer.count(seed) == 1
@@ -1069,7 +1071,7 @@ return {restarting,unrelated,duringComparison,finished,comparison,changed:$('#up
     assert result["unrelated"] == result["restarting"]
     assert '<span>Latest release</span><strong class="update-newer">1.21</strong>' in result["duringComparison"]
     if completion_id == "test-update":
-        assert '<h2 id="update-heading">Up to Date</h2>' == result["finished"]
+        assert '<h2 id="update-heading">ROMarr is up to date</h2>' == result["finished"]
         assert '<span>Latest release</span><strong>1.21</strong>' in result["comparison"]
         assert '<h2 id="update-heading">Updates</h2>' == result["changed"]
     else:
@@ -3916,9 +3918,9 @@ $('#up-channel').value='beta';
 await click('#up-channel-save');
 return {heading:$('#up-update-heading').innerHTML, status:$('#up-channel-saved').innerHTML};
 """, _payload())
-    assert "Up to Date" in result["heading"]
+    assert "ROMarr is up to date" in result["heading"]
     assert "✓</span> Channel saved" in result["status"]
-    assert "Up to Date" not in result["status"]
+    assert "ROMarr is up to date" not in result["status"]
 
 
 def test_advanced_inspection_replaces_previous_result_and_explains_missing_pr():
@@ -4168,6 +4170,40 @@ return {initial,checked,checkOnly,focused,finished,newer,writes,message};
         assert warning == ""
     assert got == {"initial": True, "checked": True, "checkOnly": True, "focused": True,
                    "finished": True, "newer": False, "writes": ["PluginUpdateCheck", "PluginUpdate"]}
+
+
+@pytest.mark.parametrize("status,label", [("current", "Up to Date"), ("available", "Update available")])
+def test_plugin_check_publishes_row_status_after_feedback_hold(status, label):
+    """A fast response must not reveal row results while the check is still showing."""
+    got = _update_actions("""
+let reads=0, checked=false;
+const j=async url=>{
+  if(url==='/api/v1/command'){
+    checked=true;
+    return {ok:true};
+  }
+  reads++;
+  return checked?{...data,plugins:{example:{...data.plugins.example,
+    update_check:{status:data.status,last_success:100}}}}:data;
+};
+""", """
+const wait=()=>new Promise(resolve=>setImmediate(resolve));
+const pending=click('#up-plugins');
+await wait();
+const during={reads,checking:$('#up-plugin-progress').innerHTML.includes('Checking plugin updates'),
+  disabled:$('#up-plugins').disabled,result:($('#up-plugin-panel').innerHTML||'').includes(data.label)};
+timers.shift()();
+await pending;
+return {during,reads,checking:$('#up-plugin-progress').innerHTML.includes('Checking plugin updates'),
+  current:$('#up-plugin-progress').innerHTML.includes('Plugins are up to date'),
+  result:$('#up-plugin-panel').innerHTML.includes(data.label)};
+""", _payload(plugins={"example":{"source":"fixture"}}, worker_reserved=False,
+              status=status, label=label, settings={"update_check":False}),
+              timer="const timers=[];const setTimeout=fn=>timers.push(fn);", hold_feedback=True)
+    assert got == {
+        "during": {"reads": 1, "checking": True, "disabled": True, "result": False},
+        "reads": 2, "checking": False, "current": status == "current", "result": True,
+    }
 
 
 def test_install_dialog_reports_git_recovery_with_a_retained_reservation():
