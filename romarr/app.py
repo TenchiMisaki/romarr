@@ -9917,13 +9917,20 @@ class ROMarr:
                 state, reason = verdict["state"], verdict["reason"]
                 if verdict.get("error"):
                     log.warning("Nightly update check failed: %s (%s)", verdict["error"], reason)
+                latest_date = verdict.get("build_date", "")
+                installed_date = verdict.get("installed_build_date", "") or build.get("source_committed_at", "")
+                if state == "current":
+                    if not latest_date and not installed_date:
+                        installed_date = nightly.exact_commit_date(running, _requests.get, headers)
+                    latest_date = latest_date or installed_date
+                    installed_date = installed_date or latest_date
                 self._record_update_check(
                     state, reason, checked_channel=channel,
                     checked_revision=running,
                     latest_revision=verdict.get("latest_revision", ""),
                     error=verdict.get("error", ""), request_id=request_id,
-                    build_date=verdict.get("build_date", ""),
-                    installed_build_date=verdict.get("installed_build_date", ""))
+                    build_date=latest_date,
+                    installed_build_date=installed_date)
                 message = ("new Nightly available" if state == "available" else
                            "Nightly is up to date" if state == "current" else
                            verdict.get("error") or "could not verify Nightly update availability")
@@ -12588,7 +12595,15 @@ def make_handler(service: ROMarr):
                 result = {"state": state, "message": message}
                 if state == "available":
                     result["latest_revision"] = latest
-                    result["latest_date"] = release_controls.preview_commit_date(repository, latest)
+                    latest_at = release_controls.preview_commit_time(repository, latest)
+                    result["latest_at"] = latest_at
+                    result["latest_date"] = latest_at[:10]
+                if state in ("current", "available"):
+                    result["installed_at"] = (
+                        build.get("source_committed_at") or
+                        (result.get("latest_at") if revision == latest else None) or
+                        release_controls.preview_commit_time(repository, revision)
+                    )
                 return self._json(200, result)
             if route.path == "/api/v1/update":
                 return self._json(200, service.update_status())

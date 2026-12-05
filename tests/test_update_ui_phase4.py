@@ -142,7 +142,7 @@ def _payload(**overrides) -> dict:
 
 @pytest.mark.parametrize("state,label", [
     ("current", "Up to Date"), ("never_checked", "Updates"),
-    ("unknown", "Update Status Unverified"), ("error", "Update Check Failed"),
+    ("unknown", "Updates"), ("error", "Update Check Failed"),
 ])
 def test_update_page_renders_each_nonavailable_verdict(state, label):
     """A false Boolean alone must never mean a successful current check."""
@@ -382,7 +382,7 @@ def test_update_page_legacy_absence_is_honest():
     result = _update({"running_version": "0.0.0+unknown",
                       "install": {"kind": "none"}})
     html = result["html"]
-    assert 'id="update-heading">Update Status Unverified</h2>' in html
+    assert 'id="update-heading">Updates</h2>' in html
     assert "<span>Build type</span><strong>Unknown</strong>" in html
     assert result["check_bound"]
     assert "Official upgrade guide" in html
@@ -651,8 +651,8 @@ def test_nightly_missing_metadata_does_not_make_release_current():
                       "reason": "nightly_build_unverified"},
         settings={"update_channel": "nightly", "auto_update": False},
     ))["html"]
-    assert 'id="update-heading">Update Status Unverified</h2><p' not in html
-    assert 'id="update-heading">Update Status Unverified</h2>' in html
+    assert 'id="update-heading">Updates</h2><p' not in html
+    assert 'id="update-heading">Updates</h2>' in html
     assert "<strong>1.8.1</strong>" not in html
 
 
@@ -767,6 +767,11 @@ def _update_actions(setup: str, exercise: str, payload: dict, *, timer=None, exp
     date_helpers = ui.JS[ui.JS.index("const _parseUtc="):ui.JS.index("let PLATFORMS=")]
     # Action-state tests use manual clocks for polling and bypass the visual hold.
     renderer = ui.JS[start:stop].replace("const CHECK_MINIMUM_MS=2000;", "const CHECK_MINIMUM_MS=0;")
+    if plugin_update:
+        seed = "  const shell="
+        assert renderer.count(seed) == 1
+        renderer = renderer.replace(seed,
+            "  checkedPluginObservations=new Map(Object.entries(d.plugins||{}).map(([name,plugin])=>[name,pluginObservation(plugin)]));\n" + seed)
     if expose_poll or "startStatusRead()" in exercise:
         anchor = "  function bindCheck(){"
         assert renderer.count(anchor) == 1
@@ -1066,9 +1071,9 @@ return {restarting,unrelated,duringComparison,finished,comparison,changed:$('#up
     if completion_id == "test-update":
         assert '<h2 id="update-heading">Up to Date</h2>' == result["finished"]
         assert '<span>Latest release</span><strong>1.21</strong>' in result["comparison"]
-        assert '<h2 id="update-heading">Update Status Unverified</h2>' == result["changed"]
+        assert '<h2 id="update-heading">Updates</h2>' == result["changed"]
     else:
-        assert '<h2 id="update-heading">Update Status Unverified</h2>' == result["finished"]
+        assert '<h2 id="update-heading">Updates</h2>' == result["finished"]
 
 
 def test_prelaunch_status_cannot_clear_the_new_worker():
@@ -1786,7 +1791,7 @@ def test_update_page_cannot_offer_install_for_invalid_or_stale_nightly_verdict(c
         check_status={"last_success_id": "checked", **check}, settings={"update_channel": "nightly"},
         install={"kind": "git", "can_apply": True},
     ))["html"]
-    assert 'id="update-heading">Update Status Unverified</h2>' in html
+    assert 'id="update-heading">Updates</h2>' in html
     assert 'id="up-apply"' not in html
 
 @pytest.mark.parametrize("catalog", ["#up-releases", "#up-pr-list"])
@@ -3746,6 +3751,42 @@ return {first,last,returned,beforeSwitch,cleared,switched,requests,empty:$('#up-
     assert "Release candidate is no longer available." in result["empty"]
 
 
+@pytest.mark.parametrize("latest_at,installed_suffix,latest_suffix", [
+    ("2026-12-05T17:00:00Z", None, None),
+    ("2026-12-04T17:00:00Z", "3:00 PM", "5:00 PM"),
+    ("2026-12-04T15:00:00Z", "aaaaaaaa", "bbbbbbbb"),
+    ("", "aaaaaaaa", "bbbbbbbb"),
+])
+def test_pr_preview_comparison_keeps_dates_in_four_ordered_columns(
+        latest_at, installed_suffix, latest_suffix, english_update_dates):
+    result = _update_actions("""
+const j=async url=>url.endsWith('/pr-preview/check')?{
+  state:'available',latest_revision:'b'.repeat(40),
+  latest_date:data.latest_at.slice(0,10)||'2026-12-04',latest_at:data.latest_at
+}:data;
+""", """
+await click('#up-check');
+return $('#up-version-comparison').innerHTML;
+""", _payload(
+        latest_at=latest_at,
+        build={"type":"development", "source_ref":"refs/pull/42/head",
+               "source_repository":"Example/romarr", "source_revision":"a"*40,
+               "source_committed_at":"2026-12-04T15:00:00Z"},
+    ))
+    assert re.findall(r'<div><span>([^<]+)</span>', result) == [
+        "Installed build", "Installed Build Date", "Latest Preview Build", "Source revision",
+    ]
+    before = result.split("Installed Build Date", 1)[1].split("</div>", 1)[0]
+    after = result.split("Latest Preview Build", 1)[1].split("</div>", 1)[0]
+    assert "12/4/2026" in before
+    assert ("12/5/2026" if latest_at.startswith("2026-12-05") else "12/4/2026") in after
+    for value, suffix in ((before, installed_suffix), (after, latest_suffix)):
+        if suffix:
+            assert suffix in value
+        else:
+            assert "update-build-clock" not in value and "update-build-revision" not in value
+
+
 def test_preview_check_uses_pull_request_endpoint_and_preserves_source_revision():
     """Keep the installed preview visible and send only the preview status request."""
     result = _update_actions("""
@@ -4032,15 +4073,16 @@ return {wasDisabled,enabled:!focused.disabled,focused:document.activeElement===f
     assert got == {"wasDisabled": True, "enabled": True, "focused": True}
 
 
-def test_plugin_details_share_the_plugin_row_and_show_saved_status():
+def test_plugin_details_share_the_row_with_an_unchecked_status():
     html = _update(_payload(plugins={
         "if-archive": {"source": "https://github.com/example/if-archive.git",
                        "version": "0.2.1", "ref": "main", "commit": "a" * 40,
                        "update_check": {"status": "available", "last_success": 1700000000}},
     }))["html"]
     assert '<th scope="col">Status</th>' in html
-    assert "Update available" in html
-    assert 'class="btn" id="up-plugins">Update plugins</button>' in html
+    assert "Update available" not in html
+    assert 'class="update-plugin-status-label">—</span>' in html
+    assert 'class="btn ghost" id="up-plugins">Check now</button>' in html
     assert 'id="up-plugins-check"' not in html
     assert 'class="update-plugin-details-box" id="up-plugin-details-0" hidden>' in html
     assert '>example/if-archive</a>' in html
@@ -4112,4 +4154,4 @@ return {initial,checked,checkOnly,focused,finished,newer,writes,message};
     if check_status == "available":
         assert warning == ""
     assert got == {"initial": True, "checked": True, "checkOnly": True, "focused": True,
-                   "finished": True, "newer": True, "writes": ["PluginUpdateCheck", "PluginUpdate"]}
+                   "finished": True, "newer": False, "writes": ["PluginUpdateCheck", "PluginUpdate"]}

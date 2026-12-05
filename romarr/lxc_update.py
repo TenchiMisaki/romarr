@@ -285,13 +285,15 @@ def _prepare(txn, target):
     package = source / "romarr"
     if not (package / "auth.py").is_file():
         raise WorkerError("The selected build does not include ROMarr authentication.")
+    committed_at = _run("git", "show", "-s", "--format=%cI", target.revision, cwd=source)
     version = target.tag.removeprefix("v") or "0.0.0+unknown"
     (package / "_version.py").write_text(f"__version__ = {json.dumps(version)}\n", encoding="ascii")
     (package / "_build_info.py").write_text(
         f"romarr_build_kind = {'release' if target.tag else 'development'!r}\n"
         f"romarr_source_ref = {target.ref!r}\n"
         f"romarr_source_repository = {release_controls.REPO!r}\n"
-        f"romarr_source_revision = {target.revision!r}\n", encoding="ascii")
+        f"romarr_source_revision = {target.revision!r}\n"
+        f"romarr_source_committed_at = {committed_at!r}\n", encoding="ascii")
     venv = txn / "venv"
     _run(sys.executable, "-m", "venv", str(venv), timeout=90)
     pip = [str(venv / "bin/python"), "-m", "pip", "--isolated", "install",

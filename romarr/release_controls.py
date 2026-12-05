@@ -226,20 +226,20 @@ def preview_revision(repository, number, ref_kind):
     return state, latest
 
 
-def preview_commit_date(repository, revision):
+def preview_commit_time(repository, revision):
     """Read the commit date for the exact revision returned by the PR lookup."""
     if not SHA.fullmatch(revision):
         return ""
     try:
         row = _get(f"/commits/{revision}", repository=repository, deadline=time.monotonic() + 3)
-    except GitHubMetadataError:
+    except (GitHubMetadataError, GitHubMetadataBusy):
         return ""
     if not isinstance(row, dict) or row.get("sha") != revision:
         return ""
     commit = row.get("commit")
     committer = commit.get("committer") if isinstance(commit, dict) else None
     stamp = committer.get("date") if isinstance(committer, dict) else None
-    return stamp[:10] if isinstance(stamp, str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z", stamp) else ""
+    return stamp if isinstance(stamp, str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z", stamp) else ""
 
 
 def _release_highlights(body):
@@ -449,6 +449,7 @@ def inspect_pr(number):
         raise ValueError("Invalid PR author metadata")
     return {"number": number, "title": str(row.get("title") or "")[:200],
             "author": str((row.get("user") or {}).get("login") or "")[:100],
+            "highlights": _release_highlights(row.get("body")),
             "head": head["sha"], "base": base["sha"], "draft": bool(row.get("draft")),
             "url": "https://github.com/" + REPO + "/pull/" + str(number),
             "checks_passed": bool(passed), "checks_state": checks_state, "checks": [{"name": str(c.get("name") or "")[:150],

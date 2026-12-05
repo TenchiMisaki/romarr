@@ -217,12 +217,15 @@ def _installed_slugs(registry) -> dict:
             if isinstance(manifest, dict):
                 metadata = manifest.get("plugin", manifest)
                 version = metadata.get("version", "") if isinstance(metadata, dict) else ""
+                published = metadata.get("published_at") if isinstance(metadata, dict) else None
             else:
                 version = getattr(manifest, "version", "")
+                published = getattr(manifest, "published_at", None)
             if slug:
                 out[slug] = {
                     "enabled": bool(getattr(p, "enabled", True)),
                     "version": version,
+                    "published_at": published,
                     "commit": (getattr(p, "commit", "") or "")[:8],
                 }
     except Exception:
@@ -614,6 +617,9 @@ def installed_plugin_details() -> dict:
         version = installed.get(name, {}).get("version")
         if isinstance(version, str) and version.strip():
             source["version"] = version.strip()
+            published = installed.get(name, {}).get("published_at")
+            if isinstance(published, str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}(?:T[0-9:+Z.-]+)?", published):
+                source["published_at"] = published
     return sources
 
 
