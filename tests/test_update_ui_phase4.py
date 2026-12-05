@@ -1129,6 +1129,26 @@ return {restarting,unrelated,duringComparison,finished,comparison,changed:$('#up
         assert '<h2 id="update-heading">Updates</h2>' == result["finished"]
 
 
+@pytest.mark.parametrize("running_revision_matches,expected", [(True, True), (False, False)])
+def test_nightly_install_verification_uses_build_identity_and_does_not_require_dates(
+    running_revision_matches, expected,
+):
+    """Optional dates cannot fail a verified install, and a stale check cannot prove one."""
+    start = ui.JS.index("  const sameInstalledBuild=")
+    end = ui.JS.index("  const startInstallVerification=", start)
+    script = ui.JS[start:end] + """
+const [matches]=JSON.parse(process.argv[2]);
+const target='a'.repeat(40);
+const status={
+  build:{source_revision:matches?target:'b'.repeat(40)}, worker_reserved:false,
+  check_status:{state:'current',channel:'nightly',in_progress:false,
+    last_success_request_id:'new-check',running_revision:target},
+};
+console.log(JSON.stringify(verifiedInstallStatus(status,{channel:'nightly',revision:target},'new-check')));
+"""
+    assert json.loads(_node(script, [running_revision_matches])) is expected
+
+
 def test_prelaunch_status_cannot_clear_the_new_worker():
     """An idle snapshot captured before launch cannot release update controls."""
     result = _update_actions("""
