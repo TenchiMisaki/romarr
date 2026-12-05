@@ -246,7 +246,7 @@ def test_update_page_git_eligible_keeps_manual_action():
     assert '<span id="up-check-indicator" aria-hidden="true"></span>' in header
 
 
-@pytest.mark.parametrize("result, finished", [("available", ""), ("current", "current"), ("error", "warning")])
+@pytest.mark.parametrize("result, finished", [("available", ""), ("current", ""), ("error", "warning")])
 def test_update_check_replaces_the_heading_and_keeps_only_icon_by_button(result, finished):
     rendered = _update_actions("""
 const document={activeElement:null,body:{}};
@@ -277,7 +277,7 @@ return {spinner,runningText,runningHeading,icon:$('#up-check-indicator').innerHT
     assert not rendered["runningText"]
     if finished:
         assert f'data-state="{finished}" aria-hidden="true">' in rendered["icon"]
-        assert ("✓" if finished == "current" else "✕") in rendered["icon"]
+        assert "✕" in rendered["icon"]
     else:
         assert not rendered["icon"]
     message = {"available": "New Update Available", "current": "ROMarr is up to date", "error": "Could not check releases."}[result]
@@ -3949,13 +3949,13 @@ const j=async(url,options)=>{
 };
 """, """
 await click('#up-check');
-const before=$('#up-check-indicator').innerHTML;
+const before=$('#up-update-heading').innerHTML;
 $('#up-channel').value='beta';
 await click('#up-channel-save');
 return {before,after:$('#up-check-indicator').innerHTML,heading:$('#up-update-heading').innerHTML,
   confirmation:$('#up-channel-saved').innerHTML};
 """, _payload())
-    assert 'data-state="current"' in result["before"]
+    assert "ROMarr is up to date" in result["before"]
     assert not result["after"]
     assert "New Update Available" in result["heading"]
     assert "✓</span> Channel saved" in result["confirmation"]
@@ -4257,15 +4257,72 @@ const during={reads,checking:$('#up-plugin-progress').innerHTML.includes('Checki
 timers.shift()();
 await pending;
 return {during,reads,checking:$('#up-plugin-progress').innerHTML.includes('Checking plugin updates'),
-  current:$('#up-plugin-progress').innerHTML.includes('Plugins are up to date'),
+  indicator:$('#up-plugin-progress').innerHTML,
   result:$('#up-plugin-panel').innerHTML.includes(data.label)};
 """, _payload(plugins={"example":{"source":"fixture"}}, worker_reserved=False,
               status=status, label=label, settings={"update_check":False}),
               timer="const timers=[];const setTimeout=fn=>timers.push(fn);", hold_feedback=True)
     assert got == {
         "during": {"reads": 1, "checking": True, "disabled": True, "result": False},
-        "reads": 2, "checking": False, "current": status == "current", "result": True,
+        "reads": 2, "checking": False, "indicator": "", "result": True,
     }
+
+
+@pytest.mark.parametrize("count", [5, 6])
+def test_pull_request_paging_matches_release_controls(count):
+    """Show shared pager styling only when another page is available."""
+    result = _update_actions("""
+const j=async url=>url==='/api/v1/update/prs'?{items:data.rows}:data;
+""", """
+await click('#up-pr-list');
+const pages=$('#up-pr-pages'), previous=$('#up-pr-newer'), next=$('#up-pr-older');
+const range=$('#up-pr-range'), list=$('#up-pr-choices');
+const snapshot=()=>({hidden:pages.hidden,previous:previous.disabled,next:next.disabled,
+  range:range.textContent,rows:(list.innerHTML.match(/Details for PR #/g)||[]).length});
+const first=snapshot();
+await click('#up-pr-older');
+const last=snapshot();
+await click('#up-pr-newer');
+return {first,last,returned:snapshot(),html:root.innerHTML};
+""", _payload(rows=[{"number": number, "title": f"Change {number}"} for number in range(count, 0, -1)]))
+    assert 'class="btn ghost" id="up-pr-newer" aria-label="Previous pull requests"' in result["html"]
+    assert 'class="btn ghost" id="up-pr-older" aria-label="Next pull requests"' in result["html"]
+    first = {"hidden": count == 5, "previous": True, "next": count == 5,
+             "range": "" if count == 5 else "1–5 of 6", "rows": 5}
+    assert result["first"] == result["returned"] == first
+    assert result["last"] == (first if count == 5 else {
+        "hidden": False, "previous": False, "next": True, "range": "6–6 of 6", "rows": 1,
+    })
+
+
+def test_plugin_check_failure_survives_navigation_and_clears_after_recovery():
+    """Keep the last failure on return and replace it with the next check result."""
+    result = _update_actions("""
+let checks=0;
+const j=async url=>{
+  if(url==='/api/v1/command')return {ok:++checks>1};
+  return checks>1?{...data,plugins:{example:{...data.plugins.example,
+    update_check:{status:'current',last_success:100}}}}:data;
+};
+""", """
+await click('#up-plugins');
+const failed=$('#up-plugin-msg').innerHTML;
+delete controls['#up-plugin-msg'];
+await RENDER.update();
+const returned=$('#up-plugin-msg').innerHTML;
+await click('#up-plugins');
+const recovered=$('#up-plugin-msg').innerHTML;
+delete controls['#up-plugin-msg'];
+await RENDER.update();
+return {failed,returned,recovered,cleared:$('#up-plugin-msg').innerHTML==='',
+  current:$('#up-plugin-panel').innerHTML.includes('Up to Date'),checks};
+""", _payload(plugins={"example": {"source": "fixture"}}, worker_reserved=False,
+              settings={"update_check": False}))
+    assert "Last check failed" in result["failed"]
+    assert result["returned"] == result["failed"]
+    assert result["recovered"] == ""
+    assert result["cleared"] and result["current"]
+    assert result["checks"] == 2
 
 
 @pytest.mark.parametrize("worker,reserved,expected,detail", [

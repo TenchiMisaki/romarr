@@ -790,10 +790,7 @@ html:not(.sidebar-ready):has(#fallback-accent-5:checked){--accent:#7bd88f;}
 #up-advanced-message:not(:empty){margin:0 0 8px}
 #up-advanced-message p{margin:0}
 .update-release-pages{display:flex;align-items:center;justify-content:flex-start;flex-wrap:wrap;gap:8px;margin-top:8px}
-.update-release-page-link{border:0;background:none;color:var(--info);font:inherit;cursor:pointer;white-space:nowrap;padding:6px 4px;text-decoration:underline}
-.update-release-page-link:disabled{color:var(--dim);cursor:default;text-decoration:none}
-.update-release-page-link:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
-#up-releases-range{color:var(--fg-2);font-variant-numeric:tabular-nums;white-space:nowrap}
+:is(#up-releases-range,#up-pr-range){color:var(--fg-2);font-variant-numeric:tabular-nums;white-space:nowrap}
 .update-advanced [hidden]{display:none}
 .update-advanced-controls{display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:8px}
 .update-advanced-feedback{min-width:0;overflow-wrap:anywhere}
@@ -822,6 +819,7 @@ html:not(.sidebar-ready):has(#fallback-accent-5:checked){--accent:#7bd88f;}
 .update-pr-table .update-pr-card{margin:0;background:transparent;border:0;padding:0}
 .update-pr-card{display:grid;grid-template-columns:minmax(0,1fr);gap:6px;padding:12px}
 .update-pr-card h4{margin:0 0 4px}
+.update-pr-card ul{padding-inline-start:1.4em}
 .update-pr-install{padding-block-start:8px}
 .update-pr-install summary.btn{display:inline-flex;align-items:center;gap:6px;max-width:100%}
 .update-pr-confirmation{display:grid;justify-items:start;gap:8px;margin-block-start:10px}
@@ -10253,8 +10251,8 @@ RENDER.update=async()=>{
     if(settings.auto_update_reason==='development_build')return 'Switch to a Stable release build to use automatic installation.';
     return autoApplyDetail(settings,install);
   };
-  let pluginResults=new Map(), checkedPlugins={}, checkingPlugins=false, updatingPlugins=false, pluginCheckCurrent=false;
-  let checkedPluginObservations=new Map();
+  let pluginResults=new Map(), checkedPlugins={}, checkingPlugins=false, updatingPlugins=false;
+  let checkedPluginObservations=view.checkedPluginObservations||new Map();
   const expandedPlugins=view.expandedPlugins;
   const persistedPluginStatus={
     current:{text:'Up to Date',tone:'current',icon:'✓'},
@@ -10329,7 +10327,7 @@ RENDER.update=async()=>{
   };
   let settingsMarkup='';
   const checkIndicatorMarkup=state=>{
-    const glyph={checking:'',current:'✓',warning:'✕'}[state];
+    const glyph={checking:'',warning:'✕'}[state];
     return glyph===undefined?''
       :'<span class="update-check-icon" data-state="'+state+'" aria-hidden="true">'+glyph+'</span>';
   };
@@ -10549,8 +10547,8 @@ RENDER.update=async()=>{
     +'<div id="up-pr-home"><div id="up-pr-result" class="update-advanced-result"></div></div>'
     +'<div id="up-pr-choices" aria-label="Open pull requests" hidden></div>'
     +'<div id="up-pr-pages" class="update-release-pages" role="group" aria-label="Pull request pages" hidden>'
-    +'<button type="button" class="update-release-page-link" id="up-pr-newer">‹ Newer</button>'
-    +'<span id="up-pr-range" role="status"></span><button type="button" class="update-release-page-link" id="up-pr-older">Older ›</button></div></div>'
+    +'<button type="button" class="btn ghost" id="up-pr-newer" aria-label="Previous pull requests">‹ Previous</button>'
+    +'<span id="up-pr-range" role="status"></span><button type="button" class="btn ghost" id="up-pr-older" aria-label="Next pull requests">Next ›</button></div></div>'
     +'<div id="up-active-preview"></div><div id="up-preview-message" role="status" aria-live="polite"></div></div></section>'
     +((inst.method||inst.kind)==='docker'
       ?'<section class="card update-container-guide"><h3>How to Update ROMarr in '+esc(managedContainerName||'Docker')+'</h3>'
@@ -11068,13 +11066,28 @@ RENDER.update=async()=>{
       if(currentUpdate())flushPluginRefresh();
     }
   };
+  const pluginCheckInventory=()=>JSON.stringify(Object.entries(d.plugins||{})
+    .map(([name,plugin])=>[name,pluginObservation(plugin)]).sort());
+  const showPluginCheckFailure=()=>{
+    const failure=view.pluginCheckFailure;
+    if(failure?.inventory===pluginCheckInventory())
+      say('Last check failed · '+new Date(failure.time).toLocaleString(),true,'#up-plugin-msg');
+  };
+  const recordPluginCheckFailure=()=>{
+    view.pluginCheckFailure={inventory:pluginCheckInventory(),time:Date.now()};
+    showPluginCheckFailure();
+  };
   function recordPluginCheck(){
     pendingPluginCheck=false;
-    checkedPluginObservations=new Map(Object.entries(d.plugins||{}).map(([name,plugin])=>[name,pluginObservation(plugin)]));
+    view.checkedPluginObservations=checkedPluginObservations=new Map(Object.entries(d.plugins||{})
+      .map(([name,plugin])=>[name,pluginObservation(plugin)]));
     const statuses=Object.values(d.plugins||{}).map(plugin=>plugin.update_check?.status);
-    if(statuses.includes('failed'))say('Plugin check failed.',true,'#up-plugin-msg');
-    else if(statuses.length&&statuses.every(status=>status==='current'))pluginCheckCurrent=true;
-    else if(!statuses.includes('available'))say('Plugin check incomplete.',false,'#up-plugin-msg','info');
+    if(statuses.includes('failed'))recordPluginCheckFailure();
+    else{
+      view.pluginCheckFailure=null;
+      if(statuses.some(status=>status!=='current')&&!statuses.includes('available'))
+        say('Plugin check incomplete.',false,'#up-plugin-msg','info');
+    }
   }
   function syncAdvancedActions(){
     $('#up-channel-save').disabled=browseOnly()||operationBlocked()
@@ -11231,11 +11244,8 @@ RENDER.update=async()=>{
     const progress=$('#up-plugin-progress');
     const busy=updatingPlugins||checkingPlugins||d.plugin_update_pending===true
       ||applyPending||pendingWorker!==null||d.worker_reserved===true;
-    const checks=Object.values(d.plugins||{});
-    const current=pluginCheckCurrent&&checks.length&&checks.every(plugin=>plugin.update_check?.status==='current');
     const indicator=busy?checkIndicatorMarkup('checking')
-      +'<span class="update-check-status-text">'+(checkingPlugins?'Checking plugin updates':'Update in progress')+'</span>'
-      :current?checkIndicatorMarkup('current')+'<span class="update-check-status-text">Plugins are up to date</span>':'';
+      +'<span class="update-check-status-text">'+(checkingPlugins?'Checking plugin updates':'Update in progress')+'</span>':'';
     if(progress&&progress.innerHTML!==indicator)progress.innerHTML=indicator;
     if(button)button.disabled=pluginBlocked()||checkingPlugins;
   }
@@ -11265,7 +11275,6 @@ RENDER.update=async()=>{
     button.onclick=async()=>{
       if(!currentUpdate()||pluginBlocked()||checkingPlugins)return;
       const restoreFocus=typeof document!=='undefined'&&document.activeElement===button;
-      pluginCheckCurrent=false;
       if(!pluginCanUpdate(d)){
         const started=performance.now();
         checkingPlugins=true;
@@ -11284,11 +11293,14 @@ RENDER.update=async()=>{
             await refreshPlugins();
           }
           if(!currentUpdate())return;
-          if(!result.ok&&!result.busy)say(result.message,true,'#up-plugin-msg');
+          if(!result.ok){
+            if(result.busy)showPluginCheckFailure();
+            else recordPluginCheckFailure();
+          }
         }catch(error){
           if(!currentUpdate())return;
           await finishCheckFeedback(started);
-          if(currentUpdate())say('Plugin check failed.',true,'#up-plugin-msg');
+          if(currentUpdate())recordPluginCheckFailure();
         }finally{
           checkingPlugins=false;
           if(currentUpdate()){
@@ -11363,6 +11375,7 @@ RENDER.update=async()=>{
   renderSummary(d);
   bindCheck();
   positionPluginStatus();
+  showPluginCheckFailure();
   bindPlugins();
   let invalidatedCheckScheduled=false;
   const canRecheck=()=>currentUpdate()&&d.settings?.update_check===true&&!operationBlocked(true)
