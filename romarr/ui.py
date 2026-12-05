@@ -10357,6 +10357,7 @@ RENDER.update=async()=>{
        +'</section>'
       :'')
     +'<div id="up-plugin-panel">'+pluginMarkup(d)+'</div><div id="up-plugin-msg" role="status" aria-live="polite"></div>'
+    +'<div id="up-plugin-detached-result" role="status" aria-live="polite"></div>'
     +'<p id="up-plugin-inventory-note" class="help" role="status" hidden></p>'
     +'<div id="up-update-log"></div>';
   const gitHubFailure='Couldn’t load information from GitHub. Please try again later.';
@@ -10798,6 +10799,12 @@ RENDER.update=async()=>{
   const positionPluginStatus=()=>$('#up-plugin-status-slot')?.append?.($('#up-plugin-msg'));
   function renderPlugins(data){
     const panel=$('#up-plugin-panel'), markup=pluginMarkup(data);
+    const detachedResults=Array.from(pluginResults).filter(([name,result])=>
+      result.tone==='warning'&&!Object.hasOwn(data.plugins||{},name));
+    const detachedMarkup=detachedResults.map(([name,result])=>'<p class="update-action-error">'
+      +esc(name)+': '+esc(result.text)+'</p>').join('');
+    const detached=$('#up-plugin-detached-result');
+    if(detached.innerHTML!==detachedMarkup)detached.innerHTML=detachedMarkup;
     const inventoryNote=$('#up-plugin-inventory-note');
     inventoryNote.hidden=!pluginInventoryStale&&!pluginPollWarning;
     inventoryNote.textContent=pluginPollWarning?'Plugin status is still unverified. Use Refresh status to check again.':pluginInventoryStale?
