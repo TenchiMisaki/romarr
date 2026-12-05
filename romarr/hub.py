@@ -13,10 +13,12 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 import dataclasses
+import hashlib
 import logging
 import os
 import re
 import sys
+import tempfile
 import threading
 import time
 from pathlib import Path
@@ -215,12 +217,15 @@ def _installed_slugs(registry) -> dict:
             if isinstance(manifest, dict):
                 metadata = manifest.get("plugin", manifest)
                 version = metadata.get("version", "") if isinstance(metadata, dict) else ""
+                published = metadata.get("published_at") if isinstance(metadata, dict) else None
             else:
                 version = getattr(manifest, "version", "")
+                published = getattr(manifest, "published_at", None)
             if slug:
                 out[slug] = {
                     "enabled": bool(getattr(p, "enabled", True)),
                     "version": version,
+                    "published_at": published,
                     "commit": (getattr(p, "commit", "") or "")[:8],
                 }
     except Exception:
@@ -579,11 +584,30 @@ def plugin_sources() -> dict:
     return out
 
 
+def _plugin_check_results() -> dict:
+    try:
+        results = _json.loads((HOME / "update-checks.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return results if isinstance(results, dict) else {}
+
+
+def _plugin_identity(info):
+    identity = _json.dumps([info["source"], info["ref"], info["commit"]])
+    return hashlib.sha256(identity.encode("utf-8")).hexdigest()
+
+
 def installed_plugin_details() -> dict:
     """Return update sources with versions read from installed manifests."""
     sources = plugin_sources()
     if not sources:
         return sources
+    checks = _plugin_check_results()
+    for name, source in sources.items():
+        check = checks.get(name)
+        if isinstance(check, dict) and check.get("installed") == _plugin_identity(source):
+            source["update_check"] = {key: check[key] for key in
+                                      ("status", "last_success", "last_success_status") if key in check}
     try:
         _, registry = _import()
     except Exception:
@@ -593,11 +617,110 @@ def installed_plugin_details() -> dict:
         version = installed.get(name, {}).get("version")
         if isinstance(version, str) and version.strip():
             source["version"] = version.strip()
+            published = installed.get(name, {}).get("published_at")
+            if isinstance(published, str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}(?:T[0-9:+Z.-]+)?", published):
+                source["published_at"] = published
     return sources
 
 
 _plugin_update_lock = threading.Lock()
 _plugin_batch_running = False
+
+
+def _plugin_github_target(info, catalogue):
+    source, ref = info["source"], info["ref"]
+    if source in catalogue:
+        entry = catalogue[source]
+        source, ref = entry.install, ref or entry.ref
+    if not isinstance(source, str):
+        return None
+    match = re.fullmatch(r"https://github\.com/([a-zA-Z0-9_-]+)/([a-zA-Z0-9_.-]+)/?", source)
+    if not match:
+        return None
+    repo = match[2].removesuffix(".git")
+    if not repo or repo in (".", ".."):
+        return None
+    return (match[1] + "/" + repo).lower(), ref
+
+
+def _verify_plugin_revision(repository, ref, *, token, deadline):
+    from urllib.parse import quote
+    from . import release_controls
+
+    if ref:
+        reply = release_controls._get("/commits/" + quote(ref, safe=""), repository=repository,
+                                      token=token, deadline=deadline)
+    else:
+        rows = release_controls._get("/commits?per_page=1", repository=repository,
+                                     token=token, deadline=deadline)
+        reply = rows[0] if isinstance(rows, list) and rows else None
+    revision = reply.get("sha") if isinstance(reply, dict) else None
+    if not isinstance(revision, str) or not re.fullmatch(r"[0-9a-f]{40}", revision):
+        raise ValueError("Could not verify the plugin revision")
+    return revision
+
+
+def check_plugin_updates() -> dict:
+    """Check recorded GitHub sources without installing plugins."""
+    with plugin_update_guard() as acquired:
+        if not acquired:
+            return {"ok": False, "busy": True, "message": "A plugin operation is already running."}
+        return _check_plugin_updates()
+
+
+def _check_plugin_updates() -> dict:
+    sources = plugin_sources()
+    if not sources:
+        return {"ok": True, "message": "No installed plugins."}
+    catalogue = {}
+    if any(re.fullmatch(r"[a-zA-Z0-9_-]+", info["source"]) for info in sources.values()):
+        try:
+            catalog_sources, _ = _import()
+            for sourced in catalog_sources.load_all(HOME).entries:
+                entry = getattr(sourced, "entry", sourced)
+                catalogue[entry.slug] = entry
+        except Exception:
+            log.warning("Could not resolve installed plugin catalogue entries")
+    previous = _plugin_check_results()
+    results, revisions = {}, {}
+    deadline = time.monotonic() + 45
+    with _GITHUB_TOKEN_LOCK:
+        token = _GITHUB_TOKEN or os.environ.get("ROM_HUB_GITHUB_TOKEN", "").strip() or None
+    for name, info in sorted(sources.items()):
+        target = _plugin_github_target(info, catalogue)
+        identity = _plugin_identity(info)
+        record = previous.get(name)
+        if not isinstance(record, dict) or record.get("installed") != identity:
+            record = {"installed": identity}
+        status = "unavailable"
+        if target and re.fullmatch(r"[0-9a-fA-F]{40}", info["commit"]):
+            if target not in revisions:
+                try:
+                    revisions[target] = _verify_plugin_revision(*target, token=token, deadline=deadline)
+                except (OSError, ValueError):
+                    revisions[target] = None
+            revision = revisions[target]
+            if revision is None:
+                status = "failed"
+            else:
+                status = "current" if revision == info["commit"].lower() else "available"
+                record = {**record, "last_success": int(time.time()), "last_success_status": status}
+        results[name] = {**record, "status": status}
+    tmp = None
+    try:
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=HOME, delete=False) as handle:
+            tmp = Path(handle.name)
+            _json.dump(results, handle)
+        os.replace(tmp, HOME / "update-checks.json")
+    except OSError:
+        return {"ok": False, "message": "Couldn’t save plugin check results."}
+    finally:
+        if tmp is not None:
+            try:
+                tmp.unlink(missing_ok=True)
+            except OSError:
+                log.warning("Could not remove the temporary plugin check file")
+    return {"ok": True, "message": "Plugin update check complete."}
 
 
 def plugin_update_pending() -> bool:

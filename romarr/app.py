@@ -1323,6 +1323,9 @@ class ROMarr:
             "UpdateCheck", "Check github.com for a newer ROMarr",
             lambda: 86400 if self.store.settings.get("update_check", True) else 0,
             lambda: self.check_update()["message"])
+        self.scheduler.add(
+            "PluginUpdateCheck", "Check for ROM Hub plugin updates",
+            lambda: 86400, lambda: hub.check_plugin_updates()["message"])
         # Plugins update on the same daily clock, gated by their own setting:
         # each re-installs from the source its registry entry recorded, so
         # "latest from GitHub" is the Hub's own install path, not a git
@@ -9736,7 +9739,7 @@ class ROMarr:
                 settings["_update_last_success_request_id"] = request_id
                 settings["_update_last_success_channel"] = checked_channel
                 settings["_update_last_success_version"] = latest
-                build_at = normalise_timestamp(build_date) if checked_channel == "nightly" else ""
+                build_at = normalise_timestamp(build_date)
                 installed_at = normalise_timestamp(installed_build_date) if checked_channel == "nightly" else ""
                 settings["_update_last_success_build_at"] = build_at
                 settings["_update_last_success_installed_build_at"] = installed_at
@@ -9914,13 +9917,20 @@ class ROMarr:
                 state, reason = verdict["state"], verdict["reason"]
                 if verdict.get("error"):
                     log.warning("Nightly update check failed: %s (%s)", verdict["error"], reason)
+                latest_date = verdict.get("build_date", "")
+                installed_date = verdict.get("installed_build_date", "") or build.get("source_committed_at", "")
+                if state == "current":
+                    if not latest_date and not installed_date:
+                        installed_date = nightly.exact_commit_date(running, _requests.get, headers)
+                    latest_date = latest_date or installed_date
+                    installed_date = installed_date or latest_date
                 self._record_update_check(
                     state, reason, checked_channel=channel,
                     checked_revision=running,
                     latest_revision=verdict.get("latest_revision", ""),
                     error=verdict.get("error", ""), request_id=request_id,
-                    build_date=verdict.get("build_date", ""),
-                    installed_build_date=verdict.get("installed_build_date", ""))
+                    build_date=latest_date,
+                    installed_build_date=installed_date)
                 message = ("new Nightly available" if state == "available" else
                            "Nightly is up to date" if state == "current" else
                            verdict.get("error") or "could not verify Nightly update availability")
@@ -10049,7 +10059,7 @@ class ROMarr:
                 if request_id and request_id == self._last_preview_request_id:
                     return {"ok": False, "error": "This preview request was already processed. Check update status."}
                 if guard and guard != self._preview_request_guard:
-                    return {"ok": False, "error": "Preview status changed. Refresh status before trying again."}
+                    return {"ok": False, "error": "The preview status changed before ROMarr could continue."}
                 if not self._preview_request_lock.acquire(blocking=False):
                     return {"ok": False, "busy": True, "error": "A preview request is still running"}
                 if not admission.enter_context(hub.plugin_update_guard()):
@@ -10117,7 +10127,7 @@ class ROMarr:
                 raise ValueError("An LXC update is running or its status cannot be verified.")
             self._lxc_update_offer = None
             try:
-                lxc_update.launch(target)
+                lxc_update.launch(target, attempt_id=offer[0])
             except (ValueError, OSError, subprocess.SubprocessError) as exc:
                 log.warning("LXC update launch failed (%s)", type(exc).__name__)
                 raise
@@ -10271,6 +10281,7 @@ class ROMarr:
             preview_pending = self._preview_request_lock.locked()
             last_preview_request_id = self._last_preview_request_id
             preview_request_guard = self._preview_request_guard
+        lxc_result, lxc_attempt = lxc_update.last_result() if lxc_switch else ("", "")
         return {
             "running_version": VERSION,
             "preview": release_controls.active_preview(env),
@@ -10279,7 +10290,8 @@ class ROMarr:
             "preview_request_guard": preview_request_guard,
             "worker_reserved": worker_reserved,
             "lxc_channel_switch": lxc_switch,
-            "lxc_update_result": lxc_update.last_result() if lxc_switch else "",
+            "lxc_update_result": lxc_result,
+            "lxc_update_attempt": lxc_attempt,
             "channels": list(release_controls.CHANNELS),
             "build": get_build_info(VERSION),
             "latest_version": check["latest_version"],
@@ -10920,6 +10932,8 @@ class ROMarr:
             return self.check_update(manual=True)
         if name == "ApplyUpdate":
             return self.apply_update()
+        if name == "PluginUpdateCheck":
+            return hub.check_plugin_updates()
         if name == "PluginUpdate":
             return self.update_plugins()
         if name == "RefreshLibrary":
@@ -12566,9 +12580,12 @@ def make_handler(service: ROMarr):
                         or not re.fullmatch(r"[A-Za-z0-9_-]+/[A-Za-z0-9_-][A-Za-z0-9_.-]*", repository)
                         or not re.fullmatch(r"[0-9a-f]{40}", revision)):
                     return self._json(409, {"error": "Update status is unavailable."})
+                # Leave room for the server reply inside the browser's 12-second timeout.
+                deadline = time.monotonic() + 10
                 try:
-                    pull_state, latest = release_controls.preview_revision(repository, int(ref[1]), ref[2])
-                except release_controls.GitHubMetadataError as exc:
+                    pull_state, latest = release_controls.preview_revision(
+                        repository, int(ref[1]), ref[2], deadline=deadline)
+                except (release_controls.GitHubMetadataError, release_controls.GitHubMetadataBusy) as exc:
                     return self._json(502, {"error": str(exc)})
                 except ValueError:
                     return self._json(502, {"error": "Couldn’t check for updates."})
@@ -12580,7 +12597,19 @@ def make_handler(service: ROMarr):
                     state, message = "current", "You’re up to date."
                 else:
                     state, message = "available", "Different PR build on GitHub."
-                return self._json(200, {"state": state, "message": message})
+                result = {"state": state, "message": message}
+                if state == "available":
+                    result["latest_revision"] = latest
+                    latest_at = release_controls.preview_commit_time(repository, latest, deadline=deadline)
+                    result["latest_at"] = latest_at
+                    result["latest_date"] = latest_at[:10]
+                if state in ("current", "available"):
+                    result["installed_at"] = (
+                        build.get("source_committed_at") or
+                        (result.get("latest_at") if revision == latest else None) or
+                        release_controls.preview_commit_time(repository, revision, deadline=deadline)
+                    )
+                return self._json(200, result)
             if route.path == "/api/v1/update":
                 return self._json(200, service.update_status())
             if route.path == "/api/v1/asset":
@@ -13423,9 +13452,16 @@ def make_handler(service: ROMarr):
                 except lxc_update.NoChannelBuild as exc:
                     return self._json(409, {"ok": False, "error": str(exc), "code": "no_channel_build"})
                 except ValueError as exc:
+                    log.warning("LXC update request stopped (%s)", type(exc).__name__)
                     return self._json(409, {"ok": False, "error": str(exc)})
-                except (OSError, subprocess.SubprocessError):
-                    return self._json(409, {"ok": False, "error": "Couldn’t confirm the install status. Use Refresh status before trying again."})
+                except subprocess.TimeoutExpired:
+                    log.warning("LXC update request did not receive a launch reply")
+                    return self._json(409, {"ok": False,
+                                            "error": "ROMarr couldn’t confirm whether the update started.",
+                                            "code": "launch_unconfirmed"})
+                except (OSError, subprocess.SubprocessError) as exc:
+                    log.warning("LXC update request failed (%s)", type(exc).__name__)
+                    return self._json(409, {"ok": False, "error": "ROMarr couldn’t confirm whether the update finished."})
                 return self._json(200, result)
             if route.path in ("/api/v1/update/pr", "/api/v1/update/pr/apply", "/api/v1/update/pr/restore"):
                 try:

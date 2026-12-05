@@ -2,6 +2,7 @@
 from concurrent.futures import ThreadPoolExecutor
 import json
 import threading
+import time
 import pytest
 from types import SimpleNamespace
 from romarr import release_controls as controls
@@ -32,6 +33,9 @@ def test_channels_exclude_less_stable_releases(channel, expected, monkeypatch):
 @pytest.fixture(autouse=True)
 def isolate_rate_limit(monkeypatch):
     monkeypatch.setattr(controls, "_rate_pause_until", 0.0)
+    monkeypatch.setattr(controls, "_token_pauses", {})
+    monkeypatch.delenv("GITHUB_TOKEN", raising=False)
+    monkeypatch.delenv("GH_TOKEN", raising=False)
 
 
 @pytest.fixture
@@ -152,6 +156,85 @@ def test_rate_backoff_blocks_new_metadata_until_github_window_ends(
     assert len(calls) == 2
 
 
+def test_deadline_releases_caller_but_keeps_the_in_flight_slot(monkeypatch):
+    slots = threading.BoundedSemaphore(1)
+    entered, release = threading.Event(), threading.Event()
+
+    def read(*args, **kwargs):
+        entered.set()
+        assert release.wait(5)
+        return {}
+
+    monkeypatch.setattr(controls, "_FETCH_SLOTS", slots)
+    monkeypatch.setattr(controls, "_read", read)
+    try:
+        with pytest.raises(controls.GitHubMetadataError):
+            controls._get("/commits/main", deadline=time.monotonic() + 0.2)
+        assert entered.is_set()
+        with pytest.raises(controls.GitHubMetadataBusy):
+            controls._get("/commits/main")
+    finally:
+        release.set()
+        assert slots.acquire(timeout=5)
+        slots.release()
+
+
+def test_authenticated_request_has_its_own_pause_and_does_not_follow_redirects(monkeypatch):
+    calls = []
+    class Reply:
+        status_code = 302
+        headers = {"X-RateLimit-Remaining": "0"}
+        def __enter__(self):
+            return self
+        def __exit__(self, *args):
+            pass
+
+    def get(url, **kwargs):
+        calls.append((url, kwargs))
+        return Reply()
+
+    monkeypatch.setattr(controls, "_rate_pause_until", time.monotonic() + 60)
+    monkeypatch.setattr(controls.requests, "get", get)
+    for _ in range(2):
+        with pytest.raises(controls.GitHubMetadataError):
+            controls._get("/commits/main", repository="example/plugins", token="hub-token")
+    assert len(calls) == 1
+    url, options = calls[0]
+    assert url == "https://api.github.com/repos/example/plugins/commits/main"
+    assert options["headers"]["Authorization"] == "Bearer hub-token"
+    assert options["allow_redirects"] is False
+
+
+@pytest.mark.parametrize("legacy_transport", [False, True])
+def test_deadline_reader_checks_between_partial_reads(monkeypatch, catalogue_clock, legacy_transport):
+    def partial_read(size, *, decode_content):
+        assert size == 65536 and decode_content
+        catalogue_clock.monotonic += 1
+        return b"{"
+
+    class Reply:
+        status_code = 200
+        headers = {}
+        raw = SimpleNamespace() if legacy_transport else SimpleNamespace(read1=partial_read)
+        def __enter__(self):
+            return self
+        def __exit__(self, *args):
+            pass
+        def iter_content(self, size):
+            assert legacy_transport and size == 1
+            catalogue_clock.monotonic += 1
+            yield b"{"
+
+    def get(url, **kwargs):
+        assert kwargs["timeout"] == 1
+        return Reply()
+
+    monkeypatch.setattr(controls.requests, "get", get)
+    with pytest.raises(controls.GitHubMetadataError):
+        controls._read("/commits/main", repository="example/plugins", token="",
+                       credential=None, deadline=catalogue_clock.monotonic + 1)
+
+
 def metadata(monkeypatch, *, checks=None, draft=False, state="open", repo=controls.REPO):
     row = {"number": 201, "title": "Fixture PR", "state": state, "draft": draft,
            "user": {"login": "fixture"}, "head": {"sha": "a" * 40},
@@ -253,7 +336,7 @@ def test_busy_worker_cannot_remove_existing_preview_marker(tmp_path, monkeypatch
 
 
 def test_transport_errors_never_echo_authentication_values(monkeypatch):
-    def denied(path, *, repository):
+    def denied(path, *, repository, token, credential, deadline):
         raise controls.requests.exceptions.InvalidHeader("invalid private-fixture-key")
     monkeypatch.setattr(controls, "_read", denied)
     with pytest.raises(ValueError) as caught:
@@ -292,7 +375,7 @@ def test_preview_revision_checks_the_named_github_repository(monkeypatch, status
     if status == 200:
         assert controls.preview_revision("Example/romarr", 42, "head") == ("open", "a" * 40)
     else:
-        with pytest.raises(controls.GitHubMetadataError, match="Couldn’t load information from GitHub"):
+        with pytest.raises(controls.GitHubMetadataError, match="Update check failed"):
             controls.preview_revision("Example/romarr", 42, "head")
         assert f"repository=Example/romarr operation=/pulls/42 status={status}" in caplog.text
         if status == 403:
@@ -303,7 +386,7 @@ def test_preview_revision_checks_the_named_github_repository(monkeypatch, status
 @pytest.mark.parametrize("mergeable,expected", [(True, "b" * 40), (False, None), (None, None)])
 def test_preview_merge_does_not_fall_back_to_the_pr_head(monkeypatch, mergeable, expected):
     """Use GitHub's generated merge revision only after GitHub verifies it."""
-    monkeypatch.setattr(controls, "_get", lambda path, *, repository: {
+    monkeypatch.setattr(controls, "_get", lambda path, *, repository, deadline: {
         "number": 42, "state": "open", "head": {"sha": "a" * 40},
         "mergeable": mergeable, "merge_commit_sha": "b" * 40,
     })
@@ -354,3 +437,31 @@ def test_pr_inspection_explains_ineligible_target(monkeypatch, state, branch, me
     row["base"]["ref"] = branch
     with pytest.raises(ValueError, match=message):
         controls.inspect_pr(201)
+
+def test_release_highlights_use_published_notes(monkeypatch):
+    monkeypatch.setattr(controls, "_get", lambda path: [{
+        "tag_name": "v1.9.0",
+        "body": "Download instructions\n\n<!--\n## Highlights\n- Internal note\n-->\n## Highlights\n"
+                "- Better [release browsing](https://example.com)\n"
+                "- Clearer update status\n\n## Contributors\n- Example",
+    }])
+    rows = controls.releases("stable")
+    assert rows[0]["highlights"] == ["Better release browsing", "Clearer update status"]
+
+
+def test_preview_commit_dates_share_the_remaining_budget(monkeypatch):
+    """Optional dates cannot extend a PR check past its overall deadline."""
+    now = 100
+    deadlines = []
+
+    def get(path, *, repository, deadline):
+        nonlocal now
+        deadlines.append(deadline)
+        now = deadline
+        raise controls.GitHubMetadataError()
+
+    monkeypatch.setattr(controls.time, "monotonic", lambda: now)
+    monkeypatch.setattr(controls, "_get", get)
+    assert controls.preview_commit_time("Example/romarr", "b" * 40, deadline=102) == ""
+    assert controls.preview_commit_time("Example/romarr", "a" * 40, deadline=102) == ""
+    assert deadlines == [102]

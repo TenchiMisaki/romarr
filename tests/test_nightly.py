@@ -41,9 +41,12 @@ class Reply:
 def _response_get(*replies):
     """Supply and count a bounded sequence of fake GitHub responses."""
     seen = []
+    owner_thread = get_ident()
 
-    def get(url, *, timeout, headers):
-        """Ensure every request is bounded, official and read-only."""
+    def get(url, *, timeout, headers, **_kwargs):
+        """Keep the synchronous test's responses separate from background checks."""
+        if get_ident() != owner_thread:
+            return Reply({})
         assert url.startswith("https://api.github.com/repos/BlizzHacker/romarr/")
         assert timeout == 10
         assert headers["Accept"] == "application/vnd.github+json"
@@ -201,16 +204,7 @@ def test_manual_nightly_status_uses_verified_revision_and_never_applies(
     """Report a new Nightly in the existing API without launching updates."""
     latest_commit = {"committer": {"date": "2026-12-02T19:42:00-08:00"}}
     get, calls = _response_get(Reply({"sha": LATEST, "commit": latest_commit}), _comparison())
-    owner_thread = get_ident()
-
-    def request(url, **kwargs):
-        # Other services may still have a scheduler running in the suite.
-        # Only the synchronous manual check owns this response sequence.
-        if get_ident() != owner_thread:
-            return Reply({})
-        return get(url, **kwargs)
-
-    monkeypatch.setattr(requests, "get", request)
+    monkeypatch.setattr(requests, "get", get)
     invoked = []
     monkeypatch.setattr(service, "apply_update", lambda **k: invoked.append(k))
     monkeypatch.setattr(service, "notify", lambda *a: invoked.append(a))
@@ -247,13 +241,18 @@ def test_failed_nightly_check_reports_safe_details_in_romarr_logs(service, monke
 
 def test_scheduled_nightly_check_never_applies_or_notifies(service, monkeypatch):
     """An enabled daily check cannot schedule a Nightly installation."""
-    get, _ = _response_get(Reply({"sha": RUNNING}))
+    get, calls = _response_get(Reply({"sha": RUNNING}), Reply({
+        "sha": RUNNING, "commit": {"committer": {"date": "2026-12-04T18:14:55Z"}},
+    }))
     monkeypatch.setattr(requests, "get", get)
     invoked = []
     monkeypatch.setattr(service, "apply_update", lambda **k: invoked.append(k))
     monkeypatch.setattr(service, "notify", lambda *a: invoked.append(a))
     result = service.check_update(manual=False)
     assert result["state"] == "current"
+    assert calls[-1].endswith("/commits/" + RUNNING)
+    check = service.update_status()["check_status"]
+    assert check["installed_build_date"] == check["last_success_build_date"] == "2026-12-04"
     assert not invoked
 
 
@@ -284,7 +283,7 @@ def test_changed_installed_channel_invalidates_in_flight_nightly(service, monkey
 
 def test_changed_running_build_invalidates_persisted_nightly(service, monkeypatch):
     """A previous successful verdict must not survive a new running SHA."""
-    get, _ = _response_get(Reply({"sha": RUNNING}))
+    get, _ = _response_get(Reply({"sha": RUNNING}), Reply({"sha": RUNNING}))
     monkeypatch.setattr(requests, "get", get)
     assert service.run_command("UpdateCheck")["state"] == "current"
     monkeypatch.setattr("romarr.app.get_build_info",

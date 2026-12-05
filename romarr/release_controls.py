@@ -9,8 +9,10 @@ import subprocess
 import time
 import threading
 import uuid
+from concurrent.futures import Future
 from pathlib import Path
 import requests
+from urllib3.exceptions import HTTPError as Urllib3HTTPError
 from . import selfupdate, update_safety
 
 REPO = "BlizzHacker/romarr"
@@ -23,6 +25,7 @@ IDENT = re.compile(r"[0-9a-f]{32}\Z")
 _FETCH_SLOTS = threading.BoundedSemaphore(2)
 _RATE_LOCK = threading.Lock()
 _rate_pause_until = 0.0
+_token_pauses = {}
 _CATALOGUE_LOCK = threading.Lock()
 _CATALOGUE_FRESH_SECONDS = 300
 _CATALOGUE_STALE_SECONDS = 86400
@@ -36,7 +39,7 @@ class GitHubMetadataError(ValueError):
     """An upstream metadata failure with a user-facing message."""
 
     def __init__(self):
-        super().__init__("Couldn’t load information from GitHub. Please try again later.")
+        super().__init__("Update check failed")
 
 
 class GitHubMetadataBusy(ValueError):
@@ -85,7 +88,7 @@ def installed_release_version(value):
     return value
 
 
-def _observe_rate_limit(response):
+def _observe_rate_limit(response, credential):
     """Pause new metadata calls for GitHub's stated quota window."""
     global _rate_pause_until
     headers = response.headers
@@ -101,54 +104,109 @@ def _observe_rate_limit(response):
     reset = seconds("X-RateLimit-Reset") - time.time() if exhausted else 0
     wait = max(retry_after, reset)
     with _RATE_LOCK:
-        _rate_pause_until = max(_rate_pause_until, time.monotonic() + (wait if wait > 0 else 60))
+        now = time.monotonic()
+        until = now + (wait if wait > 0 else 60)
+        if credential is None:
+            _rate_pause_until = max(_rate_pause_until, until)
+        else:
+            expired = [key for key, end in _token_pauses.items() if end <= now]
+            for key in expired:
+                del _token_pauses[key]
+            _token_pauses[credential] = max(_token_pauses.get(credential, 0), until)
 
 
-def _read(path, *, repository=REPO):
+def _read(path, *, repository, token, credential, deadline):
     """Read bounded GitHub metadata without forwarding credentials to redirects."""
     headers = {"Accept": "application/vnd.github+json", "User-Agent": "ROMarr-updates"}
-    token = os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN")
     if token:
         headers["Authorization"] = "Bearer " + token
     url = API if repository == REPO else "https://api.github.com/repos/" + repository
-    with requests.get(url + path, headers=headers, timeout=10, stream=True, allow_redirects=False) as response:
-        _observe_rate_limit(response)
+    timeout = 10
+    if deadline is not None:
+        timeout = min(timeout, deadline - time.monotonic())
+        if timeout <= 0:
+            raise GitHubMetadataError()
+        headers["Accept-Encoding"] = "identity"
+    with requests.get(url + path, headers=headers, timeout=timeout, stream=True, allow_redirects=False) as response:
+        _observe_rate_limit(response, credential)
         if response.status_code == 404 and path.startswith("/pulls/"):
             raise ValueError("Couldn’t find PR #" + path.rsplit("/", 1)[-1] + " in official ROMarr.")
         if response.status_code != 200:
             raise _github_failure(path, repository, "http_error", response)
         raw = bytearray()
-        for chunk in response.iter_content(65536):
+        read_partial = getattr(response.raw, "read1", None) if deadline is not None else None
+        if read_partial is not None:
+            chunks = iter(lambda: read_partial(65536, decode_content=True), b"")
+        else:
+            # Older urllib3 can fill a requested chunk before yielding it.
+            # Read one byte at a time there to keep checking the deadline.
+            chunks = response.iter_content(65536 if deadline is None else 1)
+        for chunk in chunks:
+            if deadline is not None and time.monotonic() >= deadline:
+                raise GitHubMetadataError()
             raw.extend(chunk)
             if len(raw) > 2 * 1024 * 1024:
                 raise _github_failure(path, repository, "response_too_large", response)
+        if deadline is not None and time.monotonic() >= deadline:
+            raise GitHubMetadataError()
         try:
             return json.loads(raw)
         except (ValueError, UnicodeError) as exc:
             raise _github_failure(path, repository, type(exc).__name__, response) from None
 
 
-def _get(path, *, repository=REPO):
-    """Limit concurrent metadata probes without waiting indefinitely."""
+def _get(path, *, repository=REPO, token=None, deadline=None):
+    """Limit concurrency and let deadline-bound callers release their own locks."""
+    if deadline is not None and time.monotonic() >= deadline:
+        raise GitHubMetadataError()
+    if token is None:
+        token = os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN")
+    credential = hashlib.sha256(token.encode()).digest() if token else None
     if not _FETCH_SLOTS.acquire(blocking=False):
         raise GitHubMetadataBusy("Another update metadata check is running; retry shortly")
+
+    def read():
+        try:
+            with _RATE_LOCK:
+                pause = _rate_pause_until if credential is None else _token_pauses.get(credential, 0)
+                if time.monotonic() < pause:
+                    raise GitHubMetadataError()
+            return _read(path, repository=repository, token=token, credential=credential, deadline=deadline)
+        except (requests.RequestException, Urllib3HTTPError) as exc:
+            # Do not log exception text, which can contain credentials.
+            raise _github_failure(path, repository, type(exc).__name__) from None
+        finally:
+            _FETCH_SLOTS.release()
+
+    if deadline is None:
+        return read()
+
+    # Requests timeouts are inactivity timeouts. Retain the fetch slot until
+    # the transport exits even if the scheduler or UI has stopped waiting.
+    result = Future()
+
+    def run():
+        try:
+            result.set_result(read())
+        except Exception as exc:
+            result.set_exception(exc)
+
     try:
-        with _RATE_LOCK:
-            if time.monotonic() < _rate_pause_until:
-                raise GitHubMetadataError()
-        return _read(path, repository=repository)
-    except requests.RequestException as exc:
-        # Do not log exception text, which can contain credentials.
-        raise _github_failure(path, repository, type(exc).__name__) from None
-    finally:
+        threading.Thread(target=run, name="romarr-github-metadata", daemon=True).start()
+    except RuntimeError:
         _FETCH_SLOTS.release()
+        raise
+    try:
+        return result.result(timeout=max(0, deadline - time.monotonic()))
+    except TimeoutError:
+        raise GitHubMetadataError() from None
 
 
-def preview_revision(repository, number, ref_kind):
+def preview_revision(repository, number, ref_kind, *, deadline=None):
     """Return the PR state and its comparable head or test merge revision."""
     if not re.fullmatch(r"[A-Za-z0-9_-]+/[A-Za-z0-9_-][A-Za-z0-9_.-]*", repository):
         raise ValueError("Invalid preview repository")
-    pull = _get(f"/pulls/{number}", repository=repository)
+    pull = _get(f"/pulls/{number}", repository=repository, deadline=deadline)
     if not isinstance(pull, dict) or pull.get("number") != number:
         raise ValueError("Invalid preview pull request")
     state = pull.get("state")
@@ -166,6 +224,51 @@ def preview_revision(repository, number, ref_kind):
     if not isinstance(latest, str) or not SHA.fullmatch(latest):
         raise ValueError("Invalid preview revision")
     return state, latest
+
+
+def preview_commit_time(repository, revision, *, deadline):
+    """Look up the exact commit date within the remaining PR check budget."""
+    now = time.monotonic()
+    if not SHA.fullmatch(revision) or now >= deadline:
+        return ""
+    try:
+        row = _get(f"/commits/{revision}", repository=repository, deadline=min(deadline, now + 3))
+    except (GitHubMetadataError, GitHubMetadataBusy):
+        return ""
+    if not isinstance(row, dict) or row.get("sha") != revision:
+        return ""
+    commit = row.get("commit")
+    committer = commit.get("committer") if isinstance(commit, dict) else None
+    stamp = committer.get("date") if isinstance(committer, dict) else None
+    return stamp if isinstance(stamp, str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z", stamp) else ""
+
+
+def _release_highlights(body):
+    """Keep a small plain-text excerpt from published release notes."""
+    if not isinstance(body, str):
+        return []
+    lines = re.sub(r"<!--.*?(?:-->|\Z)", "", body[:16000], flags=re.DOTALL).splitlines()
+    heading = re.compile(r"^\s*#{1,6}\s+")
+    for index, line in enumerate(lines):
+        title = heading.sub("", line).strip().lower().replace("’", "'")
+        if heading.match(line) and title in {"highlights", "what's changed", "what's new"}:
+            section = lines[index + 1:]
+            end = next((i for i, item in enumerate(section) if heading.match(item)), len(section))
+            if any(item.strip() for item in section[:end]):
+                lines = section[:end]
+                break
+    highlights = []
+    for line in lines:
+        line = line.strip()
+        if not line or heading.match(line) or line.startswith(("<!--", "![", "**Full Changelog**")):
+            continue
+        line = re.sub(r"^(?:[-*+] |\d+\. )", "", line)
+        line = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", line)
+        if line:
+            highlights.append(line if len(line) <= 240 else line[:239].rstrip() + "…")
+        if len(highlights) == 5:
+            break
+    return highlights
 
 
 def releases(channel="stable"):
@@ -190,7 +293,8 @@ def releases(channel="stable"):
             continue
         result.append({"tag": tag, "stage": kind, "name": str(row.get("name") or tag)[:200],
                        "url": "https://github.com/" + REPO + "/releases/tag/" + tag,
-                       "published": str(row.get("published_at") or "")[:40]})
+                       "published": str(row.get("published_at") or "")[:40],
+                       "highlights": _release_highlights(row.get("body"))})
     return sorted(result, key=lambda row: version_key(row["tag"]), reverse=True)
 
 
@@ -346,6 +450,7 @@ def inspect_pr(number):
         raise ValueError("Invalid PR author metadata")
     return {"number": number, "title": str(row.get("title") or "")[:200],
             "author": str((row.get("user") or {}).get("login") or "")[:100],
+            "highlights": _release_highlights(row.get("body")),
             "head": head["sha"], "base": base["sha"], "draft": bool(row.get("draft")),
             "url": "https://github.com/" + REPO + "/pull/" + str(number),
             "checks_passed": bool(passed), "checks_state": checks_state, "checks": [{"name": str(c.get("name") or "")[:150],

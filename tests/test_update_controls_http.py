@@ -46,15 +46,29 @@ def test_preview_check_reports_the_installed_pull_request(endpoint, monkeypatch,
         "source_repository": "Example/romarr", "source_revision": "a" * 40,
     })
 
-    def preview_revision(repository, number, kind):
+    deadlines = []
+
+    def preview_revision(repository, number, kind, *, deadline):
         assert (repository, number, kind) == ("Example/romarr", 42, ref_kind)
+        deadlines.append(deadline)
         return pull_state, revision
 
     monkeypatch.setattr(release_controls, "preview_revision", preview_revision)
+    def preview_commit_time(repository, revision, *, deadline):
+        assert repository == "Example/romarr" and revision in ("a" * 40, "b" * 40)
+        assert deadlines == [deadline]
+        return "2026-12-04T17:00:00Z" if revision.startswith("b") else "2026-12-04T15:00:00Z"
+
+    monkeypatch.setattr(release_controls, "preview_commit_time", preview_commit_time)
     response = requests.get(endpoint + "/api/v1/update/pr-preview/check",
                             headers={"X-Api-Key": "test-update-owner"}, timeout=5)
     assert response.status_code == 200
     assert response.json()["state"] == expected
+    if expected == "available":
+        assert response.json()["latest_revision"] == "b" * 40
+        assert response.json()["latest_date"] == "2026-12-04"
+    else:
+        assert "latest_revision" not in response.json()
 
 
 @pytest.mark.parametrize("channel,tag,expected", [
@@ -62,7 +76,7 @@ def test_preview_check_reports_the_installed_pull_request(endpoint, monkeypatch,
     ("alpha", "v1.21.0", "New build available."),
     ("nightly", "", "New build available."),
     ("beta", None, "No Beta build is available."),
-    ("stable", "rate-limited", "Couldn’t load information from GitHub. Please try again later."),
+    ("stable", "rate-limited", "Update check failed"),
 ])
 def test_official_update_check_on_preview_reports_the_selected_channel(endpoint, monkeypatch, channel, tag, expected):
     """A manual preview check looks up the saved channel without allowing an update."""
@@ -410,7 +424,9 @@ def test_lxc_check_requires_auth_and_apply_consumes_confirmed_exact_receipt(endp
         return {"sha": target.revision}
 
     monkeypatch.setattr(release_controls, "_get", commit)
-    monkeypatch.setattr(lxc_update, "launch", started.append)
+    monkeypatch.setattr(lxc_update, "launch", lambda target, *, attempt_id: started.append((target, attempt_id)))
+    restored = "ROMarr has been restored to the previous build."
+    monkeypatch.setattr(lxc_update, "last_result", lambda: (restored, started[-1][1]) if started else ("", ""))
     base = endpoint + "/api/v1/update/lxc/"
     headers = {"X-Api-Key": "test-update-owner"}
     assert requests.post(base + "check", json={"channel": "stable"}, timeout=5).status_code == 401
@@ -438,9 +454,11 @@ def test_lxc_check_requires_auth_and_apply_consumes_confirmed_exact_receipt(endp
         assert rejected.status_code == 409
         assert not started
     assert requests.post(base + "apply", headers=headers, json=confirmation, timeout=5).status_code == 200
-    assert started == [target]
+    assert started == [(target, result["receipt"])]
+    update = requests.get(base.removesuffix("/lxc/"), headers=headers, timeout=5).json()
+    assert update["lxc_update_result"] == restored and update["lxc_update_attempt"] == result["receipt"]
     assert requests.post(base + "apply", headers=headers, json=confirmation, timeout=5).status_code == 409
-    assert started == [target]
+    assert started == [(target, result["receipt"])]
 
 
 @pytest.mark.parametrize("reservation", [True, None, False])
@@ -558,7 +576,7 @@ def test_friend_worker_checks_lxc_import_slot(monkeypatch, tmp_path, admitted):
 
 @pytest.mark.parametrize("github_status,message", [
     (404, "Couldn’t find PR #999999 in official ROMarr."),
-    (503, "Couldn’t load information from GitHub. Please try again later."),
+    (503, "Update check failed"),
 ])
 def test_pr_inspection_reports_github_error_over_http(endpoint, monkeypatch, github_status, message):
     """Keep missing and temporarily unavailable PR metadata distinct."""

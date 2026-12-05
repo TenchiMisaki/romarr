@@ -141,6 +141,17 @@ def _commit_date(revision: dict) -> str:
     return value if isinstance(value, str) else ""
 
 
+def exact_commit_date(revision: str, request_get, headers: dict) -> str:
+    """Recover missing date metadata from the exact official commit."""
+    if not _SHA.fullmatch(revision):
+        return ""
+    try:
+        row = _github_json(request_get, MAIN_URL.removesuffix("main") + revision, headers)
+    except NightlyCheckError:
+        return ""
+    return _commit_date(row) if row.get("sha") == revision else ""
+
+
 def compare_main_revision(running: str, request_get, headers: dict) -> dict:
     """Return current/available/unknown only after verifying commit ancestry.
 
