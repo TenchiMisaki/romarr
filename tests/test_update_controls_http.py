@@ -580,12 +580,14 @@ def test_friend_worker_checks_lxc_import_slot(monkeypatch, tmp_path, admitted):
 ])
 def test_pr_inspection_reports_github_error_over_http(endpoint, monkeypatch, github_status, message):
     """Keep missing and temporarily unavailable PR metadata distinct."""
-    from unittest.mock import MagicMock
+    upstream = requests.Response()
+    upstream.status_code = github_status
+    upstream.url = release_controls.API + "/pulls/999999"
+    upstream._content = b""
+    upstream._content_consumed = True
 
-    upstream = MagicMock()
-    upstream.__enter__.return_value.status_code = github_status
     def github_get(url, **kwargs):
-        assert url == release_controls.API + "/pulls/999999"
+        assert url == upstream.url
         return upstream
     monkeypatch.setattr(release_controls.requests, "get", github_get)
     response = requests.post(endpoint + "/api/v1/update/pr", headers={"X-Api-Key": "test-update-owner"},

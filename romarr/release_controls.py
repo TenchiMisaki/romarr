@@ -295,7 +295,12 @@ def inspect_pr(number):
     """Resolve one official PR's exact head/base and checks for owner review."""
     if type(number) is not int or not 1 <= number <= 999999:
         raise ValueError("Enter a valid PR number")
-    row = _get("/pulls/" + str(number))
+    try:
+        row = _get("/pulls/" + str(number))
+    except GitHubMetadataError as error:
+        if error.status_code == 404:
+            raise ValueError(f"Couldn’t find PR #{number} in official ROMarr.") from None
+        raise
     if not isinstance(row, dict) or type(row.get("number")) is not int or row["number"] != number:
         raise ValueError("GitHub returned a different or invalid PR identity")
     error = _pr_target_error(row)
