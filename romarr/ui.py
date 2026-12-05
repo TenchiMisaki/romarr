@@ -10418,6 +10418,10 @@ RENDER.update=async()=>{
        +esc(data.update_log)+'</pre></div>'
       :'';
   };
+  const channelPickerMarkup=(id,label)=>'<div class="update-channel-picker" id="'+id+'-picker" hidden>'
+    +'<button class="btn ghost update-channel-trigger" type="button" id="'+id+'-trigger" aria-expanded="false"'
+    +' aria-controls="'+id+'-options"></button><div class="update-channel-options" id="'+id+'-options"'
+    +' role="group" aria-label="'+label+'" hidden></div></div>';
   const shell='<section class="card update-overview" aria-label="Updates"><div class="update-head">'
     +'<div class="update-heading-group"><div id="up-update-heading" aria-live="polite"></div><div id="up-msg" role="status" aria-live="polite"></div><div id="up-poll-msg" role="status" aria-live="polite"></div><div id="up-lxc-status" role="status"></div><div id="up-lxc-result" role="status"></div></div>'
     +'<div class="update-check-row"><span id="up-check-indicator" aria-hidden="true"></span><div id="up-check-button"></div>'
@@ -10437,10 +10441,7 @@ RENDER.update=async()=>{
         return '<option value="'+value+'"'+(installed?' disabled':'')
           +(value==='stable'&&!installed?' selected':'')+'>'+label+(installed?' — Installed':'')+'</option>';
       }).join('')
-      +'</select><div class="update-channel-picker" id="up-lxc-picker" hidden>'
-      +'<button class="btn ghost update-channel-trigger" type="button" id="up-lxc-trigger" aria-expanded="false"'
-      +' aria-controls="up-lxc-options"></button><div class="update-channel-options" id="up-lxc-options"'
-      +' role="group" aria-label="LXC channels" hidden></div></div>'
+      +'</select>'+channelPickerMarkup('up-lxc','LXC channels')
       +'<div class="update-lxc-action"><button class="btn ghost" id="up-lxc-check">Switch now</button>'
       +'<span id="up-lxc-installing" class="update-status-inline" role="status" hidden>'
       +checkIndicatorMarkup('checking')+'Installing</span></div></div></section>':'')
@@ -10451,7 +10452,7 @@ RENDER.update=async()=>{
           +esc(updateChannelName(d.settings.update_channel))+'</strong>.</p>':'')
       :'<div class="update-advanced-section"><h3>Choose a Release Channel</h3><p class="help">Choose which channel ROMarr checks for updates. Stable is the default. Nightly tracks the latest development build. Install prerelease and Nightly builds manually.</p>')
     +'<div class="update-advanced-controls">'+(browseOnly()?'<label for="up-channel">Release Channel</label>':'')
-      +'<select id="up-channel" aria-label="'+(browseOnly()?'Release Channel':'Channel')+'">'+[['stable','Stable'],['rc','Release candidate'],['beta','Beta'],['alpha','Alpha'],['nightly','Nightly']].filter(([value])=>!d.lxc_channel_switch||value!=='nightly').map(([value,label])=>'<option value="'+value+'"'+(value===(d.settings?.update_channel||'stable')?' selected':'')+'>'+label+'</option>').join('')+'</select><button class="btn ghost" id="up-channel-save"'+(browseOnly()?' hidden disabled':'')+'>Save and check</button><span id="up-channel-saved" role="status"></span><button class="btn ghost" id="up-releases">Browse releases</button></div>'
+      +'<select id="up-channel" aria-label="'+(browseOnly()?'Release Channel':'Channel')+'">'+[['stable','Stable'],['rc','Release candidate'],['beta','Beta'],['alpha','Alpha'],['nightly','Nightly']].filter(([value])=>!d.lxc_channel_switch||value!=='nightly').map(([value,label])=>'<option value="'+value+'"'+(value===(d.settings?.update_channel||'stable')?' selected':'')+'>'+label+'</option>').join('')+'</select>'+channelPickerMarkup('up-release','Release channels')+'<button class="btn ghost" id="up-channel-save"'+(browseOnly()?' hidden disabled':'')+'>Save and check</button><span id="up-channel-saved" role="status"></span><button class="btn ghost" id="up-releases">Browse releases</button></div>'
     +'<div class="update-advanced-feedback"><div id="up-advanced-message" role="status" aria-live="polite"></div>'
     +'<div id="up-release-message" role="status" aria-live="polite"></div></div>'
     +'<p class="help" id="up-nightly-guidance" hidden></p>'
@@ -11411,64 +11412,69 @@ RENDER.update=async()=>{
         return catalogue.items;
       }).catch(error=>{releaseCatalogue=null;releaseCatalogueExpires=0;throw error;});
   };
+  const enhanceChannelPicker=(channel,id)=>{
+    if(typeof HTMLElement==='undefined'||!(channel instanceof HTMLElement))return ()=>{};
+    const picker=$('#'+id+'-picker'), trigger=$('#'+id+'-trigger'), options=$('#'+id+'-options');
+    const accessibleName=channel.getAttribute('aria-label');
+    const labelElement=$('#page').querySelector('label[for="'+channel.id+'"]');
+    if(labelElement)labelElement.htmlFor=trigger.id;
+    const close=()=>{
+      options.hidden=true;
+      trigger.setAttribute('aria-expanded','false');
+      document.removeEventListener('pointerdown',dismissOutside);
+      window.removeEventListener('hashchange',close);
+    };
+    const dismissOutside=event=>{if(!picker.contains(event.target))close();};
+    let markup='';
+    const syncPicker=()=>{
+      const label=channel.selectedOptions[0]?.textContent||'Choose a channel';
+      trigger.textContent=label;
+      trigger.setAttribute('aria-label',accessibleName+': '+label);
+      trigger.disabled=channel.disabled;
+      if(trigger.disabled)close();
+      if(options.hidden)return;
+      const next=Array.from(channel.options).filter(option=>!option.hidden).map(option=>
+        '<button class="update-channel-option" type="button" data-channel="'+esc(option.value)
+        +'" aria-pressed="'+option.selected+'"'+(option.disabled?' disabled':'')+'>'
+        +esc(option.textContent)+'</button>').join('');
+      if(next!==markup){options.innerHTML=next;markup=next;}
+    };
+    trigger.onclick=()=>{
+      if(!options.hidden){close();return;}
+      options.hidden=false;
+      trigger.setAttribute('aria-expanded','true');
+      document.addEventListener('pointerdown',dismissOutside);
+      window.addEventListener('hashchange',close,{once:true});
+      syncPicker();
+    };
+    options.onclick=event=>{
+      const button=event.target.closest('button[data-channel]');
+      const option=button&&Array.from(channel.options).find(item=>item.value===button.dataset.channel);
+      if(channel.disabled||!option||option.disabled||option.hidden)return;
+      channel.value=option.value;
+      channel.onchange();
+      close();
+      trigger.focus();
+    };
+    picker.onkeydown=event=>{
+      if(event.key==='Escape'&&!options.hidden){
+        event.preventDefault();
+        close();
+        trigger.focus();
+      }
+    };
+    picker.onfocusout=event=>{if(event.relatedTarget&&!picker.contains(event.relatedTarget))close();};
+    channel.hidden=true;
+    picker.hidden=false;
+    return syncPicker;
+  };
   if(d.lxc_channel_switch){
     const channel=$('#up-lxc-channel'), check=$('#up-lxc-check');
     const topApply=$('#up-lxc-update');
     const installedChannel=()=>d.settings?.update_channel_managed===true?d.settings.update_channel:'';
     const sameChannel=()=>channel.value===installedChannel();
     let availableLxcStages=null, renderedInstalledChannel=installedChannel();
-    let syncPicker=()=>{};
-    if(typeof HTMLElement!=='undefined'&&channel instanceof HTMLElement){
-      const picker=$('#up-lxc-picker'), trigger=$('#up-lxc-trigger'), options=$('#up-lxc-options');
-      const close=()=>{
-        options.hidden=true;
-        trigger.setAttribute('aria-expanded','false');
-        document.removeEventListener('pointerdown',dismissOutside);
-        window.removeEventListener('hashchange',close);
-      };
-      const dismissOutside=event=>{if(!picker.contains(event.target))close();};
-      let markup='';
-      syncPicker=()=>{
-        const label=channel.selectedOptions[0]?.textContent||'Choose a channel';
-        trigger.textContent=label;
-        trigger.setAttribute('aria-label','LXC channel: '+label);
-        trigger.disabled=channel.disabled;
-        if(trigger.disabled)close();
-        if(options.hidden)return;
-        const next=Array.from(channel.options).filter(option=>!option.hidden).map(option=>
-          '<button class="update-channel-option" type="button" data-channel="'+esc(option.value)
-          +'" aria-pressed="'+option.selected+'"'+(option.disabled?' disabled':'')+'>'
-          +esc(option.textContent)+'</button>').join('');
-        if(next!==markup){options.innerHTML=next;markup=next;}
-      };
-      trigger.onclick=()=>{
-        if(!options.hidden){close();return;}
-        options.hidden=false;
-        trigger.setAttribute('aria-expanded','true');
-        document.addEventListener('pointerdown',dismissOutside);
-        window.addEventListener('hashchange',close,{once:true});
-        syncPicker();
-      };
-      options.onclick=event=>{
-        const button=event.target.closest('button[data-channel]');
-        const option=button&&Array.from(channel.options).find(item=>item.value===button.dataset.channel);
-        if(channel.disabled||!option||option.disabled||option.hidden)return;
-        channel.value=option.value;
-        channel.onchange();
-        close();
-        trigger.focus();
-      };
-      picker.onkeydown=event=>{
-        if(event.key==='Escape'&&!options.hidden){
-          event.preventDefault();
-          close();
-          trigger.focus();
-        }
-      };
-      picker.onfocusout=event=>{if(event.relatedTarget&&!picker.contains(event.relatedTarget))close();};
-      channel.hidden=true;
-      picker.hidden=false;
-    }
+    const syncPicker=enhanceChannelPicker(channel,'up-lxc');
     syncLxcSwitch=()=>{
       if(renderedInstalledChannel!==installedChannel())renderChannelAvailability(true);
       const blocked=operationBlocked(true);
@@ -11701,7 +11707,9 @@ RENDER.update=async()=>{
     syncReleaseControl();
     syncAdvancedActions();
   };
+  const syncReleasePicker=enhanceChannelPicker(channelSelect,'up-release');
   const syncReleaseControl=()=>{
+    syncReleasePicker();
     const nightly=channelSelect.value==='nightly';
     releaseButton.hidden=nightly||!channelSelect.value||!!channelSelect.selectedOptions?.[0]?.disabled;
     nightlyGuidance.hidden=!nightly;
