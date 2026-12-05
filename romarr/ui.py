@@ -645,7 +645,10 @@ html:not(.sidebar-ready):has(#fallback-accent-3:checked){--accent:#5aa2f0;}
 html:not(.sidebar-ready):has(#fallback-accent-4:checked){--accent:#2dd4bf;}
 html:not(.sidebar-ready):has(#fallback-accent-5:checked){--accent:#7bd88f;}
 /* System → Update */
-.update-head{display:grid;grid-template-columns:minmax(0,1fr) max-content;align-items:center;column-gap:8px}
+.update-overview{container-type:inline-size}
+.update-head{display:grid;grid-template-columns:minmax(0,1fr) max-content max-content;align-items:center;column-gap:8px}
+#up-advanced-toggle{grid-area:1/3;inline-size:8.5rem;white-space:nowrap;padding-inline:10px}
+#up-advanced-toggle[aria-expanded=true]{background:var(--surface-2);border-color:var(--accent-line);color:var(--accent-text)}
 #up-check-indicator{display:flex;align-items:center;justify-content:center;width:1em}
 #up-check-indicator .update-check-icon[data-state="warning"]{color:var(--bad)}
 #up-msg p{margin:0;overflow-wrap:anywhere}
@@ -705,6 +708,7 @@ html:not(.sidebar-ready):has(#fallback-accent-5:checked){--accent:#7bd88f;}
 #up-update-actions{justify-self:end;margin-top:4px}
 #up-poll-msg:not(:empty){margin-top:4px}
 .update-check-row{display:flex;align-items:center;align-self:center;justify-content:flex-end;gap:10px;min-width:0;max-width:100%}
+.update-head>.update-check-row{grid-area:1/2}
 .update-head:has(#up-apply:not(:disabled),#update-heading[data-installing]) .update-check-row,
 .update-check-row:has(#up-lxc-update:not([hidden])) :is(#up-check-indicator,#up-check-button),
 #up-lxc-update[hidden]{display:none}
@@ -715,6 +719,13 @@ html:not(.sidebar-ready):has(#fallback-accent-5:checked){--accent:#7bd88f;}
 @media(max-width:380px){
   .update-check-row{gap:6px}
   .update-check-row .btn{padding-inline:12px}
+}
+@container (max-width:30rem){
+  .update-head{row-gap:8px}
+  .update-head>.update-heading-group{grid-column:1/-1}
+  .update-head>.update-check-row,
+  .update-head:has(#up-apply:not(:disabled),#update-heading[data-installing]) #up-update-actions{grid-area:2/2}
+  #up-advanced-toggle{grid-area:2/3}
 }
 #up-update-actions:empty{display:none}
 #up-plugin-msg{position:relative}
@@ -773,8 +784,6 @@ html:not(.sidebar-ready):has(#fallback-accent-5:checked){--accent:#7bd88f;}
 #page .update-advanced{margin:0 0 16px;padding:0;background:var(--surface);border-color:var(--line)}
 #page .update-advanced[hidden]{display:none}
 #page .update-advanced>h3{margin:0;padding:13px 20px}
-.update-title-row{display:flex;align-items:center;flex-wrap:wrap;gap:8px 12px}
-.update-title-row .btn{flex:none}
 .update-advanced-section{border-top:1px solid var(--line);padding:14px 20px}
 .update-advanced-section h3{margin-bottom:6px}
 .card .update-advanced-section p.help,.update-plugins>p.help{margin:0 0 10px}
@@ -10474,9 +10483,10 @@ RENDER.update=async()=>{
     +' aria-controls="'+id+'-options"></button><div class="update-channel-options" id="'+id+'-options"'
     +' role="group" aria-label="'+label+'" hidden></div></div>';
   const shell='<section class="card update-overview" aria-label="Updates"><div class="update-head">'
-    +'<div class="update-heading-group"><div class="update-title-row"><div id="up-update-heading" aria-live="polite"></div><button class="btn ghost" type="button" id="up-advanced-toggle" aria-expanded="false" aria-controls="up-advanced-card">Advanced View</button></div><div id="up-msg" role="status" aria-live="polite"></div><div id="up-poll-msg" role="status" aria-live="polite"></div><div id="up-lxc-status" role="status"></div><div id="up-lxc-result" role="status"></div></div>'
+    +'<div class="update-heading-group"><div id="up-update-heading" aria-live="polite"></div><div id="up-msg" role="status" aria-live="polite"></div><div id="up-poll-msg" role="status" aria-live="polite"></div><div id="up-lxc-status" role="status"></div><div id="up-lxc-result" role="status"></div></div>'
     +'<div class="update-check-row"><span id="up-check-indicator" aria-hidden="true"></span><div id="up-check-button"></div>'
     +(d.lxc_channel_switch?'<button class="btn" id="up-lxc-update" hidden>Update Now</button>':'')+'</div>'
+    +'<button class="btn ghost" type="button" id="up-advanced-toggle" aria-expanded="false" aria-controls="up-advanced-card">Show Advanced</button>'
     +'<div id="up-update-actions" class="row"></div>'
     +'</div>'
     +'<div id="up-version-comparison"></div></section><div id="up-settings-card"></div>';
@@ -12536,6 +12546,7 @@ JS += r"""
     const updateAdvanced=document.getElementById('up-advanced-card');
     const updateToggle=document.getElementById('up-advanced-toggle');
     if(updateAdvanced&&updateToggle){
+      updateToggle.textContent=adv?'Hide Advanced':'Show Advanced';
       updateToggle.setAttribute('aria-expanded',String(adv));
       if(updateAdvanced.hidden===adv){
         if(!adv&&updateAdvanced.contains(document.activeElement))updateToggle.focus();

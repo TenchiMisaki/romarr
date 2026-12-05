@@ -229,7 +229,8 @@ def test_update_page_git_eligible_keeps_manual_action():
     assert 'id="up-apply"' in html
     header = html.split('class="update-head"', 1)[1].split('id="up-update-actions"', 1)[0]
     assert '<div id="up-update-heading" aria-live="polite"></div>' in header
-    assert 'id="up-advanced-toggle"' in header
+    assert header.index('id="up-check-button"') < header.index('id="up-advanced-toggle"')
+    assert '>Show Advanced</button>' in header
     assert '<div id="up-msg"' in header
     assert '<span id="up-check-indicator" aria-hidden="true"></span>' in header
 
