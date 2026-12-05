@@ -49,10 +49,11 @@ _LOG = logging.getLogger(__name__)
 class GitHubMetadataError(ValueError):
     """An upstream metadata failure with a user-facing message."""
 
-    def __init__(self, reason="request_failed", message=None):
+    def __init__(self, reason="request_failed", message=None, *, status_code=None):
         super().__init__(message or ("GitHub denied the update check (HTTP 403)"
                                     if reason == "request_denied" else "Update check failed"))
         self.reason = reason
+        self.status_code = status_code
 
 
 class GitHubMetadataRateLimited(GitHubMetadataError):
@@ -88,7 +89,7 @@ def _github_failure(url, reason, response=None):
         rate_field("X-RateLimit-Remaining"), rate_field("X-RateLimit-Reset"),
         rate_field("Retry-After"),
     )
-    return GitHubMetadataError(reason)
+    return GitHubMetadataError(reason, status_code=getattr(response, "status_code", None))
 
 
 def _observe_rate_limit(response, key, *, secondary=False):

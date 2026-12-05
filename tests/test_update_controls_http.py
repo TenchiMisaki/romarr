@@ -62,7 +62,7 @@ def test_preview_check_reports_the_installed_pull_request(endpoint, monkeypatch,
     ("alpha", "v1.21.0", "New build available."),
     ("nightly", "", "New build available."),
     ("beta", None, "No Beta build is available."),
-    ("stable", "rate-limited", "Couldn’t load information from GitHub. Please try again later."),
+    ("stable", "rate-limited", "Update check failed"),
 ])
 def test_official_update_check_on_preview_reports_the_selected_channel(endpoint, monkeypatch, channel, tag, expected):
     """A manual preview check looks up the saved channel without allowing an update."""
@@ -558,16 +558,18 @@ def test_friend_worker_checks_lxc_import_slot(monkeypatch, tmp_path, admitted):
 
 @pytest.mark.parametrize("github_status,message", [
     (404, "Couldn’t find PR #999999 in official ROMarr."),
-    (503, "Couldn’t load information from GitHub. Please try again later."),
+    (503, "Update check failed"),
 ])
 def test_pr_inspection_reports_github_error_over_http(endpoint, monkeypatch, github_status, message):
     """Keep missing and temporarily unavailable PR metadata distinct."""
-    from unittest.mock import MagicMock
+    upstream = requests.Response()
+    upstream.status_code = github_status
+    upstream.url = release_controls.API + "/pulls/999999"
+    upstream._content = b""
+    upstream._content_consumed = True
 
-    upstream = MagicMock()
-    upstream.__enter__.return_value.status_code = github_status
     def github_get(url, **kwargs):
-        assert url == release_controls.API + "/pulls/999999"
+        assert url == upstream.url
         return upstream
     monkeypatch.setattr(release_controls.requests, "get", github_get)
     response = requests.post(endpoint + "/api/v1/update/pr", headers={"X-Api-Key": "test-update-owner"},
