@@ -10140,13 +10140,12 @@ RENDER.update=async()=>{
   };
   let pluginResults=new Map(), checkedPlugins={};
   const pluginMarkup=data=>{
-    const installed=Object.entries(data.plugins||{});
-    const plugins=Object.entries({...checkedPlugins,...data.plugins});
+    const plugins=Object.entries(data.plugins||{});
     if(!plugins.length)return '';
     return '<section class="card update-plugins" aria-labelledby="up-plugin-heading">'
       +'<div class="update-plugin-header"><h3 id="up-plugin-heading">ROM Hub plugins</h3>'
       +'<div id="up-plugin-status-slot"></div>'
-      +(installed.length?'<button class="btn ghost" id="up-plugins">Update Plugins</button>':'')+'</div>'
+      +(plugins.length?'<button class="btn ghost" id="up-plugins">Update Plugins</button>':'')+'</div>'
       +'<div class="update-plugin-table" role="region" tabindex="0" aria-label="Installed plugin details"><table><thead><tr>'
       +'<th scope="col">Plugin</th><th scope="col">Installed version</th><th scope="col">Result</th><th scope="col">Details</th></tr></thead><tbody>'
       +plugins.map(([name,plugin])=>{
@@ -10386,7 +10385,7 @@ RENDER.update=async()=>{
     }else if(gitHubFailureTarget===selector)gitHubFailureTarget='';
     message.removeAttribute?.('title');
     if(selector==='#up-msg'){
-      const tone=bad?'warning':state==='checking'?'checking':['available','current'].includes(state)||state&&text?'current':'';
+      const tone=bad?'warning':state==='checking'?'checking':['available','current'].includes(state)?'current':'';
       paintCheckIndicator(tone);
       const messageClass=bad?'update-action-error':screenReaderOnly?'update-check-status-text':'';
       message.innerHTML=text?'<p data-state="'+tone+'"'+(messageClass?' class="'+messageClass+'"':'')+'>'+esc(text)+'</p>':'';
