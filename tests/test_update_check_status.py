@@ -772,7 +772,7 @@ def test_daily_check_does_not_replace_a_pr_preview_with_both_auto_settings_on(tm
     def unexpected(*args, **kwargs):
         pytest.fail("A daily check on a PR preview tried to fetch or install a release")
 
-    monkeypatch.setattr(requests, "get", unexpected)
+    monkeypatch.setattr(github_metadata, "request_response", unexpected)
     monkeypatch.setattr(svc, "apply_update", unexpected)
     result = svc.check_update()
     assert result["reason"] == "pull_request_preview"
