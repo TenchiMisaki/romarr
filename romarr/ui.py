@@ -861,7 +861,12 @@ html:not(.sidebar-ready):has(#fallback-accent-5:checked){--accent:#7bd88f;}
 .update-plugin-version-label{display:inline-block;max-width:100%}
 .update-plugin-status-label{display:inline-flex;align-items:center;gap:5px}
 @media(min-width:621px){
-  .update-plugin-status-label{transform:translateX(var(--update-plugin-status-offset,0px))}
+  .update-plugin-status-heading>span{display:inline-block}
+  :is(.update-plugin-status-heading>span,.update-plugin-status-label){
+    max-width:min(100%,var(--update-plugin-status-width,100%));
+    transform:translateX(var(--update-plugin-status-offset,0px))
+  }
+  #up-release-list :is(th,td):is(:nth-child(2),:nth-child(3)){text-align:start}
 }
 @media(max-width:620px){
   .update-plugin-table thead{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
@@ -10256,7 +10261,7 @@ RENDER.update=async()=>{
         +'<button class="btn'+(canUpdate?'':' ghost')+'" id="up-plugins">'+(canUpdate?'Update Plugins':'Check Now')
         +'</button>':'')+'</div></div>'
       +'<div class="update-plugin-table" role="region" tabindex="0" aria-label="Installed plugin details"><table role="table"><thead><tr>'
-      +'<th scope="col">Plugin</th><th scope="col">Installed version</th><th scope="col">Status</th><th scope="col">Details</th></tr></thead><tbody>'
+      +'<th scope="col">Plugin</th><th scope="col">Installed version</th><th scope="col" class="update-plugin-status-heading"><span>Status</span></th><th scope="col">Details</th></tr></thead><tbody>'
       +plugins.map(([name,plugin],index)=>{
         const busy=updatingPlugins||data.plugin_update_pending===true;
         const result=busy?{text:'Updating',tone:'checking',icon:''}:checkingPlugins?null:
@@ -11111,27 +11116,36 @@ RENDER.update=async()=>{
   let pluginPanelMarkup=pluginMarkup(d);
   const positionPluginStatus=()=>$('#up-plugin-status-slot')?.append?.($('#up-plugin-msg'));
   const alignPluginStatuses=()=>{
-    for(const row of $('#up-plugin-panel').querySelectorAll?.('tbody tr')||[]){
-      const cell=row.querySelector('.update-plugin-status');
-      const label=cell.firstElementChild;
+    const table=$('#up-plugin-panel').querySelector?.('table');
+    if(!table?.tHead||!window.matchMedia('(min-width:621px)').matches)return;
+    const heading=table.querySelector('.update-plugin-status-heading').getBoundingClientRect();
+    let left=-Infinity, right=Infinity;
+    for(const row of table.tBodies[0].rows){
       const version=row.querySelector('.update-plugin-version-label').getBoundingClientRect();
       const anchor=row.querySelector('.update-plugin-details-box:not([hidden])')
         ||row.querySelector('[data-plugin-details]');
       const details=anchor.getBoundingClientRect();
-      const bounds=cell.getBoundingClientRect();
-      const left=version.left<details.left?version.right:details.right;
-      const right=version.left<details.left?details.left:version.left;
-      const offset=right-left>=label.offsetWidth?(left+right-bounds.left-bounds.right)/2:0;
-      label.style.setProperty('--update-plugin-status-offset',offset+'px');
+      const leftToRight=version.left<details.left;
+      left=Math.max(left,leftToRight?version.right:details.right);
+      right=Math.min(right,leftToRight?details.left:version.left);
     }
+    const gap=right-left;
+    const offset=Number.isFinite(gap)&&gap>0?(left+right-heading.left-heading.right)/2:0;
+    table.style.setProperty('--update-plugin-status-offset',offset+'px');
+    table.style.setProperty('--update-plugin-status-width',Number.isFinite(gap)&&gap>0?gap+'px':'100%');
   };
   if(typeof ResizeObserver==='function'){
+    const stopPluginLayout=()=>{
+      if(currentUpdate())return;
+      pluginLayout.disconnect();
+      window.removeEventListener('hashchange',stopPluginLayout);
+    };
     const pluginLayout=new ResizeObserver(()=>{
       if(currentUpdate())alignPluginStatuses();
-      else pluginLayout.disconnect();
+      else stopPluginLayout();
     });
     pluginLayout.observe($('#up-plugin-panel'));
-    window.addEventListener('hashchange',()=>pluginLayout.disconnect(),{once:true});
+    window.addEventListener('hashchange',stopPluginLayout);
   }
   function renderPlugins(data){
     const panel=$('#up-plugin-panel'), markup=pluginMarkup(data);
