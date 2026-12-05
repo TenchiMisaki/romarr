@@ -46,6 +46,10 @@ function fixture() {
     const { hostname, pathname } = new URL(request.url);
     if (hostname === 'openrouter.ai') {
       state.providerCalls += 1;
+      const body = await request.text();
+      (state.payloads ??= []).push(body);
+      if (state.providerPlan) return state.providerPlan(request, state.providerCalls);
+      if (state.rateLimitResponse) return state.rateLimitResponse;
       if (state.delayedBody) {
         return new Response(new ReadableStream({
           start(controller) {
@@ -97,10 +101,14 @@ function fixture() {
   }
   async function review({ llmApiUrl }) {
     const response = await globalThis.fetch(`${llmApiUrl}/chat/completions`, {
-      method: 'POST', signal: AbortSignal.timeout(1500),
+      method: 'POST', body: '{"model":"openrouter/free","messages":[]}', signal: AbortSignal.timeout(1500),
     });
     state.relayStatus = response.status;
     if (!response.ok) throw new Error('Review provider returned an error.');
+    if (state.reviewArrivesBeforePost) state.published.push({
+      commit_id: head, state: 'COMMENTED', body: marker + 'Other review',
+      user: { login: 'github-actions[bot]' }, html_url: reviewUrl,
+    });
     await globalThis.fetch(reviewApiUrl, {
       method: 'POST', body: JSON.stringify({ commit_id: head, event: 'COMMENT', body: 'Review' }),
     });
@@ -146,7 +154,7 @@ test('a stale dispatch exits without contacting OpenRouter', async () => {
 test('an unreadable provider response returns a clean 502 without a retry or hold', async () => {
   const { state, invoke } = fixture();
   state.unreadableStatus = 200;
-  await assert.rejects(invoke(), /OpenRabbit review failed. No automatic retry/);
+  await assert.rejects(invoke(), /OpenRabbit review failed. No automatic review rerun/);
   assert.equal(state.relayStatus, 502);
   assert.equal(state.providerCalls, 1);
   assert.equal(state.hold, null);
@@ -184,9 +192,128 @@ test('an expired provider deadline fails cleanly without a retry or hold', async
   t.mock.method(AbortSignal, 'timeout', ms => timeout(ms === 285_000 ? 30 : ms));
   const { state, invoke } = fixture();
   state.delayedBody = true;
-  await assert.rejects(invoke(), /OpenRabbit review failed. No automatic retry/);
+  await assert.rejects(invoke(), /OpenRabbit review failed. No automatic review rerun/);
   assert.equal(state.relayStatus, 502);
   assert.equal(state.providerCalls, 1);
   assert.deepEqual(state.published, []);
   assert.equal(state.hold, null);
+});
+
+test('rate-limit diagnostics separate upstream capacity from account quota without logging provider text', async t => {
+  const warn = t.mock.method(console, 'warn', () => {});
+  const scenarios = [
+    { source: 'upstream_provider_shared_pool', logged: 'upstream_provider_shared_pool', retryAfter: null },
+    { source: 'openrouter_free_tier_per_minute', logged: 'openrouter_free_tier_per_minute', retryAfter: '120' },
+    { source: 'openrouter_free_tier_daily', logged: 'openrouter_free_tier_daily', retryAfter: '120' },
+    { source: 'unexpected sensitive provider text', logged: 'unclassified', retryAfter: null },
+  ];
+  for (const { source, logged, retryAfter } of scenarios) {
+    const { state, invoke } = fixture();
+    state.rateLimitResponse = Response.json({
+      error: {
+        code: 429,
+        message: 'sensitive error body',
+        metadata: { limit_source: source, raw: 'sensitive provider details' },
+      },
+    }, { status: 429, headers: retryAfter ? { 'Retry-After': retryAfter } : {} });
+    assert.match(await invoke(), /hold recorded/);
+    assert.equal(state.relayStatus, 429);
+    assert.equal(state.providerCalls, 1);
+    assert.deepEqual(state.published, []);
+    if (retryAfter || source === 'upstream_provider_shared_pool') {
+      assert.match(state.hold.description, /^until:\d{13}$/);
+    }
+    else assert.equal(state.hold.description, 'unknown');
+    assert.match(await invoke('check'), /hold active/);
+    assert.equal(state.providerCalls, 1);
+    assert.deepEqual(warn.mock.calls.at(-1)?.arguments, [
+      `OpenRouter rate limit (HTTP 429, source: ${logged}).`,
+    ]);
+  }
+});
+
+test('a confirmed upstream limit without reset gets a five-minute cooldown', () => {
+  const body = { error: { code: 429, metadata: { limit_source: 'upstream_provider_shared_pool' } } };
+  const response = new Response(null, { status: 429 });
+  const ends = now + 300_000;
+  const hold = rateLimit(response, body, now);
+  assert.equal(hold, `until:${ends}`);
+  assert.ok(holdReason(hold, false, ends - 1));
+  assert.equal(holdReason(hold, false, ends), null);
+  assert.equal(rateLimit(new Response(null, {
+    status: 429, headers: { 'Retry-After': '600' },
+  }), body, now), `until:${now + 600_000}`);
+  assert.equal(rateLimit(response, {
+    error: { code: 429, metadata: { limit_source: 'openrouter_free_tier_daily' } },
+  }, now), 'unknown');
+});
+
+function stalledBody(request) {
+  return new Response(new ReadableStream({
+    start(controller) {
+      controller.enqueue(new TextEncoder().encode('{"choices":'));
+      request.signal.addEventListener('abort', () => controller.error(request.signal.reason), { once: true });
+    },
+  }));
+}
+
+test('one stalled HTTP 200 body retries the same request and posts only one review', async t => {
+  const timeout = AbortSignal.timeout.bind(AbortSignal);
+  t.mock.method(AbortSignal, 'timeout', ms => timeout(ms === 250_000 ? 25 : ms));
+  const { state, env, invoke } = fixture();
+  env.OPENRABBIT_JOB_DEADLINE_MS = String(Date.now() + 600_000);
+  state.providerPlan = (request, attempt) =>
+    attempt === 1 ? stalledBody(request) : Response.json({ choices: [] });
+  assert.match(await invoke(), /OpenRabbit reviewed/);
+  assert.equal(state.providerCalls, 2);
+  assert.deepEqual(state.payloads, Array(2).fill('{"model":"openrouter/free","messages":[]}'));
+  assert.equal(state.published.length, 1);
+  assert.equal(state.hold, null);
+});
+
+test('two stalled bodies end the review without a third request', async t => {
+  const timeout = AbortSignal.timeout.bind(AbortSignal);
+  t.mock.method(AbortSignal, 'timeout', ms => timeout([250_000, 30_000].includes(ms) ? 25 : ms));
+  const { state, env, invoke } = fixture();
+  env.OPENRABBIT_JOB_DEADLINE_MS = String(Date.now() + 600_000);
+  state.providerPlan = stalledBody;
+  await assert.rejects(invoke(), /No automatic review rerun/);
+  assert.equal(state.providerCalls, 2);
+  assert.equal(state.relayStatus, 502);
+  assert.deepEqual(state.published, []);
+});
+
+test('a 429 on the second attempt records a hold without further requests', async t => {
+  const timeout = AbortSignal.timeout.bind(AbortSignal);
+  t.mock.method(AbortSignal, 'timeout', ms => timeout(ms === 250_000 ? 25 : ms));
+  const { state, env, invoke } = fixture();
+  env.OPENRABBIT_JOB_DEADLINE_MS = String(Date.now() + 600_000);
+  state.providerPlan = (request, attempt) => attempt === 1 ? stalledBody(request)
+    : Response.json({ error: { code: 429 } }, { status: 429, headers: { 'Retry-After': '120' } });
+  assert.match(await invoke(), /hold recorded/);
+  assert.equal(state.providerCalls, 2);
+  assert.equal(state.hold.context, context);
+  assert.deepEqual(state.published, []);
+});
+
+test('an early socket close does not retry if the job lacks the retry budget', async () => {
+  const { state, env, invoke } = fixture();
+  env.OPENRABBIT_JOB_DEADLINE_MS = String(Date.now() + 100_000);
+  state.providerPlan = () => new Response(new ReadableStream({
+    start(controller) {
+      controller.error(new Error('Fixture: socket closed', { cause: { code: 'UND_ERR_SOCKET' } }));
+    },
+  }));
+  await assert.rejects(invoke(), /No automatic review rerun/);
+  assert.equal(state.providerCalls, 1);
+  assert.deepEqual(state.published, []);
+});
+
+test('a review posted during analysis prevents a second exact-head publication', async () => {
+  const { state, invoke } = fixture();
+  state.reviewArrivesBeforePost = true;
+  assert.match(await invoke(), /already reviewed/);
+  assert.equal(state.providerCalls, 1);
+  assert.equal(state.published.length, 1);
+  assert.equal(state.published[0].body, marker + 'Other review');
 });

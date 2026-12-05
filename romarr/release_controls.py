@@ -2,16 +2,15 @@
 from __future__ import annotations
 import hashlib
 import json
-import logging
 import os
 import re
 import subprocess
-import time
 import threading
+import time
 import uuid
 from pathlib import Path
 import requests
-from . import selfupdate, update_safety
+from . import github_metadata, selfupdate, update_safety
 
 REPO = "BlizzHacker/romarr"
 API = "https://api.github.com/repos/" + REPO
@@ -20,44 +19,19 @@ RANK = {"alpha": 0, "beta": 1, "rc": 2, "stable": 3}
 VERSION = re.compile(r"v?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-(alpha|beta|rc)\.(0|[1-9]\d*))?\Z")
 SHA = re.compile(r"[0-9a-f]{40}\Z")
 IDENT = re.compile(r"[0-9a-f]{32}\Z")
-_FETCH_SLOTS = threading.BoundedSemaphore(2)
-_RATE_LOCK = threading.Lock()
-_rate_pause_until = 0.0
+GitHubMetadataError = github_metadata.GitHubMetadataError
+GitHubMetadataBusy = github_metadata.GitHubMetadataBusy
 _CATALOGUE_LOCK = threading.Lock()
 _CATALOGUE_FRESH_SECONDS = 300
 _CATALOGUE_STALE_SECONDS = 86400
 _catalogue = None
 _catalogue_retry_at = 0.0
 _catalogue_retry_seconds = 60
-_LOG = logging.getLogger(__name__)
-
-
-class GitHubMetadataError(ValueError):
-    """An upstream metadata failure with a user-facing message."""
-
-    def __init__(self):
-        super().__init__("Couldn’t load information from GitHub. Please try again later.")
-
-
-class GitHubMetadataBusy(ValueError):
-    """A temporary local fetch limit, distinct from a GitHub response."""
 
 
 def _github_failure(path, repository, reason, response=None):
-    headers = getattr(response, "headers", {})
-
-    def rate_field(name):
-        value = headers.get(name, "")
-        return value if isinstance(value, str) and re.fullmatch(r"[0-9]{1,20}", value) else "-"
-
-    _LOG.warning(
-        "GitHub metadata lookup failed repository=%s operation=%s status=%s reason=%s "
-        "rate_limit_remaining=%s rate_limit_reset=%s retry_after=%s",
-        repository, path.split("?", 1)[0], getattr(response, "status_code", "-"), reason,
-        rate_field("X-RateLimit-Remaining"), rate_field("X-RateLimit-Reset"),
-        rate_field("Retry-After"),
-    )
-    return GitHubMetadataError()
+    """Sanitize diagnostics through the shared GitHub client."""
+    return github_metadata._github_failure("https://api.github.com/repos/" + repository + path, reason, response)
 
 
 def version_key(value):
@@ -85,63 +59,19 @@ def installed_release_version(value):
     return value
 
 
-def _observe_rate_limit(response):
-    """Pause new metadata calls for GitHub's stated quota window."""
-    global _rate_pause_until
-    headers = response.headers
-
-    def seconds(header):
-        value = headers.get(header, "")
-        return int(value) if isinstance(value, str) and re.fullmatch(r"[0-9]{1,20}", value) else 0
-
-    exhausted = headers.get("X-RateLimit-Remaining") == "0"
-    retry_after = seconds("Retry-After")
-    if not exhausted and response.status_code not in (403, 429):
-        return
-    reset = seconds("X-RateLimit-Reset") - time.time() if exhausted else 0
-    wait = max(retry_after, reset)
-    with _RATE_LOCK:
-        _rate_pause_until = max(_rate_pause_until, time.monotonic() + (wait if wait > 0 else 60))
-
-
 def _read(path, *, repository=REPO):
-    """Read bounded GitHub metadata without forwarding credentials to redirects."""
-    headers = {"Accept": "application/vnd.github+json", "User-Agent": "ROMarr-updates"}
+    """Read bounded, authenticated metadata through the shared GitHub client."""
     token = os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN")
-    if token:
-        headers["Authorization"] = "Bearer " + token
-    url = API if repository == REPO else "https://api.github.com/repos/" + repository
-    with requests.get(url + path, headers=headers, timeout=10, stream=True, allow_redirects=False) as response:
-        _observe_rate_limit(response)
-        if response.status_code == 404 and path.startswith("/pulls/"):
-            raise ValueError("Couldn’t find PR #" + path.rsplit("/", 1)[-1] + " in official ROMarr.")
-        if response.status_code != 200:
-            raise _github_failure(path, repository, "http_error", response)
-        raw = bytearray()
-        for chunk in response.iter_content(65536):
-            raw.extend(chunk)
-            if len(raw) > 2 * 1024 * 1024:
-                raise _github_failure(path, repository, "response_too_large", response)
-        try:
-            return json.loads(raw)
-        except (ValueError, UnicodeError) as exc:
-            raise _github_failure(path, repository, type(exc).__name__, response) from None
+    headers = {"Authorization": "Bearer " + token} if token else None
+    return github_metadata.read_json("https://api.github.com/repos/" + repository + path, headers=headers)
 
 
 def _get(path, *, repository=REPO):
-    """Limit concurrent metadata probes without waiting indefinitely."""
-    if not _FETCH_SLOTS.acquire(blocking=False):
-        raise GitHubMetadataBusy("Another update metadata check is running; retry shortly")
+    """Fetch GitHub metadata without disclosing raw transport errors."""
     try:
-        with _RATE_LOCK:
-            if time.monotonic() < _rate_pause_until:
-                raise GitHubMetadataError()
         return _read(path, repository=repository)
-    except requests.RequestException as exc:
-        # Do not log exception text, which can contain credentials.
-        raise _github_failure(path, repository, type(exc).__name__) from None
-    finally:
-        _FETCH_SLOTS.release()
+    except (requests.RequestException, UnicodeError) as error:
+        raise _github_failure(path, repository, type(error).__name__) from None
 
 
 def preview_revision(repository, number, ref_kind):
@@ -228,9 +158,9 @@ def browse_releases(channel="stable"):
             if usable(snapshot, _CATALOGUE_STALE_SECONDS):
                 return for_channel(snapshot)
             raise
-        except GitHubMetadataError:
-            with _RATE_LOCK:
-                _catalogue_retry_at = max(_rate_pause_until, time.monotonic() + _catalogue_retry_seconds)
+        except GitHubMetadataError as error:
+            delay = max(_catalogue_retry_seconds, getattr(error, "retry_after", 0))
+            _catalogue_retry_at = time.monotonic() + delay
             _catalogue_retry_seconds = min(900, 2 * _catalogue_retry_seconds)
             if usable(snapshot, _CATALOGUE_STALE_SECONDS):
                 return for_channel(snapshot)
@@ -248,6 +178,12 @@ def check_channel(service, channel, running, *, request_id=""):
     from .build_info import get_build_info
     try:
         rows = releases(channel)
+    except github_metadata.GitHubMetadataBusy:
+        raise
+    except github_metadata.GitHubMetadataRateLimited as exc:
+        service._record_update_check("error", "rate_limited", checked_channel=channel, error=str(exc))
+        return {"ok": False, "state": "error", "reason": "rate_limited",
+                "retry_after": exc.retry_after, "update_available": False, "message": str(exc)}
     except (ValueError, OSError, requests.RequestException) as exc:
         service._record_update_check("error", "release_catalogue_unavailable", checked_channel=channel,
                                      error=str(exc))

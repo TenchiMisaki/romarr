@@ -29,17 +29,12 @@ def test_channels_exclude_less_stable_releases(channel, expected, monkeypatch):
     assert [r["tag"] for r in controls.releases(channel)] == expected
 
 
-@pytest.fixture(autouse=True)
-def isolate_rate_limit(monkeypatch):
-    monkeypatch.setattr(controls, "_rate_pause_until", 0.0)
-
-
 @pytest.fixture
 def catalogue_clock(monkeypatch):
     clock = SimpleNamespace(monotonic=1000, epoch=2000)
-    monkeypatch.setattr(controls, "time", SimpleNamespace(
-        monotonic=lambda: clock.monotonic, time=lambda: clock.epoch,
-    ))
+    fake_time = SimpleNamespace(monotonic=lambda: clock.monotonic, time=lambda: clock.epoch)
+    monkeypatch.setattr(controls, "time", fake_time)
+    monkeypatch.setattr(controls.github_metadata, "time", fake_time)
     monkeypatch.setattr(controls, "_catalogue", None)
     monkeypatch.setattr(controls, "_catalogue_retry_at", 0.0)
     monkeypatch.setattr(controls, "_catalogue_retry_seconds", 60)
@@ -112,7 +107,7 @@ def test_browse_uses_stale_catalogue_and_backs_off_after_failures(monkeypatch, c
     (403, {"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": "2600"}, 600),
     (429, {"Retry-After": "90"}, 90),
     (429, {}, 60),
-    (403, {}, 60),
+    (403, {"Retry-After": "60"}, 60),
     (200, {"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": "2600"}, 600),
 ])
 def test_rate_backoff_blocks_new_metadata_until_github_window_ends(
@@ -127,10 +122,13 @@ def test_rate_backoff_blocks_new_metadata_until_github_window_ends(
             pass
         def iter_content(self, size):
             yield b'[{"tag_name":"v1.10.0"}]'
-    def get(url, **kwargs):
+    def fetch(url, deadline, request_headers, validator):
         calls.append(url)
-        return Reply()
-    monkeypatch.setattr(controls.requests, "get", get)
+        reply = Reply()
+        reply.headers = headers
+        return reply
+
+    monkeypatch.setattr(controls.github_metadata, "_fetch_response", fetch)
     if status == 200:
         assert controls.browse_releases("stable")[0]["tag"] == "v1.10.0"
     else:
@@ -279,21 +277,22 @@ def test_preview_revision_checks_the_named_github_repository(monkeypatch, status
             return None
 
         def iter_content(self, chunk_size):
-            assert chunk_size == 65536
+            assert 0 < chunk_size <= 65536
             yield json.dumps(payload).encode()
 
     def get(url, *, headers, timeout, stream, allow_redirects):
         assert url == "https://api.github.com/repos/Example/romarr/pulls/42"
         assert headers["Authorization"] == "Bearer synthetic-secret-marker"
-        assert timeout == 10 and stream and not allow_redirects
+        assert 0 < timeout <= 10 and stream and not allow_redirects
         return GitHubReply()
 
     monkeypatch.setattr(controls.requests, "get", get)
     if status == 200:
         assert controls.preview_revision("Example/romarr", 42, "head") == ("open", "a" * 40)
     else:
-        with pytest.raises(controls.GitHubMetadataError, match="Couldn’t load information from GitHub"):
+        with pytest.raises(controls.GitHubMetadataError) as caught:
             controls.preview_revision("Example/romarr", 42, "head")
+        assert caught.value.reason == ("rate_limited" if status == 403 else "http_error")
         assert f"repository=Example/romarr operation=/pulls/42 status={status}" in caplog.text
         if status == 403:
             assert "rate_limit_remaining=0 rate_limit_reset=1234567890 retry_after=60" in caplog.text

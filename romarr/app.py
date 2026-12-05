@@ -127,14 +127,14 @@ from .playability import (
     StreamSources, routes_for, routes_for_file)
 from .lists import (DEVICE_REPORT_MAX_BYTES, LIST_TYPES, OWNED_PROVIDERS,
                     device_report, owned_games, owned_provider)
-from . import release_controls
+from . import github_metadata, release_controls
 
 #: List-source fields that are credentials: masked on the way out, kept on
 #: edit when the form returns the placeholder.
 LIST_SECRETS = ("api_key", "openxbl_key", "npsso", "itchio_key",
                 "epic_code", "epic_refresh", "ea_token",
                 "battlenet_cookie", "battlenet_json", "humble_cookie")
-from .scheduler import Scheduler, next_search_due
+from .scheduler import RetryJobSoon, Scheduler, next_search_due
 from .selection import (Release, best_release, clean_group_name, infer_platform,
                         judge, score,
                         collection_content_kind, collection_content_refusal,
@@ -1233,6 +1233,9 @@ class ROMarr:
         self._reconcile_hash_cache: OrderedDict[
             tuple[str, bool, int, int, int], tuple[dict, ...]] = OrderedDict()
         self._reconcile_cache_lock = threading.Lock()
+        # Only completed audit results can inform the planner. Recheck a
+        # file's stamp and match its ROM hashes against the selected DAT.
+        self._archive_audit_hashes: dict[str, dict[Path, tuple[tuple[int, ...], tuple[dict, ...]]]] = {}
 
         self.logring = LogRing()
         logging.getLogger().addHandler(self.logring.handler())
@@ -1322,7 +1325,7 @@ class ROMarr:
         self.scheduler.add(
             "UpdateCheck", "Check github.com for a newer ROMarr",
             lambda: 86400 if self.store.settings.get("update_check", True) else 0,
-            lambda: self.check_update()["message"])
+            self._scheduled_update_check)
         # Plugins update on the same daily clock, gated by their own setting:
         # each re-installs from the source its registry entry recorded, so
         # "latest from GitHub" is the Hub's own install path, not a git
@@ -5754,16 +5757,20 @@ class ROMarr:
     def _present_titles(self, platform_slug: str = "", dat: Dat | None = None,
                         *, scan: dict | None = None) -> dict[str, str]:
         """Read the platform folders or the cached shelf, keyed by DAT title."""
-        from .audit_archive import single_zip_fingerprint
+        from .audit_archive import ZIP_ARCHIVES, archive_file_stamp, single_zip_fingerprint
         from .collections import PRESENT_UNKNOWN, PRESENT_VERIFIED, PRESENT_BAD
         from .dat import nds_padded_size, zero_blocks
         from zlib import crc32
 
         platform = resolve(platform_slug) if platform_slug else None
         slug = platform.slug if platform else platform_slug
+        audited = self._archive_audit_hashes.get(slug, {})
         dat_games = dat.games if dat is not None else ()
         names: dict[str, str | None] = {}
         fingerprints: dict[tuple[int, str], str | None] = {}
+        sha1_titles: dict[str, str | None] = {}
+        md5_titles: dict[str, str | None] = {}
+        crc_only_titles: set[str] = set()
 
         def name_key(name: str) -> str:
             return unicodedata.normalize("NFC", name).casefold()
@@ -5774,15 +5781,43 @@ class ROMarr:
         if platform and not platform.archive_is_the_rom and dat is not None:
             for game in dat.games.values():
                 for rom in game.roms:
+                    single = len(game.roms) == 1
+                    if audited:
+                        if rom.sha1:
+                            sha1 = rom.sha1.lower()
+                            sha1_titles[sha1] = game.name if single and sha1 not in sha1_titles else None
+                        if rom.md5:
+                            md5 = rom.md5.lower()
+                            md5_titles[md5] = (game.name if single and not rom.sha1
+                                               and md5 not in md5_titles else None)
+                        if single and not rom.sha1 and not rom.md5:
+                            crc_only_titles.add(game.name)
                     if rom.size > 0 and rom.crc:
                         key = (rom.size, rom.crc.lower())
                         # A shared fingerprint or one track of a larger set
                         # cannot identify a complete DAT entry.
                         fingerprints[key] = (
-                            game.name if len(game.roms) == 1
-                            and key not in fingerprints else None)
+                            game.name if single and key not in fingerprints else None)
 
         fingerprint_sizes = {size for size, _ in fingerprints}
+
+
+        def audited_title(hashes: tuple[dict, ...]) -> str | None:
+            # Keep the DAT's strongest available identity. A known collision
+            # or multi-file entry at that level cannot fall back to a weaker hash.
+            for algorithm, titles in (("sha1", sha1_titles), ("md5", md5_titles)):
+                matches = {titles[digest[algorithm]] for digest in hashes
+                           if digest[algorithm] in titles}
+                if matches:
+                    return matches.pop() if len(matches) == 1 else None
+            matches = set()
+            for digest in hashes:
+                key = (digest["size"], digest["crc"])
+                if key in fingerprints:
+                    name = fingerprints[key]
+                    if name is None or name in crc_only_titles:
+                        matches.add(name)
+            return matches.pop() if len(matches) == 1 else None
 
         def match_zip(member: tuple[int, str, str]) -> str | None:
             size, crc, suffix = member
@@ -5816,7 +5851,8 @@ class ROMarr:
                 name = names.get(name_key(name))
             if not name:
                 return False
-            present[name] = verdicts.get(name_key(name), PRESENT_UNKNOWN)
+            if present.get(name) != PRESENT_VERIFIED:
+                present[name] = verdicts.get(name_key(name), PRESENT_UNKNOWN)
             return True
 
         folders = []
@@ -5835,8 +5871,18 @@ class ROMarr:
                     continue
                 row["files"] = len(entries)
                 for entry in entries:
+                    cached = audited.get(entry) if dat is not None else None
+                    if cached:
+                        stamp, hashes = cached
+                        try:
+                            unchanged = not entry.is_symlink() and archive_file_stamp(entry.stat()) == stamp
+                        except OSError:
+                            unchanged = False
+                        if unchanged and (name := audited_title(hashes)):
+                            present[name] = PRESENT_VERIFIED
+                            continue
                     # Also count folders named for disc sets and nested ROMs.
-                    if (not note(entry.stem) and entry.suffix.lower() == ".zip"
+                    if (not note(entry.stem) and entry.suffix.lower() in ZIP_ARCHIVES
                             and fingerprints
                             and (fingerprint := single_zip_fingerprint(entry))
                             and (name := match_zip(fingerprint))):
@@ -9198,14 +9244,19 @@ class ROMarr:
                             platform_folders=self.platform_folders())
         state = {"status": "running", "platform": platform.slug,
                  "scanned": 0, "verified": 0, "bad": 0, "unknown": 0,
-                 "bad_files": [], "duplicates": [],
+                 "bad_files": [], "duplicates": [], "archive_skipped": 0,
                  "started": datetime.now(timezone.utc).isoformat(timespec="seconds")}
         ROMarr._audit_state = state
+        dats = self.dats
 
         def run():
-            from .dat import BAD_DUMP, VERIFIED, hash_file
+            from .audit_archive import (CHIP_ARCHIVES, EXTERNAL_ARCHIVES, ZIP_ARCHIVES,
+                                        archive_file_stamp, audit_external, audit_zip)
+            from .dat import (BAD_DUMP, UNKNOWN, VERIFIED, Match, file_hash_variants,
+                              hash_file, lookup_hash_variants)
             from .quarantine import raw_sha1
             seen: dict[tuple[str, int], str] = {}
+            verified_archives = {}
             # Replace this platform's hashes rather than accumulating them,
             # so a re-audit after a cleanup does not leave netplay offering
             # dumps that are no longer on disk.
@@ -9213,7 +9264,7 @@ class ROMarr:
             from .libraries import FolderLibrary
             allowed_extensions = {
                 ext.lower() if ext.startswith(".") else f".{ext.lower()}"
-                for ext in (set(platform.extensions) | set(FolderLibrary.ARCHIVES))
+                for ext in (set(platform.extensions) | set(FolderLibrary.ARCHIVES) | ZIP_ARCHIVES)
             }
             try:
                 files = [p for p in sorted(root.rglob("*"))
@@ -9222,25 +9273,36 @@ class ROMarr:
             except OSError as err:
                 state.update(status="failed", error=str(err))
                 return
+            inspect_archive = not platform.archive_is_the_rom or platform.slug in CHIP_ARCHIVES
             for path in files:
+                suffix = path.suffix.lower()
+                archive = suffix in ZIP_ARCHIVES or suffix in EXTERNAL_ARCHIVES
+                archive_hashes = ()
+                skipped = False
                 try:
-                    before = path.stat()
-                    if path.suffix.lower() == ".zip" and not platform.archive_is_the_rom:
-                        from .audit_archive import audit_zip
-                        verdict = audit_zip(path, platform, self.dats)
-                        # Hash-index entries identify the physical file at this
-                        # path, which remains the ZIP container.
+                    before = archive_file_stamp(path.stat())
+                    if archive and inspect_archive:
                         digest = hash_file(path)
+                        verdict = dats.lookup(**digest) if platform.archive_is_the_rom else Match(UNKNOWN)
+                        if verdict.status != VERIFIED:
+                            if suffix in ZIP_ARCHIVES:
+                                verdict = audit_zip(path, platform, dats)
+                                skipped = verdict.status == UNKNOWN and bool(verdict.detail)
+                            else:
+                                try:
+                                    verdict, archive_hashes = audit_external(path, platform, dats)
+                                except (OSError, ValueError):
+                                    verdict, skipped = Match(UNKNOWN), True
                     else:
-                        digest = hash_file(path)
-                        verdict = self.dats.lookup(**digest)
-                    after = path.stat()
+                        verdict, digest = lookup_hash_variants(dats, file_hash_variants(path))
+                    after = archive_file_stamp(path.stat())
                 except OSError:
                     continue
-                if (before.st_size, before.st_mtime_ns, before.st_ino) != (
-                        after.st_size, after.st_mtime_ns, after.st_ino):
+                if before != after:
                     continue
                 state["scanned"] += 1
+                if skipped:
+                    state["archive_skipped"] += 1
                 if verdict.status == VERIFIED:
                     state["verified"] += 1
                 elif verdict.status == BAD_DUMP:
@@ -9258,14 +9320,15 @@ class ROMarr:
                 # DAT verification strips copier headers on some platforms.
                 # Quarantine candidates must match every physical byte instead.
                 try:
-                    raw_sha = raw_sha1(path)
+                    raw_sha = digest["sha1"] if archive else raw_sha1(path)
                     final = path.stat()
                     raw_size = final.st_size
                 except OSError:
                     continue
-                if (after.st_size, after.st_mtime_ns, after.st_ino) != (
-                        final.st_size, final.st_mtime_ns, final.st_ino):
+                if after != archive_file_stamp(final):
                     continue
+                if archive_hashes and verdict.status == VERIFIED:
+                    verified_archives[path] = (after, archive_hashes)
                 if sha:
                     self.hashes.add(
                         sha, verdict.game or path.stem, platform.slug,
@@ -9280,6 +9343,7 @@ class ROMarr:
                 else:
                     seen[key] = path.relative_to(library_root).as_posix()
             self.hashes.save()
+            self._archive_audit_hashes[platform.slug] = verified_archives
             state["status"] = "done"
             state["indexed"] = len(self.hashes)
             state["finished"] = datetime.now(timezone.utc)\
@@ -9720,7 +9784,9 @@ class ROMarr:
             settings["_update_state"] = state
             settings["_update_reason"] = reason
             settings["_update_last_attempt"] = stamp
-            settings["_update_error"] = error
+            settings["_update_error"] = (
+                github_metadata.GitHubMetadataRateLimited.status_message
+                if reason == "rate_limited" else error)
             settings["_update_checked_version"] = VERSION
             settings["_update_checked_channel"] = checked_channel
             settings["_update_checked_revision"] = (
@@ -9805,6 +9871,10 @@ class ROMarr:
             and settings.get("_update_last_success_running_version") == VERSION
             and (channel != "nightly" or (running_revision
                  and settings.get("_update_last_success_running_revision") == running_revision)))
+        last_error = ""
+        if state == "error":
+            last_error = (github_metadata.GitHubMetadataRateLimited.status_message
+                          if reason == "rate_limited" else settings.get("_update_error") or "")
         return {
             "state": state,
             "reason": reason,
@@ -9823,8 +9893,7 @@ class ROMarr:
                                      if installed_date_matches else ""),
             "installed_build_at": (settings.get("_update_last_success_installed_build_at") or ""
                                    if installed_date_matches else ""),
-            "last_error": (settings.get("_update_error") or ""
-                           if state == "error" else ""),
+            "last_error": last_error,
             "latest_version": settings.get("_latest_version") or "",
             "running_revision": running_revision,
             "latest_revision": (
@@ -9834,6 +9903,16 @@ class ROMarr:
             "in_progress": in_progress,
         }
 
+    def _scheduled_update_check(self) -> str:
+        """Retry after contention or a GitHub cooldown before the next daily check."""
+        result = self.check_update()
+        if result.get("busy"):
+            raise RetryJobSoon(result["message"])
+        if result.get("retry_after"):
+            raise RetryJobSoon(github_metadata.GitHubMetadataRateLimited.status_message,
+                               delay=result["retry_after"])
+        return result["message"]
+
     def check_update(self, *, manual: bool = False, request_id: str = "") -> dict:
         """Check release tags or verified Nightly ancestry without stale writes.
 
@@ -9841,7 +9920,6 @@ class ROMarr:
         Only the existing stable scheduled path may notify or apply.
         The optional request ID correlates the reply to a browser action.
         """
-        import requests as _requests
 
         # A scheduled daily sweep must not be skipped because a manual check
         # already owns the request; wait for it and perform scheduled actions.
@@ -9898,7 +9976,7 @@ class ROMarr:
                 token = os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN")
                 if token:
                     headers["Authorization"] = f"Bearer {token}"
-                verdict = nightly.compare_main_revision(running, _requests.get, headers)
+                verdict = nightly.compare_main_revision(running, github_metadata.request_response, headers)
                 with self._lock:
                     active = self._effective_update_channel(self.store.settings)
                 if (active != channel or running != nightly.running_main_revision(
@@ -9924,11 +10002,14 @@ class ROMarr:
                 message = ("new Nightly available" if state == "available" else
                            "Nightly is up to date" if state == "current" else
                            verdict.get("error") or "could not verify Nightly update availability")
-                return {"ok": state != "error", "state": state, "reason": reason,
-                        "indeterminate": state not in ("available", "current"),
-                        "latest_revision": verdict.get("latest_revision", ""),
-                        "update_available": state == "available",
-                        "message": message}
+                result = {"ok": state != "error", "state": state, "reason": reason,
+                          "indeterminate": state not in ("available", "current"),
+                          "latest_revision": verdict.get("latest_revision", ""),
+                          "update_available": state == "available",
+                          "message": message}
+                if "retry_after" in verdict:
+                    result["retry_after"] = verdict["retry_after"]
+                return result
             if channel in ("alpha", "beta", "rc"):
                 return release_controls.check_channel(self, channel, VERSION, request_id=request_id)
             if channel != "stable":
@@ -9951,16 +10032,21 @@ class ROMarr:
             if token:
                 headers["Authorization"] = f"Bearer {token}"
             try:
-                response = _requests.get(self.RELEASES_URL, timeout=10,
+                response = github_metadata.request_response(self.RELEASES_URL, timeout=10,
                                          headers=headers)
-                if response.status_code != 200:
-                    reason = ("rate_limited" if response.status_code == 429 or
-                              (response.status_code == 403 and
-                               (not token or response.headers.get("X-RateLimit-Remaining") == "0"))
-                              else "request_denied" if response.status_code == 403 else "request_failed")
-                    return failed(reason, str(release_controls._github_failure(
-                        "/releases/latest", release_controls.REPO, reason, response)))
+                if response.status_code == 403:
+                    return failed("request_denied", "github.com denied the update check (HTTP 403)")
+                response.raise_for_status()
                 body = response.json()
+            except github_metadata.GitHubMetadataBusy:
+                raise
+            except github_metadata.GitHubMetadataRateLimited as err:
+                return {**failed("rate_limited", str(err)), "retry_after": err.retry_after}
+            except github_metadata.GitHubMetadataError as err:
+                if err.reason == "request_denied":
+                    return failed("request_denied", str(err))
+                return failed("request_failed",
+                              "Couldn’t load information from GitHub. Please try again later.")
             except Exception as err:
                 return failed("request_failed", str(release_controls._github_failure(
                     "/releases/latest", release_controls.REPO, type(err).__name__)))
@@ -10033,6 +10119,8 @@ class ROMarr:
                        else f"up to date ({VERSION})")
             return {"ok": True, "state": state, "latest": latest,
                     "update_available": newer, "message": message}
+        except github_metadata.GitHubMetadataBusy as err:
+            return {"ok": False, "busy": True, "update_available": False, "message": str(err)}
         finally:
             self._update_check_lock.release()
 
@@ -13103,10 +13191,12 @@ def make_handler(service: ROMarr):
                     game, (query.get("platform") or [""])[0]))
             if route.path == "/api/v1/hub/plugins":
                 return self._json(200, hub.plugins())
-            if route.path == "/api/v1/hub/plugin/detail":
+            if route.path in ("/api/v1/hub/plugin/detail", "/api/v1/hub/plugin/sync"):
                 slug = (query.get("slug") or [""])[0].strip()
                 if not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", slug):
                     return self._json(400, {"error": "a plugin slug is required"})
+                if route.path == "/api/v1/hub/plugin/sync":
+                    return self._json(200, plugin_dashboard.sync_status(slug))
                 result = plugin_dashboard.detail(slug)
                 return self._json(200 if result.get("ok") else 404, result)
             if route.path == "/api/v1/hub/igir":
@@ -13165,6 +13255,9 @@ def make_handler(service: ROMarr):
                                         "cartridge": _cartridge_install_status(service.store.path.parent),
                                         "flaresolverr_configured": bool(hub.flaresolverr_url()),
                                         "searchable_plugins": searchable,
+                                        "browser_search_plugins": [
+                                            slug for slug in searchable
+                                            if slug in hub.BROWSER_ONLY_SEARCH_PLUGINS],
                                         "minerva_search_ready": minerva_ready,
                                         "acquisition": ("ready" if lane_ready
                                                         else "selective" if minerva_ready
@@ -14204,7 +14297,8 @@ def make_handler(service: ROMarr):
                     email=payload.get("email", ""), password=payload.get("password", ""),
                     clear=payload.get("clear", False))
                 return self._json(200 if result.get("ok") else 400, result)
-            if route.path in ("/api/v1/hub/plugin/config", "/api/v1/hub/plugin/run"):
+            if route.path in ("/api/v1/hub/plugin/config", "/api/v1/hub/plugin/run",
+                              "/api/v1/hub/plugin/sync-start"):
                 payload = body if isinstance(body, dict) else {}
                 slug = str(payload.get("slug") or "").strip()
                 if not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", slug):
@@ -14216,6 +14310,8 @@ def make_handler(service: ROMarr):
                             and isinstance(clear, list)):
                         return self._json(400, {"error": "values and secrets are objects, clear a list"})
                     result = plugin_dashboard.save(slug, values, secrets_in, clear)
+                elif route.path == "/api/v1/hub/plugin/sync-start":
+                    result = plugin_dashboard.start_sync(slug)
                 else:
                     result = plugin_dashboard.run(
                         slug, str(payload.get("action") or ""),
@@ -14227,12 +14323,17 @@ def make_handler(service: ROMarr):
             if route.path == "/api/v1/hub/plugin":
                 slug = (body.get("slug") or "").strip()
                 action = (body.get("action") or "").strip()
-                if not slug or action not in ("install", "enable", "disable", "uninstall"):
+                if not slug or action not in ("install", "enable", "disable", "uninstall", "repair"):
                     return self._json(400, {"error": "slug and a valid action are required"})
                 if action == "install" and not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", slug):
                     return self._install_hub_source(slug)
+                if action == "repair":
+                    if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,63}", slug):
+                        return self._json(400, {"error": "a plugin slug is required"})
+                    result = hub.repair_plugin(slug)
+                    return self._json(200 if result["ok"] else 400, result)
                 fn = {"install": hub.install, "enable": hub.enable,
-                      "disable": hub.disable, "uninstall": hub.uninstall}[action]
+                      "disable": plugin_dashboard.disable, "uninstall": hub.uninstall}[action]
                 result = fn(slug)
                 return self._json(200 if result.get("ok") else 500, result)
             if route.path == "/api/v1/hub/igir":
