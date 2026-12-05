@@ -246,7 +246,7 @@ def _release_highlights(body):
     """Keep a small plain-text excerpt from published release notes."""
     if not isinstance(body, str):
         return []
-    lines = body[:16000].splitlines()
+    lines = re.sub(r"<!--.*?(?:-->|\Z)", "", body[:16000], flags=re.DOTALL).splitlines()
     heading = re.compile(r"^\s*#{1,6}\s+")
     for index, line in enumerate(lines):
         title = heading.sub("", line).strip().lower().replace("’", "'")

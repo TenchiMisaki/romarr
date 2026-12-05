@@ -441,7 +441,7 @@ def test_pr_inspection_explains_ineligible_target(monkeypatch, state, branch, me
 def test_release_highlights_use_published_notes(monkeypatch):
     monkeypatch.setattr(controls, "_get", lambda path: [{
         "tag_name": "v1.9.0",
-        "body": "Download instructions\n\n## Highlights\n"
+        "body": "Download instructions\n\n<!--\n## Highlights\n- Internal note\n-->\n## Highlights\n"
                 "- Better [release browsing](https://example.com)\n"
                 "- Clearer update status\n\n## Contributors\n- Example",
     }])

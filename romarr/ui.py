@@ -10016,7 +10016,9 @@ RENDER.update=async()=>{
       return globalThis.confirm('Install '+target.label+'? ROMarr will restart.');
     const dialog=installDialog;
     dialog.querySelector('h2').textContent='Switch to '+updateChannelName(target.channel)+'?';
-    dialog.querySelector('[data-switch-note]').hidden=false;
+    const note=dialog.querySelector('[data-switch-note]');
+    note.textContent=target.label+(target.tag?' · '+target.revision.slice(0,8):'')+'. ROMarr will restart.';
+    note.hidden=false;
     const actions=dialog.querySelector('.update-install-actions');
     const [cancel,confirm]=actions.querySelectorAll('button');
     actions.hidden=false;
@@ -10544,15 +10546,21 @@ RENDER.update=async()=>{
     if(target)say('',false,selector);
     else say(result.message||'Updater launched. This page will check its status while ROMarr restarts.',false,selector);
   };
-  const observeWorker=()=>{
-    if(!pendingWorker)return;
-    const {id,selector,target}=pendingWorker;
-    const lines=String(d.update_log||'').trimEnd().split('\n');
+  const workerLogOutcome=(log,id)=>{
+    if(typeof id!=='string'||!id)return {};
+    const lines=String(log||'').trimEnd().split('\n');
     const start=lines.filter(line=>line.startsWith('START: ')).pop()||'';
+    if(!start.startsWith('START: '+id+';'))return {};
     const terminal=lines.at(-1)||'';
     const succeeded=terminal==='STATUS: APPLIED; two health passes succeeded';
     const recovery=/^(ERROR:.*RECOVERY REQUIRED|STATUS: CODE ROLLED BACK.*RECOVERY REQUIRED|STATUS: ROLLBACK BLOCKED)/.test(terminal);
-    if(typeof id==='string'&&start.startsWith('START: '+id+';')&&(succeeded||recovery)){
+    return {terminal,succeeded,recovery};
+  };
+  const observeWorker=()=>{
+    if(!pendingWorker)return;
+    const {id,selector,target}=pendingWorker;
+    const {terminal,succeeded,recovery}=workerLogOutcome(d.update_log,id);
+    if(succeeded||recovery){
       pendingWorker=null;
       verifiedWorkerLog=d.update_log;
       if(succeeded&&target)updatedTarget={...target,runningVersion:d.running_version,runningRevision:runningBuildRevision(d)};
@@ -10732,6 +10740,10 @@ RENDER.update=async()=>{
           const status=await readUpdateStatus(4000);
           if(!currentUpdate())return;
           if(status?.worker_reserved===false){
+            if(workerLogOutcome(status.update_log,record.runId).recovery){
+              failure='The update stopped. Check the self-update log.';
+              break;
+            }
             if(status.lxc_update_result?.startsWith('The LXC update stopped')&&!sameInstalledBuild(status,record)){
               failure='The installation stopped.';
               break;
@@ -10860,7 +10872,7 @@ RENDER.update=async()=>{
         requireFreshCheck();
         startWorker(result,selector,target);
         if(target){
-          const record={channel:target.channel,started:Date.now(),
+          const record={channel:target.channel,started:Date.now(),runId:result.run_id,
             ...(target.channel==='nightly'?{revision:target.candidate}:{version:target.candidate})};
           if(startInstallVerification(record))void finishInstallVerification(record);
         }
@@ -11874,7 +11886,7 @@ RENDER.update=async()=>{
     const timer=window.setInterval(()=>{
       if(!currentUpdate()){window.clearInterval(timer);return;}
       if(!document.hidden&&(d.settings?.update_check===true||waitingForCheck())&&!actionPending()&&!polling)
-        void refresh(true,5000,true);
+        void refresh(true,5000,!RENDER.update.deferredChannelCheck);
     },60000);
   }
 
