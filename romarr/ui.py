@@ -792,6 +792,7 @@ html:not(.sidebar-ready):has(#fallback-accent-5:checked){--accent:#7bd88f;}
 .update-advanced-result:not(:empty){margin-top:10px}
 .update-result-box{background:var(--surface-2);border:1px solid var(--line);border-radius:var(--r-sm);padding:8px 12px;margin:8px 0;min-width:0}
 .update-result-box:empty{display:none}
+#up-release-box{margin:8px 0}
 .update-result-options{list-style:none;padding:0;margin:0}
 .update-result-options :is(a,button){display:block;width:100%;text-align:left;color:var(--fg);background:transparent;border:0;border-radius:var(--r-sm);padding:8px;font:inherit;cursor:pointer;overflow-wrap:anywhere}
 .update-result-options :is(a,button):hover{background:var(--surface)}
@@ -854,6 +855,7 @@ html:not(.sidebar-ready):has(#fallback-accent-5:checked){--accent:#7bd88f;}
   .update-plugin-table thead{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
   .update-plugin-table tbody tr{display:grid;grid-template-columns:minmax(0,1fr);padding:8px 0;border-bottom:1px solid var(--line)}
   .update-plugin-table tbody td{display:block;padding:2px 0;border:0}
+  #up-release-list tbody tr:last-child{border-bottom:0}
   .update-plugin-table tbody td:not(.update-plugin-details-cell){text-align:start}
   .update-plugins tr:not(:has(.update-plugin-details-box:not([hidden]))) .update-plugin-status{text-align:center}
   .update-plugin-table td[data-label]::before{content:attr(data-label) ": ";color:var(--fg-2)}
@@ -10461,7 +10463,7 @@ RENDER.update=async()=>{
     +'<div class="update-advanced-feedback"><div id="up-advanced-message" role="status" aria-live="polite"></div>'
     +'<div id="up-release-message" role="status" aria-live="polite"></div></div>'
     +'<p class="help" id="up-nightly-guidance" hidden></p>'
-    +'<div id="up-release-box" class="update-result-box" hidden><div id="up-release-list"></div>'
+    +'<div id="up-release-box" hidden><div id="up-release-list"></div>'
     +'<div id="up-release-pages" class="update-release-pages" role="group" aria-label="Release pages" hidden><button type="button" class="btn ghost" id="up-releases-newer" aria-label="Previous releases">‹ Previous</button><span id="up-releases-range" role="status"></span><button type="button" class="btn ghost" id="up-releases-older" aria-label="Next releases">Next ›</button></div></div></div>'
     +'<div class="update-advanced-section"><h3>Pull Request Previews</h3><p class="help">Inspect an open PR targeting official ROMarr main. Review its changes and checks before applying a preview.</p>'
     +'<div class="update-advanced-controls"><button class="btn ghost" id="up-pr-list" aria-controls="up-pr-browser" aria-expanded="false">Browse Pull Requests</button><div class="update-action-status" id="up-pr-catalogue-message" role="status" aria-live="polite"></div></div>'
