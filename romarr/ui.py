@@ -11928,12 +11928,14 @@ RENDER.update=async()=>{
     syncReleaseControl();
     syncAdvancedActions();
   };
+  let availableReleaseChannels=null;
   const syncReleasePicker=enhanceChannelPicker(channelSelect,'up-release');
   const syncReleaseControl=()=>{
     syncReleasePicker();
     const nightly=channelSelect.value==='nightly';
     releaseButton.hidden=nightly;
     releaseButton.disabled=nightly||!channelSelect.value||!!channelSelect.selectedOptions?.[0]?.disabled
+      ||(availableReleaseChannels!==null&&!availableReleaseChannels.has(channelSelect.value))
       ||pendingReleaseRequest===releaseRequest;
     nightlyGuidance.hidden=!nightly;
     nightlyGuidance.textContent=d.lxc_channel_switch?'Select Nightly under Switch LXC Channel, then click Switch Now.'
@@ -11951,25 +11953,18 @@ RENDER.update=async()=>{
     try{
       const items=await readReleaseCatalogue();
       if(!currentUpdate())return;
-      const available=new Set(items.map(item=>item.stage));
-      for(const option of channelSelect.options){
-        if(!option.value)continue;
-        const missing=option.value!=='nightly'&&!available.has(option.value);
-        option.disabled=missing;
-        if(d.lxc_channel_switch)option.textContent=updateChannelName(option.value)+(missing?' — No releases yet':'');
-        else option.hidden=missing;
-      }
-      if(channelSelect.selectedOptions?.[0]?.disabled){
-        if(browseOnly()){
+      availableReleaseChannels=new Set(items.map(item=>item.stage));
+      if(browseOnly()){
+        for(const option of channelSelect.options){
+          if(!option.value)continue;
+          const missing=!availableReleaseChannels.has(option.value);
+          option.disabled=missing;
+          if(d.lxc_channel_switch)option.textContent=updateChannelName(option.value)+(missing?' — No releases yet':'');
+          else option.hidden=missing;
+        }
+        if(channelSelect.selectedOptions?.[0]?.disabled){
           channelSelect.value='';
           resetReleaseList();
-        }else{
-          const replacement=Array.from(channelSelect.options).find(option=>!option.disabled);
-          if(replacement){
-            channelSelect.value=replacement.value;
-            channelEdited=true;
-            resetReleaseList();
-          }
         }
       }
       releaseChannelsVerified=true;
@@ -11994,6 +11989,7 @@ RENDER.update=async()=>{
   releaseButton.onclick=async()=>{
     const channel=channelSelect.value;
     if(!currentUpdate()||!channel||channel==='nightly'||channelSelect.selectedOptions?.[0]?.disabled
+        ||(availableReleaseChannels!==null&&!availableReleaseChannels.has(channel))
         ||pendingReleaseRequest===releaseRequest)return;
     const action=beginGitHubAction();
     resetReleaseList();
@@ -12008,6 +12004,8 @@ RENDER.update=async()=>{
       view.releaseRows=releaseRows=result.items||[];
       renderReleasePage();
       if(!releaseRows.length){
+        releaseCatalogue=null;
+        releaseCatalogueExpires=0;
         releaseChannelsVerified=false;
         releaseSay(updateChannelName(channel)+' is no longer available.');
         void loadReleaseChannels();
@@ -12233,13 +12231,17 @@ RENDER.update=async()=>{
     }
   };
   inspectButton.onclick=e=>inspectPr(Number(prNumber.value),e.target);
-  let shownPreview=null;
+  let shownPreview;
   function renderPreview(){
     const preview=d.preview||null;
-    if(preview?.backup_id===shownPreview?.backup_id&&preview?.head===shownPreview?.head)return;
-    const reinspectionNeeded=pendingInspection===inspection||!!prResult.innerHTML;
-    clearInspection();
-    if(reinspectionNeeded)inspectionSay('The active preview changed. Inspect the PR again before continuing.');
+    if(shownPreview!==undefined&&preview?.backup_id===shownPreview?.backup_id&&preview?.head===shownPreview?.head)return;
+    const identity=preview?[preview.backup_id,preview.head].join(':'):'';
+    if(view.previewIdentity!==undefined&&view.previewIdentity!==identity){
+      const reinspectionNeeded=pendingInspection===inspection||!!prResult.innerHTML;
+      clearInspection();
+      if(reinspectionNeeded)inspectionSay('The active preview changed. Inspect the PR again before continuing.');
+    }
+    view.previewIdentity=identity;
     shownPreview=preview;
     $('#up-active-preview').innerHTML=preview
       ?'<div class="panel-note"><b>Active preview: PR #'+esc(String(preview.number))+'</b> · '+esc(preview.head.slice(0,12))

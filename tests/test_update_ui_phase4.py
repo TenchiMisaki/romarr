@@ -4022,8 +4022,8 @@ return {message:$('#up-pr-inspection-message').innerHTML,
     assert not got["result"] and got["enabled"]
 
 @pytest.mark.parametrize("stage", ["stable", "rc", "beta", "alpha"])
-def test_advanced_catalogue_only_offers_verified_release_stages(stage):
-    """An unavailable saved choice does not create a selectable release channel."""
+def test_advanced_catalogue_preserves_update_policy_without_an_exact_release(stage):
+    """An editable check policy can still find a more stable release."""
     got = _update_actions("""
 let toggle, writes=0;
 const j=async url=>{
@@ -4046,10 +4046,11 @@ await new Promise(resolve=>setImmediate(resolve));
 return {selected:channel.value,writes,
   enabled:channel.options.filter(option=>!option.disabled).map(option=>option.value),
   visible:channel.options.filter(option=>!option.hidden).map(option=>option.value),
-  message:$('#up-advanced-message').innerHTML};
+  browseDisabled:$('#up-releases').disabled,message:$('#up-advanced-message').innerHTML};
 """, _payload(stage=stage, settings={"update_channel": "beta"}))
-    assert got == {"selected": stage, "writes": 0, "enabled": [stage, "nightly"],
-                   "visible": [stage, "nightly"], "message": ""}
+    choices = ["stable", "rc", "beta", "alpha", "nightly"]
+    assert got == {"selected": "beta", "writes": 0, "enabled": choices,
+                   "visible": choices, "browseDisabled": stage != "beta", "message": ""}
 
 
 def test_status_refresh_updates_nightly_release_controls():
@@ -4260,6 +4261,7 @@ return {during,reads,checking:$('#up-plugin-progress').innerHTML.includes('Check
 
 @pytest.mark.parametrize("worker,reserved,expected,detail", [
     ("git", True, "The update stopped. Check the self-update log.", ""),
+    ("git-health", True, "The update stopped. Check the self-update log.", ""),
     ("lxc", True, "Update Failed", "The installation stopped. Check the system log for details."),
     ("lxc", False, "Update Failed", "The installation stopped. Check the system log for details."),
     ("restored", False, "Update Failed", "ROMarr has been restored to the previous build."),
@@ -4284,12 +4286,14 @@ await new Promise(resolve=>setImmediate(resolve));
 return {heading:heading.innerHTML,detail:note.textContent,closeVisible:close.hidden===false,cleared:pending===null};
 """, _payload(
         worker_reserved=reserved,
-        test_run_id="current" if worker == "git" else None,
-        lxc_channel_switch=worker != "git",
-        install={"kind": "git", "can_apply": True} if worker == "git"
+        test_run_id="current" if worker.startswith("git") else None,
+        lxc_channel_switch=not worker.startswith("git"),
+        install={"kind": "git", "can_apply": True} if worker.startswith("git")
         else {"kind": "none", "method": "lxc", "can_apply": False},
-        update_log="START: current; test\nSTATUS: CODE ROLLED BACK; RECOVERY REQUIRED"
-        if worker == "git" else "",
+        update_log={
+            "git": "START: current; test\nSTATUS: CODE ROLLED BACK; RECOVERY REQUIRED",
+            "git-health": "START: current; test\nERROR: post-restart health failed; RECOVERY REQUIRED",
+        }.get(worker, ""),
         lxc_update_result="The LXC update stopped. Inspect the worker journal." if worker == "lxc" else detail,
     ))
     assert result == {
