@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from contextlib import contextmanager
+from datetime import date
 import json
 import os
 import re
@@ -24,6 +25,10 @@ LOCK = ".romarr-lxc-update.lock"
 IMPORT_LOCK = ".romarr-lxc-import.lock"
 RECOVERY = ".romarr-lxc-recovery"
 RESULT = ".romarr-lxc-last-result"
+
+
+class NoChannelBuild(ValueError):
+    """No official build is published for the requested channel."""
 
 
 class WorkerError(RuntimeError):
@@ -61,16 +66,23 @@ def _valid(target):
 
 
 def find_target(channel):
+    return find_target_details(channel)[0]
+
+
+def find_target_details(channel):
     """Resolve an official release of exactly the requested stage or main's tip."""
     if channel not in release_controls.CHANNELS:
         raise ValueError("Choose a supported release channel.")
+    date_value = ""
     if channel == "nightly":
         tag, ref = "", "main"
     else:
         rows = release_controls.releases(channel)
-        tag = next((row["tag"] for row in rows if row["stage"] == channel), "")
-        if not tag:
-            raise ValueError("No official release was found for that channel.")
+        release = next((row for row in rows if row["stage"] == channel), None)
+        if not release:
+            raise NoChannelBuild("No official release was found for that channel.")
+        tag = release["tag"]
+        date_value = release.get("published")
         if not release_controls.VERSION.fullmatch(tag) or not tag.startswith("v"):
             raise ValueError("GitHub returned an invalid release tag.")
         ref = "refs/tags/" + tag
@@ -78,7 +90,15 @@ def find_target(channel):
     target = Target(channel, tag, str(metadata.get("sha", "")) if isinstance(metadata, dict) else "")
     if not _valid(target):
         raise ValueError("Could not verify the exact official build.")
-    return target
+    if channel == "nightly":
+        commit = metadata.get("commit")
+        committer = commit.get("committer") if isinstance(commit, dict) else None
+        date_value = committer.get("date") if isinstance(committer, dict) else None
+    try:
+        build_date = date.fromisoformat(date_value[:10]).isoformat() if isinstance(date_value, str) else ""
+    except ValueError:
+        build_date = ""
+    return target, build_date
 
 
 def _run(*args, cwd=ROOT, timeout=30):
@@ -123,7 +143,12 @@ def _import_slot(*, exclusive):
         except OSError:
             yield False
         else:
-            yield True
+            try:
+                yield True
+            finally:
+                # Closing this descriptor alone leaves the lock held if a
+                # child process inherited the same open file description.
+                fcntl.flock(slot, fcntl.LOCK_UN)
 
 
 @contextmanager
@@ -168,11 +193,10 @@ def reserved():
 
 
 def last_result():
-    """Expose only a fixed status from the local worker."""
+    """Expose pending and failed worker states that need attention."""
     try:
         with os.fdopen(os.open(ROOT / RESULT, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)) as handle:
             return {
-                "applied": "The checked LXC build started successfully.",
                 "pending": "An LXC update was requested. Check worker status before retrying.",
                 "failed": "The LXC update stopped. Inspect the worker journal.",
             }.get(handle.read(20), "")

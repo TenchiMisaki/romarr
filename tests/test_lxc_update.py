@@ -7,6 +7,17 @@ import pytest
 from romarr import lxc_update, release_controls
 
 
+@pytest.mark.parametrize("state,expected", [
+    ("applied", ""),
+    ("pending", "An LXC update was requested. Check worker status before retrying."),
+    ("failed", "The LXC update stopped. Inspect the worker journal."),
+])
+def test_lxc_result_only_reports_states_that_need_attention(tmp_path, monkeypatch, state, expected):
+    monkeypatch.setattr(lxc_update, "ROOT", tmp_path)
+    (tmp_path / lxc_update.RESULT).write_text(state)
+    assert lxc_update.last_result() == expected
+
+
 @pytest.mark.parametrize("channel,tag,ref", [
     ("beta", "v1.21.0-beta.1", "/commits/refs/tags/v1.21.0-beta.1"),
     ("stable", "v1.22.0", "/commits/refs/tags/v1.22.0"),
@@ -14,16 +25,20 @@ from romarr import lxc_update, release_controls
 ])
 def test_lxc_target_resolves_exact_stage_and_commit(monkeypatch, channel, tag, ref):
     monkeypatch.setattr(release_controls, "releases", lambda _: [
-        {"stage": "stable", "tag": "v1.22.0"},
-        {"stage": "beta", "tag": "v1.21.0-beta.1"},
+        {"stage": "stable", "tag": "v1.22.0", "published": "2026-06-01T12:30:00Z"},
+        {"stage": "beta", "tag": "v1.21.0-beta.1", "published": "2026-06-01T12:30:00Z"},
     ])
 
     def metadata(path):
         assert path == ref
-        return {"sha": "a" * 40}
+        return {"sha": "a" * 40, "commit": {"committer": {"date": "2026-06-02T10:00:00Z"}}}
 
     monkeypatch.setattr(release_controls, "_get", metadata)
-    assert lxc_update.find_target(channel) == lxc_update.Target(channel, tag, "a" * 40)
+    expected = lxc_update.Target(channel, tag, "a" * 40)
+    assert lxc_update.find_target(channel) == expected
+    assert lxc_update.find_target_details(channel) == (
+        expected, "2026-06-02" if channel == "nightly" else "2026-06-01",
+    )
 
 
 def test_lxc_missing_prerelease_does_not_fallback(monkeypatch):
@@ -196,6 +211,32 @@ def test_manual_import_holds_slot_and_exclusive_update_refuses_new_imports(tmp_p
         result = ROMarr.adopt(service, "file", "nes")
         assert not result["ok"] and "LXC update" in result["reason"]
     assert len(observed) == 1
+
+
+def test_manual_import_releases_lock_with_an_inherited_descriptor(tmp_path, monkeypatch):
+    """A copy of the descriptor must not keep an ended import locked."""
+    fcntl = pytest.importorskip("fcntl")
+    monkeypatch.setattr(lxc_update, "ROOT", tmp_path)
+    flock = fcntl.flock
+    inherited = None
+
+    def duplicate_shared_lock(slot, mode):
+        nonlocal inherited
+        flock(slot, mode)
+        if mode == fcntl.LOCK_SH | fcntl.LOCK_NB:
+            inherited = lxc_update.os.dup(slot.fileno())
+
+    monkeypatch.setattr(fcntl, "flock", duplicate_shared_lock)
+    try:
+        with lxc_update._import_slot(exclusive=False) as admitted:
+            assert admitted and inherited is not None
+            with lxc_update._import_slot(exclusive=True) as update:
+                assert not update
+        with lxc_update._import_slot(exclusive=True) as update:
+            assert update
+    finally:
+        if inherited is not None:
+            lxc_update.os.close(inherited)
 
 
 @pytest.mark.parametrize("manual_import", [True, False])

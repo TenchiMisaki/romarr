@@ -212,10 +212,15 @@ def _installed_slugs(registry) -> dict:
             # The installed version lives in the plugin's own manifest.
             slug = getattr(p, "slug", None)
             manifest = getattr(p, "manifest", {}) or {}
+            if isinstance(manifest, dict):
+                metadata = manifest.get("plugin", manifest)
+                version = metadata.get("version", "") if isinstance(metadata, dict) else ""
+            else:
+                version = getattr(manifest, "version", "")
             if slug:
                 out[slug] = {
                     "enabled": bool(getattr(p, "enabled", True)),
-                    "version": manifest.get("version", "") if isinstance(manifest, dict) else "",
+                    "version": version,
                     "commit": (getattr(p, "commit", "") or "")[:8],
                 }
     except Exception:
@@ -572,6 +577,23 @@ def plugin_sources() -> dict:
                 "commit": str(entry.get("commit") or ""),
             }
     return out
+
+
+def installed_plugin_details() -> dict:
+    """Return update sources with versions read from installed manifests."""
+    sources = plugin_sources()
+    if not sources:
+        return sources
+    try:
+        _, registry = _import()
+    except Exception:
+        return sources
+    installed = _installed_slugs(registry)
+    for name, source in sources.items():
+        version = installed.get(name, {}).get("version")
+        if isinstance(version, str) and version.strip():
+            source["version"] = version.strip()
+    return sources
 
 
 _plugin_update_lock = threading.Lock()

@@ -1,5 +1,7 @@
 """Channel ranking and owner-confirmed PR metadata boundaries."""
+from concurrent.futures import ThreadPoolExecutor
 import json
+import threading
 import pytest
 from types import SimpleNamespace
 from romarr import release_controls as controls
@@ -27,6 +29,129 @@ def test_channels_exclude_less_stable_releases(channel, expected, monkeypatch):
     assert [r["tag"] for r in controls.releases(channel)] == expected
 
 
+@pytest.fixture(autouse=True)
+def isolate_rate_limit(monkeypatch):
+    monkeypatch.setattr(controls, "_rate_pause_until", 0.0)
+
+
+@pytest.fixture
+def catalogue_clock(monkeypatch):
+    clock = SimpleNamespace(monotonic=1000, epoch=2000)
+    monkeypatch.setattr(controls, "time", SimpleNamespace(
+        monotonic=lambda: clock.monotonic, time=lambda: clock.epoch,
+    ))
+    monkeypatch.setattr(controls, "_catalogue", None)
+    monkeypatch.setattr(controls, "_catalogue_retry_at", 0.0)
+    monkeypatch.setattr(controls, "_catalogue_retry_seconds", 60)
+    return clock
+
+
+def test_browsing_reuses_one_catalogue_but_install_lookup_stays_live(monkeypatch, catalogue_clock):
+    calls = []
+    def read(path):
+        calls.append(path)
+        return [{"tag_name": "v1.10.0"}, {"tag_name": "v1.11.0-beta.1", "prerelease": True}]
+    monkeypatch.setattr(controls, "_get", read)
+    items = controls.browse_releases("beta")
+    items[0]["tag"] = "caller mutation"
+    assert [item["tag"] for item in controls.browse_releases("alpha")] == ["v1.11.0-beta.1", "v1.10.0"]
+    assert [item["tag"] for item in controls.browse_releases("stable")] == ["v1.10.0"]
+    assert len(calls) == 1
+    assert controls.releases("stable")[0]["tag"] == "v1.10.0"
+    assert len(calls) == 2
+    catalogue_clock.monotonic += controls._CATALOGUE_FRESH_SECONDS
+    assert controls.browse_releases("stable")[0]["tag"] == "v1.10.0"
+    assert len(calls) == 3
+
+
+def test_concurrent_cold_browsers_share_one_upstream_fetch(monkeypatch, catalogue_clock):
+    entered = threading.Event()
+    release = threading.Event()
+    calls = []
+    def read(path):
+        calls.append(path)
+        entered.set()
+        assert release.wait(3)
+        return [{"tag_name": "v1.10.0"}]
+    monkeypatch.setattr(controls, "_get", read)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first = pool.submit(controls.browse_releases, "alpha")
+        assert entered.wait(3)
+        second = pool.submit(controls.browse_releases, "stable")
+        release.set()
+        assert first.result(4) == second.result(4)
+    assert len(calls) == 1
+
+
+def test_browse_uses_stale_catalogue_and_backs_off_after_failures(monkeypatch, catalogue_clock):
+    calls = []
+    def read(path):
+        calls.append(path)
+        if len(calls) > 1:
+            raise controls.GitHubMetadataError()
+        return [{"tag_name": "v1.10.0"}]
+    monkeypatch.setattr(controls, "_get", read)
+    expected = controls.browse_releases("stable")
+    catalogue_clock.monotonic += controls._CATALOGUE_FRESH_SECONDS
+    assert controls.browse_releases("stable") == expected
+    catalogue_clock.monotonic += 59
+    assert controls.browse_releases("stable") == expected
+    assert len(calls) == 2
+    catalogue_clock.monotonic += 1
+    assert controls.browse_releases("stable") == expected
+    assert len(calls) == 3
+    catalogue_clock.monotonic += 119
+    assert controls.browse_releases("stable") == expected
+    assert len(calls) == 3
+    catalogue_clock.monotonic += controls._CATALOGUE_STALE_SECONDS
+    with pytest.raises(controls.GitHubMetadataError):
+        controls.browse_releases("stable")
+
+
+@pytest.mark.parametrize(("status", "headers", "delay"), [
+    (403, {"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": "2600"}, 600),
+    (429, {"Retry-After": "90"}, 90),
+    (429, {}, 60),
+    (403, {}, 60),
+    (200, {"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": "2600"}, 600),
+])
+def test_rate_backoff_blocks_new_metadata_until_github_window_ends(
+        monkeypatch, catalogue_clock, status, headers, delay):
+    calls = []
+    class Reply:
+        status_code = status
+        def __enter__(self):
+            self.headers = headers
+            return self
+        def __exit__(self, *args):
+            pass
+        def iter_content(self, size):
+            yield b'[{"tag_name":"v1.10.0"}]'
+    def get(url, **kwargs):
+        calls.append(url)
+        return Reply()
+    monkeypatch.setattr(controls.requests, "get", get)
+    if status == 200:
+        assert controls.browse_releases("stable")[0]["tag"] == "v1.10.0"
+    else:
+        with pytest.raises(controls.GitHubMetadataError):
+            controls.browse_releases("stable")
+        with pytest.raises(controls.GitHubMetadataError):
+            controls.browse_releases("beta")
+    # A live check still obeys the pause rather than treating cached data as live.
+    catalogue_clock.monotonic += delay - 1
+    with pytest.raises(controls.GitHubMetadataError):
+        controls._get("/commits/main")
+    assert len(calls) == 1
+    catalogue_clock.monotonic += 1
+    if status == 200:
+        controls._get("/commits/main")
+    else:
+        with pytest.raises(controls.GitHubMetadataError):
+            controls._get("/commits/main")
+    assert len(calls) == 2
+
+
 def metadata(monkeypatch, *, checks=None, draft=False, state="open", repo=controls.REPO):
     row = {"number": 201, "title": "Fixture PR", "state": state, "draft": draft,
            "user": {"login": "fixture"}, "head": {"sha": "a" * 40},
@@ -43,6 +168,15 @@ def test_pr_identity_and_ci_are_explicit(monkeypatch):
     result = controls.inspect_pr(201)
     assert result["head"] == "a" * 40 and result["base"] == "b" * 40
     assert result["checks_passed"] and result["source_ref"] == "refs/pull/201/head"
+
+
+@pytest.mark.parametrize("field", ["head", "base"])
+def test_pr_rejects_numeric_sha_even_when_it_has_forty_digits(monkeypatch, field):
+    """Reject malformed GitHub data before requesting checks or using a revision."""
+    row = metadata(monkeypatch)
+    row[field]["sha"] = 10**39
+    with pytest.raises(ValueError, match="GitHub did not return exact source identities"):
+        controls.inspect_pr(201)
 
 
 @pytest.mark.parametrize("checks", [[], [{"name": "CodeRabbit", "status": "completed", "conclusion": "success"}],
@@ -119,12 +253,61 @@ def test_busy_worker_cannot_remove_existing_preview_marker(tmp_path, monkeypatch
 
 
 def test_transport_errors_never_echo_authentication_values(monkeypatch):
-    def denied(path):
+    def denied(path, *, repository):
         raise controls.requests.exceptions.InvalidHeader("invalid private-fixture-key")
     monkeypatch.setattr(controls, "_read", denied)
     with pytest.raises(ValueError) as caught:
         controls._get("/releases?per_page=60&page=1")
     assert "private-fixture-key" not in str(caught.value)
+
+
+@pytest.mark.parametrize("status", [200, 302, 403])
+def test_preview_revision_checks_the_named_github_repository(monkeypatch, status, caplog):
+    """Reuse the bounded GitHub reader and deny redirects for authenticated requests."""
+    monkeypatch.setenv("GITHUB_TOKEN", "synthetic-secret-marker")
+    payload = {"number": 42, "state": "open", "head": {"sha": "a" * 40}}
+
+    class GitHubReply:
+        status_code = status
+        headers = {"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": "1234567890",
+                   "Retry-After": "60"} if status == 403 else {}
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return None
+
+        def iter_content(self, chunk_size):
+            assert chunk_size == 65536
+            yield json.dumps(payload).encode()
+
+    def get(url, *, headers, timeout, stream, allow_redirects):
+        assert url == "https://api.github.com/repos/Example/romarr/pulls/42"
+        assert headers["Authorization"] == "Bearer synthetic-secret-marker"
+        assert timeout == 10 and stream and not allow_redirects
+        return GitHubReply()
+
+    monkeypatch.setattr(controls.requests, "get", get)
+    if status == 200:
+        assert controls.preview_revision("Example/romarr", 42, "head") == ("open", "a" * 40)
+    else:
+        with pytest.raises(controls.GitHubMetadataError, match="Couldn’t load information from GitHub"):
+            controls.preview_revision("Example/romarr", 42, "head")
+        assert f"repository=Example/romarr operation=/pulls/42 status={status}" in caplog.text
+        if status == 403:
+            assert "rate_limit_remaining=0 rate_limit_reset=1234567890 retry_after=60" in caplog.text
+        assert "synthetic-secret-marker" not in caplog.text
+
+
+@pytest.mark.parametrize("mergeable,expected", [(True, "b" * 40), (False, None), (None, None)])
+def test_preview_merge_does_not_fall_back_to_the_pr_head(monkeypatch, mergeable, expected):
+    """Use GitHub's generated merge revision only after GitHub verifies it."""
+    monkeypatch.setattr(controls, "_get", lambda path, *, repository: {
+        "number": 42, "state": "open", "head": {"sha": "a" * 40},
+        "mergeable": mergeable, "merge_commit_sha": "b" * 40,
+    })
+    assert controls.preview_revision("Example/romarr", 42, "merge") == ("open", expected)
 
 
 @pytest.mark.parametrize("value", [[], None, 42, {"head": 1},
@@ -143,3 +326,31 @@ def test_malformed_metadata_fails_with_validation_error(monkeypatch, path, value
     actual = controls._get
     monkeypatch.setattr(controls, "_get", lambda requested: value if path in requested else actual(requested))
     with pytest.raises(ValueError): controls.inspect_pr(201)
+
+
+def test_pr_catalogue_only_offers_inspectable_targets(monkeypatch):
+    """Use the official base filter and exclude unsupported catalogue rows."""
+    eligible = metadata(monkeypatch)
+    rows = [eligible, {**eligible, "number": 202, "draft": True},
+            {**eligible, "number": 203, "state": "closed"},
+            {**eligible, "number": 204, "base": {**eligible["base"], "ref": "develop"}},
+            {**eligible, "number": 205, "base": {**eligible["base"], "repo": {"full_name": "other/project"}}},
+            {**eligible, "number": 206, "head": {"sha": "invalid"}},
+            {**eligible, "number": 1000000}]
+    def read_catalogue(path):
+        assert path == "/pulls?state=open&base=main&per_page=30"
+        return rows
+    monkeypatch.setattr(controls, "_get", read_catalogue)
+    assert [row["number"] for row in controls.list_prs()] == [201, 202]
+
+
+@pytest.mark.parametrize("state,branch,message", [
+    ("closed", "main", "PR #201 is closed"),
+    ("open", "develop", "Choose a pull request targeting official ROMarr’s main branch."),
+])
+def test_pr_inspection_explains_ineligible_target(monkeypatch, state, branch, message):
+    """Explain why an existing PR cannot be inspected."""
+    row = metadata(monkeypatch, state=state)
+    row["base"]["ref"] = branch
+    with pytest.raises(ValueError, match=message):
+        controls.inspect_pr(201)

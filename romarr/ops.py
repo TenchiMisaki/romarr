@@ -227,6 +227,12 @@ def _strip_secrets(value):
     return value
 
 
+def _backup_settings(settings: dict) -> dict:
+    """Exclude live update results, receipts, and notification history from configuration backups."""
+    return {key: value for key, value in settings.items()
+            if key != "_latest_version" and not key.startswith("_update_")}
+
+
 def make_backup(settings: dict, *, include_secrets: bool = False) -> dict:
     """A restorable snapshot of the configuration.
 
@@ -235,7 +241,7 @@ def make_backup(settings: dict, *, include_secrets: bool = False) -> dict:
     their passwords again rather than silently producing an install that
     cannot log in to anything.
     """
-    body = dict(settings)
+    body = _backup_settings(settings)
     if not include_secrets:
         body = _strip_secrets(body)
     return {
@@ -261,7 +267,7 @@ def read_backup(payload) -> tuple[dict, str]:
         warning = ("This backup was taken without credentials. Download "
                    "clients, indexers and libraries will need their passwords "
                    "and API keys entered again.")
-    return settings, warning
+    return _backup_settings(settings), warning
 
 
 # --- export -----------------------------------------------------------------

@@ -80,6 +80,12 @@ def test_simple_advanced_ui_mode_and_progressive_disclosure():
     ) in html
 
 
+def test_update_check_row_stays_at_top_of_the_header():
+    """A wrapping update verdict must not shift Check now vertically."""
+    declarations = ui.CSS.split(".update-check-row{", 1)[1].split("}", 1)[0].split(";")
+    assert "align-self:start" in declarations
+
+
 def test_ai_chat_fab_is_movable_hideable_returnable_and_clears_toasts():
     html = ui.page()
     assert 'id="chat-dock-fab-wrap"' in html
