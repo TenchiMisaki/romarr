@@ -17,7 +17,6 @@ import hashlib
 import logging
 import os
 import re
-import subprocess
 import sys
 import tempfile
 import threading
@@ -560,31 +559,6 @@ def install(slug: str) -> dict:
     return _run_cli("plugin", "install", slug)
 
 
-def _installed_plugin_build_at(name: str, revision: str) -> str:
-    """Read the pinned checkout's build timestamp without making a network request."""
-    if not re.fullmatch(r"[a-zA-Z0-9_-]+", name) or not re.fullmatch(r"[0-9a-fA-F]{40}", revision):
-        return ""
-    checkout = HOME / "plugins" / name
-    git_dir = checkout / ".git"
-    if checkout.is_symlink() or git_dir.is_symlink() or not git_dir.is_dir():
-        return ""
-    try:
-        code = subprocess.run(
-            ["git", "--no-replace-objects", "--git-dir", str(git_dir),
-             "show", "-s", "--format=%H%n%cI", "HEAD"],
-            env={"PATH": os.defpath, "GIT_CONFIG_NOSYSTEM": "1",
-                 "GIT_CONFIG_GLOBAL": os.devnull, "GIT_OPTIONAL_LOCKS": "0"},
-            capture_output=True, encoding="ascii", errors="replace", timeout=2, check=True,
-        )
-        lines = code.stdout.splitlines()
-    except (OSError, subprocess.SubprocessError):
-        return ""
-    if (len(lines) == 2 and lines[0] == revision.lower()
-            and re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:Z|[+-]\d{2}:\d{2})", lines[1])):
-        return lines[1]
-    return ""
-
-
 def plugin_sources() -> dict:
     """slug -> {source, ref, commit} for every installed plugin.
 
@@ -646,10 +620,6 @@ def installed_plugin_details() -> dict:
             published = installed.get(name, {}).get("published_at")
             if isinstance(published, str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}(?:T[0-9:+Z.-]+)?", published):
                 source["published_at"] = published
-            else:
-                build_at = _installed_plugin_build_at(name, source["commit"])
-                if build_at:
-                    source["build_at"] = build_at
     return sources
 
 

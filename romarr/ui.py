@@ -10269,10 +10269,10 @@ RENDER.update=async()=>{
             ?persistedPluginStatus[plugin.update_check?.status]:null);
         const icon=result&&(result.icon||busy)?'<span class="update-check-icon" aria-hidden="true" data-state="'+result.tone+'">'+result.icon+'</span>':'';
         const expanded=expandedPlugins.has(name), id='up-plugin-details-'+index;
-        const versionDate=publicationDate(plugin.published_at||plugin.build_at);
+        const versionDate=publicationDate(plugin.published_at);
         return '<tr><td>'+esc(name)+'</td><td data-label="Installed version"><span class="update-plugin-version-label">'
           +esc(plugin.version||'Version not listed')
-          +(versionDate!=='—'?' <span'+(plugin.published_at?'':' title="Build date"')+'>· '+esc(versionDate)+'</span>':'')
+          +(versionDate!=='—'?' <span>· '+esc(versionDate)+'</span>':'')
           +'</span></td><td class="update-plugin-status" data-label="Status" role="status"><span class="update-plugin-status-label">'
           +icon+esc(result?.text||'—')+'</span>'
           +'</td><td class="update-plugin-details-cell">'
@@ -10796,11 +10796,11 @@ RENDER.update=async()=>{
             failure='The update stopped. Check the self-update log.';
             break;
           }
+          if(status?.lxc_update_result?.startsWith('The LXC update stopped')&&!sameInstalledBuild(status,record)){
+            failure='The installation stopped.';
+            break;
+          }
           if(status?.worker_reserved===false){
-            if(status.lxc_update_result?.startsWith('The LXC update stopped')&&!sameInstalledBuild(status,record)){
-              failure='The installation stopped.';
-              break;
-            }
             if(record.unacknowledged&&Date.now()-record.unacknowledged>=15000&&!sameInstalledBuild(status,record)){
               failure='Couldn’t confirm the installation.';
               break;

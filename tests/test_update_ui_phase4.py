@@ -4255,8 +4255,13 @@ return {during,reads,checking:$('#up-plugin-progress').innerHTML.includes('Check
     }
 
 
-def test_install_dialog_reports_git_recovery_with_a_retained_reservation():
-    """A matching terminal Git failure needs no idle reservation to be actionable."""
+@pytest.mark.parametrize("worker,reserved,expected", [
+    ("git", True, "The update stopped. Check the self-update log."),
+    ("lxc", True, "The installation stopped."),
+    ("lxc", False, "The installation stopped."),
+])
+def test_install_dialog_reports_terminal_worker_failure(worker, reserved, expected):
+    """A terminal worker failure is actionable even when recovery holds a reservation."""
     result = _update_actions("""
 const heading={}, close={}, note={}, actions={};
 const dialog={isConnected:true,open:false,setAttribute(){},addEventListener(){},
@@ -4265,18 +4270,24 @@ const dialog={isConnected:true,open:false,setAttribute(){},addEventListener(){},
   showModal(){this.open=true;}};
 const document={body:{append(){}},createElement:()=>dialog};
 const window={addEventListener(){}};
-let pending=JSON.stringify({channel:'stable',version:'1.8.2',runId:'current',started:Date.now()});
+let pending=JSON.stringify({channel:'stable',version:'1.8.2',runId:data.test_run_id,started:Date.now()});
 const sessionStorage={getItem:()=>pending,removeItem(){pending=null;},setItem(_,item){pending=item;}};
 const j=async()=>data;
 """, """
 await new Promise(resolve=>setImmediate(resolve));
 return {heading:heading.innerHTML,closeVisible:close.hidden===false,cleared:pending===null};
 """, _payload(
-        worker_reserved=True,
-        install={"kind": "git", "can_apply": True},
-        update_log="START: current; test\nSTATUS: CODE ROLLED BACK; RECOVERY REQUIRED",
+        worker_reserved=reserved,
+        test_run_id="current" if worker == "git" else None,
+        lxc_channel_switch=worker == "lxc",
+        install={"kind": "git", "can_apply": True} if worker == "git"
+        else {"kind": "none", "method": "lxc", "can_apply": False},
+        update_log="START: current; test\nSTATUS: CODE ROLLED BACK; RECOVERY REQUIRED"
+        if worker == "git" else "",
+        lxc_update_result="The LXC update stopped. Inspect the worker journal."
+        if worker == "lxc" else "",
     ))
     assert result == {
-        "heading": "The update stopped. Check the self-update log.",
+        "heading": expected,
         "closeVisible": True, "cleared": True,
     }

@@ -152,15 +152,26 @@ def test_plugin_metadata_does_not_probe_unrecognized_hosts(monkeypatch, tmp_path
     assert hub.installed_plugin_details()["private"]["update_check"]["status"] == "unavailable"
 
 
-def test_installed_plugin_build_date_requires_the_pinned_revision(monkeypatch, tmp_path):
-    """An exact installed checkout may report either UTC spelling."""
+@pytest.mark.parametrize("published", [None, "not-a-date", "2026-11-22T16:42:34Z"])
+def test_installed_plugin_dates_only_use_the_manifest(monkeypatch, tmp_path, published):
+    """Rendering installed metadata does not run a process on the plugin checkout."""
+    import subprocess
+
     revision = "a" * 40
-    git_dir = tmp_path / "plugins" / "example" / ".git"
-    git_dir.mkdir(parents=True)
+    (tmp_path / "plugins" / "example" / ".git").mkdir(parents=True)
+    (tmp_path / "state.json").write_text(hub._json.dumps({
+        "example": {"source": "fixture", "commit": revision},
+    }))
+    manifest = {"plugin": {"version": "1.2.3", "published_at": published}}
+    registry = SimpleNamespace(Registry=lambda home: SimpleNamespace(installed=lambda: [
+        SimpleNamespace(slug="example", manifest=manifest),
+    ]))
     monkeypatch.setattr(hub, "HOME", tmp_path)
-    for timestamp in ("2026-11-22T16:42:34Z", "2026-11-22T16:42:34+00:00"):
-        monkeypatch.setattr(hub.subprocess, "run", lambda *args, **kwargs:
-                            SimpleNamespace(stdout=f"{revision}\n{timestamp}\n"))
-        assert hub._installed_plugin_build_at("example", revision) == timestamp
-        assert hub._installed_plugin_build_at("example", "b" * 40) == ""
-        assert hub._installed_plugin_build_at("../example", revision) == ""
+    monkeypatch.setattr(hub, "_import", lambda: (None, registry))
+    monkeypatch.setattr(subprocess, "run", lambda *args, **kwargs:
+                        pytest.fail("Installed metadata must not run a subprocess"))
+
+    expected = {"source": "fixture", "ref": None, "commit": revision, "version": "1.2.3"}
+    if published == "2026-11-22T16:42:34Z":
+        expected["published_at"] = published
+    assert hub.installed_plugin_details() == {"example": expected}
