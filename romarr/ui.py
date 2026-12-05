@@ -9980,6 +9980,7 @@ RENDER.update=async()=>{
     truenas:'Update ROMarr from Apps → Installed → ROMarr.',
   }[managedContainer];
   const channelManaged=()=>d.settings?.update_channel_managed===true;
+  const browseOnly=()=>d.lxc_channel_switch||channelManaged();
   const channels=[['stable','Stable'],['rc','Release candidate'],['beta','Beta'],['alpha','Alpha'],['nightly','Nightly']];
   const validSha=value=>typeof value==='string'&&/^[0-9a-f]{40}$/i.test(value);
   const displayStableVersion=version=>version.replace(/^v(?=\d)/i,'').replace(/^(\d+\.\d+)\.0$/,'$1');
@@ -10284,12 +10285,13 @@ RENDER.update=async()=>{
         +(value===d.settings?.update_channel?' selected':'')+'>'+label+'</option>').join('')
       +'</select><div class="update-lxc-action"><button class="btn ghost" id="up-lxc-check">Check now</button></div></div></section>':'')
     +'<details class="card adv update-advanced"><summary>Advanced: Release Channels &amp; PR Previews</summary>'
-    +(channelManaged()
-      ?'<div class="update-advanced-section"><h3>Release Channels</h3><p class="help">Update checks follow the installed build: <strong>'
-        +esc(updateChannelName(d.settings.update_channel))+'</strong>. Browse releases from other channels below.</p>'
-      :'<div class="update-advanced-section"><h3>Choose a Release Channel</h3><p class="help">Stable is the default. Prerelease channels appear when builds are published. Nightly follows main. Install prerelease and Nightly builds manually.</p>')
-    +'<div class="update-advanced-controls">'+(channelManaged()?'<label for="up-channel">Browse channel</label>':'')
-      +'<select id="up-channel" aria-label="'+(channelManaged()?'Browse channel':'Channel')+'">'+[['stable','Stable'],['rc','Release candidate'],['beta','Beta'],['alpha','Alpha'],['nightly','Nightly']].map(([value,label])=>'<option value="'+value+'"'+(value===(d.settings?.update_channel||'stable')?' selected':'')+'>'+label+'</option>').join('')+'</select><button class="btn ghost" id="up-channel-save"'+(channelManaged()?' hidden disabled':'')+'>Save and check</button><span id="up-channel-saved" role="status"></span><button class="btn ghost" id="up-releases">Browse releases</button></div>'
+    +(browseOnly()
+      ?'<div class="update-advanced-section"><h3>Browse Releases by Channel</h3><p class="help">Choose a channel to see its published releases.</p>'
+        +(channelManaged()?'<p class="help">Update checks follow the installed build: <strong>'
+          +esc(updateChannelName(d.settings.update_channel))+'</strong>.</p>':'')
+      :'<div class="update-advanced-section"><h3>Choose a Release Channel</h3><p class="help">Choose which channel ROMarr checks for updates. Stable is the default. Nightly tracks the latest development build. Install prerelease and Nightly builds manually.</p>')
+    +'<div class="update-advanced-controls">'+(browseOnly()?'<label for="up-channel">Release Channel</label>':'')
+      +'<select id="up-channel" aria-label="'+(browseOnly()?'Release Channel':'Channel')+'">'+[['stable','Stable'],['rc','Release candidate'],['beta','Beta'],['alpha','Alpha'],['nightly','Nightly']].filter(([value])=>!d.lxc_channel_switch||value!=='nightly').map(([value,label])=>'<option value="'+value+'"'+(value===(d.settings?.update_channel||'stable')?' selected':'')+'>'+label+'</option>').join('')+'</select><button class="btn ghost" id="up-channel-save"'+(browseOnly()?' hidden disabled':'')+'>Save and check</button><span id="up-channel-saved" role="status"></span><button class="btn ghost" id="up-releases">Browse releases</button></div>'
     +'<div class="update-advanced-feedback"><div id="up-advanced-message" role="status" aria-live="polite"></div>'
     +'<div id="up-release-message" role="status" aria-live="polite"></div></div>'
     +'<p class="help" id="up-nightly-guidance" hidden></p>'
@@ -10438,7 +10440,7 @@ RENDER.update=async()=>{
       if(channelSelect.value===savedChannel)channelEdited=false;
     }
     d=data;
-    if(!channelSavePending&&!channelEdited&&channelSelect.value!==savedChannel){
+    if(!d.lxc_channel_switch&&!channelSavePending&&!channelEdited&&channelSelect.value!==savedChannel){
       channelSelect.value=savedChannel;
       resetReleaseList();
     }
@@ -10691,7 +10693,7 @@ RENDER.update=async()=>{
     }
   };
   function syncAdvancedActions(){
-    $('#up-channel-save').disabled=channelManaged()||operationBlocked()
+    $('#up-channel-save').disabled=browseOnly()||operationBlocked()
       ||!!$('#up-channel').selectedOptions?.[0]?.disabled;
     const restore=$('#up-pr-restore'), preview=$('#up-pr-apply');
     const previewBlocked=applyBlocked()||!validPreviewGuard(d.preview_request_guard);
@@ -10969,7 +10971,7 @@ RENDER.update=async()=>{
   const advancedSay=(text,bad,action)=>say(text,bad,bad?'#up-msg':'#up-advanced-message','',false,action);
   const previewSay=(text,bad,action)=>say(text,bad,'#up-preview-message','',false,action);
   $('#up-channel-save').onclick=async e=>{
-    if(!currentUpdate()||channelManaged()||operationBlocked())return;
+    if(!currentUpdate()||browseOnly()||operationBlocked())return;
     if($('#up-channel').selectedOptions?.[0]?.disabled)return;
     const action=beginGitHubAction();
     say('');
@@ -11279,7 +11281,7 @@ RENDER.update=async()=>{
   };
   const syncReleaseControl=()=>{
     const nightly=channelSelect.value==='nightly';
-    releaseButton.hidden=nightly||!!channelSelect.selectedOptions?.[0]?.disabled;
+    releaseButton.hidden=nightly||!channelSelect.value||!!channelSelect.selectedOptions?.[0]?.disabled;
     nightlyGuidance.hidden=!nightly;
     nightlyGuidance.textContent=d.lxc_channel_switch?'Select Nightly under Switch LXC channel, then click Check now.'
       :(d.settings?.update_channel==='nightly'?'Click Check now to look for a Nightly build.'

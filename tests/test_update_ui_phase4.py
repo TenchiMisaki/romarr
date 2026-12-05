@@ -3500,8 +3500,8 @@ await pending;
 return {calls,savingCalls,checkingCalls,result:$('#up-advanced-message').innerHTML,saved:$('#up-channel-saved').innerHTML,
   shells:[saving,checking,root.innerHTML]};
 """, _payload(
-        lxc_channel_switch=True, worker_reserved=False,
-        install={"kind":"none","method":"lxc","can_apply":False},
+        worker_reserved=False,
+        install={"kind":"git","can_apply":False},
         settings={"update_channel":"beta"},
         build={"type":"development","source_ref":"refs/pull/77/head",
                "source_repository":"TenchiMisaki/romarr","source_revision":"a"*40},
@@ -3512,8 +3512,38 @@ return {calls,savingCalls,checkingCalls,result:$('#up-advanced-message').innerHT
     assert "v1.21.0 is available." in result["result"]
     assert "Channel saved" in result["saved"]
     for shell in result["shells"]:
-        for control in ("up-channel-save", "up-releases", "up-pr-inspect", "up-lxc-check", "up-plugins"):
+        for control in ("up-channel-save", "up-releases", "up-pr-inspect", "up-plugins"):
             assert f'id="{control}"' in shell
+
+
+def test_lxc_advanced_channel_browses_releases_without_saving_settings():
+    result = _update_actions("""
+const requests=[];
+const j=async(url,options)=>{
+  if(url==='/api/v1/update')return data;
+  requests.push([url,options?.method||'GET']);
+  return {items:[]};
+};
+""", """
+const channel=$('#up-channel');
+channel.value='beta';
+channel.onchange();
+await click('#up-channel-save');
+await click('#up-releases');
+const markup=$('#page').innerHTML;
+const picker=id=>markup.split('id="'+id+'"')[1].split('</select>')[0];
+return {requests,heading:markup.includes('Browse Releases by Channel'),
+  label:markup.includes('<label for="up-channel">Release Channel</label>'),
+  saveHidden:markup.includes('id="up-channel-save" hidden disabled'),
+  advancedNightly:picker('up-channel').includes('value="nightly"'),
+  switchNightly:picker('up-lxc-channel').includes('value="nightly"')};
+""", _payload(lxc_channel_switch=True, worker_reserved=False))
+    assert result == {
+        "requests": [["/api/v1/update/releases?channel=beta", "GET"],
+                     ["/api/v1/update/releases?channel=alpha", "GET"]],
+        "heading": True, "label": True, "saveHidden": True,
+        "advancedNightly": False, "switchNightly": True,
+    }
 
 
 @pytest.mark.parametrize("ref,expected", [
