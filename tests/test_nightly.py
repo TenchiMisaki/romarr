@@ -239,6 +239,8 @@ def test_failed_nightly_check_reports_safe_details_in_romarr_logs(service, monke
     result = service.check_update(manual=True)
 
     assert result["state"] == "error"
+    assert result["message"] == "Update check failed"
+    assert service.update_status()["check_status"]["last_error"] == "Update check failed"
     messages = [row["message"] for row in service.logring.tail(level="WARNING")["items"]
                 if row["message"].startswith("Nightly update check failed")]
     assert messages == [

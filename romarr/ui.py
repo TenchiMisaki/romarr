@@ -10547,13 +10547,16 @@ RENDER.update=async()=>{
     const showDates=['nightly','alpha','beta','rc'].includes(channel);
     const latestDateMatches=!stale&&check.last_success_channel===channel
       &&(nightly?verified:release&&check.last_success_version===release);
-    const installedDate=buildDate(check.installed_build_date,check.installed_build_at);
+    const committedDate=publicationBuildDate(known?build.source_committed_at:'');
+    const checkedInstalledDate=buildDate(check.installed_build_date,check.installed_build_at);
+    const installedDate=checkedInstalledDate.label==='—'?committedDate:checkedInstalledDate;
     const checkedPreviewStamp=previewInstalledAt?.revision===build.source_revision?previewInstalledAt?.stamp:'';
     const installedPreviewStamp=checkedPreviewStamp||build.source_committed_at||'';
     const installedPreviewDate=buildDate(installedPreviewStamp.slice(0,10),installedPreviewStamp);
     const previewTarget=previewBuild&&latestPreview?.installed===build.source_revision?latestPreview:null;
-    const previewDates=pairedBuildDates(installedPreviewDate,previewTarget?.date,
-      build.source_revision,previewTarget?.revision);
+    const previewDates=previewTarget&&previewTarget.revision===build.source_revision
+      ?[esc(installedPreviewDate.label),esc(previewTarget.date.label)]
+      :pairedBuildDates(installedPreviewDate,previewTarget?.date,build.source_revision,previewTarget?.revision);
     const latestDate=buildDate(latestDateMatches?check.last_success_build_date:'',check.last_success_build_at);
     const installed=showDates?installedDate.label:displayStableVersion(installedVersion)||'—';
     const latest=showDates?latestDate.label:verifiedStableRelease?displayStableVersion(verifiedStableRelease)
@@ -11313,9 +11316,12 @@ RENDER.update=async()=>{
         await finishCheckFeedback(started);
         if(!currentUpdate())return;
         previewInstalledAt={revision:build.source_revision,stamp:result.installed_at};
-        latestPreview=result.state==='available'&&validSha(result.latest_revision)
-          ?{installed:build.source_revision,revision:result.latest_revision,
-            date:buildDate(result.latest_date,result.latest_at)}:null;
+        latestPreview=result.state==='current'
+          ?{installed:build.source_revision,revision:build.source_revision,
+            date:publicationBuildDate(result.installed_at||build.source_committed_at)}
+          :result.state==='available'&&validSha(result.latest_revision)
+            ?{installed:build.source_revision,revision:result.latest_revision,
+              date:buildDate(result.latest_date,result.latest_at)}:null;
         const label={available:'New Update Available',current:'Updates'}[result.state]||result.message;
         say(label,false,'#up-msg',result.state,false,action);
       }catch(error){

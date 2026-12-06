@@ -693,6 +693,18 @@ def test_nightly_comparison_uses_the_browser_calendar_day(locale, zone, installe
     assert f">{last_check}</time>" in html
 
 
+def test_nightly_installed_date_comes_from_build_before_checking(english_update_dates):
+    html = _update(_payload(
+        build={"type": "development", "source_repository": "BlizzHacker/romarr",
+               "source_ref": "refs/heads/main", "source_revision": "a"*40,
+               "source_committed_at": "2026-12-02T08:15:00Z"},
+        check_status={"state": "never_checked", "channel": "nightly"},
+        settings={"update_channel": "nightly"},
+    ))["html"]
+    assert "<span>Installed build date</span><strong>12/2/2026</strong>" in html
+    assert "<span>Latest build date</span><strong>—</strong>" in html
+
+
 def test_nightly_missing_metadata_does_not_make_release_current():
     """A failed or untrusted Nightly check remains visibly inconclusive."""
     html = _update(_payload(

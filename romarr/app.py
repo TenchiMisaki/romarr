@@ -9995,6 +9995,8 @@ class ROMarr:
                 state, reason = verdict["state"], verdict["reason"]
                 if verdict.get("error"):
                     log.warning("Nightly update check failed: %s (%s)", verdict["error"], reason)
+                public_error = ("Update check failed" if reason == "request_failed"
+                                else verdict.get("error", ""))
                 latest_date = verdict.get("build_date", "")
                 installed_date = verdict.get("installed_build_date", "") or build.get("source_committed_at", "")
                 if state == "current":
@@ -10007,12 +10009,12 @@ class ROMarr:
                     state, reason, checked_channel=channel,
                     checked_revision=running,
                     latest_revision=verdict.get("latest_revision", ""),
-                    error=verdict.get("error", ""), request_id=request_id,
+                    error=public_error, request_id=request_id,
                     build_date=latest_date,
                     installed_build_date=installed_date)
                 message = ("new Nightly available" if state == "available" else
                            "Nightly is up to date" if state == "current" else
-                           verdict.get("error") or "could not verify Nightly update availability")
+                           public_error or "could not verify Nightly update availability")
                 result = {"ok": state != "error", "state": state, "reason": reason,
                           "indeterminate": state not in ("available", "current"),
                           "latest_revision": verdict.get("latest_revision", ""),
