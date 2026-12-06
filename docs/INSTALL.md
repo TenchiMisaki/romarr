@@ -290,6 +290,9 @@ with `root_squash`, that is the thing to know.
 
 ## Home Assistant
 
+Update the ROMarr app through Home Assistant's app manager.
+
+
 *Settings → Add-ons → Add-on Store → ⋮ → Repositories*, add
 `https://github.com/BlizzHacker/romarr`, install **ROMarr**.
 
@@ -303,6 +306,17 @@ page even if it is not in the schema.
 Set `romarr_password` before starting. ROMs default to `/media/roms`, which is
 Home Assistant's `media` share — where a RomM or Jellyfin add-on can also see
 them.
+
+---
+
+## TrueNAS SCALE Apps
+
+When deploying the ROMarr image through TrueNAS Apps, set
+`ROMARR_INSTALL_METHOD=truenas` in the app's environment to show TrueNAS update
+guidance in ROMarr. Check for an update in **Apps → Installed → ROMarr**.
+For a custom app pinned to an image tag, update the image setting in its TrueNAS
+configuration. Deployments that only mount TrueNAS storage use the update
+instructions for their own installation method.
 
 ---
 
