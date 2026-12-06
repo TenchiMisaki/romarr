@@ -2110,7 +2110,7 @@ RENDER.hub=async()=>{
       +'<button class="btn" id="exo-dry">Preview / Dry-Run (check dosbox.conf)</button>'
       +'<button class="btn ghost" id="exo-run">Repackage eXoDOS ZIPs</button>'
       +'<a class="btn ghost" href="https://github.com/derkommutator/eXo2romm" target="_blank" rel="noopener">Upstream: derkommutator/eXo2romm</a>'
-      +'<a class="btn ghost" href="https://github.com/BlizzHacker/rom-hub-exo2romm" target="_blank" rel="noopener">ROM Hub Plugin Repo</a>'
+      +'<a class="btn ghost" href="https://git.romarr.app/romarr/rom-hub-exo2romm" target="_blank" rel="noopener">ROM Hub Plugin Repo</a>'
       +'</div>'
       +'<div id="exo-msg"></div></div>'
       +'<div class="panels">'
@@ -5539,7 +5539,7 @@ RENDER.stats=async()=>{
     <details class="adv"><summary>Advanced maintenance: Library audit &amp; Fix existing filenames</summary>
     <div class="card"><h3>Library audit</h3>
       <p class="help">Verify what is already on the shelf: every file hashed
-        against your DATs — <b>bad dump</b> means right size, wrong bytes
+        against your DATs — <b>bad dump</b> means the checksums conflict
         (bit rot or tampering) — and byte-identical duplicates found by
         hash. ZIP, ZIPX, 7z and RAR are read in place, including disc tracks
         and multi-file sets. 7z and RAR require libarchive bsdtar. One platform per run.</p>
@@ -6505,6 +6505,8 @@ RENDER.media=()=>settingsPage('Media Management',
   'Where imported ROMs are filed. This must be the same path your library server scans.',
   fld('library_path','ROM library root',SETTINGS.library_path)
   +fld('dat_path','DAT directory',SETTINGS.dat_path||'')
+  +fld('decompress_path','Decompression folder',SETTINGS.decompress_path||'')
+  +'<p class="dim">Folder scanned by the Decompress task. Use a path ROMarr can access.</p>'
   +sel('library_layout','Folder structure',
      [['flat','Structure A — platform/rom'],['nested','Structure B — platform/roms/rom']],
      SETTINGS.library_layout||'flat',
@@ -6688,6 +6690,7 @@ RENDER.profiles=async()=>{
       ?rawGlobalMax
       :(rawPlatMax||(platInfo?(rawGlobalMax>0?Math.min(platInfo.max_size_mb,rawGlobalMax):platInfo.max_size_mb):rawGlobalMax));
     const minSeeders=getVal('min_seeders',1);
+    const protocol=(!isGlobal&&!(overrides||{}).preferred_protocol)?'':getVal('preferred_protocol','auto');
     const usenetMinAge=getVal('usenet_minimum_age_minutes',0);
     const usenetRetention=getVal('usenet_retention_days',0);
     const sizePref=getVal('size_preference','auto');
@@ -6787,6 +6790,16 @@ RENDER.profiles=async()=>{
           </div>
         </div>
         <div style="flex:1;min-width:260px">
+          <div class="field">
+            <label for="prof-protocol">Download protocol preference</label>
+            <select id="prof-protocol">
+              ${isGlobal?'':'<option value=""'+(protocol===''?' selected':'')+'>Use global setting</option>'}
+              <option value="auto"${protocol==='auto'?' selected':''}>Rank by score</option>
+              <option value="usenet"${protocol==='usenet'?' selected':''}>Prefer Usenet</option>
+              <option value="torrent"${protocol==='torrent'?' selected':''}>Prefer torrents</option>
+            </select>
+            <small>Use the other protocol when no preferred release qualifies.</small>
+          </div>
           <div class="field">
             <label>Usenet Minimum Age (minutes)</label>
             <input type="number" min="0" id="prof-usenet-min-age" value="${esc(usenetMinAge)}" placeholder="0">
@@ -6953,6 +6966,7 @@ RENDER.profiles=async()=>{
         patch.min_size_mb=minSz;
         patch.max_size_mb=maxSz;
         patch.min_seeders=seeders;
+        patch.preferred_protocol=$('#prof-protocol').value;
         patch.usenet_minimum_age_minutes=usenetAge;
         patch.usenet_retention_days=usenetKeep;
         patch.size_preference=sPref;
@@ -6973,6 +6987,7 @@ RENDER.profiles=async()=>{
           min_size_mb:minSz,
           max_size_mb:maxSz,
           min_seeders:seeders,
+          preferred_protocol:$('#prof-protocol').value,
           usenet_minimum_age_minutes:usenetAge,
           usenet_retention_days:usenetKeep,
           size_preference:sPref,
@@ -7443,7 +7458,7 @@ RENDER.general=async()=>{
        placeholder="git.example.com, forge.example.org">
      <div style="color:var(--dim);font-size:11.5px;margin-top:4px">
        Plugins install from GitHub, GitLab, Codeberg, sourcehut, Bitbucket,
-       git.moveweight.com and git.romarr.app. Add the host of your own git forge here, comma separated.
+       git.moveweight.com, git.romarr.app, git.blizzhackers.net and git.blizzhackers.com. Add the host of your own git forge here, comma separated.
        Only https sources are accepted.</div></div>`
   +`<div class="field"><label>GitHub token for ROM Hub plugins</label>
      <input type="password" data-k="_github_token" autocomplete="new-password" maxlength="255"
@@ -8878,7 +8893,14 @@ RENDER.setup=async()=>{
       +added(state.libraries)
       +'<div class="row">'+action('setup-folder','Use a folder')+action('setup-library','Connect a library server')+'</div>'
       +'<p class="help">Choose the path ROMarr can see, such as <code>/roms</code>. If you use Docker, mount your ROM folder into the container first. Use <b>Test</b> in the form to check the path before saving.</p>'
-      +'<p class="help">You can preview files in <a href="#manualimport">Manual Import</a> before copying them into your library. Review the platform and destination first. DAT-verified single files can use the canonical name; multi-file disc sets keep their referenced filenames.</p>';
+      +'<p class="help">You can preview files in <a href="#manualimport">Manual Import</a> before copying them into your library. Review the platform and destination first. DAT-verified single files can use the canonical name; multi-file disc sets keep their referenced filenames.</p>'
+      +'<h4 style="margin-top:20px">New to RomM? Set up a beautiful self-hosted library</h4>'
+      +'<p class="help"><b><a href="https://romm.app" target="_blank" rel="noopener">RomM</a></b> is an open-source, self-hosted ROM manager and browser player that pairs seamlessly with ROMarr. Every verified game you organize can trigger a RomM library scan automatically with box art, metadata, saves, and handheld companions (Argosy, Grout, Playnite). <i>ROMarr is an independent community tool and is not affiliated with or endorsed by the RomM team.</i></p>'
+      +'<div class="row" style="flex-wrap:wrap;gap:8px;margin-top:8px">'
+      +'<a class="btn ghost" href="https://docs.romm.app/latest/Getting-Started/Quick-Start-Guide/" target="_blank" rel="noopener">RomM Quick-Start Setup Guide</a>'
+      +'<a class="btn ghost" href="https://github.com/rommapp/romm" target="_blank" rel="noopener">RomM on GitHub</a>'
+      +'<a class="btn ghost" href="https://docs.romm.app/latest/ecosystem/" target="_blank" rel="noopener">RomM Ecosystem Apps</a>'
+      +'</div>';
   }else if(active===2){
     content='<h3>Choose what downloads your files</h3><p class="help">Download on the ROMarr host, or connect an app you already run. Choose the protocol your source provides.</p>'
       +added(state.download_clients)
@@ -8905,9 +8927,18 @@ RENDER.setup=async()=>{
       +'<div id="setup-dat-state">'+setupDatState(state)+'</div>'
       +'<div class="field"><label for="setup-dat-path">Folder containing your DAT files</label><input id="setup-dat-path" value="'+esc(state.dat_path)+'" placeholder="/dats"></div>'
       +action('setup-dats','Check and load DATs')+'<div id="setup-dat-result" role="status" class="testline"></div>'
-      +'<h4 style="margin-top:22px">Explore ROM Hub</h4><p class="help">ROM Hub is the plugin catalogue. Plugins can add supported search sources and download tools. Open a plugin’s details to check what it needs before installing.</p>'
-      +'<a class="btn ghost" href="#hub">Browse ROM Hub plugins</a>'
-      +(!state.hub_available?'<p class="help">ROM Hub is not available in this installation. The Plugins page explains how to add it; your folder and indexer setup can still work.</p>':'');
+      +'<h4 style="margin-top:22px">Connect Your Plugins (Self-Hosted Forges)</h4>'
+      +'<p class="help"><b>ROMarr ships completely independent</b> with zero preinstalled plugins. Plugin repositories are hosted on dedicated self-hosted Git forges (<code>git.romarr.app</code>, <code>git.moveweight.com</code>, and <code>git.blizzhackers.net</code>) so your sources stay independent, fast, and always available.</p>'
+      +(state.hub_available
+        ?'<div class="row" style="flex-wrap:wrap;gap:8px;margin:10px 0">'
+          +'<button class="btn" id="setup-starter-plugins">1-Click Connect Official Forge &amp; Install Starter Plugins</button>'
+          +'<button class="btn ghost" id="setup-community-forges">Connect Community &amp; Unofficial Catalogs</button>'
+          +'<a class="btn ghost" href="#hub">Browse ROM Hub plugins</a>'
+          +'</div>'
+          +'<div id="setup-hub-result" role="status" class="testline"></div>'
+          +'<p class="help"><b>Official starter pack</b> connects <code>git.romarr.app</code> and installs 5 freeware/homebrew sources (Archive.org, Homebrew Hub, Libretro Content, ScummVM Freeware, Universal-DB). <b>Community &amp; Unofficial catalogs</b> adds the MoveWeight, BlizzHackers, and Unofficial listings (all 60 plugins, including separated downloaders). See the <a href="https://github.com/BlizzHacker/rom-hub/wiki/Unofficial-search-plugins" target="_blank" rel="noopener">Unofficial Plugins Wiki</a> or <a href="https://romarr.app/#plugin-contact" target="_blank" rel="noopener">contact the maintainer</a>.</p>'
+        :'<a class="btn ghost" href="#hub">Browse ROM Hub plugins</a>'
+          +'<p class="help">ROM Hub is not available in this installation. The Plugins page explains how to add it; your folder and indexer setup can still work.</p>');
   }else{
     content='<h3>Choose your first small task</h3><p class="help">You’re ready to try one small task. Finishing this guide saves your choices; check History after your first import to confirm it worked. You can reopen this guide from <b>Settings → Setup Guide</b> whenever you need it.</p>'
       +(SETUP.mode==='organize'
@@ -8978,6 +9009,36 @@ RENDER.setup=async()=>{
     else toast('Could not enable built-in clients: '+errs.join('; '));
     if(btn)btn.disabled=false;
     saved();
+  });
+  bind('setup-starter-plugins',async()=>{
+    const btn=$('#setup-starter-plugins'),out=$('#setup-hub-result');
+    if(btn)btn.disabled=true;
+    if(out)out.textContent='Connecting git.romarr.app and installing starter plugins...';
+    const r=await j('/api/v1/hub/starter-pack',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'}).catch(e=>({ok:false,error:e.message||'Request failed'}));
+    if(btn)btn.disabled=false;
+    if(r.ok){
+      const count=Object.keys(r.results||{}).length;
+      if(out)out.textContent='Connected git.romarr.app and ready ('+count+' starter plugins verified).';
+      toast('Connected official forge & installed starter plugins');
+    }else{
+      if(out)out.textContent=r.error||'Could not install starter plugins';
+      toast(r.error||'Starter plugin setup failed');
+    }
+  });
+  bind('setup-community-forges',async()=>{
+    const btn=$('#setup-community-forges'),out=$('#setup-hub-result');
+    if(btn)btn.disabled=true;
+    if(out)out.textContent='Connecting MoveWeight, BlizzHackers, and Unofficial catalogs...';
+    const r=await j('/api/v1/hub/catalog/preset',{method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({presets:['romarr','unofficial','moveweight','blizzhackers']})}).catch(e=>({ok:false,error:e.message||'Request failed'}));
+    if(btn)btn.disabled=false;
+    if(r.ok){
+      if(out)out.textContent='Connected all self-hosted forge catalogs (git.romarr.app, git.moveweight.com, git.blizzhackers.net). Open Plugins to browse all 60.';
+      toast('Connected community & unofficial forge catalogs');
+    }else{
+      if(out)out.textContent=r.error||'Could not connect catalogs';
+      toast(r.error||'Catalog connection failed');
+    }
   });
   bind('setup-newznab',()=>editItem('indexer',{type:'newznab'},saved));
   bind('setup-prowlarr',()=>editItem('indexer',{type:'prowlarr'},saved));
@@ -9741,29 +9802,38 @@ RENDER.manualimport=async()=>{
     }
   }
 
-  $('#miscan').onclick=async()=>{
+  const miView=typeof pageVersion==='number'?pageVersion:null;
+  let miScanId=0;
+  const miPageSize=200;
+  async function scanPage(path, offset){
+    const run=++miScanId;
     const out=$('#mires');
     out.innerHTML='<div class="empty">Scanning…</div>';
     let d;
     try{
-      const r=await fetch('/api/v1/manualimport?path='+encodeURIComponent($('#mipath').value));
+      const params=new URLSearchParams({path,offset,limit:miPageSize});
+      const r=await fetch('/api/v1/manualimport?'+params);
       const text=await r.text();
       try{ d=JSON.parse(text); }catch(_){ d={error:'Scan failed (HTTP '+r.status+'): '+(text.slice(0,200)||r.statusText||'empty response')}; }
       if(!r.ok && !d.error) d.error='Scan failed (HTTP '+r.status+' '+r.statusText+')';
     }catch(err){
       d={error:'Scan request failed: '+(err&&err.message?err.message:String(err))};
     }
+    if(run!==miScanId||(miView!==null&&miView!==pageVersion)||!out.isConnected)return;
     if(d.error){out.innerHTML='<div class="panel-note panel-warn">'+esc(d.error)+'</div>';return;}
     const c=d.candidates||[];
     const warns=Array.isArray(d.warnings)&&d.warnings.length
       ? '<div class="panel-note panel-warn">'+d.warnings.map(w=>esc(w)).join('<br>')+'</div>' : '';
-    out.innerHTML=warns+'<p class="help">'+c.length+' importable, '+(d.skipped||0)+' skipped.</p>'
+    out.innerHTML=warns+'<p class="help">'+(c.length?'Showing '+(offset+1)+'–'+(offset+c.length):'No results on this page')+'</p>'
+      +'<div class="row" style="margin-bottom:10px">'
+      +(offset?'<button class="btn ghost" id="miprev">Previous page</button>':'')
+      +(d.next_offset!=null?'<button class="btn ghost" id="minext">Next page</button>':'')+'</div>'
       +(c.length
         ?'<div class="row" style="margin-bottom:10px">'
-         +'<button class="btn ghost" id="miall">Import everything verified</button></div>'
+         +'<button class="btn ghost" id="miall">Import verified files on this page</button></div>'
          +'<table><thead><tr><th>File</th><th>Platform</th><th>Why</th>'
          +'<th>DAT</th><th></th><th></th></tr></thead><tbody>'
-         +c.slice(0,200).map(x=>'<tr data-path="'+esc(x.path||'')+'" '
+         +c.map(x=>'<tr data-path="'+esc(x.path||'')+'" '
            +'data-verdict="'+esc(x.verdict)+'">'
            +'<td>'+esc(x.filename)+'</td>'
            +'<td><select class="mi-pf">'+opts(x.platform)+'</select></td>'
@@ -9775,6 +9845,9 @@ RENDER.manualimport=async()=>{
         :'<div class="empty-cat"><b>Nothing importable there</b>'
          +'Check the path, or that the files carry extensions ROMarr knows.</div>');
 
+    const prev=out.querySelector('#miprev'), next=out.querySelector('#minext');
+    if(prev)prev.onclick=()=>scanPage(path,Math.max(0,offset-miPageSize));
+    if(next)next.onclick=()=>scanPage(path,d.next_offset);
     out.querySelectorAll('.mi-pf').forEach(el=>enhancePlatformSelect(el));
     out.querySelectorAll('tbody tr').forEach(row=>{
       const btn=row.querySelector('.mi-go');
@@ -9790,7 +9863,8 @@ RENDER.manualimport=async()=>{
       }
       all.disabled=false;
     };
-  };
+  }
+  $('#miscan').onclick=()=>scanPage($('#mipath').value,0);
 };
 
 
@@ -9870,7 +9944,7 @@ RENDER.tasks=async()=>{
      +'on the ROM Hub page, and RAR sets and multi-file archives are extracted by '
      +'ROMarr itself. Every output is verified against the DATs, and originals are '
      +'deleted only when they verified and the API call asked for it. Needs '
-     +'decompress_path set in settings.',null]];
+     +'<a href="#media">Decompression folder</a> set under Media Management.',null]];
   $('#page').innerHTML=`<div class="card"><h3>Tasks</h3>
     <p class="help">The service runs these on its own clock &mdash; intervals live
       under Settings &rarr; General. Run starts one now regardless.</p>

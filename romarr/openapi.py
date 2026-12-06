@@ -194,7 +194,7 @@ DESCRIPTIONS: dict[str, tuple[str, str]] = {
     "/api/v1/audit/renames/rollback": ("POST", "Restore a verified rename journal without overwriting existing files."),
     "/api/v1/audit/quarantine/move": ("POST", "Re-hash and move selected byte-identical duplicates into same-volume quarantine."),
     "/api/v1/audit/restore": ("POST", "Restore one quarantined duplicate with collision and hash checks."),
-    "/api/v1/manualimport": ("GET", "Scan a directory for files ROMarr could adopt."),
+    "/api/v1/manualimport": ("GET", "Scan a directory for files ROMarr could adopt. Use offset and limit (1–2000), then pass next_offset to continue."),
     "/api/v1/backup": ("GET", "A restorable snapshot. Credentials are stripped "
                               "unless ?secrets=1."),
     "/api/v1/restore": ("POST", "Restore a backup."),
@@ -265,6 +265,8 @@ DESCRIPTIONS: dict[str, tuple[str, str]] = {
                                            "plugin source hosts, then install it "
                                            "through ROM Hub. Reports the actual "
                                            "installer outcome; requires authentication."),
+    "/api/v1/hub/catalog/preset": ("POST", "Register named self-hosted ROM Hub forge catalogs (romarr, unofficial, moveweight, blizzhackers)."),
+    "/api/v1/hub/starter-pack": ("POST", "Operator-triggered 1-click setup: connect git.romarr.app and install the 5 open-source starter plugins."),
     "/api/v1/hub/submit": ("POST", "Validate a catalogue submission and return "
                                    "a link. ROMarr does not post it."),
     "/api/v1/capture": ("POST", "Catalogue rows captured by the browser "

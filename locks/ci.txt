@@ -1311,8 +1311,8 @@ requests==2.34.2 \
     # via
     #   -r locks/../requirements.txt
     #   python-socketio
-rom-hub @ https://github.com/BlizzHacker/rom-hub/archive/4923837163ac0ec948701e6759cfc93781a89362.tar.gz \
-    --hash=sha256:219e4619e68c69a306f6fcf1a706b98a7e9a5aa844aaab91d652b403dfb1882e
+rom-hub @ https://github.com/BlizzHacker/rom-hub/archive/dbff3aeb8be2cdd0fa2b367d4b591bdca6f39056.tar.gz \
+    --hash=sha256:1948d7f28eb046b35a174751236742311676058ab7fcc425edcd4b34b74cb4ce
     # via -r locks/ci.in
 rpds-py==2026.9.1 \
     --hash=sha256:00ba2d8c7dd4ee537978ddf4b3fbd712bef2d8751603f7f3146b3f4287768e25 \

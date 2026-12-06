@@ -1604,7 +1604,7 @@ def import_rom(download: Path, platform: Platform, library_root: Path, *,
                package_folders: bool = False, game_title: str = "",
                package_roles: dict[str, str] | None = None,
                expected_destinations: dict[str, str] | None = None,
-               previously_imported_paths=()) -> list[ImportResult]:
+               previously_imported_paths=(), disc_client=None) -> list[ImportResult]:
     """Place every ROM from a finished download into the library.
 
     A cartridge zip may hold several games (a 3-in-1 collection, a bundle)
@@ -1662,7 +1662,8 @@ def import_rom(download: Path, platform: Platform, library_root: Path, *,
             switch_extras=switch_extras, package_folders=package_folders,
             game_title=game_title, package_roles=package_roles,
             expected_destinations=expected_destinations,
-            previously_imported_paths=previously_imported_paths)
+            previously_imported_paths=previously_imported_paths,
+            disc_client=disc_client)
     finally:
         source.close()
 
@@ -1677,7 +1678,7 @@ def _import_rom_from_source(source, candidates, chosen_sets, download, platform,
                             hash_index=None, duplicate_roots=(),
                             switch_extras=False, package_folders=False, game_title="",
                             package_roles=None, expected_destinations=None,
-                            previously_imported_paths=()):
+                            previously_imported_paths=(), disc_client=None):
     """Finish import while the validated source and its scratch ZIPs remain open."""
     if selected_primaries is not None:
         selected = set(selected_primaries)
@@ -1732,6 +1733,13 @@ def _import_rom_from_source(source, candidates, chosen_sets, download, platform,
             # Legacy imports retain their historic first-match DAT behavior.
             verdict = (assessment.verification if assessment is not None
                        else verify_set(source, chosen.members, dats))
+            if (assessment is None and verdict.status != VERIFIED and not chosen.is_multi_file
+                    and isinstance(source, _PathSource)):
+                from .compressatorium import DOLPHIN_CONTAINERS, DOLPHIN_PLATFORMS, verify_dolphin_image
+                if (platform.slug in DOLPHIN_PLATFORMS
+                        and Path(chosen.primary).suffix.lower() in DOLPHIN_CONTAINERS):
+                    disc_path = source.path if source.path.is_file() else source.path / chosen.primary
+                    verdict = verify_dolphin_image(disc_path, dats, disc_client) or verdict
         except (OSError, ValueError, zipfile.BadZipFile, RuntimeError, subprocess.SubprocessError) as exc:
             results.append(ImportResult(False, None, f"verification failed: {exc}"))
             continue

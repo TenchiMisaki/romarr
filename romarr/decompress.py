@@ -268,6 +268,31 @@ def plan(work: Work) -> DecompressItem:
 
 # ----------------------------------------------------------- verification --
 
+def _cue_tracks(path: Path) -> tuple[Path, ...]:
+    """Read only track names contained in the sheet's own directory."""
+    from .selection import _cue_and_gdi_names
+
+    with path.open("rb") as sheet:
+        raw = sheet.read(256 * 1024 + 1)
+    if len(raw) > 256 * 1024:
+        raise ValueError("cue sheet is too large")
+    root = path.parent.resolve()
+    tracks = []
+    for name in _cue_and_gdi_names(raw.decode("utf-8-sig", errors="replace")):
+        relative = Path(name.replace(chr(92), "/"))
+        if relative.is_absolute() or ".." in relative.parts or ":" in name:
+            raise ValueError("cue track is outside the output directory")
+        track = root / relative
+        if (track.suffix.lower() in {".cue", ".gdi", ".m3u"}
+                or not track.resolve().is_relative_to(root)):
+            raise ValueError("cue track is outside the output directory")
+        tracks.append(track)
+    if not tracks:
+        raise ValueError("cue sheet does not list any tracks")
+    return tuple(tracks)
+
+
+
 def _output_files(output_path: str, published_files=()) -> list[str]:
     """Every regular file this job published.
 
@@ -281,6 +306,10 @@ def _output_files(output_path: str, published_files=()) -> list[str]:
     if out.is_symlink():
         return []
     published: set[Path] = set()
+    destination = (out if out.is_dir() else out.parent).resolve()
+    for value in published_files:
+        if isinstance(value, (str, Path)) and not Path(value).resolve().is_relative_to(destination):
+            raise ValueError("conversion reported an output outside its destination")
     if out.is_file():
         files = [out]
         job_root = out.parent.resolve()
@@ -385,7 +414,8 @@ def _verify_outputs(files: list[str], dats: DatIndex,
     """Check every decompressed file against the DATs.
 
     Returns (status, detail) where status is "verified", "bad-dump" or
-    "unknown". Verified means EVERY output matched a DAT entry. The service's
+    "unknown". Payloads must match a DAT; CUE metadata must name exactly
+    the tracks inspected, regardless of the sheet's line endings. The service's
     own /api/dat/match, when a service is in use, is consulted as a second
     opinion for each file, which is what catches CHD and Dolphin outputs
     whose hashes are embedded in the container rather than being a plain
@@ -395,11 +425,23 @@ def _verify_outputs(files: list[str], dats: DatIndex,
         return UNKNOWN, "no output files produced"
     worst = VERIFIED
     details: list[str] = []
+    outputs = {Path(fpath).resolve() for fpath in files}
     for fpath in files:
         p = Path(fpath)
         if not p.is_file():
             worst = BAD_DUMP
             details.append(f"output missing: {fpath}")
+            continue
+        if p.suffix.lower() == ".cue":
+            try:
+                tracks = _cue_tracks(p)
+                if not all(track.resolve() in outputs for track in tracks):
+                    raise ValueError("cue references tracks missing from this job")
+            except (OSError, ValueError) as err:
+                worst = BAD_DUMP
+                details.append(f"{p.name}: {err}")
+            else:
+                details.append(f"{p.name}: checked {len(tracks)} track references")
             continue
         matched = False
         detail = ""
@@ -669,8 +711,9 @@ def _record_job(item: DecompressItem, status: JobResult | None,
                 log.warning("decompress: job %s returned an output outside its isolated directory",
                             item.job_id)
                 return
+            output_root = resolved_output if resolved_output.is_dir() else resolved_output.parent
             published_files = []
-            for candidate in stage.rglob("*"):
+            for candidate in output_root.rglob("*"):
                 if candidate.is_symlink() or not candidate.is_file():
                     continue
                 try:
@@ -680,7 +723,16 @@ def _record_job(item: DecompressItem, status: JobResult | None,
                 published_files.append(str(candidate))
             item.output_files = _output_files(str(resolved_output), published_files)
         else:
-            item.output_files = _output_files(status.output_path)
+            try:
+                output_root = output if output.is_dir() else output.parent
+                reported = tuple(str(path if path.is_absolute() else output_root / path)
+                                 for path in map(Path, status.output_files or ()))
+                item.output_files = _output_files(status.output_path, reported)
+            except (OSError, ValueError) as err:
+                item.status = "failed"
+                item.error = f"could not inspect conversion outputs: {err}"
+                report.failed += 1
+                return
         if not item.output_files:
             item.status = "failed"
             item.error = "completed job produced no usable output files"

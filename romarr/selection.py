@@ -1515,6 +1515,14 @@ def package_class(release: Release, wanted: str, platform: Platform | None) -> s
     return describe_parts(held_parts(release.title, wanted, platform.slug))
 
 
+def protocol_rank(release: Release, profile) -> int:
+    """Defer the other download protocol after normal release eligibility checks."""
+    preferred = getattr(profile, "preferred_protocol", "auto")
+    return int(preferred in ("torrent", "usenet")
+               and release.protocol in ("torrent", "usenet")
+               and release.protocol != preferred)
+
+
 def best_release(releases: list[Release], wanted: str,
                  platform: Platform | None = None, *,
                  profile=None, blocklist=None, parts=None,
@@ -1531,20 +1539,22 @@ def best_release(releases: list[Release], wanted: str,
             ranked.append((coverage, verdict.points, release))
     if not ranked:
         return None
-    # Sort by score, then break the tie on size -- according to profile.size_preference
-    # or the medium's default.
+    if getattr(profile, "preferred_protocol", "auto") in ("usenet", "torrent"):
+        # A release without a download link cannot prevent a usable fallback.
+        ranked = [entry for entry in ranked if entry[2].download_url] or ranked
+    # Prefer requested package coverage, then protocol, score and size.
     size_pref = (getattr(profile, "size_preference", "") or "auto").lower() if profile else "auto"
     if size_pref == "smaller":
-        ranked.sort(key=lambda pair: (-pair[0], -pair[1], pair[2].size))
+        ranked.sort(key=lambda pair: (-pair[0], protocol_rank(pair[2], profile), -pair[1], pair[2].size))
     elif size_pref == "larger":
-        ranked.sort(key=lambda pair: (-pair[0], -pair[1], -pair[2].size))
+        ranked.sort(key=lambda pair: (-pair[0], protocol_rank(pair[2], profile), -pair[1], -pair[2].size))
     elif size_pref == "none":
-        ranked.sort(key=lambda pair: (-pair[0], -pair[1]))
+        ranked.sort(key=lambda pair: (-pair[0], protocol_rank(pair[2], profile), -pair[1]))
     else:
         if platform is not None and platform.is_disc:
-            ranked.sort(key=lambda pair: (-pair[0], -pair[1], -pair[2].size))
+            ranked.sort(key=lambda pair: (-pair[0], protocol_rank(pair[2], profile), -pair[1], -pair[2].size))
         else:
-            ranked.sort(key=lambda pair: (-pair[0], -pair[1], pair[2].size))
+            ranked.sort(key=lambda pair: (-pair[0], protocol_rank(pair[2], profile), -pair[1], pair[2].size))
     return ranked[0][2]
 
 
