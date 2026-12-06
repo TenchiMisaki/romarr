@@ -100,6 +100,7 @@ def _check_docker_build_steps(workflow):
         "ROMARR_SOURCE_REF": "${{ github.ref }}",
         "ROMARR_SOURCE_REVISION": "${{ github.sha }}",
         "ROMARR_SOURCE_REPOSITORY": "${{ github.repository }}",
+        "ROMARR_SOURCE_COMMITTED_AT": "${{ steps.source.outputs.committed_at }}",
     }
     build_roles = set()
     # Every list-item key can start a workflow step (including 'if' or 'uses').
@@ -156,7 +157,7 @@ def test_build_arguments_are_in_both_images_and_every_publish_leg():
     for dockerfile in ("Dockerfile", "Dockerfile.browser"):
         source = (ROOT / dockerfile).read_text()
         for name in ("ROMARR_BUILD_KIND", "ROMARR_SOURCE_REF",
-                     "ROMARR_SOURCE_REVISION", "ROMARR_SOURCE_REPOSITORY"):
+                     "ROMARR_SOURCE_REVISION", "ROMARR_SOURCE_REPOSITORY", "ROMARR_SOURCE_COMMITTED_AT"):
             assert "ARG " + name in source
         assert "_build_info.py" in source
     _check_docker_build_steps((ROOT / ".github/workflows/docker.yml").read_text())
@@ -176,6 +177,7 @@ def test_docker_build_step_validator_rejects_misconfigured_steps():
             ROMARR_SOURCE_REF=${{ github.ref }}
             ROMARR_SOURCE_REVISION=${{ github.sha }}
             ROMARR_SOURCE_REPOSITORY=${{ github.repository }}
+            ROMARR_SOURCE_COMMITTED_AT=${{ steps.source.outputs.committed_at }}
 """
     anchor = "\n  image-browser:\n"
     assert workflow.count(anchor) == 1
@@ -331,6 +333,7 @@ def test_docker_smoke_enforces_expected_build_identity():
         "source_ref": ("EXPECTED_SOURCE_REF", "GITHUB_REF"),
         "source_revision": ("EXPECTED_SOURCE_REVISION", "GITHUB_SHA"),
         "source_repository": ("EXPECTED_SOURCE_REPOSITORY", "GITHUB_REPOSITORY"),
+        "source_committed_at": ("EXPECTED_SOURCE_COMMITTED_AT", "SOURCE_COMMITTED_AT"),
     }
     for field, (expected, github_env) in checks.items():
         assert workflow.count(f'b["{field}"] == os.environ["{expected}"]') == 2
