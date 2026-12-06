@@ -863,6 +863,37 @@ html:not(.sidebar-ready):has(#fallback-accent-5:checked){--accent:#7bd88f;}
 #up-release-list .update-plugin-details-box :is(.update-release-items,.help){margin:0 0 8px}
 .update-plugin-version-label{display:inline-block;max-width:100%}
 .update-plugin-status-label{display:inline-flex;align-items:center;gap:5px}
+
+/* The plugin card adapts to its own width, including split-screen windows. */
+@container (max-width:42rem){
+  .update-plugins .update-plugin-table :is(table,tbody){display:block;width:100%}
+  .update-plugins .update-plugin-table thead{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+  .update-plugins .update-plugin-table tbody tr{
+    display:grid;grid-template-columns:minmax(0,1fr) minmax(0,max-content) auto;gap:2px 12px;
+    align-items:center;padding:8px 0
+  }
+  .update-plugins .update-plugin-table tbody tr:not(:last-child){border-bottom:1px solid var(--line)}
+  .update-plugins .update-plugin-table tbody td{display:block;min-width:0;padding:2px 0;border:0;text-align:start}
+  .update-plugins .update-plugin-table tbody td[data-label]::before{content:attr(data-label) ": ";color:var(--fg-2)}
+  .update-plugins .update-plugin-table tbody td:nth-child(2){grid-column:1;grid-row:2}
+  .update-plugins .update-plugin-table tbody td.update-plugin-status{grid-column:2;grid-row:1/3;text-align:end}
+  .update-plugins .update-plugin-status-label{max-width:100%;transform:none}
+  .update-plugins .update-plugin-table td.update-plugin-details-cell{grid-column:3;grid-row:1/3;text-align:end}
+  .update-plugins .update-plugin-table td.update-plugin-details-cell:has(.update-plugin-details-box:not([hidden])){
+    grid-column:1/-1;grid-row:3
+  }
+  .update-plugins .update-plugin-details-box{max-width:none;margin-inline:0}
+}
+@container (max-width:25rem){
+  .update-plugins .update-plugin-table tbody tr{grid-template-columns:minmax(0,1fr) auto}
+  .update-plugins .update-plugin-table tbody td:nth-child(-n+2){grid-column:1/-1}
+  .update-plugins .update-plugin-table tbody td.update-plugin-status{grid-column:1;grid-row:3;text-align:start}
+  .update-plugins .update-plugin-table td.update-plugin-details-cell{grid-column:2;grid-row:3}
+  .update-plugins .update-plugin-table td.update-plugin-details-cell:has(.update-plugin-details-box:not([hidden])){grid-row:4}
+}
+body:has(#chat-dock-fab-wrap:not([hidden])) #page:has(.update-overview){
+  padding-block-end:max(138px,calc(120px + env(safe-area-inset-bottom)))
+}
 @media(min-width:621px){
   .update-plugin-status-heading>span{display:inline-block}
   :is(.update-plugin-status-heading>span,.update-plugin-status-label){
