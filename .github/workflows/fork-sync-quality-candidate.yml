@@ -198,7 +198,7 @@ jobs:
           greenlet==3.2.4 --hash=sha256:23768528f2911bcd7e475210822ffb5254ed10d71f4028387e5a99b4c6699671 --hash=sha256:d76383238584e9711e20ebe14db6c88ddcedc1829a9ad31a584389463b5aa504
           pyee==13.0.0 --hash=sha256:48195a3cddb3b1515ce0695ed76036b5ccc2ef3a9f963ff9f77aec0139845498
           REQUIREMENTS
-          python -m pip install --require-hashes -r locks/ci.txt -r "$RUNNER_TEMP/romarr-browser-requirements.txt"
+          sh scripts/install-ci-dependencies.sh -r "$RUNNER_TEMP/romarr-browser-requirements.txt"
           python -m playwright install --with-deps chromium
       - name: Run Linux regression and verify required coverage
         shell: bash
