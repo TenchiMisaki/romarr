@@ -107,6 +107,12 @@ def test_known_release_version_does_not_imply_release_build(monkeypatch):
     assert info["type"] == "development" and info["version_known"]
 
 
+DOCKER_RELEASE_PUSH = (
+    "${{ github.repository == 'BlizzHacker/romarr' && "
+    "github.repository_id == '1314859463' && github.event_name != 'pull_request' }}"
+)
+
+
 def _check_docker_build_steps(workflow):
     """Check exact provenance in each Docker build, including future steps."""
     expected = {
@@ -155,7 +161,7 @@ def _check_docker_build_steps(workflow):
         push = push_match.group(1) if push_match else ""
         load_match = re.search(r"(?m)^          load: (.+?)[ \t]*$", step)
         load = load_match.group(1) if load_match else ""
-        if push in {"true", "${{ github.event_name != 'pull_request' }}"}:
+        if push in {"true", DOCKER_RELEASE_PUSH}:
             build_roles.add((selected_file, "publish"))
         if load == "true":
             build_roles.add((selected_file, "smoke"))
@@ -278,8 +284,9 @@ def test_docker_build_step_validator_rejects_misconfigured_steps():
             "ROMARR_SOURCE_REVISION=${{ github.repository }}",
         )),
         "non-standard Dockerfile": bad_dockerfile,
-        "push disabled": workflow.replace(
-            "push: ${{ github.event_name != 'pull_request' }}", "push: false", 1
+        "push disabled": workflow.replace(f"push: {DOCKER_RELEASE_PUSH}", "push: false", 1),
+        "push without repository identity": workflow.replace(
+            f"push: {DOCKER_RELEASE_PUSH}", "push: ${{ github.event_name != 'pull_request' }}", 1
         ),
     }
     for label, changed in bad_cases.items():

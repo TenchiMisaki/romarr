@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from email.message import Message
 import importlib.util
+import json
 from io import BytesIO
 from pathlib import Path
 import subprocess
@@ -37,9 +38,12 @@ def junit(args, body='<testcase name="private-token-example"/>', **totals):
 
 def prepared(args, monkeypatch):
     """Provide successful raw facts while retaining real collector and gate."""
-    ci.write(args.private / "pin.json", dict(head=HEAD, base=BASE, pr="188", ref=args.ref))
+    monkeypatch.setenv("GITHUB_REPOSITORY", ci.REPOSITORY)
+    monkeypatch.setenv("GITHUB_REPOSITORY_ID", str(ci.REPOSITORY_IDS[ci.REPOSITORY]))
+    ci.write(args.private / "pin.json",
+             dict(head=HEAD, base=BASE, pr="188", ref=args.ref, repository=ci.REPOSITORY))
     ci.write(args.private / "run.json", dict(environment="PASS", test="PASS", exit=0))
-    monkeypatch.setattr(ci, "live", lambda *a: dict(head=HEAD, base=BASE))
+    monkeypatch.setattr(ci, "live", lambda *a, **kw: dict(head=HEAD, base=BASE))
     monkeypatch.setattr(ci, "clean", lambda *a: True)
     monkeypatch.setenv("ARTIFACT_STATUS", "success")
     junit(args)
@@ -58,7 +62,7 @@ def test_sanitized_success_contains_no_case_names_or_raw_output(args, monkeypatc
 @pytest.mark.parametrize("changed", ["head", "base"])
 def test_moving_head_or_base_cannot_claim_current_pass(args, monkeypatch, changed):
     prepared(args, monkeypatch)
-    monkeypatch.setattr(ci, "live", lambda *a: dict(head=HEAD, base=BASE) | {changed: "c" * 40})
+    monkeypatch.setattr(ci, "live", lambda *a, **kw: dict(head=HEAD, base=BASE) | {changed: "c" * 40})
     ci.finalize(args)
     assert ci.read(args.public / "summary.json")["source"] == "STALE_OR_UNVERIFIED"
     assert not ci.gate(args)
@@ -66,7 +70,7 @@ def test_moving_head_or_base_cannot_claim_current_pass(args, monkeypatch, change
 
 def test_metadata_unavailable_is_unverified(args, monkeypatch):
     prepared(args, monkeypatch)
-    def unavailable(*a):
+    def unavailable(*a, **kw):
         """Represent denied or unavailable postcheck metadata."""
         raise OSError("secret detail")
     monkeypatch.setattr(ci, "live", unavailable)
@@ -130,7 +134,10 @@ def test_official_base_identity_and_full_sha_are_required():
                 base=dict(sha=BASE, repo=dict(full_name="fork/romarr")))
     with pytest.raises(ValueError, match="source identity"):
         ci.live("188", "", fetch=lambda _: data)
-    data["base"]["repo"]["full_name"] = ci.REPOSITORY
+    data["base"]["repo"] = dict(full_name=ci.REPOSITORY, id=1486459831)
+    with pytest.raises(ValueError, match="source identity"):
+        ci.live("188", "", fetch=lambda _: data)
+    data["base"]["repo"]["id"] = ci.REPOSITORY_IDS[ci.REPOSITORY]
     data["head"]["sha"] = "abc123"
     with pytest.raises(ValueError, match="commit identifier"):
         ci.live("188", "", fetch=lambda _: data)
@@ -185,11 +192,87 @@ def test_metadata_api_fails_closed_outside_retry_budget(monkeypatch, code, retry
 def test_source_pin_reports_why_it_rejected_a_checkout(args, monkeypatch, repository, head, clean, message):
     """Keep the repository, live head and checkout gates independently enforced."""
     monkeypatch.setenv("GITHUB_REPOSITORY", repository)
-    monkeypatch.setattr(ci, "live", lambda *a: {"head": head, "base": BASE})
+    monkeypatch.setenv("GITHUB_REPOSITORY_ID", "1314859463")
+    monkeypatch.setattr(ci, "live", lambda *a, **kw: {"head": head, "base": BASE})
     monkeypatch.setattr(ci, "clean", lambda *a: clean)
     with pytest.raises(ci.SourcePinError, match=message):
         ci.pin(args)
     assert not (args.private / "pin.json").exists()
+
+
+@pytest.mark.parametrize(("repository", "repository_id"), [
+    ("BlizzHacker/romarr", 1314859463),
+    ("TenchiMisaki/romarr", 1486459831),
+])
+@pytest.mark.parametrize("ref", ["refs/heads/ci/contributor-docker-source-pin", "refs/pull/188/merge"])
+def test_pin_and_finalize_use_the_same_approved_repository(args, monkeypatch, repository, repository_id, ref):
+    """Resolve push refs and PR metadata from the workflow's exact repository."""
+    monkeypatch.setenv("GITHUB_REPOSITORY", repository)
+    monkeypatch.setenv("GITHUB_REPOSITORY_ID", str(repository_id))
+    monkeypatch.setenv("ARTIFACT_STATUS", "success")
+    monkeypatch.setattr(ci, "clean", lambda *a: True)
+    args.ref = ref
+    args.pr = "188" if ref.startswith("refs/pull/") else ""
+    endpoint = "pulls/188" if args.pr else "commits/" + ref
+    response = (dict(number=188, state="open", head=dict(sha=HEAD),
+                     base=dict(sha=BASE, repo=dict(full_name=repository, id=repository_id)))
+                if args.pr else dict(sha=HEAD))
+    calls = []
+
+    def fetch(request, *, timeout):
+        calls.append(request.full_url)
+        return BytesIO(json.dumps(response).encode())
+
+    monkeypatch.setattr(ci, "urlopen", fetch)
+    ci.pin(args)
+    ci.write(args.private / "run.json", dict(environment="PASS", test="PASS", exit=0))
+    junit(args)
+    ci.finalize(args)
+    assert ci.gate(args)
+    assert calls == [f"https://api.github.com/repos/{repository}/{endpoint}"] * 2
+    assert ci.read(args.public / "summary.json")["repository"] == repository
+
+
+@pytest.mark.parametrize(("repository", "repository_id"), [
+    ("TenchiMisaki/romarr", "1314859463"),
+    ("TenchiMisaki/romarr", ""),
+    ("TenchiMisaki/romarr-legacy", "1450491734"),
+    ("fork/romarr", "1486459831"),
+])
+def test_pin_rejects_wrong_workflow_identity_before_looking_up_source(
+        args, monkeypatch, repository, repository_id):
+    monkeypatch.setenv("GITHUB_REPOSITORY", repository)
+    monkeypatch.setenv("GITHUB_REPOSITORY_ID", repository_id)
+
+    def unexpected_lookup(*a, **kw):
+        pytest.fail("repository identity must be checked before any source lookup")
+
+    monkeypatch.setattr(ci, "live", unexpected_lookup)
+    with pytest.raises(ci.SourcePinError, match="workflow repository"):
+        ci.pin(args)
+    assert not (args.private / "pin.json").exists()
+
+
+def test_finalize_rejects_receipt_bound_to_another_approved_repository(args, monkeypatch):
+    prepared(args, monkeypatch)
+    monkeypatch.setenv("GITHUB_REPOSITORY", "TenchiMisaki/romarr")
+    monkeypatch.setenv("GITHUB_REPOSITORY_ID", "1486459831")
+    ci.finalize(args)
+    assert ci.read(args.public / "summary.json")["source"] == "STALE_OR_UNVERIFIED"
+    assert not ci.gate(args)
+
+
+def test_docker_release_steps_require_the_official_repository():
+    """Both image jobs can validate forks while publishing only from upstream."""
+    workflow = (Path(__file__).resolve().parents[1] / ".github/workflows/docker.yml").read_text()
+    release_guard = ("github.repository == 'BlizzHacker/romarr' && "
+                     "github.repository_id == '1314859463' && github.event_name != 'pull_request'")
+    for job in ("image", "image-browser"):
+        body = workflow.split(f"\n  {job}:\n", 1)[1].split("\n  image-browser:", 1)[0]
+        assert "push: ${{ " + release_guard + " }}" in body
+        for step in ("Log in to GHCR", "Install cosign", "Sign the image and check the signature",
+                     "Attest build provenance"):
+            assert f"- name: {step}\n        if: {release_guard}" in body
 
 
 def test_git_status_checks_real_head_and_untracked_files(tmp_path, monkeypatch):
