@@ -16,6 +16,7 @@ permissions:
 
 jobs:
   test:
+    name: ${{ github.event_name == 'workflow_dispatch' && 'ROMarr test suite (manual)' || 'ROMarr test suite' }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
