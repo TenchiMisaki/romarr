@@ -899,6 +899,10 @@ def _check_plugin_updates() -> dict:
     deadline = time.monotonic() + 45
     with _GITHUB_TOKEN_LOCK:
         token = _GITHUB_TOKEN or os.environ.get("ROM_HUB_GITHUB_TOKEN", "").strip() or None
+    def record_failure(name, status, reason):
+        results[name]["status"] = status
+        log.warning("ROM Hub plugin check failed for %r: %s", name, reason)
+
     for name, info in sorted(sources.items()):
         identity = _plugin_identity(info)
         record = previous.get(name)
@@ -907,24 +911,30 @@ def _check_plugin_updates() -> dict:
         results[name] = {**record, "status": "unavailable"}
         replacement = _replacement_plugin_source(name, info["source"])
         target = _plugin_update_target({**info, "source": replacement or info["source"]}, catalogue)
-        if target and re.fullmatch(r"[0-9a-fA-F]{40}", info["commit"]):
+        if not target:
+            record_failure(name, "unavailable", "no supported saved repository")
+        elif not re.fullmatch(r"[0-9a-fA-F]{40}", info["commit"]):
+            record_failure(name, "unavailable", "no valid installed Git commit")
+        else:
             checks[name] = (target, info["commit"].lower(), bool(replacement))
 
-    def error_status(error):
+    deadline_failure = ("unavailable", "the shared verification deadline expired")
+
+    def error_status(error, reason):
         if time.monotonic() >= deadline or getattr(error, "reason", None) == "deadline_exceeded":
-            return "unavailable"
-        return "failed"
+            return deadline_failure
+        return "failed", f"{reason} ({type(error.__cause__ or error).__name__})"
 
     def lookup(target):
         if time.monotonic() >= deadline:
-            return None, "unavailable"
+            return None, deadline_failure
         host, repository, ref = target
         try:
             if host == "github.com":
                 return _verify_plugin_revision(repository, ref, token=token, deadline=deadline), None
             return _verify_forge_plugin_revision(host, repository, ref, deadline=deadline), None
         except (OSError, ValueError) as error:
-            return None, error_status(error)
+            return None, error_status(error, "repository revision lookup failed")
 
     def verify(check):
         target, installed, moved = check
@@ -933,15 +943,15 @@ def _check_plugin_updates() -> dict:
             return error
         if moved and revision != installed:
             if time.monotonic() >= deadline:
-                return "unavailable"
+                return deadline_failure
             try:
                 if not _verify_plugin_move(target, installed, revision, deadline=deadline):
-                    return "failed"
+                    return "failed", "the replacement history or saved ref could not be verified"
             except (OSError, ValueError) as exc:
-                return error_status(exc)
+                return error_status(exc, "replacement history lookup failed")
         if revision != installed:
-            return "available"
-        return "source_moved" if moved else "current"
+            return "available", None
+        return ("source_moved" if moved else "current"), None
 
     if checks:
         targets = dict.fromkeys(check[0] for check in checks.values())
@@ -949,10 +959,11 @@ def _check_plugin_updates() -> dict:
             # Give every source a revision lookup before spending the shared
             # deadline on ancestry for individual migrations.
             revisions = dict(zip(targets, pool.map(lookup, targets)))
-            for name, status in zip(checks, pool.map(verify, checks.values())):
-                results[name]["status"] = status
-                if status in ("current", "source_moved", "available"):
-                    results[name].update(last_success=int(time.time()), last_success_status=status)
+            for name, (status, reason) in zip(checks, pool.map(verify, checks.values())):
+                if reason:
+                    record_failure(name, status, reason)
+                else:
+                    results[name].update(status=status, last_success=int(time.time()), last_success_status=status)
     tmp = None
     try:
         with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=HOME, delete=False) as handle:

@@ -11366,12 +11366,13 @@ RENDER.update=async()=>{
   };
   let checkedPluginObservations=view.checkedPluginObservations||new Map();
   const expandedPlugins=view.expandedPlugins;
+  const failedPluginCheckStatus={text:'Check failed',tone:'warning',icon:'⚠'};
   const persistedPluginStatus={
     current:{text:'Up to Date',tone:'current',icon:'✓'},
     available:{text:'Update available',tone:'available',icon:'↑'},
     source_moved:{text:'Up to Date',tone:'current',icon:'✓'},
-    failed:{text:'Check failed',tone:'warning',icon:'⚠'},
-    unavailable:{text:'Check unavailable',tone:'info',icon:''},
+    failed:failedPluginCheckStatus,
+    unavailable:failedPluginCheckStatus,
   };
   const pluginDetailsMarkup=(plugin)=>{
     const repository=/^https:\/\/github\.com\/([a-z0-9_-]+\/[a-z0-9_.-]+)\/?$/i.exec(plugin.source||'');
@@ -12303,7 +12304,7 @@ RENDER.update=async()=>{
     else{
       view.pluginCheckFailure=null;
       if(statuses.some(status=>!['current','available','source_moved'].includes(status)))
-        say('Plugin check incomplete.',false,'#up-plugin-msg','info');
+        say('Check failed',true,'#up-plugin-msg');
     }
   }
   function syncAdvancedActions(){

@@ -139,7 +139,7 @@ def test_plugin_check_deduplicates_and_keeps_last_verified_status(monkeypatch, t
     assert "update_check" not in hub.installed_plugin_details()["one"]
 
 
-def test_plugin_check_shares_deadline_without_serializing_sources(monkeypatch, tmp_path):
+def test_plugin_check_shares_deadline_without_serializing_sources(monkeypatch, tmp_path, caplog):
     from threading import Event
     from romarr.github_metadata import GitHubMetadataError
 
@@ -174,6 +174,8 @@ def test_plugin_check_shares_deadline_without_serializing_sources(monkeypatch, t
     assert len(deadlines) == 2 and deadlines[0] == deadlines[1]
     checks = hub._plugin_check_results()
     assert {slug: checks[slug]["status"] for slug in names} == {"homebrew": "failed", "igir": "unavailable"}
+    assert "plugin check failed for 'homebrew': the replacement history or saved ref could not be verified" in caplog.text
+    assert "plugin check failed for 'igir': the shared verification deadline expired" in caplog.text
 
 
 def test_plugin_metadata_does_not_probe_unrecognized_hosts(monkeypatch, tmp_path):

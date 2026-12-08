@@ -4794,7 +4794,10 @@ return {initiallyHidden,checked,offered,afterCheck,writes,prompts,
     }
 
 
-@pytest.mark.parametrize("status,label", [("current", "Up to Date"), ("available", "Update available")])
+@pytest.mark.parametrize("status,label", [
+    ("current", "Up to Date"), ("available", "Update available"),
+    ("failed", "Check failed"), ("unavailable", "Check failed"),
+])
 def test_plugin_check_publishes_row_status_after_feedback_hold(status, label):
     """A fast response must not reveal row results while the check is still showing."""
     got = _update_actions("""
