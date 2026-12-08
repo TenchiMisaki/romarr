@@ -905,12 +905,15 @@ def _check_plugin_updates() -> dict:
     if not sources:
         return {"ok": True, "message": "No installed plugins."}
     catalogue = {}
+    catalogue_complete = False
     if any(re.fullmatch(r"[a-zA-Z0-9_-]+", info["source"]) for info in sources.values()):
         try:
             catalog_sources, _ = _import()
-            for sourced in catalog_sources.load_all(HOME).entries:
+            merged = catalog_sources.load_all(HOME)
+            for sourced in merged.entries:
                 entry = getattr(sourced, "entry", sourced)
                 catalogue[entry.slug] = entry
+            catalogue_complete = getattr(merged, "complete", True) and not getattr(merged, "stale", ())
         except Exception:
             log.warning("Could not resolve installed plugin catalogue entries")
     previous = _plugin_check_results()
@@ -930,10 +933,16 @@ def _check_plugin_updates() -> dict:
         results[name] = {**record, "status": "unavailable"}
         replacement = _replacement_plugin_source(name, info["source"])
         target = _plugin_update_target({**info, "source": replacement or info["source"]}, catalogue)
-        if re.fullmatch(r"[a-zA-Z0-9_-]+", info["source"]):
-            results[name]["remote_source"] = target is not None
+        catalogue_source = re.fullmatch(r"[a-zA-Z0-9_-]+", info["source"])
+        if catalogue_source:
+            if target or catalogue_complete:
+                results[name]["remote_source"] = target is not None
+            elif _saved_remote_plugin_source(record):
+                results[name]["remote_source"] = True
         if not target:
-            record_failure(name, "unavailable", "no supported saved repository")
+            reason = ("catalogue lookup incomplete" if catalogue_source and not catalogue_complete
+                      else "no supported saved repository")
+            record_failure(name, "unavailable", reason)
         elif not re.fullmatch(r"[0-9a-fA-F]{40}", info["commit"]):
             record_failure(name, "unavailable", "no valid installed Git commit")
         else:
@@ -1059,6 +1068,11 @@ def repair_plugin(slug: str) -> dict:
     return {"ok": True}
 
 
+def _saved_remote_plugin_source(check: dict) -> bool:
+    """Recognize previously verified catalogue sources, including older receipts."""
+    return bool(check.get("remote_source", check.get("last_success") or check.get("status") == "failed"))
+
+
 def _remote_plugin_inventory():
     """Return installed plugins with a supported remote update source."""
     inventory = {}
@@ -1076,10 +1090,7 @@ def _remote_plugin_inventory():
             check = saved_checks.get(name)
             if not isinstance(check, dict) or check.get("installed") != _plugin_identity(info):
                 continue
-            supported = check.get("remote_source")
-            if supported is None:
-                supported = check.get("last_success") or check.get("status") == "failed"
-            if supported:
+            if _saved_remote_plugin_source(check):
                 inventory[name] = info
     return inventory
 

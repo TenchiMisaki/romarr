@@ -242,6 +242,34 @@ def test_plugin_metadata_does_not_probe_unrecognized_hosts(monkeypatch, tmp_path
     assert hub.installed_plugin_details()["private"]["update_check"]["status"] == "unavailable"
 
 
+@pytest.mark.parametrize("catalogue_result", ["exception", "partial", "stale", "complete"])
+def test_plugin_catalogue_failure_preserves_only_matching_remote_eligibility(monkeypatch, tmp_path, catalogue_result):
+    """A failed lookup is distinct from confirmation that a source is unsupported."""
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(hub, "HOME", tmp_path)
+    info = {"source": "legacy-slug", "ref": None, "commit": "a" * 40}
+    (tmp_path / "state.json").write_text(hub._json.dumps({"known": info, "changed": info}))
+    (tmp_path / "update-checks.json").write_text(hub._json.dumps({
+        "known": {"installed": hub._plugin_identity(info), "status": "failed"},
+        "changed": {"installed": "old-identity", "remote_source": True},
+    }))
+
+    def load_all(_home):
+        if catalogue_result == "exception":
+            raise OSError("catalogue offline")
+        return SimpleNamespace(entries=[], complete=catalogue_result != "partial",
+                               stale=[object()] if catalogue_result == "stale" else [])
+
+    monkeypatch.setattr(hub, "_import", lambda: (SimpleNamespace(load_all=load_all), None))
+    monkeypatch.setattr(hub, "_installed_slugs", lambda _registry: {})
+    assert hub.check_plugin_updates()["ok"]
+    inventory = hub._remote_plugin_inventory()
+    assert set(inventory) == (set() if catalogue_result == "complete" else {"known"})
+    if inventory:
+        assert inventory["known"]["update_check"]["status"] == "unavailable"
+
+
 def test_plugin_check_compares_forge_revision_without_installing(monkeypatch, tmp_path):
     """Check direct and catalogue forge sources once and preserve verified results on failure."""
     from types import SimpleNamespace

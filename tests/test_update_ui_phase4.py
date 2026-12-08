@@ -4755,7 +4755,7 @@ def test_failed_plugin_check_only_offers_retry_without_a_verified_update(failure
 let status='current';
 const writes=[];
 const document={activeElement:null,body:{}};
-globalThis.confirm=()=>{throw new Error('Unexpected reinstall confirmation');};
+globalThis.previewConfirm=()=>{throw new Error('Unexpected reinstall confirmation');};
 const j=async(url,options)=>{
   if(url==='/api/v1/command'){
     const name=JSON.parse(options.body).name;
