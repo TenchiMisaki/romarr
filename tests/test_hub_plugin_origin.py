@@ -268,7 +268,8 @@ def test_plugin_catalogue_failure_preserves_only_matching_remote_eligibility(mon
     monkeypatch.setattr(hub, "_import", lambda: (SimpleNamespace(load_all=load_all), None))
     monkeypatch.setattr(hub, "_installed_slugs", lambda _registry: {})
     assert hub.check_plugin_updates()["ok"]
-    inventory = hub._remote_plugin_inventory()
+    inventory, catalogue_check_available = hub._remote_plugin_inventory()
+    assert catalogue_check_available
     assert set(inventory) == (set() if catalogue_result == "complete" else {"known"})
     if inventory:
         assert inventory["known"]["update_check"]["status"] == "unavailable"

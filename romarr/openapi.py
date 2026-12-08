@@ -482,7 +482,7 @@ DESCRIPTIONS: dict[str, tuple[str, str]] = {
     "/api/search": ("GET", "Search every configured indexer."),
     "/api/import": ("POST", "Import a finished download."),
     "/api/v1/command": ("POST", "Run a task. ApplyPluginUpdates accepts a request_id and "
-                                "a target list of installed plugin slugs with verified update offers."),
+                                "a target object mapping installed plugin slugs to their verified commit IDs."),
     "/api/v1/log": ("GET", "Recent log lines."),
     "/api/v1/release/grab": ("POST", "Grab a specific release from an "
                                      "interactive search."),

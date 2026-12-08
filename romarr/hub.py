@@ -696,7 +696,7 @@ def installed_plugin_details() -> dict:
         check = checks.get(name)
         if isinstance(check, dict) and check.get("installed") == _plugin_identity(source):
             source["update_check"] = {key: check[key] for key in
-                                      ("status", "last_success", "last_success_status") if key in check}
+                                      ("status", "last_success", "last_success_status", "offered_revision") if key in check}
     try:
         _, registry = _import()
         installed = _installed_slugs(registry)
@@ -1078,8 +1078,9 @@ def _saved_remote_plugin_source(check: dict) -> bool:
 
 
 def _remote_plugin_inventory():
-    """Return installed plugins with a supported remote update source."""
+    """Return the remote inventory and whether saved catalogue sources can be checked."""
     inventory = {}
+    catalogue_check_available = False
     saved_checks = None
     for name, info in installed_plugin_details().items():
         source = info["source"]
@@ -1087,6 +1088,7 @@ def _remote_plugin_inventory():
         if _plugin_update_target({**info, "source": replacement or source}, {}):
             inventory[name] = info
         elif re.fullmatch(r"[a-zA-Z0-9_-]+", source):
+            catalogue_check_available = True
             # Legacy registrations can store a catalogue slug. Opening Update
             # must not fetch a remote catalogue just to render the inventory.
             if saved_checks is None:
@@ -1096,7 +1098,7 @@ def _remote_plugin_inventory():
                 continue
             if _saved_remote_plugin_source(check):
                 inventory[name] = info
-    return inventory
+    return inventory, catalogue_check_available
 
 
 def plugin_update_supported() -> bool:
@@ -1115,13 +1117,13 @@ def plugin_update_status():
     with _plugin_batch_state_lock:
         was_running = _plugin_batch_running
         generation = _plugin_batch_generation
-    plugins = _remote_plugin_inventory()
+    plugins, catalogue_check_available = _remote_plugin_inventory()
     with _plugin_batch_state_lock:
         pending = was_running or _plugin_batch_running or generation != _plugin_batch_generation
-        return pending, _plugin_update_receipts.copy(), plugins
+        return pending, _plugin_update_receipts.copy(), plugins, catalogue_check_available
 
 
-def update_plugins(*, updater_reserved=None, request_id=None, verified_names=None) -> dict:
+def update_plugins(*, updater_reserved=None, request_id=None, verified_offers=None) -> dict:
     """Run one plugin batch at a time across manual and scheduled callers."""
     global _plugin_batch_running, _plugin_batch_generation
     with plugin_update_guard() as acquired:
@@ -1135,7 +1137,7 @@ def update_plugins(*, updater_reserved=None, request_id=None, verified_names=Non
             _plugin_batch_generation += 1
             _plugin_batch_running = True
         try:
-            result = _update_plugins() if verified_names is None else _update_plugins(verified_names)
+            result = _update_plugins() if verified_offers is None else _update_plugins(verified_offers)
             if request_id:
                 with _plugin_batch_state_lock:
                     _plugin_update_receipts.pop(request_id, None)
@@ -1148,7 +1150,7 @@ def update_plugins(*, updater_reserved=None, request_id=None, verified_names=Non
                 _plugin_batch_running = False
 
 
-def _update_plugins(verified_names=None) -> dict:
+def _update_plugins(verified_offers=None) -> dict:
     """Update all recorded sources or only explicitly requested verified offers.
 
     A plugin pinned to a ref updates within that ref (a branch moves, a tag
@@ -1162,15 +1164,15 @@ def _update_plugins(verified_names=None) -> dict:
     """
     sources = plugin_sources()
     offered_revisions = {}
-    if verified_names is not None:
+    if verified_offers is not None:
         checks = _plugin_check_results()
         selected = {}
         stale = {}
-        for name in verified_names:
+        for name, displayed_revision in verified_offers.items():
             info, check = sources.get(name), checks.get(name)
             revision = check.get("offered_revision") if isinstance(check, dict) else None
             if (info and isinstance(revision, str) and re.fullmatch(r"[0-9a-f]{40}", revision)
-                    and check.get("installed") == _plugin_identity(info)
+                    and revision == displayed_revision and check.get("installed") == _plugin_identity(info)
                     and check.get("status") in ("available", "source_moved")
                     and check.get("last_success_status") == check["status"] and check.get("last_success")):
                 offered_revisions[name] = revision

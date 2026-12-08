@@ -376,14 +376,35 @@ def test_verified_plugin_update_skips_plugins_without_matching_offers(endpoint, 
     monkeypatch.setattr(hub, "_run_cli", install)
     url = endpoint + "/api/v1/command"
     headers = {"X-Api-Key": "test-update-owner"}
-    for target in (["ready", "failed"], ["ready", "stale"], ["ready"]):
+    for selection in (["ready", "failed"], ["ready", "stale"]):
+        target = dict.fromkeys(selection, "b" * 40)
         response = requests.post(url, headers=headers, timeout=5, json={
             "name": "ApplyPluginUpdates", "request_id": "a" * 32, "target": target,
         })
         response.raise_for_status()
-        assert response.json()["ok"] == (target == ["ready"])
+        assert not response.json()["ok"]
+    assert not calls
+
+    # The page has revision B while a later check replaces it with C.
+    check_path = tmp_path / "update-checks.json"
+    checks = hub._json.loads(check_path.read_text())
+    checks["ready"]["offered_revision"] = "c" * 40
+    check_path.write_text(hub._json.dumps(checks))
+    url_status = endpoint + "/api/v1/update"
+    current = requests.get(url_status, headers=headers, timeout=5).json()
+    assert current["plugins"]["ready"]["update_check"]["offered_revision"] == "c" * 40
+    stale = requests.post(url, headers=headers, timeout=5, json={
+        "name": "ApplyPluginUpdates", "request_id": "b" * 32, "target": {"ready": "b" * 40},
+    })
+    assert stale.status_code == 200
+    assert not stale.json()["ok"]
+    assert not calls
+    applied = requests.post(url, headers=headers, timeout=5, json={
+        "name": "ApplyPluginUpdates", "request_id": "c" * 32, "target": {"ready": "c" * 40},
+    })
+    assert applied.status_code == 200 and applied.json()["ok"]
     assert calls == [(("plugin", "install", "https://github.com/example/ready"),
-                      ("ready", "b" * 40, "b" * 40))]
+                      ("ready", "c" * 40, "c" * 40))]
 
 
 @pytest.mark.parametrize(("runtime_available", "confined", "supported"), [
@@ -435,6 +456,15 @@ def test_update_status_lists_only_supported_remote_plugins(endpoint, monkeypatch
             key: installed[key] for key in ("remote", "igir", "catalogue")
         }
     assert "local" in installed
+
+    # A catalogue-only install with no verified source yet can still run Check Now.
+    monkeypatch.setattr(hub, "installed_plugin_details", lambda: {"catalogue": installed["catalogue"]})
+    monkeypatch.setattr(hub, "_plugin_check_results", lambda: {})
+    response = requests.get(endpoint + "/api/v1/update",
+                            headers={"X-Api-Key": "test-update-owner"}, timeout=5)
+    assert response.status_code == 200
+    assert response.json()["plugins"] == {}
+    assert response.json()["plugin_catalogue_check_available"] is True
 
 
 @pytest.mark.parametrize("request_id", ["e" * 32, None], ids=["manual", "scheduled"])

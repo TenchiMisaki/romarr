@@ -911,7 +911,7 @@ def _update_actions(setup: str, exercise: str, payload: dict, *, timer=None, exp
     if plugin_update:
         # These legacy fixtures exercise the install action after availability is known.
         payload = {**payload, "plugins": {
-            name: {"update_check": {"status": "available"}, **plugin}
+            name: {"update_check": {"status": "available", "offered_revision": "a" * 40}, **plugin}
             for name, plugin in payload["plugins"].items()
         }}
     start = ui.JS.index("RENDER.update=async()=>")
@@ -4657,6 +4657,27 @@ return {checks,retry:!!$('#up-status-retry'),stale:!inventory.hidden,note:invent
     assert "could not be refreshed" in got["note"]
 
 
+def test_catalogue_only_install_can_check_before_any_plugin_rows_are_available():
+    """Checking an unresolved catalogue source is possible without showing an unverified row."""
+    result = _update_actions("""
+let checked=false;
+const j=async url=>{
+  if(url==='/api/v1/command'){checked=true;return {ok:true};}
+  if(!checked)return data;
+  return {...data,plugins:{example:{source:'catalogue-slug',
+    update_check:{status:'available',offered_revision:'b'.repeat(40)}}}};
+};
+""", """
+const initial=root.innerHTML;
+await click('#up-plugins');
+return {checked,check:initial.includes('id="up-plugins">Check Now</button>'),
+  table:initial.includes('aria-label="Installed plugin details"'),
+  offer:$('#up-plugin-panel').innerHTML.includes('id="up-plugins">Update Plugins</button>')};
+""", _payload(plugins={}, plugin_catalogue_check_available=True, worker_reserved=False,
+              settings={"update_check": False}))
+    assert result == {"checked": True, "check": True, "table": False, "offer": True}
+
+
 @pytest.mark.parametrize("check_status", ["available", "source_moved"])
 def test_plugin_card_uses_one_control_to_check_then_update(check_status):
     """A check never installs, and only the same control starts an available update."""
@@ -4677,7 +4698,7 @@ const j=async(url,options)=>{
     return {ok:true,updated:['example'],unchanged:[]};
   }
   const source=data.plugins.example;
-  return {...data,plugins:{example:{...source,update_check:{status:availability,last_success:lastSuccess}}}};
+  return {...data,plugins:{example:{...source,update_check:{status:availability,last_success:lastSuccess,offered_revision:'b'.repeat(40)}}}};
 };
 """, """
 const initial=root.innerHTML.includes('id="up-plugins">Check Now</button>');
@@ -4726,7 +4747,8 @@ const j=async(url,options)=>{
   }
   const plugin=installed?{...migrated,commit:data.matchesReceipt&&!inventoryChanged?commit:'c'.repeat(40),
     version:data.updated?'2.0.0':'1.0.0'}:{...data.plugins.homebrew,
-    update_check:{status:checked?(data.updated?'available':'source_moved'):'current',last_success:checked?2:1}};
+    update_check:{status:checked?(data.updated?'available':'source_moved'):'current',
+      last_success:checked?2:1,offered_revision:'b'.repeat(40)}};
   return {...data,plugins:{homebrew:plugin}};
 };
 """, """
@@ -4770,7 +4792,7 @@ const j=async(url,options)=>{
   }
   const plugins={example:{...data.plugins.example,update_check:{status,last_success:1}}};
   if(data.failure==='mixed')plugins.other={source:'other',
-    update_check:{status:status==='failed'?'available':'current',last_success:1}};
+    update_check:{status:status==='failed'?'available':'current',last_success:1,offered_revision:'b'.repeat(40)}};
   return {...data,plugins};
 };
 """, """
@@ -4787,7 +4809,7 @@ return {offered,retry,fallback,afterCheck,writes,targets};
     offered = failure == "mixed" and supported
     assert got == {
         "offered": offered, "retry": not offered, "fallback": False,
-        "afterCheck": ["PluginUpdateCheck"], "targets": [["other"]] if offered else [],
+        "afterCheck": ["PluginUpdateCheck"], "targets": [{"other": "b" * 40}] if offered else [],
         "writes": ["PluginUpdateCheck", "ApplyPluginUpdates" if offered else "PluginUpdateCheck"],
     }
 

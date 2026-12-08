@@ -11392,7 +11392,7 @@ RENDER.update=async()=>{
   };
   const pluginObservation=plugin=>JSON.stringify([
     plugin?.source,plugin?.ref,plugin?.commit,plugin?.version,
-    plugin?.update_check?.status,plugin?.update_check?.last_success,
+    plugin?.update_check?.status,plugin?.update_check?.last_success,plugin?.update_check?.offered_revision,
   ]);
   const pluginIdentity=plugin=>JSON.stringify([plugin?.source,plugin?.ref,plugin?.commit,plugin?.version]);
   const retainedPluginResult=(name,plugin)=>{
@@ -11427,21 +11427,21 @@ RENDER.update=async()=>{
     const status=plugin.update_check?.status;
     return checkedPluginObservations.get(name)===pluginObservation(plugin)
       &&(status==='available'||status==='source_moved')
+      &&/^[0-9a-f]{40}$/.test(plugin.update_check?.offered_revision||'')
       &&retainedPluginResult(name,plugin)?.tone!=='current';
     }):[];
   const updateDetailsButton=(label,attributes)=>'<button type="button" class="btn ghost" aria-label="'+esc(label)+'" '+attributes+'>Details</button>';
   const pluginMarkup=data=>{
     const plugins=Object.entries(data.plugins||{});
-    if(!plugins.length)return '';
+    if(!plugins.length&&!data.plugin_catalogue_check_available)return '';
     const canUpdate=!checkingPlugins&&pluginUpdateTargets(data).length>0;
     return '<section class="card update-plugins" aria-labelledby="up-plugin-heading">'
       +'<div class="update-plugin-header"><h3 id="up-plugin-heading">ROM Hub Plugins</h3>'
       +'<div class="update-check-row"><div id="up-plugin-status-slot"></div>'
-      +(plugins.length?'<span id="up-plugin-progress" role="status"></span>'
-        +'<button class="btn'+(canUpdate?'':' ghost')+'" id="up-plugins">'+(canUpdate?'Update Plugins':'Check Now')
-        +'</button>':'')
-      +'</div></div>'
-      +'<div class="update-plugin-table" role="region" tabindex="0" aria-label="Installed plugin details"><table role="table"><thead><tr>'
+      +'<span id="up-plugin-progress" role="status"></span>'
+      +'<button class="btn'+(canUpdate?'':' ghost')+'" id="up-plugins">'+(canUpdate?'Update Plugins':'Check Now')
+      +'</button></div></div>'
+      +(plugins.length?'<div class="update-plugin-table" role="region" tabindex="0" aria-label="Installed plugin details"><table role="table"><thead><tr>'
       +'<th scope="col">Plugin</th><th scope="col">Installed version</th><th scope="col" class="update-plugin-status-heading"><span>Status</span></th><th scope="col">Details</th></tr></thead><tbody>'
       +plugins.map(([name,plugin],index)=>{
         const busy=updatingPlugins||data.plugin_update_pending===true;
@@ -11460,7 +11460,7 @@ RENDER.update=async()=>{
           +'<div class="update-plugin-details-box" id="'+id+'"'+(expanded?'':' hidden')+'>'
           +pluginDetailsMarkup(plugin)+'</div></td></tr>';
       }).join('')
-      +'</tbody></table></div></section>';
+      +'</tbody></table></div>':'')+'</section>';
   };
   let settingsMarkup='';
   const checkIndicatorMarkup=state=>{
@@ -11632,7 +11632,7 @@ RENDER.update=async()=>{
       +'<tr><th scope="row">Update ROM Hub plugins automatically</th>'+cell(badge(hasPlugins&&pluginUpdatesSupported(data)?boolLabel(settings.auto_update_plugins):'N/A'),
         !pluginUpdatesSupported(data)?'Plugin updates are unavailable on this installation.'
         :hasPlugins?(settings.auto_update_plugins===true?'Updates installed plugins while ROMarr is running.'
-        :settings.auto_update_plugins===false?'Use Update Plugins to update manually.':'Schedule could not be verified.'): 'No ROM Hub plugins have a supported update source.')
+        :settings.auto_update_plugins===false?'Use Update Plugins to update manually.':'Schedule could not be verified.'):data.plugin_catalogue_check_available?'Use Check Now to verify catalogue sources.':'No ROM Hub plugins have a supported update source.')
       +'</tbody></table></section>';
     if(installationMarkup!==settingsMarkup){
       $('#up-settings-card').innerHTML=installationMarkup;
@@ -12572,7 +12572,8 @@ RENDER.update=async()=>{
         // The server updates plugins sequentially. Bound client wait while leaving time for a batch.
         pendingPluginReceipt=newRequestId();
         pluginUpdatePostPending=true;
-        const result=await cmd('ApplyPluginUpdates',Object.keys(checkedPlugins),300000,pendingPluginReceipt);
+        const offers=Object.fromEntries(targets.map(([name,plugin])=>[name,plugin.update_check.offered_revision]));
+        const result=await cmd('ApplyPluginUpdates',offers,300000,pendingPluginReceipt);
         pluginUpdatePostPending=false;
         if(!currentUpdate())return;
         pendingPluginReceipt=null;
