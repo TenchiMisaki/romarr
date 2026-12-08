@@ -4747,9 +4747,10 @@ return {rendered,afterChange};
     assert status not in got["afterChange"]
 
 
+@pytest.mark.parametrize("supported", [False, True])
 @pytest.mark.parametrize("confirm_update", [False, True])
 @pytest.mark.parametrize("failure", ["row", "request", "mixed"])
-def test_plugin_metadata_failure_allows_explicit_install(confirm_update, failure):
+def test_plugin_metadata_failure_allows_explicit_install(confirm_update, failure, supported):
     """Check Now stays read-only and the fallback needs its own confirmation."""
     got = _update_actions("""
 let status='current';
@@ -4784,7 +4785,13 @@ else if(!checked)await click('#up-plugins');
 return {initiallyHidden,checked,offered,afterCheck,writes,prompts,
   stillOffered:$('#up-plugin-panel').innerHTML.includes('id="up-plugins-fallback"')};
 """, _payload(plugins={"example":{"source":"fixture"}},worker_reserved=False,
-              confirm_update=confirm_update,failure=failure,settings={"update_check":False}))
+              confirm_update=confirm_update,failure=failure,settings={"update_check":False},
+              plugin_update_supported=supported))
+    if not supported:
+        assert got == {"initiallyHidden": True, "checked": True, "offered": False,
+                       "afterCheck": ["PluginUpdateCheck"], "writes": ["PluginUpdateCheck"],
+                       "prompts": [], "stillOffered": False}
+        return
     assert got == {
         "initiallyHidden": True, "checked": failure != "mixed", "offered": failure != "mixed",
         "afterCheck": ["PluginUpdateCheck"],

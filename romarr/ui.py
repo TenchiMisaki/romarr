@@ -11422,13 +11422,15 @@ RENDER.update=async()=>{
     return !plugin.update_check||result?.observation===undefined||result.observation===pluginObservation(plugin)
       ?result:undefined;
   };
-  const pluginCanUpdate=data=>Object.entries(data.plugins||{}).some(([name,plugin])=>{
+  const pluginUpdatesSupported=data=>data.plugin_update_supported!==false;
+  const pluginCanUpdate=data=>pluginUpdatesSupported(data)&&Object.entries(data.plugins||{}).some(([name,plugin])=>{
     const status=plugin.update_check?.status;
     return checkedPluginObservations.get(name)===pluginObservation(plugin)
       &&(status==='available'||status==='source_moved'||status==='unavailable'&&plugin.source)
       &&retainedPluginResult(name,plugin)?.tone!=='current';
   });
-  const pluginCanUpdateAfterFailure=data=>Object.values(data.plugins||{}).some(plugin=>plugin.source)
+  const pluginCanUpdateAfterFailure=data=>pluginUpdatesSupported(data)
+    &&Object.values(data.plugins||{}).some(plugin=>plugin.source)
     &&view.pluginCheckFailure?.inventory===pluginCheckInventory(data);
   const updateDetailsButton=(label,attributes)=>'<button type="button" class="btn ghost" aria-label="'+esc(label)+'" '+attributes+'>Details</button>';
   const pluginMarkup=data=>{
@@ -11632,8 +11634,9 @@ RENDER.update=async()=>{
         :settings.update_check===false?'Use Check Now to check manually.':'Schedule could not be verified.')
       +'<tr><th scope="row">Install ROMarr updates automatically</th>'+cell(badge(auto)+mobilePause,autoDetail)
       +'<tr><th scope="row">Installed channel</th>'+cell(esc(installedChannel),installedChannelDetail)
-      +'<tr><th scope="row">Update ROM Hub plugins automatically</th>'+cell(badge(hasPlugins?boolLabel(settings.auto_update_plugins):'N/A'),hasPlugins
-        ?(settings.auto_update_plugins===true?'Updates installed plugins while ROMarr is running.'
+      +'<tr><th scope="row">Update ROM Hub plugins automatically</th>'+cell(badge(hasPlugins&&pluginUpdatesSupported(data)?boolLabel(settings.auto_update_plugins):'N/A'),
+        !pluginUpdatesSupported(data)?'Plugin updates are unavailable on this installation.'
+        :hasPlugins?(settings.auto_update_plugins===true?'Updates installed plugins while ROMarr is running.'
         :settings.auto_update_plugins===false?'Use Update Plugins to update manually.':'Schedule could not be verified.'): 'No ROM Hub plugins have a supported update source.')
       +'</tbody></table></section>';
     if(installationMarkup!==settingsMarkup){

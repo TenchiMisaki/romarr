@@ -351,6 +351,24 @@ def test_plugin_update_command_keeps_receipt_in_update_status(endpoint, monkeypa
     assert status["plugin_update_pending"] is False
 
 
+@pytest.mark.parametrize(("runtime_available", "confined", "supported"), [
+    (False, True, False), (True, False, False), (True, True, True),
+])
+def test_update_status_reports_plugin_installer_capability(
+        endpoint, monkeypatch, runtime_available, confined, supported):
+    """Expose whether the runtime can install plugins under its confinement policy."""
+    from romarr import hub
+
+    monkeypatch.setattr(hub, "available", lambda: runtime_available)
+    monkeypatch.setattr(hub, "_confinement_possible", lambda: True)
+    monkeypatch.setattr(hub, "sandbox_state", lambda: (confined, "fixture"))
+    monkeypatch.delenv("ROMARR_ALLOW_UNSANDBOXED_PLUGINS", raising=False)
+    response = requests.get(endpoint + "/api/v1/update",
+                            headers={"X-Api-Key": "test-update-owner"}, timeout=5)
+    response.raise_for_status()
+    assert response.json()["plugin_update_supported"] is supported
+
+
 def test_update_status_lists_only_supported_remote_plugins(endpoint, monkeypatch):
     """Keep remote failures and known moves visible without listing local installs."""
     from romarr import hub

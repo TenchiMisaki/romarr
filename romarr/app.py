@@ -10738,6 +10738,7 @@ class ROMarr:
                 "auto_update_plugins": bool(
                     self.store.settings.get("auto_update_plugins", False)),
             },
+            "plugin_update_supported": hub.plugin_update_supported(),
             "plugin_update_pending": plugin_update_pending,
             "plugin_update_result": plugin_receipts[next(reversed(plugin_receipts))] if plugin_receipts else None,
             "plugin_update_receipts": plugin_receipts,

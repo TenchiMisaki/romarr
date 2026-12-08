@@ -494,7 +494,7 @@ def _confinement_possible() -> bool:
     return sys.platform.startswith("linux")
 
 
-def _sandbox_policy() -> bool:
+def _sandbox_policy(*, warn: bool = True) -> bool:
     """Require confinement wherever it can exist, unless the operator opts out.
 
     On Linux a missing filter is a fixable deployment gap, so plugins are
@@ -506,15 +506,17 @@ def _sandbox_policy() -> bool:
     if ok:
         return False
     if not _confinement_possible():
-        log.warning("running plugins WITHOUT confinement: %s; seccomp is Linux-only, "
-                    "so plugins on this system have no network or exec boundary", why)
+        if warn:
+            log.warning("running plugins WITHOUT confinement: %s; seccomp is Linux-only, "
+                        "so plugins on this system have no network or exec boundary", why)
         return True
     if os.environ.get("ROMARR_ALLOW_UNSANDBOXED_PLUGINS") != "1":
         raise RuntimeError(
             "ROM Hub plugin confinement is unavailable: " + why
             + ". Install Linux pyseccomp or explicitly set "
             "ROMARR_ALLOW_UNSANDBOXED_PLUGINS=1 to allow no confinement.")
-    log.warning("running plugins WITHOUT confinement by explicit operator choice: %s", why)
+    if warn:
+        log.warning("running plugins WITHOUT confinement by explicit operator choice: %s", why)
     return True
 
 
@@ -1080,6 +1082,17 @@ def _remote_plugin_inventory():
             if supported:
                 inventory[name] = info
     return inventory
+
+
+def plugin_update_supported() -> bool:
+    """Report whether this runtime can run the plugin installer."""
+    if sys.platform == "android" or not available():
+        return False
+    try:
+        _sandbox_policy(warn=False)
+    except RuntimeError:
+        return False
+    return True
 
 
 def plugin_update_status():
