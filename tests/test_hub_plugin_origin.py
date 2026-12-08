@@ -100,7 +100,10 @@ def test_update_inventory_uses_installed_manifest_versions(monkeypatch, tmp_path
     }
 
 
-def test_plugin_check_deduplicates_and_keeps_last_verified_status(monkeypatch, tmp_path):
+@pytest.mark.parametrize(("reason", "status"), [("lookup_failed", "failed"),
+                                             ("deadline_exceeded", "unavailable")])
+def test_plugin_check_deduplicates_and_keeps_last_verified_status(monkeypatch, tmp_path, reason, status):
+    """A failed or expired lookup keeps the last verified status and clears the offer."""
     from romarr import release_controls
 
     monkeypatch.setattr(hub, "HOME", tmp_path)
@@ -118,7 +121,7 @@ def test_plugin_check_deduplicates_and_keeps_last_verified_status(monkeypatch, t
         assert deadline > hub.time.monotonic()
         calls.append((path, repository))
         if len(calls) > 1:
-            raise release_controls.GitHubMetadataError()
+            raise release_controls.GitHubMetadataError(reason)
         return {"sha": installed}
 
     monkeypatch.setattr(release_controls, "_get", github)
@@ -132,9 +135,10 @@ def test_plugin_check_deduplicates_and_keeps_last_verified_status(monkeypatch, t
     second_pass = hub.installed_plugin_details()
     assert len(calls) == 2
     assert second_pass["one"]["update_check"] == {
-        **first_pass["one"]["update_check"], "status": "failed",
+        **first_pass["one"]["update_check"], "status": status,
     }
     assert second_pass["two"]["update_check"]["last_success_status"] == "available"
+    assert "offered_revision" not in hub._plugin_check_results()["two"]
     (tmp_path / "state.json").write_text(hub._json.dumps({"one": {**first, "ref": "next"}}))
     assert "update_check" not in hub.installed_plugin_details()["one"]
 

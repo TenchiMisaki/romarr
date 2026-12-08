@@ -951,12 +951,12 @@ def _check_plugin_updates() -> dict:
 
     deadline_failure = ("unavailable", "the shared verification deadline expired")
 
-    def error_status(error, reason):
+    def error_status(error: Exception, reason: str) -> tuple[str, str]:
         if time.monotonic() >= deadline or getattr(error, "reason", None) == "deadline_exceeded":
             return deadline_failure
         return "failed", f"{reason} ({type(error.__cause__ or error).__name__})"
 
-    def lookup(target):
+    def lookup(target) -> tuple[str | None, tuple[str, str] | None]:
         if time.monotonic() >= deadline:
             return None, deadline_failure
         host, repository, ref = target
@@ -970,8 +970,9 @@ def _check_plugin_updates() -> dict:
     def verify(check):
         target, installed, moved = check
         revision, error = revisions[target]
-        if error:
-            return (*error, None)
+        if error is not None:
+            status, reason = error
+            return status, reason, None
         if moved and revision != installed:
             if time.monotonic() >= deadline:
                 return (*deadline_failure, None)
