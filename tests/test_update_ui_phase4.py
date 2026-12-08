@@ -1780,7 +1780,7 @@ return {inventory:$('#up-plugin-panel').innerHTML,settings:$('#up-settings-card'
   message:$('#up-plugin-msg').innerHTML,detached:$('#up-plugin-detached-result').innerHTML};
 """, _payload(plugins={"Example": {"source": "test"}}), plugin_update=True)
     assert result["persistentRegion"] and not result["hasButton"]
-    assert "No ROM Hub plugins are installed." in result["settings"]
+    assert "No ROM Hub plugins have a supported update source." in result["settings"]
     assert not result["inventory"]
     assert "Example: Update failed" in result["detached"]
     assert not result["message"]

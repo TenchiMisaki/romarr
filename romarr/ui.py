@@ -11634,7 +11634,7 @@ RENDER.update=async()=>{
       +'<tr><th scope="row">Installed channel</th>'+cell(esc(installedChannel),installedChannelDetail)
       +'<tr><th scope="row">Update ROM Hub plugins automatically</th>'+cell(badge(hasPlugins?boolLabel(settings.auto_update_plugins):'N/A'),hasPlugins
         ?(settings.auto_update_plugins===true?'Updates installed plugins while ROMarr is running.'
-        :settings.auto_update_plugins===false?'Use Update Plugins to update manually.':'Schedule could not be verified.'): 'No ROM Hub plugins are installed.')
+        :settings.auto_update_plugins===false?'Use Update Plugins to update manually.':'Schedule could not be verified.'): 'No ROM Hub plugins have a supported update source.')
       +'</tbody></table></section>';
     if(installationMarkup!==settingsMarkup){
       $('#up-settings-card').innerHTML=installationMarkup;

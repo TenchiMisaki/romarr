@@ -928,6 +928,8 @@ def _check_plugin_updates() -> dict:
         results[name] = {**record, "status": "unavailable"}
         replacement = _replacement_plugin_source(name, info["source"])
         target = _plugin_update_target({**info, "source": replacement or info["source"]}, catalogue)
+        if re.fullmatch(r"[a-zA-Z0-9_-]+", info["source"]):
+            results[name]["remote_source"] = target is not None
         if not target:
             record_failure(name, "unavailable", "no supported saved repository")
         elif not re.fullmatch(r"[0-9a-fA-F]{40}", info["commit"]):
@@ -1055,12 +1057,37 @@ def repair_plugin(slug: str) -> dict:
     return {"ok": True}
 
 
+def _remote_plugin_inventory():
+    """Return installed plugins with a supported remote update source."""
+    inventory = {}
+    saved_checks = None
+    for name, info in installed_plugin_details().items():
+        source = info["source"]
+        replacement = _replacement_plugin_source(name, source)
+        if _plugin_update_target({**info, "source": replacement or source}, {}):
+            inventory[name] = info
+        elif re.fullmatch(r"[a-zA-Z0-9_-]+", source):
+            # Legacy registrations can store a catalogue slug. Opening Update
+            # must not fetch a remote catalogue just to render the inventory.
+            if saved_checks is None:
+                saved_checks = _plugin_check_results()
+            check = saved_checks.get(name)
+            if not isinstance(check, dict) or check.get("installed") != _plugin_identity(info):
+                continue
+            supported = check.get("remote_source")
+            if supported is None:
+                supported = check.get("last_success") or check.get("status") == "failed"
+            if supported:
+                inventory[name] = info
+    return inventory
+
+
 def plugin_update_status():
     """Read inventory and receipts, reporting pending if a batch overlaps the read."""
     with _plugin_batch_state_lock:
         was_running = _plugin_batch_running
         generation = _plugin_batch_generation
-    plugins = installed_plugin_details()
+    plugins = _remote_plugin_inventory()
     with _plugin_batch_state_lock:
         pending = was_running or _plugin_batch_running or generation != _plugin_batch_generation
         return pending, _plugin_update_receipts.copy(), plugins

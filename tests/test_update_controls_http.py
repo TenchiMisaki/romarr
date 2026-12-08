@@ -351,14 +351,48 @@ def test_plugin_update_command_keeps_receipt_in_update_status(endpoint, monkeypa
     assert status["plugin_update_pending"] is False
 
 
+def test_update_status_lists_only_supported_remote_plugins(endpoint, monkeypatch):
+    """Keep remote failures and known moves visible without listing local installs."""
+    from romarr import hub
+
+    def plugin(source, status):
+        return {"source": source, "ref": None, "commit": "a" * 40,
+                "update_check": {"status": status}}
+
+    installed = {
+        "remote": plugin("https://git.romarr.app/romarr/example", "failed"),
+        "igir": plugin("https://github.com:443/BlizzHacker/rom-hub-igir", "unavailable"),
+        "local": plugin("/config/rom-hub/bundled-sources/local", "unavailable"),
+        "unknown": plugin("https://example.invalid/owner/plugin", "unavailable"),
+        "catalogue": plugin("legacy-catalogue-slug", "unavailable"),
+        "stale": plugin("changed-catalogue-slug", "failed"),
+    }
+    saved_checks = {
+        "catalogue": {"installed": hub._plugin_identity(installed["catalogue"]), "remote_source": True},
+        "stale": {"installed": "old-identity", "remote_source": True},
+    }
+    monkeypatch.setattr(hub, "installed_plugin_details", lambda: installed)
+    monkeypatch.setattr(hub, "_plugin_check_results", lambda: saved_checks)
+
+    for _ in range(2):
+        response = requests.get(endpoint + "/api/v1/update",
+                                headers={"X-Api-Key": "test-update-owner"}, timeout=5)
+        response.raise_for_status()
+        assert response.json()["plugins"] == {
+            key: installed[key] for key in ("remote", "igir", "catalogue")
+        }
+    assert "local" in installed
+
+
 @pytest.mark.parametrize("request_id", ["e" * 32, None], ids=["manual", "scheduled"])
 def test_update_status_detects_plugin_batch_completed_during_inventory(endpoint, monkeypatch, request_id):
     """A poll that overlaps a whole batch must retain its receipt and require a fresh inventory read."""
     from romarr import hub
 
     result = {"ok": True, "updated": ["homebrew"], "failed": {}}
-    old_inventory = {"homebrew": {"commit": "a" * 40}}
-    new_inventory = {"homebrew": {"commit": "b" * 40}}
+    source = {"source": "https://git.romarr.app/romarr/rom-hub-homebrew", "ref": None}
+    old_inventory = {"homebrew": {**source, "commit": "a" * 40}}
+    new_inventory = {"homebrew": {**source, "commit": "b" * 40}}
     inventories = iter([old_inventory, new_inventory])
 
     def read_inventory():
