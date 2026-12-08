@@ -488,10 +488,6 @@ def test_catalogue_source_moves_migrate_together(monkeypatch, tmp_path):
         slug: {"source": old, "ref": "v1.0.0", "commit": commit, "enabled": bool(i % 2)}
         for i, (slug, old, _) in enumerate(cases)
     }
-    capture_only = {"cdromance", "coolrom", "gamulator"}
-    for slug in capture_only:
-        original[slug] = {"source": f"https://github.com/BlizzHacker/rom-hub-{slug}",
-                          "ref": "v1.0.0", "commit": commit, "enabled": False}
     state_path.write_text(hub._json.dumps(original))
     pending = {new: slug for slug, _, new in cases}
 
@@ -518,13 +514,11 @@ def test_catalogue_source_moves_migrate_together(monkeypatch, tmp_path):
     assert hub.check_plugin_updates()["ok"]
     checks = hub._json.loads((tmp_path / "update-checks.json").read_text())
     assert set(checks) == set(original)
-    assert {slug for slug, item in checks.items() if item["status"] == "capture_only"} == capture_only
-    assert {slug for slug, item in checks.items() if item["status"] == "source_moved"} == set(original) - capture_only
+    assert {slug for slug, item in checks.items() if item["status"] == "source_moved"} == set(original)
     assert hub._json.loads(state_path.read_text()) == original
     result = hub.update_plugins()
     assert result["ok"] and not result["failed"] and not result["unverified"]
-    assert set(result["migrated"]) == set(original) - capture_only
-    assert set(result["capture_only"]) == capture_only
+    assert set(result["migrated"]) == set(original)
     migrated = hub._json.loads(state_path.read_text())
     expected = {**original, **{slug: {**original[slug], "source": new} for slug, _, new in cases}}
     assert migrated == expected

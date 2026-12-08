@@ -11361,7 +11361,6 @@ RENDER.update=async()=>{
     current:{text:'Up to Date',tone:'current',icon:'✓'},
     available:{text:'Update available',tone:'available',icon:'↑'},
     source_moved:{text:'Up to Date',tone:'current',icon:'✓'},
-    capture_only:{text:'Capture only',tone:'info',icon:''},
     failed:{text:'Check failed',tone:'warning',icon:'⚠'},
     unavailable:{text:'Check unavailable',tone:'info',icon:''},
   };
@@ -12299,7 +12298,7 @@ RENDER.update=async()=>{
     if(statuses.includes('failed'))recordPluginCheckFailure();
     else{
       view.pluginCheckFailure=null;
-      if(statuses.some(status=>!['current','capture_only','available','source_moved'].includes(status)))
+      if(statuses.some(status=>!['current','available','source_moved'].includes(status)))
         say('Plugin check incomplete.',false,'#up-plugin-msg','info');
     }
   }
@@ -12492,8 +12491,6 @@ RENDER.update=async()=>{
         identity:pluginIdentity(checkedPlugins[name])}];
       const migrated=Object.hasOwn(result.migrated||{},name)?result.migrated[name]:undefined;
       const observation=pluginObservation(d.plugins?.[name]);
-      if(result.capture_only?.includes(name))return [name,{...persistedPluginStatus.capture_only,
-        identity:pluginIdentity(checkedPlugins[name])}];
       if(result.updated?.includes(name)){
         return [name,{updatedFrom:checkedPlugins[name],migrated}];
       }

@@ -720,8 +720,6 @@ _MOVEWEIGHT_PLUGIN_MOVES = frozenset((
     "hosters", "indexers", "mdm", "nointro-archive", "repacks", "retrostic", "romulation",
     "torrents", "usenet",
 ))
-# These repositories now contain Capture catalogues without ROM Hub manifests.
-_CAPTURE_ONLY_PLUGINS = frozenset(("cdromance", "coolrom", "gamulator"))
 _PLUGIN_MOVE_EXCEPTIONS = {
     ("minerva-archive", "https://github.com/blizzhacker/rom-hub-minerva"):
         "https://git.moveweight.com/BlizzHacker/rom-hub-minerva",
@@ -751,16 +749,6 @@ def _replacement_plugin_source(slug, source):
         return f"https://git.moveweight.com/BlizzHacker/{repository}"
     return None
 
-
-def _is_capture_only_plugin_source(slug, source):
-    """Recognize retired ROM Hub URLs that now have only Capture support."""
-    if slug not in _CAPTURE_ONLY_PLUGINS or not source.isascii():
-        return False
-    source = source.lower().removesuffix("/").removesuffix(".git")
-    return source in {
-        f"https://github.com/blizzhacker/rom-hub-{slug}",
-        f"https://git.moveweight.com/blizzhacker/rom-hub-{slug}",
-    }
 
 
 def _plugin_update_target(info, catalogue):
@@ -900,9 +888,6 @@ def _check_plugin_updates() -> dict:
         record = previous.get(name)
         if not isinstance(record, dict) or record.get("installed") != identity:
             record = {"installed": identity}
-        if _is_capture_only_plugin_source(name, info["source"]):
-            results[name] = {**record, "status": "capture_only"}
-            continue
         replacement = _replacement_plugin_source(name, info["source"])
         target = _plugin_update_target({**info, "source": replacement or info["source"]}, catalogue)
         status = "unavailable"
@@ -1035,11 +1020,8 @@ def _update_plugins() -> dict:
         return {"ok": True, "updated": [], "failed": {},
                 "message": "no installed plugins"}
     updated, unchanged, unverified, failed = [], [], [], {}
-    migrated, capture_only = {}, []
+    migrated = {}
     for slug, info in sorted(sources.items()):
-        if _is_capture_only_plugin_source(slug, info["source"]):
-            capture_only.append(slug)
-            continue
         if not info["source"]:
             failed[slug] = "no recorded source -- installed by hand?"
             continue
@@ -1082,12 +1064,10 @@ def _update_plugins() -> dict:
             unchanged.append(slug)
         else:
             updated.append(slug)
-    if updated or failed or migrated or capture_only:
+    if updated or failed or migrated:
         message = f"Updated {len(updated)}, failed {len(failed)}."
         if migrated:
             message += f" Migrated {len(migrated)} plugin source(s)."
-        if capture_only:
-            message += f" Capture only: {len(capture_only)}."
     elif not unverified:
         message = "No plugin updates found."
     else:
@@ -1098,8 +1078,6 @@ def _update_plugins() -> dict:
               "unverified": unverified, "failed": failed, "message": message}
     if migrated:
         result["migrated"] = migrated
-    if capture_only:
-        result["capture_only"] = capture_only
     return result
 
 
