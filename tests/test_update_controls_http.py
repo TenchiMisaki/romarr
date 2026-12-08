@@ -317,6 +317,26 @@ def test_update_check_command_accepts_only_a_well_formed_correlation_id(endpoint
     assert captured == [{"manual": True, "request_id": request_id}, {"manual": True}]
 
 
+def test_plugin_update_command_keeps_receipt_in_update_status(endpoint, monkeypatch):
+    from romarr import hub
+
+    result = {"ok": True, "updated": [], "unchanged": ["homebrew"]}
+    monkeypatch.setattr(hub, "_last_plugin_batch_result", None)
+    monkeypatch.setattr(hub, "_update_plugins", lambda: result)
+    url = endpoint + "/api/v1/command"
+    headers = {"X-Api-Key": "test-update-owner"}
+    request_id = "b" * 32
+    response = requests.post(url, headers=headers, timeout=5,
+                             json={"name": "PluginUpdate", "request_id": "invalid"})
+    assert response.status_code == 400
+    response = requests.post(url, headers=headers, timeout=5,
+                             json={"name": "PluginUpdate", "request_id": request_id})
+    assert response.json() == result
+    status = requests.get(endpoint + "/api/v1/update", headers=headers, timeout=5).json()
+    assert status["plugin_update_result"] == {"request_id": request_id, "result": result}
+    assert status["plugin_update_pending"] is False
+
+
 @pytest.mark.parametrize(("daily_checks", "auto_apply", "auto_plugins"), list(product([True, False], repeat=3)))
 def test_update_summary_reads_preferences_saved_by_general(
         endpoint, daily_checks, auto_apply, auto_plugins, monkeypatch):

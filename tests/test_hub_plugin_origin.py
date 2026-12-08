@@ -256,8 +256,9 @@ def test_migrated_plugin_preserves_saved_pin(monkeypatch, tmp_path, slug, ref, o
             raise ValueError("forge unavailable")
         return ("b" if outcome == "wrong_revision" else "a") * 40
 
-    def install(*args):
+    def install(*args, verified_install):
         """Model the registry write performed by the Hub CLI after install succeeds."""
+        assert verified_install == (slug, "a" * 40, "a" * 40)
         installs.append(args)
         if outcome == "install_failed":
             return {"ok": False, "err": "install failed", "out": ""}
@@ -299,11 +300,13 @@ def test_migrated_plugin_preserves_saved_pin(monkeypatch, tmp_path, slug, ref, o
         assert state_file.read_text() == before
 
 
-@pytest.mark.parametrize("ref,diverged", [
-    (None, False), ("main", False), ("refs/heads/release/next", False),
-    ("main", True), ("refs/tags/v1.0", False), ("a" * 40, False),
+@pytest.mark.parametrize("ref,history", [
+    (None, "forward"), ("main", "forward"), ("v1.0", "forward"),
+    ("refs/heads/release/next", "forward"), ("refs/heads/main", "diverged"),
+    ("refs/heads/2026", "forward"), (None, "diverged"), (None, "disconnected"),
+    ("refs/tags/v1.0", "forward"), ("a" * 40, "forward"),
 ])
-def test_migrated_plugin_distinguishes_updates_from_pins(monkeypatch, tmp_path, ref, diverged):
+def test_migrated_plugin_distinguishes_updates_from_pins(monkeypatch, tmp_path, ref, history):
     from romarr import github_metadata
 
     monkeypatch.setattr(hub, "HOME", tmp_path)
@@ -322,15 +325,20 @@ def test_migrated_plugin_distinguishes_updates_from_pins(monkeypatch, tmp_path, 
 
     def read_metadata(url, *, params, deadline):
         requests.append(url)
-        if url == f"{api}/branches/main":
-            return {"name": "main", "commit": {"id": revision}}
+        if url in (f"{api}/branches/main", f"{api}/branches/2026"):
+            return {"name": url.rsplit("/", 1)[1], "commit": {"id": revision}}
         if url == f"{api}/branches/release%2Fnext":
             return {"name": "release/next", "commit": {"id": revision}}
         if url == f"{api}/compare/{revision}...{installed}":
-            return {"total_commits": int(diverged), "commits": [{"sha": installed}] if diverged else []}
+            count = int(history == "diverged")
+            return {"total_commits": count, "commits": [{"sha": installed}] if count else []}
+        if url == f"{api}/compare/{installed}...{revision}":
+            count = int(history == "forward")
+            return {"total_commits": count, "commits": [{"sha": revision}] if count else []}
         pytest.fail(f"Unexpected metadata lookup: {url}")
 
-    def install(*args):
+    def install(*args, verified_install):
+        assert verified_install == ("homebrew", revision, installed)
         installs.append(args)
         state["homebrew"].update(source=replacement, commit=revision)
         state_file.write_text(hub._json.dumps(state))
@@ -342,7 +350,8 @@ def test_migrated_plugin_distinguishes_updates_from_pins(monkeypatch, tmp_path, 
     monkeypatch.setattr(hub, "_import", lambda: (None, None))
     monkeypatch.setattr(hub, "_run_cli", install)
 
-    movable = ref in (None, "main", "refs/heads/release/next") and not diverged
+    branch = ref and ref.startswith("refs/heads/")
+    movable = (ref is None or branch) and history == "forward"
     assert hub.check_plugin_updates()["ok"]
     assert hub.installed_plugin_details()["homebrew"]["update_check"]["status"] == (
         "available" if movable else "failed"
@@ -360,11 +369,17 @@ def test_migrated_plugin_distinguishes_updates_from_pins(monkeypatch, tmp_path, 
         }
     else:
         assert not installs and "homebrew" in result["failed"]
-    if ref in ("main", "refs/heads/release/next"):
-        branch = "main" if ref == "main" else "release%2Fnext"
-        assert requests == [f"{api}/branches/{branch}", f"{api}/compare/{revision}...{installed}"] * 2
-    else:
-        assert not requests
+    expected_requests = []
+    if branch:
+        from urllib.parse import quote
+
+        name = quote(ref.removeprefix("refs/heads/"), safe="")
+        expected_requests.append(f"{api}/branches/{name}")
+    if branch or ref is None:
+        expected_requests.append(f"{api}/compare/{revision}...{installed}")
+        if history != "diverged":
+            expected_requests.append(f"{api}/compare/{installed}...{revision}")
+    assert requests == expected_requests * 2
 
 
 def test_migrated_plugins_get_independent_verification_deadlines(monkeypatch, tmp_path):
@@ -384,10 +399,11 @@ def test_migrated_plugins_get_independent_verification_deadlines(monkeypatch, tm
         checked.append((repository, deadline))
         return "a" * 40
 
-    def install(command, action, source, flag, ref):
+    def install(command, action, source, flag, ref, *, verified_install):
         nonlocal now
         now += 60
         slug = source.rsplit("rom-hub-", 1)[1]
+        assert verified_install == (slug, "a" * 40, "a" * 40)
         state[slug]["source"] = source
         state_file.write_text(hub._json.dumps(state))
         return {"ok": True}
@@ -400,6 +416,118 @@ def test_migrated_plugins_get_independent_verification_deadlines(monkeypatch, tm
     result = hub.update_plugins()
     assert result["ok"] and result["unchanged"] == ["homebrew", "igir"]
     assert checked == [("romarr/rom-hub-homebrew", 145), ("romarr/rom-hub-igir", 205)]
+
+
+def test_verified_plugin_install_rejects_changed_staging_before_swap(monkeypatch, tmp_path):
+    """A changed ref or plugin name cannot replace the previous installation."""
+    import os
+    import subprocess
+
+    repository = tmp_path / "fixture"
+    repository.mkdir()
+    home = tmp_path / "hub"
+    monkeypatch.setattr(hub, "HOME", home)
+    monkeypatch.setattr(hub, "_plugin_env", lambda: {**os.environ, "ROM_HUB_HOME": str(home)})
+
+    def git(*args):
+        return subprocess.check_output(
+            ["git", "-c", "user.name=ROM Hub fixture", "-c", "user.email=fixture@example.invalid", *args],
+            cwd=repository, stderr=subprocess.PIPE, text=True,
+        ).strip()
+
+    def commit(version):
+        (repository / "manifest.toml").write_text(
+            f'[plugin]\nslug = "fixture"\nname = "Fixture"\nversion = "{version}"\n'
+            'rpp_version = "1"\n[capabilities]\nsearch = "plugin:Search"\n'
+        )
+        (repository / "plugin.py").write_text("# Test fixture\n")
+        git("add", ".")
+        git("commit", "-m", f"Fixture {version}")
+        return git("rev-parse", "HEAD")
+
+    git("init", "-b", "main")
+    old = commit("1.0.0")
+    args = ("plugin", "install", str(repository), "--ref", "main")
+    initial = hub._run_cli(*args, verified_install=("fixture", old, old))
+    assert initial["ok"], initial["err"]
+    before = (home / "state.json").read_bytes()
+    manifest = home / "plugins" / "fixture" / "manifest.toml"
+    old_manifest = manifest.read_bytes()
+    new = commit("2.0.0")
+
+    for verification in (("fixture", old, old), ("other-plugin", new, old), ("fixture", new, "f" * 40)):
+        result = hub._run_cli(*args, verified_install=verification)
+        assert not result["ok"]
+        assert (home / "state.json").read_bytes() == before
+        assert manifest.read_bytes() == old_manifest
+
+    accepted = hub._run_cli(*args, verified_install=("fixture", new, old))
+    assert accepted["ok"], accepted["err"]
+    assert hub.plugin_sources()["fixture"] == {"source": str(repository), "ref": "main", "commit": new}
+
+
+def test_catalogue_source_moves_migrate_together(monkeypatch, tmp_path):
+    """Check and reinstall all supported moves through the normal batch paths."""
+    romarr = hub._ROMARR_PLUGIN_MOVES
+    moveweight = hub._MOVEWEIGHT_PLUGIN_MOVES
+    assert not romarr & moveweight
+    cases = [
+        (slug, f"https://github.com/BlizzHacker/rom-hub-{slug}.git/",
+         f"https://{forge}/rom-hub-{slug}")
+        for slugs, forge in ((romarr, "git.romarr.app/romarr"),
+                             (moveweight, "git.moveweight.com/BlizzHacker"))
+        for slug in sorted(slugs)
+    ]
+    cases.extend((slug, old, new) for (slug, old), new in hub._PLUGIN_MOVE_EXCEPTIONS.items())
+    assert len(cases) == len({slug for slug, _, _ in cases}) == 60
+    assert len({new for _, _, new in cases}) == 60
+    monkeypatch.setattr(hub, "HOME", tmp_path)
+    state_path = tmp_path / "state.json"
+    commit = "a" * 40
+    original = {
+        slug: {"source": old, "ref": "v1.0.0", "commit": commit, "enabled": bool(i % 2)}
+        for i, (slug, old, _) in enumerate(cases)
+    }
+    capture_only = {"cdromance", "coolrom", "gamulator"}
+    for slug in capture_only:
+        original[slug] = {"source": f"https://github.com/BlizzHacker/rom-hub-{slug}",
+                          "ref": "v1.0.0", "commit": commit, "enabled": False}
+    state_path.write_text(hub._json.dumps(original))
+    pending = {new: slug for slug, _, new in cases}
+
+    def verify(host, repository, ref, *, deadline):
+        assert f"https://{host}/{repository}" in pending
+        assert ref == "v1.0.0"
+        return commit
+
+    def install(*args, verified_install):
+        assert args[:2] == ("plugin", "install") and args[3:] == ("--ref", "v1.0.0")
+        source = args[2]
+        slug = pending[source]
+        assert verified_install == (slug, commit, commit)
+        state = hub._json.loads(state_path.read_text())
+        state[slug]["source"] = source
+        state_path.write_text(hub._json.dumps(state))
+        return {"ok": True}
+
+    monkeypatch.setattr(hub, "_verify_forge_plugin_revision", verify)
+    monkeypatch.setattr(hub, "_verify_plugin_revision",
+                        lambda *a, **kw: pytest.fail("Retired source was queried"))
+    monkeypatch.setattr(hub, "_run_cli", install)
+
+    assert hub.check_plugin_updates()["ok"]
+    checks = hub._json.loads((tmp_path / "update-checks.json").read_text())
+    assert set(checks) == set(original)
+    assert {slug for slug, item in checks.items() if item["status"] == "capture_only"} == capture_only
+    assert {slug for slug, item in checks.items() if item["status"] == "source_moved"} == set(original) - capture_only
+    assert hub._json.loads(state_path.read_text()) == original
+    result = hub.update_plugins()
+    assert result["ok"] and not result["failed"] and not result["unverified"]
+    assert set(result["migrated"]) == set(original) - capture_only
+    assert set(result["capture_only"]) == capture_only
+    migrated = hub._json.loads(state_path.read_text())
+    expected = {**original, **{slug: {**original[slug], "source": new} for slug, _, new in cases}}
+    assert migrated == expected
 
 
 @pytest.mark.parametrize("slug,source", [

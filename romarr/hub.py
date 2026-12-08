@@ -547,7 +547,43 @@ def _plugin_env() -> dict:
     return env
 
 
-def _run_cli(*args, timeout=180):
+# The pinned Hub Registry stages the fetched ref before it changes the
+# installation. Enforce the reviewed revision and slug at that boundary,
+# while letting Registry.install preserve the user's original tracking ref.
+_VERIFIED_PLUGIN_INSTALL = """
+import sys
+from rom_hub import cli, registry
+
+expected_slug, expected_commit, installed_commit = sys.argv[1:4]
+
+class VerifiedRegistry(registry.Registry):
+    def _fetch(self, source, ref, staging):
+        super()._fetch(source, ref, staging)
+        resolved = registry._git(["rev-parse", "HEAD"], cwd=staging)
+        if resolved.returncode or resolved.stdout.strip() != expected_commit:
+            raise registry.RegistryError("The replacement ref changed before installation.")
+        if registry.load_manifest(staging / "manifest.toml").slug != expected_slug:
+            raise registry.RegistryError("The replacement contains a different plugin.")
+        if installed_commit != expected_commit:
+            shallow = registry._git(["rev-parse", "--is-shallow-repository"], cwd=staging)
+            if shallow.returncode:
+                raise registry.RegistryError("Could not verify the replacement history.")
+            if shallow.stdout.strip() == "true":
+                fetched = registry._git(["fetch", "--quiet", "--unshallow", "--", source, ref or "HEAD"],
+                                        cwd=staging)
+                if fetched.returncode:
+                    raise registry.RegistryError("Could not read the replacement history.")
+            ancestry = registry._git(["merge-base", "--is-ancestor", installed_commit, expected_commit],
+                                     cwd=staging)
+            if ancestry.returncode:
+                raise registry.RegistryError("The replacement history does not contain the installed commit.")
+
+cli.Registry = VerifiedRegistry
+sys.exit(cli.main(sys.argv[4:]))
+"""
+
+
+def _run_cli(*args, timeout=180, verified_install=None):
     """Run the Hub CLI in ROMarr's own interpreter and capture the result.
 
     Install/enable/disable are one-shot operations the Hub already implements;
@@ -567,7 +603,9 @@ def _run_cli(*args, timeout=180):
     if os.environ.get("ROMARR_ANDROID") == "1" or sys.platform == "android":
         return {"ok": False, "out": "", "err": "ROM Hub subprocess plugins are not bundled with Android. Connect to a ROMarr server for plugin sources.", "code": -1}
     script = Path(sys.executable).with_name("rom-hub")
-    if script.exists():
+    if verified_install is not None:
+        cmd = [sys.executable, "-c", _VERIFIED_PLUGIN_INSTALL, *verified_install, *args]
+    elif script.exists():
         cmd = [str(script), *args]
     else:
         cmd = [sys.executable, "-c",
@@ -663,20 +701,66 @@ def installed_plugin_details() -> dict:
 
 _plugin_update_lock = threading.Lock()
 _plugin_batch_running = False
+_last_plugin_batch_result = None
 
-# Repositories whose former GitHub installations and replacement refs have
-# been verified. A matching slug from a third-party catalogue cannot add a move.
-_RETIRED_GITHUB_PLUGINS = frozenset(("hasheous", "homebrew", "igir"))
+# ROM Hub's published catalogue moves. Match both the installed slug and
+# recorded repository so a custom installation cannot be redirected by name.
+_ROMARR_PLUGIN_MOVES = frozenset((
+    "aminet", "archive-org", "c-bios", "compressatorium", "curseforge", "demozoo",
+    "discover-discords", "emulators", "emutos", "exo2romm", "game-communities", "game-manuals",
+    "game-trailers", "gamebanana", "gamefaqs", "gamesgames", "github-games", "hasheous",
+    "homebrew", "if-archive", "igir", "itch-io", "libretro-cheats", "libretro-content",
+    "libretro-cores", "libretro-database", "libretro-overlays", "libretro-thumbnails", "ludusavi",
+    "moddb", "modrinth", "nexusmods", "open-bios", "open-shop-channel", "openvgdb",
+    "retroachievements", "retroarch-autoconfig", "scummvm-freeware", "strategywiki",
+    "thunderstore", "universal-db", "webmulator", "youtube-tutorials",
+))
+_MOVEWEIGHT_PLUGIN_MOVES = frozenset((
+    "arcade-punks", "downloaders", "emuparadise", "ggn",
+    "hosters", "indexers", "mdm", "nointro-archive", "repacks", "retrostic", "romulation",
+    "torrents", "usenet",
+))
+# These repositories now contain Capture catalogues without ROM Hub manifests.
+_CAPTURE_ONLY_PLUGINS = frozenset(("cdromance", "coolrom", "gamulator"))
+_PLUGIN_MOVE_EXCEPTIONS = {
+    ("minerva-archive", "https://github.com/blizzhacker/rom-hub-minerva"):
+        "https://git.moveweight.com/BlizzHacker/rom-hub-minerva",
+    ("switchfoil", "https://github.com/matthewdesouza/rom-hub-switchfoil"):
+        "https://git.moveweight.com/BlizzHacker/rom-hub-switchfoil",
+    ("theromdepot", "https://git.romarr.app/romarr/rom-hub-theromdepot"):
+        "https://git.moveweight.com/BlizzHacker/rom-hub-theromdepot",
+    ("vimm-net", "https://github.com/blizzhacker/rom-hub-vimm"):
+        "https://git.moveweight.com/BlizzHacker/rom-hub-vimm",
+}
 
 
 def _replacement_plugin_source(slug, source):
-    """Relocate only known first-party GitHub plugin installs."""
-    if slug in _RETIRED_GITHUB_PLUGINS and source.isascii():
-        repository = f"rom-hub-{slug}"
-        original = source.lower().removesuffix("/").removesuffix(".git")
-        if original == f"https://github.com/blizzhacker/{repository}":
-            return f"https://git.romarr.app/romarr/{repository}"
+    """Look up the published replacement for an exact legacy install."""
+    if not source.isascii():
+        return None
+    original = source.lower().removesuffix("/").removesuffix(".git")
+    destination = _PLUGIN_MOVE_EXCEPTIONS.get((slug, original))
+    if destination:
+        return destination
+    repository = f"rom-hub-{slug}"
+    if original != f"https://github.com/blizzhacker/{repository}":
+        return None
+    if slug in _ROMARR_PLUGIN_MOVES:
+        return f"https://git.romarr.app/romarr/{repository}"
+    if slug in _MOVEWEIGHT_PLUGIN_MOVES:
+        return f"https://git.moveweight.com/BlizzHacker/{repository}"
     return None
+
+
+def _is_capture_only_plugin_source(slug, source):
+    """Recognize retired ROM Hub URLs that now have only Capture support."""
+    if slug not in _CAPTURE_ONLY_PLUGINS or not source.isascii():
+        return False
+    source = source.lower().removesuffix("/").removesuffix(".git")
+    return source in {
+        f"https://github.com/blizzhacker/rom-hub-{slug}",
+        f"https://git.moveweight.com/blizzhacker/rom-hub-{slug}",
+    }
 
 
 def _plugin_update_target(info, catalogue):
@@ -748,26 +832,36 @@ def _verify_plugin_move(target, installed, revision, *, deadline):
     if revision is None or not re.fullmatch(r"[0-9a-f]{40}", installed):
         return False
     host, repository, ref = target
-    if revision == installed or not ref:
+    if revision == installed:
         return True
-    if re.fullmatch(r"[0-9a-fA-F]{4,40}", ref) or (
-        ref.startswith("refs/") and not ref.startswith("refs/heads/")
-    ):
-        return False
-    branch = ref.removeprefix("refs/heads/")
     api = f"https://{host}/api/v1/repos/{repository}"
-    branch_info = read_public_https_json(f"{api}/branches/{quote(branch, safe='')}",
-                                        params={}, deadline=deadline)
-    if not isinstance(branch_info, dict) or branch_info.get("name") != branch:
-        return False
-    tip = branch_info.get("commit")
-    if not isinstance(tip, dict) or tip.get("id") != revision:
-        return False
+    if ref:
+        # State stores bare tags and branches the same way. A matching
+        # branch on the replacement forge cannot prove what the old ref was.
+        if not ref.startswith("refs/heads/"):
+            return False
+        branch = ref.removeprefix("refs/heads/")
+        branch_info = read_public_https_json(f"{api}/branches/{quote(branch, safe='')}",
+                                            params={}, deadline=deadline)
+        if not isinstance(branch_info, dict) or branch_info.get("name") != branch:
+            return False
+        tip = branch_info.get("commit")
+        if not isinstance(tip, dict) or tip.get("id") != revision:
+            return False
     # A reverse comparison is empty only when the old commit adds no history.
     comparison = read_public_https_json(f"{api}/compare/{revision}...{installed}",
                                        params={}, deadline=deadline)
-    return (isinstance(comparison, dict) and type(comparison.get("total_commits")) is int
-            and comparison["total_commits"] == 0 and comparison.get("commits") == [])
+    if (not isinstance(comparison, dict) or type(comparison.get("total_commits")) is not int
+            or comparison["total_commits"] != 0 or comparison.get("commits") != []):
+        return False
+    # A forge can return an empty comparison for disconnected histories.
+    # A real fast-forward must also contain commits in the other direction.
+    forward = read_public_https_json(f"{api}/compare/{installed}...{revision}",
+                                    params={}, deadline=deadline)
+    return (isinstance(forward, dict) and type(forward.get("total_commits")) is int
+            and forward["total_commits"] > 0 and isinstance(forward.get("commits"), list)
+            and any(isinstance(commit, dict) and commit.get("sha") == revision
+                    for commit in forward["commits"]))
 
 
 def check_plugin_updates() -> dict:
@@ -802,12 +896,15 @@ def _check_plugin_updates() -> dict:
     with _GITHUB_TOKEN_LOCK:
         token = _GITHUB_TOKEN or os.environ.get("ROM_HUB_GITHUB_TOKEN", "").strip() or None
     for name, info in sorted(sources.items()):
-        replacement = _replacement_plugin_source(name, info["source"])
-        target = _plugin_update_target({**info, "source": replacement or info["source"]}, catalogue)
         identity = _plugin_identity(info)
         record = previous.get(name)
         if not isinstance(record, dict) or record.get("installed") != identity:
             record = {"installed": identity}
+        if _is_capture_only_plugin_source(name, info["source"]):
+            results[name] = {**record, "status": "capture_only"}
+            continue
+        replacement = _replacement_plugin_source(name, info["source"])
+        target = _plugin_update_target({**info, "source": replacement or info["source"]}, catalogue)
         status = "unavailable"
         if target and re.fullmatch(r"[0-9a-fA-F]{40}", info["commit"]):
             if target not in revisions:
@@ -897,9 +994,14 @@ def repair_plugin(slug: str) -> dict:
     return {"ok": True}
 
 
-def update_plugins(*, updater_reserved=None) -> dict:
+def plugin_update_result():
+    """Return the most recent browser-requested batch receipt for status polling."""
+    return _last_plugin_batch_result
+
+
+def update_plugins(*, updater_reserved=None, request_id=None) -> dict:
     """Run one plugin batch at a time across manual and scheduled callers."""
-    global _plugin_batch_running
+    global _plugin_batch_running, _last_plugin_batch_result
     with plugin_update_guard() as acquired:
         if not acquired:
             return {"ok": False, "busy": True, "updated": [], "failed": {},
@@ -909,7 +1011,10 @@ def update_plugins(*, updater_reserved=None) -> dict:
                     "message": "ROMarr updater status must be idle before updating plugins"}
         _plugin_batch_running = True
         try:
-            return _update_plugins()
+            result = _update_plugins()
+            if request_id:
+                _last_plugin_batch_result = {"request_id": request_id, "result": result}
+            return result
         finally:
             _plugin_batch_running = False
 
@@ -930,8 +1035,11 @@ def _update_plugins() -> dict:
         return {"ok": True, "updated": [], "failed": {},
                 "message": "no installed plugins"}
     updated, unchanged, unverified, failed = [], [], [], {}
-    migrated = {}
+    migrated, capture_only = {}, []
     for slug, info in sorted(sources.items()):
+        if _is_capture_only_plugin_source(slug, info["source"]):
+            capture_only.append(slug)
+            continue
         if not info["source"]:
             failed[slug] = "no recorded source -- installed by hand?"
             continue
@@ -950,14 +1058,17 @@ def _update_plugins() -> dict:
         args = ["plugin", "install", replacement or info["source"]]
         if info["ref"]:
             args += ["--ref", info["ref"]]
-        result = _run_cli(*args)
+        if replacement:
+            result = _run_cli(*args, verified_install=(slug, revision, info["commit"].lower()))
+        else:
+            result = _run_cli(*args)
         if not result["ok"]:
             failed[slug] = (result["err"] or result["out"] or
                             "install failed")[:200]
             continue
         installed = plugin_sources().get(slug, {})
         if replacement and (installed.get("source") != replacement or installed.get("ref") != info["ref"]
-                            or (info["ref"] and installed.get("commit", "").lower() != revision)):
+                            or installed.get("commit", "").lower() != revision):
             unverified.append(slug)
             continue
         before = info["commit"].lower()
@@ -971,8 +1082,12 @@ def _update_plugins() -> dict:
             unchanged.append(slug)
         else:
             updated.append(slug)
-    if updated or failed:
+    if updated or failed or migrated or capture_only:
         message = f"Updated {len(updated)}, failed {len(failed)}."
+        if migrated:
+            message += f" Migrated {len(migrated)} plugin source(s)."
+        if capture_only:
+            message += f" Capture only: {len(capture_only)}."
     elif not unverified:
         message = "No plugin updates found."
     else:
@@ -983,6 +1098,8 @@ def _update_plugins() -> dict:
               "unverified": unverified, "failed": failed, "message": message}
     if migrated:
         result["migrated"] = migrated
+    if capture_only:
+        result["capture_only"] = capture_only
     return result
 
 

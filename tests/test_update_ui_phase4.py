@@ -2143,6 +2143,35 @@ return {batchTimeout,blocked,message,writes,unlocked:!$('#up-plugins').disabled}
     assert "Couldn’t confirm the plugin update." in result["message"]
 
 
+def test_plugin_update_recovers_its_receipt_after_the_reply_is_lost():
+    result = _update_actions("""
+const document={activeElement:null};
+let requestId='',published=false;
+const updated={source:'https://git.romarr.app/romarr/rom-hub-homebrew',ref:'v1',commit:'a'.repeat(40)};
+const j=async(url,options)=>{
+  if(url==='/api/v1/command'){
+    requestId=JSON.parse(options.body).request_id;
+    throw Error('Reply lost');
+  }
+  if(!published)return {...data,plugin_update_pending:!!requestId};
+  return {...data,plugin_update_pending:false,plugins:{homebrew:updated},
+    plugin_update_result:{request_id:requestId,result:{ok:true,updated:[],unchanged:['homebrew'],
+      migrated:{homebrew:updated}}}};
+};
+""", """
+await click('#up-plugins');
+published=true;
+await startStatusRead();
+await new Promise(resolve=>setImmediate(resolve));
+return {requestId,html:$('#up-plugin-panel').innerHTML,message:$('#up-plugin-msg').innerHTML};
+""", _payload(plugins={"homebrew":{"source":"https://github.com/BlizzHacker/rom-hub-homebrew",
+                                     "ref":"v1","commit":"a"*40}},plugin_update_pending=False),
+      plugin_update=True)
+    assert len(result["requestId"]) == 32
+    assert "Up to Date" in result["html"] and "Result unconfirmed" not in result["html"]
+    assert result["message"] == ""
+
+
 def test_check_now_recovers_without_a_status_refresh_button():
     """The automatic status read unlocks Check Now without another user action."""
     result = _update_actions("""
