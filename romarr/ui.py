@@ -11432,6 +11432,7 @@ RENDER.update=async()=>{
     }):[];
   const updateDetailsButton=(label,attributes)=>'<button type="button" class="btn ghost" aria-label="'+esc(label)+'" '+attributes+'>Details</button>';
   const pluginMarkup=data=>{
+    if(!pluginUpdatesSupported(data))return '';
     const plugins=Object.entries(data.plugins||{});
     if(!plugins.length&&!data.plugin_catalogue_check_available)return '';
     const canUpdate=!checkingPlugins&&pluginUpdateTargets(data).length>0;
@@ -11714,9 +11715,10 @@ RENDER.update=async()=>{
        +(packageGuide?guideLink(installDocs+packageGuide[3]):upgradeGuide)
        +'</section>'
       :'')
+    +'<div id="up-plugin-section"'+(pluginUpdatesSupported(d)?'':' hidden')+'>'
     +'<div id="up-plugin-panel">'+pluginMarkup(d)+'</div><div id="up-plugin-msg" role="status" aria-live="polite"></div>'
     +'<div id="up-plugin-detached-result" role="status" aria-live="polite"></div>'
-    +'<p id="up-plugin-inventory-note" class="help" role="status" hidden></p>'
+    +'<p id="up-plugin-inventory-note" class="help" role="status" hidden></p></div>'
     +'<div id="up-update-log"></div>';
   const gitHubFailure='Update check failed';
   let gitHubFailureTarget='', gitHubAction=0, showingPluginCheckFailure=false;
@@ -12439,6 +12441,7 @@ RENDER.update=async()=>{
     window.addEventListener('hashchange',stopPluginLayout);
   }
   function renderPlugins(data){
+    $('#up-plugin-section').hidden=!pluginUpdatesSupported(data);
     const panel=$('#up-plugin-panel'), markup=pluginMarkup(data);
     const detachedResults=Array.from(pluginResults).filter(([name,result])=>
       result.tone==='warning'&&!Object.hasOwn(data.plugins||{},name));
@@ -12520,7 +12523,7 @@ RENDER.update=async()=>{
       pluginPanelMarkup=pluginMarkup(d);
     };
     button.onclick=async()=>{
-      if(!currentUpdate()||pluginBlocked()||checkingPlugins)return;
+      if(!currentUpdate()||!pluginUpdatesSupported(d)||pluginBlocked()||checkingPlugins)return;
       const restoreFocus=typeof document!=='undefined'&&document.activeElement===button;
       const targets=pluginUpdateTargets(d);
       if(!targets.length){

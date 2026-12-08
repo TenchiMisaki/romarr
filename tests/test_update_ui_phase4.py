@@ -4769,9 +4769,22 @@ return {rendered,afterChange};
     assert status not in got["afterChange"]
 
 
-@pytest.mark.parametrize("supported", [False, True])
+@pytest.mark.parametrize("catalogue_only", [False, True])
+def test_install_without_plugin_install_support_hides_plugin_updates(catalogue_only):
+    """Hide plugin controls even when a saved offer or catalogue source is present."""
+    plugins = {} if catalogue_only else {"example": {
+        "source": "https://github.com/example/plugin",
+        "update_check": {"status": "available", "offered_revision": "b" * 40},
+    }}
+    html = _update(_payload(plugins=plugins, plugin_update_supported=False,
+                            plugin_catalogue_check_available=catalogue_only))["html"]
+    assert 'id="up-plugin-section" hidden' in html
+    assert 'id="up-plugin-heading"' not in html
+    assert 'id="up-plugins"' not in html
+
+
 @pytest.mark.parametrize("failure", ["row", "request", "unavailable", "mixed"])
-def test_failed_plugin_check_only_offers_retry_without_a_verified_update(failure, supported):
+def test_failed_plugin_check_only_offers_retry_without_a_verified_update(failure):
     """Failed checks never offer a reinstall. A verified update can still be applied."""
     got = _update_actions("""
 let status='current';
@@ -4805,8 +4818,8 @@ const afterCheck=writes.slice();
 await click('#up-plugins');
 return {offered,retry,fallback,afterCheck,writes,targets};
 """, _payload(plugins={"example":{"source":"fixture"}},worker_reserved=False,
-              plugin_update_supported=supported,failure=failure,settings={"update_check":False}))
-    offered = failure == "mixed" and supported
+              plugin_update_supported=True,failure=failure,settings={"update_check":False}))
+    offered = failure == "mixed"
     assert got == {
         "offered": offered, "retry": not offered, "fallback": False,
         "afterCheck": ["PluginUpdateCheck"], "targets": [{"other": "b" * 40}] if offered else [],
