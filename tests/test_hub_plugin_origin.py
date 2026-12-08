@@ -235,6 +235,185 @@ def test_installed_plugin_dates_only_use_the_manifest(monkeypatch, tmp_path, pub
     assert hub.installed_plugin_details() == {"example": expected}
 
 
+@pytest.mark.parametrize("slug,ref", [("hasheous", "v0.2.0"), ("homebrew", "v0.3.0"), ("igir", "v0.1.0")])
+@pytest.mark.parametrize("outcome", ["install", "install_failed", "wrong_revision", "offline"])
+def test_migrated_plugin_preserves_saved_pin(monkeypatch, tmp_path, slug, ref, outcome):
+    """Check the new origin without writes, then migrate only through a successful Hub install."""
+    monkeypatch.setattr(hub, "HOME", tmp_path)
+    state_file = tmp_path / "state.json"
+    original = f"https://github.com/BlizzHacker/rom-hub-{slug}.git/"
+    replacement = f"https://git.romarr.app/romarr/rom-hub-{slug}"
+    state = {slug: {"source": original, "ref": ref, "commit": "a" * 40, "enabled": False}}
+    before = hub._json.dumps(state)
+    state_file.write_text(before)
+    requests = []
+    installs = []
+
+    def forge(host, repository, selected_ref, *, deadline):
+        """Record the replacement lookup and model an unavailable or changed ref."""
+        requests.append((host, repository, selected_ref))
+        if outcome == "offline":
+            raise ValueError("forge unavailable")
+        return ("b" if outcome == "wrong_revision" else "a") * 40
+
+    def install(*args):
+        """Model the registry write performed by the Hub CLI after install succeeds."""
+        installs.append(args)
+        if outcome == "install_failed":
+            return {"ok": False, "err": "install failed", "out": ""}
+        state[slug]["source"] = replacement
+        state_file.write_text(hub._json.dumps(state))
+        return {"ok": True}
+
+    from romarr import github_metadata
+
+    def no_branch(url, *, params, deadline):
+        assert url == f"https://git.romarr.app/api/v1/repos/romarr/rom-hub-{slug}/branches/{ref}"
+        raise ValueError("tag is not a branch")
+
+    monkeypatch.setattr(github_metadata, "read_public_https_json", no_branch)
+    monkeypatch.setattr(hub, "_verify_forge_plugin_revision", forge)
+    monkeypatch.setattr(hub, "_verify_plugin_revision",
+                        lambda *a, **kw: pytest.fail("Retired GitHub source was queried"))
+    monkeypatch.setattr(hub, "_installed_slugs", lambda registry: {})
+    monkeypatch.setattr(hub, "_import", lambda: (None, None))
+    monkeypatch.setattr(hub, "_run_cli", install)
+
+    assert hub.check_plugin_updates()["ok"]
+    safe = outcome in ("install", "install_failed")
+    expected_status = "source_moved" if safe else "failed"
+    assert hub.installed_plugin_details()[slug]["update_check"]["status"] == expected_status
+    assert state_file.read_text() == before and not installs
+    result = hub.update_plugins()
+    assert requests == [("git.romarr.app", f"romarr/rom-hub-{slug}", ref)] * 2
+    assert installs == ([("plugin", "install", replacement, "--ref", ref)] if safe else [])
+    assert result["ok"] is (outcome == "install")
+    if outcome == "install":
+        assert result["unchanged"] == [slug]
+        assert result["migrated"] == {slug: {"source": replacement, "ref": ref, "commit": "a" * 40}}
+        assert hub._json.loads(state_file.read_text())[slug] == {
+            "source": replacement, "ref": ref, "commit": "a" * 40, "enabled": False,
+        }
+    else:
+        assert slug in result["failed"]
+        assert state_file.read_text() == before
+
+
+@pytest.mark.parametrize("ref,diverged", [
+    (None, False), ("main", False), ("refs/heads/release/next", False),
+    ("main", True), ("refs/tags/v1.0", False), ("a" * 40, False),
+])
+def test_migrated_plugin_distinguishes_updates_from_pins(monkeypatch, tmp_path, ref, diverged):
+    from romarr import github_metadata
+
+    monkeypatch.setattr(hub, "HOME", tmp_path)
+    original = "https://github.com/BlizzHacker/rom-hub-homebrew"
+    replacement = "https://git.romarr.app/romarr/rom-hub-homebrew"
+    api = "https://git.romarr.app/api/v1/repos/romarr/rom-hub-homebrew"
+    installed, revision = "a" * 40, "b" * 40
+    state = {"homebrew": {"source": original, "ref": ref, "commit": installed, "enabled": False}}
+    state_file = tmp_path / "state.json"
+    state_file.write_text(hub._json.dumps(state))
+    requests, installs = [], []
+
+    def verify(host, repository, selected_ref, *, deadline):
+        assert (host, repository, selected_ref) == ("git.romarr.app", "romarr/rom-hub-homebrew", ref)
+        return revision
+
+    def read_metadata(url, *, params, deadline):
+        requests.append(url)
+        if url == f"{api}/branches/main":
+            return {"name": "main", "commit": {"id": revision}}
+        if url == f"{api}/branches/release%2Fnext":
+            return {"name": "release/next", "commit": {"id": revision}}
+        if url == f"{api}/compare/{revision}...{installed}":
+            return {"total_commits": int(diverged), "commits": [{"sha": installed}] if diverged else []}
+        pytest.fail(f"Unexpected metadata lookup: {url}")
+
+    def install(*args):
+        installs.append(args)
+        state["homebrew"].update(source=replacement, commit=revision)
+        state_file.write_text(hub._json.dumps(state))
+        return {"ok": True}
+
+    monkeypatch.setattr(hub, "_verify_forge_plugin_revision", verify)
+    monkeypatch.setattr(github_metadata, "read_public_https_json", read_metadata)
+    monkeypatch.setattr(hub, "_installed_slugs", lambda registry: {})
+    monkeypatch.setattr(hub, "_import", lambda: (None, None))
+    monkeypatch.setattr(hub, "_run_cli", install)
+
+    movable = ref in (None, "main", "refs/heads/release/next") and not diverged
+    assert hub.check_plugin_updates()["ok"]
+    assert hub.installed_plugin_details()["homebrew"]["update_check"]["status"] == (
+        "available" if movable else "failed"
+    )
+    assert hub._json.loads(state_file.read_text())["homebrew"]["source"] == original
+    assert not installs
+    result = hub.update_plugins()
+    assert result["ok"] is movable
+    if movable:
+        expected_args = ("plugin", "install", replacement) + (("--ref", ref) if ref else ())
+        assert installs == [expected_args] and result["updated"] == ["homebrew"]
+        assert result["migrated"] == {"homebrew": {"source": replacement, "ref": ref, "commit": revision}}
+        assert hub._json.loads(state_file.read_text())["homebrew"] == {
+            "source": replacement, "ref": ref, "commit": revision, "enabled": False,
+        }
+    else:
+        assert not installs and "homebrew" in result["failed"]
+    if ref in ("main", "refs/heads/release/next"):
+        branch = "main" if ref == "main" else "release%2Fnext"
+        assert requests == [f"{api}/branches/{branch}", f"{api}/compare/{revision}...{installed}"] * 2
+    else:
+        assert not requests
+
+
+def test_migrated_plugins_get_independent_verification_deadlines(monkeypatch, tmp_path):
+    monkeypatch.setattr(hub, "HOME", tmp_path)
+    state_file = tmp_path / "state.json"
+    state = {
+        slug: {"source": f"https://github.com/BlizzHacker/rom-hub-{slug}",
+               "commit": "a" * 40, "ref": "main"}
+        for slug in ("homebrew", "igir")
+    }
+    state_file.write_text(hub._json.dumps(state))
+    now, checked = 100, []
+
+    def verify(host, repository, ref, *, deadline):
+        if deadline <= now:
+            raise ValueError("expired verification budget")
+        checked.append((repository, deadline))
+        return "a" * 40
+
+    def install(command, action, source, flag, ref):
+        nonlocal now
+        now += 60
+        slug = source.rsplit("rom-hub-", 1)[1]
+        state[slug]["source"] = source
+        state_file.write_text(hub._json.dumps(state))
+        return {"ok": True}
+
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(hub, "time", SimpleNamespace(monotonic=lambda: now))
+    monkeypatch.setattr(hub, "_verify_forge_plugin_revision", verify)
+    monkeypatch.setattr(hub, "_run_cli", install)
+    result = hub.update_plugins()
+    assert result["ok"] and result["unchanged"] == ["homebrew", "igir"]
+    assert checked == [("romarr/rom-hub-homebrew", 145), ("romarr/rom-hub-igir", 205)]
+
+
+@pytest.mark.parametrize("slug,source", [
+    ("unrelated", "https://github.com/BlizzHacker/rom-hub-igir"),
+    ("igir", "https://github.com/example/rom-hub-igir"),
+    ("igir", "https://github.com/BlizzHacker/another-repository"),
+    ("igir", "https://github.com/BlizzHacker/rom-hub-igir?key=example"),
+    ("igir", "https://git.romarr.app/romarr/rom-hub-igir"),
+])
+def test_other_plugin_sources_are_not_redirected(slug, source):
+    """The slug and full recorded origin must both match the migration."""
+    assert hub._replacement_plugin_source(slug, source) is None
+
+
 @pytest.mark.parametrize("raw,ok", [(None, True), ("{}", True), ("[]", False), ("{", False)])
 def test_update_check_distinguishes_missing_inventory_from_read_failure(monkeypatch, tmp_path, raw, ok):
     monkeypatch.setattr(hub, "HOME", tmp_path)

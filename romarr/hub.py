@@ -664,6 +664,20 @@ def installed_plugin_details() -> dict:
 _plugin_update_lock = threading.Lock()
 _plugin_batch_running = False
 
+# Repositories whose former GitHub installations and replacement refs have
+# been verified. A matching slug from a third-party catalogue cannot add a move.
+_RETIRED_GITHUB_PLUGINS = frozenset(("hasheous", "homebrew", "igir"))
+
+
+def _replacement_plugin_source(slug, source):
+    """Relocate only known first-party GitHub plugin installs."""
+    if slug in _RETIRED_GITHUB_PLUGINS and source.isascii():
+        repository = f"rom-hub-{slug}"
+        original = source.lower().removesuffix("/").removesuffix(".git")
+        if original == f"https://github.com/blizzhacker/{repository}":
+            return f"https://git.romarr.app/romarr/{repository}"
+    return None
+
 
 def _plugin_update_target(info, catalogue):
     """Resolve the recorded source to a supported HTTPS repository and ref."""
@@ -726,6 +740,36 @@ def _verify_forge_plugin_revision(host, repository, ref, *, deadline):
     return revision
 
 
+def _verify_plugin_move(target, installed, revision, *, deadline):
+    """Allow a saved branch to advance only when it retains the installed commit."""
+    from urllib.parse import quote
+    from .github_metadata import read_public_https_json
+
+    if revision is None or not re.fullmatch(r"[0-9a-f]{40}", installed):
+        return False
+    host, repository, ref = target
+    if revision == installed or not ref:
+        return True
+    if re.fullmatch(r"[0-9a-fA-F]{4,40}", ref) or (
+        ref.startswith("refs/") and not ref.startswith("refs/heads/")
+    ):
+        return False
+    branch = ref.removeprefix("refs/heads/")
+    api = f"https://{host}/api/v1/repos/{repository}"
+    branch_info = read_public_https_json(f"{api}/branches/{quote(branch, safe='')}",
+                                        params={}, deadline=deadline)
+    if not isinstance(branch_info, dict) or branch_info.get("name") != branch:
+        return False
+    tip = branch_info.get("commit")
+    if not isinstance(tip, dict) or tip.get("id") != revision:
+        return False
+    # A reverse comparison is empty only when the old commit adds no history.
+    comparison = read_public_https_json(f"{api}/compare/{revision}...{installed}",
+                                       params={}, deadline=deadline)
+    return (isinstance(comparison, dict) and type(comparison.get("total_commits")) is int
+            and comparison["total_commits"] == 0 and comparison.get("commits") == [])
+
+
 def check_plugin_updates() -> dict:
     """Check supported recorded sources without installing plugins."""
     with plugin_update_guard() as acquired:
@@ -758,7 +802,8 @@ def _check_plugin_updates() -> dict:
     with _GITHUB_TOKEN_LOCK:
         token = _GITHUB_TOKEN or os.environ.get("ROM_HUB_GITHUB_TOKEN", "").strip() or None
     for name, info in sorted(sources.items()):
-        target = _plugin_update_target(info, catalogue)
+        replacement = _replacement_plugin_source(name, info["source"])
+        target = _plugin_update_target({**info, "source": replacement or info["source"]}, catalogue)
         identity = _plugin_identity(info)
         record = previous.get(name)
         if not isinstance(record, dict) or record.get("installed") != identity:
@@ -777,11 +822,21 @@ def _check_plugin_updates() -> dict:
                 except (OSError, ValueError):
                     revisions[target] = None
             revision = revisions[target]
-            if revision is None:
-                status = "failed"
-            else:
-                status = "current" if revision == info["commit"].lower() else "available"
+            installed = info["commit"].lower()
+            try:
+                verified = revision is not None and (
+                    not replacement or _verify_plugin_move(target, installed, revision, deadline=deadline)
+                )
+            except (OSError, ValueError):
+                verified = False
+            if verified:
+                if revision != installed:
+                    status = "available"
+                else:
+                    status = "source_moved" if replacement else "current"
                 record = {**record, "last_success": int(time.time()), "last_success_status": status}
+            else:
+                status = "failed"
         results[name] = {**record, "status": status}
     tmp = None
     try:
@@ -863,8 +918,9 @@ def _update_plugins() -> dict:
     """Re-install every plugin from its recorded source, pulling the latest.
 
     A plugin pinned to a ref updates within that ref (a branch moves, a tag
-    does not); a plugin installed from a catalog slug updates when its
-    catalog does. Uses the Hub's own install path, so staging, state.json
+    does not). Verified source moves keep the existing ref. A plugin
+    installed from a catalog slug updates when its catalog does. Uses the
+    Hub's own install path, so staging, state.json
     and the manifest check are the Hub's -- nothing here reaches around them.
     Reports changed commits separately from successful reinstalls. One
     plugin failing never stops the rest.
@@ -874,11 +930,24 @@ def _update_plugins() -> dict:
         return {"ok": True, "updated": [], "failed": {},
                 "message": "no installed plugins"}
     updated, unchanged, unverified, failed = [], [], [], {}
+    migrated = {}
     for slug, info in sorted(sources.items()):
         if not info["source"]:
             failed[slug] = "no recorded source -- installed by hand?"
             continue
-        args = ["plugin", "install", info["source"]]
+        replacement = _replacement_plugin_source(slug, info["source"])
+        if replacement:
+            target = _plugin_update_target({**info, "source": replacement}, {})
+            deadline = time.monotonic() + 45
+            try:
+                revision = _verify_forge_plugin_revision(*target, deadline=deadline)
+                verified = _verify_plugin_move(target, info["commit"].lower(), revision, deadline=deadline)
+            except (OSError, ValueError):
+                verified = False
+            if not verified:
+                failed[slug] = "Could not verify the saved plugin ref at its new source."
+                continue
+        args = ["plugin", "install", replacement or info["source"]]
         if info["ref"]:
             args += ["--ref", info["ref"]]
         result = _run_cli(*args)
@@ -887,11 +956,18 @@ def _update_plugins() -> dict:
                             "install failed")[:200]
             continue
         installed = plugin_sources().get(slug, {})
+        if replacement and (installed.get("source") != replacement or installed.get("ref") != info["ref"]
+                            or (info["ref"] and installed.get("commit", "").lower() != revision)):
+            unverified.append(slug)
+            continue
         before = info["commit"].lower()
         after = installed.get("commit", "").lower()
         if not all(re.fullmatch(r"[0-9a-f]{40}", revision) for revision in (before, after)):
             unverified.append(slug)
-        elif before == after:
+            continue
+        if replacement:
+            migrated[slug] = installed
+        if before == after:
             unchanged.append(slug)
         else:
             updated.append(slug)
@@ -903,8 +979,11 @@ def _update_plugins() -> dict:
         message = "Plugin refresh completed."
     if unverified:
         message += f" Could not verify revision changes for {len(unverified)} plugin(s)."
-    return {"ok": not failed, "updated": updated, "unchanged": unchanged,
-            "unverified": unverified, "failed": failed, "message": message}
+    result = {"ok": not failed, "updated": updated, "unchanged": unchanged,
+              "unverified": unverified, "failed": failed, "message": message}
+    if migrated:
+        result["migrated"] = migrated
+    return result
 
 
 # ------------------------------------------------------------- search/fetch --

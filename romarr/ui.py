@@ -11359,6 +11359,7 @@ RENDER.update=async()=>{
   const persistedPluginStatus={
     current:{text:'Up to Date',tone:'current',icon:'✓'},
     available:{text:'Update available',tone:'available',icon:'↑'},
+    source_moved:{text:'Up to Date',tone:'current',icon:'✓'},
     failed:{text:'Check failed',tone:'warning',icon:'⚠'},
     unavailable:{text:'Check unavailable',tone:'info',icon:''},
   };
@@ -11385,12 +11386,21 @@ RENDER.update=async()=>{
   const pluginIdentity=plugin=>JSON.stringify([plugin?.source,plugin?.ref,plugin?.commit,plugin?.version]);
   const retainedPluginResult=(name,plugin)=>{
     const result=pluginResults.get(name);
+    const moved=result?.migrated;
+    if(moved&&(pluginInventoryStale||moved.source!==plugin.source
+        ||moved.ref!==plugin.ref||moved.commit!==plugin.commit))return undefined;
     if(result?.updatedFrom){
       const before=result.updatedFrom;
       if(pluginInventoryStale||pluginIdentity(before)===pluginIdentity(plugin)
-          ||before.source!==plugin.source||before.ref!==plugin.ref)return undefined;
+          ||!moved&&(before.source!==plugin.source||before.ref!==plugin.ref))return undefined;
       const acknowledged={text:before.version&&plugin.version&&before.version!==plugin.version
         ?'Updated from '+before.version:'Updated',tone:'current',icon:'✓',identity:pluginIdentity(plugin)};
+      pluginResults.set(name,acknowledged);
+      return acknowledged;
+    }
+    if(moved){
+      const acknowledged={text:result.text,tone:result.tone,icon:result.icon,
+        identity:pluginIdentity(plugin),observation:pluginObservation(plugin)};
       pluginResults.set(name,acknowledged);
       return acknowledged;
     }
@@ -11401,7 +11411,7 @@ RENDER.update=async()=>{
   const pluginCanUpdate=data=>Object.entries(data.plugins||{}).some(([name,plugin])=>{
     const status=plugin.update_check?.status;
     return checkedPluginObservations.get(name)===pluginObservation(plugin)
-      &&(status==='available'||status==='unavailable'&&plugin.source)
+      &&(status==='available'||status==='source_moved'||status==='unavailable'&&plugin.source)
       &&retainedPluginResult(name,plugin)?.tone!=='current';
   });
   const pluginCanUpdateAfterFailure=data=>Object.values(data.plugins||{}).some(plugin=>plugin.source)
@@ -12279,7 +12289,7 @@ RENDER.update=async()=>{
     if(statuses.includes('failed'))recordPluginCheckFailure();
     else{
       view.pluginCheckFailure=null;
-      if(statuses.some(status=>status!=='current')&&!statuses.includes('available'))
+      if(statuses.some(status=>status!=='current')&&!statuses.includes('available')&&!statuses.includes('source_moved'))
         say('Plugin check incomplete.',false,'#up-plugin-msg','info');
     }
   }
@@ -12544,11 +12554,12 @@ RENDER.update=async()=>{
           if(Object.hasOwn(failed,name))return [name,{
             text:checkedPlugins[name]?.source?'Update failed':'No update source',tone:'warning',icon:'⚠',
             identity:pluginIdentity(checkedPlugins[name])}];
+          const migrated=Object.hasOwn(result.migrated||{},name)?result.migrated[name]:undefined;
           const observation=pluginObservation(d.plugins?.[name]);
           if(result.updated?.includes(name)){
-            return [name,{updatedFrom:checkedPlugins[name]}];
+            return [name,{updatedFrom:checkedPlugins[name],migrated}];
           }
-          if(result.unchanged?.includes(name))return [name,{text:'Up to Date',tone:'current',icon:'✓',observation,
+          if(result.unchanged?.includes(name))return [name,{text:'Up to Date',tone:'current',icon:'✓',migrated,observation,
             identity:pluginIdentity(checkedPlugins[name])}];
           return [name,{text:'Result unconfirmed',tone:'warning',icon:'⚠'}];
         }));
