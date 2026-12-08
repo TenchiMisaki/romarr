@@ -575,8 +575,10 @@ class VerifiedRegistry(registry.Registry):
                     raise registry.RegistryError("Could not read the replacement history.")
             ancestry = registry._git(["merge-base", "--is-ancestor", installed_commit, expected_commit],
                                      cwd=staging)
-            if ancestry.returncode:
+            if ancestry.returncode == 1:
                 raise registry.RegistryError("The replacement history does not contain the installed commit.")
+            if ancestry.returncode:
+                raise registry.RegistryError("Could not verify the replacement history.")
 
 cli.Registry = VerifiedRegistry
 sys.exit(cli.main(sys.argv[4:]))

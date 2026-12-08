@@ -419,7 +419,7 @@ def test_migrated_plugins_get_independent_verification_deadlines(monkeypatch, tm
 
 
 def test_verified_plugin_install_rejects_changed_staging_before_swap(monkeypatch, tmp_path):
-    """A changed ref or plugin name cannot replace the previous installation."""
+    """A changed ref, changed slug, or Git error cannot replace an installation."""
     import os
     import subprocess
 
@@ -455,9 +455,15 @@ def test_verified_plugin_install_rejects_changed_staging_before_swap(monkeypatch
     old_manifest = manifest.read_bytes()
     new = commit("2.0.0")
 
-    for verification in (("fixture", old, old), ("other-plugin", new, old), ("fixture", new, "f" * 40)):
+    rejected = (
+        (("fixture", old, old), "The replacement ref changed before installation."),
+        (("other-plugin", new, old), "The replacement contains a different plugin."),
+        (("fixture", new, "f" * 40), "Could not verify the replacement history."),
+    )
+    for verification, message in rejected:
         result = hub._run_cli(*args, verified_install=verification)
         assert not result["ok"]
+        assert message in result["err"]
         assert (home / "state.json").read_bytes() == before
         assert manifest.read_bytes() == old_manifest
 
