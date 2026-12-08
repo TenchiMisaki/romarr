@@ -8,6 +8,25 @@ import pytest
 from romarr import hub
 
 
+def test_manual_install_and_update_share_the_plugin_guard(monkeypatch):
+    """A manual install and a plugin update cannot both reach the registry."""
+    calls = []
+
+    def install(*args):
+        calls.append(args)
+        assert hub.update_plugins()["busy"] is True
+        return {"ok": True}
+
+    monkeypatch.setattr(hub, "_run_cli", install)
+    with hub.plugin_update_guard() as acquired:
+        assert acquired
+        assert hub.install("fixture")["busy"] is True
+        assert not calls
+
+    assert hub.install("fixture")["ok"] is True
+    assert calls == [("plugin", "install", "fixture")]
+
+
 def entry(slug):
     return {"slug": slug, "name": slug.title(), "capabilities": ["search"]}
 

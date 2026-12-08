@@ -28,11 +28,11 @@ A new ROMarr installs these source plugins on its first start, alongside the Com
 
 ## Check for plugin updates
 
-Open **System → Update** to check installed plugins that have a supported remote
-source. Local-only plugins stay under **Hub → Plugins**. Use **Check Now** to
-check again after a failure. **Update Plugins** appears when this installation
-supports plugin updates and the check verifies a newer revision or a move to a
-supported repository. The action applies the verified offers.
+On installations that support plugin updates, open **System → Update** to check
+installed plugins with a supported remote source. Use **Check Now** to retry a
+failed check. **Update Plugins** appears when ROMarr verifies a newer revision
+or a move to a supported repository. Local-only plugins stay under
+**Hub → Plugins**.
 
 ## Install and use a searchable plugin
 

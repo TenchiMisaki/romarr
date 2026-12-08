@@ -641,7 +641,11 @@ def install(slug: str) -> dict:
     `plugin install` is non-interactive and takes no confirmation flag; the
     trust warning a human needs is shown in the UI before the button is pressed.
     """
-    return _run_cli("plugin", "install", slug)
+    with plugin_update_guard() as acquired:
+        if not acquired:
+            return {"ok": False, "busy": True, "out": "",
+                    "err": "Wait for the current plugin operation to finish.", "code": -1}
+        return _run_cli("plugin", "install", slug)
 
 
 def plugin_sources(*, require_readable: bool = False) -> dict:
