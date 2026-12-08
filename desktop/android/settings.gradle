@@ -1,4 +1,22 @@
-pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+pluginManagement {
+    resolutionStrategy {
+        eachPlugin {
+            // Resolve the published module directly, without a separate plugin marker lookup.
+            if (requested.id.id == 'com.chaquo.python' && requested.version != null) {
+                useModule("com.chaquo.python:gradle:${requested.version}")
+            }
+        }
+    }
+    repositories {
+        google()
+        def central = mavenCentral()
+        gradlePluginPortal()
+        exclusiveContent {
+            forRepositories(central)
+            filter { includeGroup('com.chaquo.python') }
+        }
+    }
+}
 dependencyResolutionManagement { repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS); repositories { google(); mavenCentral() } }
 rootProject.name = "ROMarr"
 include ':app'
