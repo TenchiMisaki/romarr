@@ -178,6 +178,56 @@ def test_plugin_check_shares_deadline_without_serializing_sources(monkeypatch, t
     assert "plugin check failed for 'igir': the shared verification deadline expired" in caplog.text
 
 
+def test_plugin_check_serializes_github_lookups_alongside_forge(monkeypatch, tmp_path):
+    """GitHub plugin checks share one request slot while forge checks run independently."""
+    from threading import Event, Lock
+    from romarr import release_controls
+    from romarr.github_metadata import GitHubMetadataBusy
+
+    monkeypatch.setattr(hub, "HOME", tmp_path)
+    installed = "a" * 40
+    (tmp_path / "state.json").write_text(hub._json.dumps({
+        slug: {"source": source, "ref": "main", "commit": installed}
+        for slug, source in {
+            "github-one": "https://github.com/example/one",
+            "github-two": "https://github.com/example/two",
+            "forge": "https://git.romarr.app/romarr/example",
+        }.items()
+    }), encoding="utf-8")
+    github_slot = Lock()
+    github_started, forge_started, contention = Event(), Event(), Event()
+    deadlines = []
+
+    def github(path, *, repository, token, deadline):
+        if not github_slot.acquire(blocking=False):
+            contention.set()
+            raise GitHubMetadataBusy("Another GitHub metadata check is running")
+        try:
+            deadlines.append(deadline)
+            github_started.set()
+            assert forge_started.wait(3), "Forge lookup did not run alongside GitHub"
+            if repository == "example/one":
+                contention.wait(0.2)
+            return {"sha": installed}
+        finally:
+            github_slot.release()
+
+    def forge(host, repository, ref, *, deadline):
+        assert github_started.wait(3), "GitHub lookup did not run alongside the forge"
+        deadlines.append(deadline)
+        forge_started.set()
+        return installed
+
+    monkeypatch.setattr(release_controls, "_get", github)
+    monkeypatch.setattr(hub, "_verify_forge_plugin_revision", forge)
+    assert hub.check_plugin_updates()["ok"]
+    checks = hub._plugin_check_results()
+    assert {slug: check["status"] for slug, check in checks.items()} == {
+        "github-one": "current", "github-two": "current", "forge": "current",
+    }
+    assert len(deadlines) == 3 and len(set(deadlines)) == 1
+
+
 def test_plugin_metadata_does_not_probe_unrecognized_hosts(monkeypatch, tmp_path):
     from romarr import release_controls
 

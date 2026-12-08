@@ -956,10 +956,16 @@ def _check_plugin_updates() -> dict:
 
     if checks:
         targets = dict.fromkeys(check[0] for check in checks.values())
+        github_targets = [target for target in targets if target[0] == "github.com"]
+        forge_targets = [target for target in targets if target[0] != "github.com"]
         with ThreadPoolExecutor(max_workers=4) as pool:
+            # GitHub metadata uses a single nonblocking request slot. Run its
+            # lookups in sequence while independent forge lookups run alongside.
+            github_revisions = pool.submit(lambda: {target: lookup(target) for target in github_targets})
             # Give every source a revision lookup before spending the shared
             # deadline on ancestry for individual migrations.
-            revisions = dict(zip(targets, pool.map(lookup, targets)))
+            revisions = dict(zip(forge_targets, pool.map(lookup, forge_targets)))
+            revisions.update(github_revisions.result())
             for name, (status, reason) in zip(checks, pool.map(verify, checks.values())):
                 if reason:
                     record_failure(name, status, reason)
