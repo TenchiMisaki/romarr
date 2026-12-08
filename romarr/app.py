@@ -10631,7 +10631,7 @@ class ROMarr:
             preview_check = (receipt.get("result") if isinstance(receipt, dict)
                              and receipt.get("build") == self._preview_build_identity(build) else None)
         lxc_result, lxc_attempt = lxc_update.last_result() if lxc_switch else ("", "")
-        plugin_receipts = hub.plugin_update_receipts()
+        plugin_update_pending, plugin_receipts, plugins = hub.plugin_update_status()
         return {
             "running_version": VERSION,
             "preview": release_controls.active_preview(env),
@@ -10665,10 +10665,10 @@ class ROMarr:
                 "auto_update_plugins": bool(
                     self.store.settings.get("auto_update_plugins", False)),
             },
-            "plugin_update_pending": hub.plugin_update_pending(),
+            "plugin_update_pending": plugin_update_pending,
             "plugin_update_result": plugin_receipts[next(reversed(plugin_receipts))] if plugin_receipts else None,
             "plugin_update_receipts": plugin_receipts,
-            "plugins": hub.installed_plugin_details(),
+            "plugins": plugins,
             "docker_guidance": (selfupdate.docker_guidance()["guidance"]
                                 if env.kind == "docker" else []),
             "update_log": selfupdate.read_log(env),

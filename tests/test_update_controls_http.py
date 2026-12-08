@@ -351,6 +351,46 @@ def test_plugin_update_command_keeps_receipt_in_update_status(endpoint, monkeypa
     assert status["plugin_update_pending"] is False
 
 
+@pytest.mark.parametrize("request_id", ["e" * 32, None], ids=["manual", "scheduled"])
+def test_update_status_detects_plugin_batch_completed_during_inventory(endpoint, monkeypatch, request_id):
+    """A poll that overlaps a whole batch must retain its receipt and require a fresh inventory read."""
+    from romarr import hub
+
+    result = {"ok": True, "updated": ["homebrew"], "failed": {}}
+    old_inventory = {"homebrew": {"commit": "a" * 40}}
+    new_inventory = {"homebrew": {"commit": "b" * 40}}
+    inventories = iter([old_inventory, new_inventory])
+
+    def read_inventory():
+        inventory = next(inventories)
+        if inventory is old_inventory:
+            assert hub.update_plugins(request_id=request_id) == result
+            assert not hub.plugin_update_pending()
+        return inventory
+
+    monkeypatch.setattr(hub, "_plugin_update_receipts", {})
+    monkeypatch.setattr(hub, "_update_plugins", lambda: result)
+    monkeypatch.setattr(hub, "installed_plugin_details", read_inventory)
+    url = endpoint + "/api/v1/update"
+    headers = {"X-Api-Key": "test-update-owner"}
+    receipt = {"request_id": request_id, "result": result} if request_id else None
+
+    response = requests.get(url, headers=headers, timeout=5)
+    response.raise_for_status()
+    status = response.json()
+    assert status["plugin_update_pending"] is True
+    assert status["plugin_update_result"] == receipt
+    assert status["plugins"] == old_inventory
+
+    response = requests.get(url, headers=headers, timeout=5)
+    response.raise_for_status()
+    status = response.json()
+    assert status["plugin_update_pending"] is False
+    assert status["plugin_update_result"] == receipt
+    assert status["plugin_update_receipts"] == ({request_id: receipt} if request_id else {})
+    assert status["plugins"] == new_inventory
+
+
 @pytest.mark.parametrize(("daily_checks", "auto_apply", "auto_plugins"), list(product([True, False], repeat=3)))
 def test_update_summary_reads_preferences_saved_by_general(
         endpoint, daily_checks, auto_apply, auto_plugins, monkeypatch):

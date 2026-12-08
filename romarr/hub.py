@@ -712,9 +712,10 @@ def installed_plugin_details() -> dict:
 
 
 _plugin_update_lock = threading.Lock()
+_plugin_batch_state_lock = threading.Lock()
 _plugin_batch_running = False
+_plugin_batch_generation = 0
 _PLUGIN_RECEIPT_LIMIT = 8
-_plugin_receipt_lock = threading.Lock()
 _plugin_update_receipts = {}
 
 # ROM Hub's published catalogue moves. Match both the installed slug and
@@ -983,7 +984,8 @@ def _check_plugin_updates() -> dict:
 
 def plugin_update_pending() -> bool:
     """Report whether a manual or scheduled batch is running."""
-    return _plugin_batch_running
+    with _plugin_batch_state_lock:
+        return _plugin_batch_running
 
 
 @contextmanager
@@ -1028,15 +1030,20 @@ def repair_plugin(slug: str) -> dict:
     return {"ok": True}
 
 
-def plugin_update_receipts():
-    """Snapshot completed browser batches without waiting for a running install."""
-    with _plugin_receipt_lock:
-        return _plugin_update_receipts.copy()
+def plugin_update_status():
+    """Read inventory and receipts, reporting pending if a batch overlaps the read."""
+    with _plugin_batch_state_lock:
+        was_running = _plugin_batch_running
+        generation = _plugin_batch_generation
+    plugins = installed_plugin_details()
+    with _plugin_batch_state_lock:
+        pending = was_running or _plugin_batch_running or generation != _plugin_batch_generation
+        return pending, _plugin_update_receipts.copy(), plugins
 
 
 def update_plugins(*, updater_reserved=None, request_id=None) -> dict:
     """Run one plugin batch at a time across manual and scheduled callers."""
-    global _plugin_batch_running
+    global _plugin_batch_running, _plugin_batch_generation
     with plugin_update_guard() as acquired:
         if not acquired:
             return {"ok": False, "busy": True, "updated": [], "failed": {},
@@ -1044,18 +1051,21 @@ def update_plugins(*, updater_reserved=None, request_id=None) -> dict:
         if updater_reserved is not None and updater_reserved() is not False:
             return {"ok": False, "busy": True, "updated": [], "failed": {},
                     "message": "ROMarr updater status must be idle before updating plugins"}
-        _plugin_batch_running = True
+        with _plugin_batch_state_lock:
+            _plugin_batch_generation += 1
+            _plugin_batch_running = True
         try:
             result = _update_plugins()
             if request_id:
-                with _plugin_receipt_lock:
+                with _plugin_batch_state_lock:
                     _plugin_update_receipts.pop(request_id, None)
                     _plugin_update_receipts[request_id] = {"request_id": request_id, "result": result}
                     if len(_plugin_update_receipts) > _PLUGIN_RECEIPT_LIMIT:
                         del _plugin_update_receipts[next(iter(_plugin_update_receipts))]
             return result
         finally:
-            _plugin_batch_running = False
+            with _plugin_batch_state_lock:
+                _plugin_batch_running = False
 
 
 def _update_plugins() -> dict:
