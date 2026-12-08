@@ -10512,7 +10512,7 @@ class ROMarr:
             raise RetryJobSoon(result["message"])
         return result["message"]
 
-    def update_plugins(self, *, request_id=None) -> dict:
+    def update_plugins(self, *, request_id=None, verified_names=None) -> dict:
         """Admit plugin writes only when no ROMarr worker can restart the service."""
         from . import lxc_update, selfupdate
 
@@ -10520,6 +10520,9 @@ class ROMarr:
             return (lxc_update.reserved() if lxc_update.supported(self.store.path)
                     else selfupdate.worker_reserved(selfupdate.detect()))
 
+        if verified_names is not None:
+            return hub.update_plugins(updater_reserved=updater_reserved, request_id=request_id,
+                                      verified_names=verified_names)
         if request_id:
             return hub.update_plugins(updater_reserved=updater_reserved, request_id=request_id)
         return hub.update_plugins(updater_reserved=updater_reserved)
@@ -15779,6 +15782,15 @@ def make_handler(service: ROMarr):
                     if not isinstance(request_id, str) or not re.fullmatch(r"[0-9a-f]{32}", request_id):
                         return self._json(400, {"error": "Invalid update check request ID"})
                     return self._json(200, service.check_update(manual=True, request_id=request_id))
+                if name == "ApplyPluginUpdates":
+                    request_id, names = body.get("request_id"), body.get("target")
+                    if not isinstance(request_id, str) or not re.fullmatch(r"[0-9a-f]{32}", request_id):
+                        return self._json(400, {"error": "Invalid plugin update request ID"})
+                    if (not isinstance(names, list) or not names
+                            or any(not isinstance(name, str) or not name for name in names)
+                            or len(set(names)) != len(names)):
+                        return self._json(400, {"error": "Invalid verified plugin targets"})
+                    return self._json(200, service.update_plugins(request_id=request_id, verified_names=names))
                 if name == "PluginUpdate" and "request_id" in body:
                     request_id = body["request_id"]
                     if not isinstance(request_id, str) or not re.fullmatch(r"[0-9a-f]{32}", request_id):

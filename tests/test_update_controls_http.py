@@ -351,6 +351,40 @@ def test_plugin_update_command_keeps_receipt_in_update_status(endpoint, monkeypa
     assert status["plugin_update_pending"] is False
 
 
+def test_verified_plugin_update_skips_plugins_without_matching_offers(endpoint, monkeypatch, tmp_path):
+    """The Update page command applies only selected, still-verified plugin offers."""
+    from romarr import hub, selfupdate
+
+    monkeypatch.setattr(hub, "HOME", tmp_path)
+    monkeypatch.setattr(lxc_update, "supported", lambda _path: False)
+    monkeypatch.setattr(selfupdate, "worker_reserved", lambda _env: False)
+    sources = {name: {"source": f"https://github.com/example/{name}", "ref": None, "commit": "a" * 40}
+               for name in ("ready", "failed", "stale")}
+    (tmp_path / "state.json").write_text(hub._json.dumps(sources))
+    (tmp_path / "update-checks.json").write_text(hub._json.dumps({
+        name: {"installed": hub._plugin_identity(info) if name != "stale" else "old-identity",
+               "status": "failed" if name == "failed" else "available",
+               "last_success": 1, "last_success_status": "available"}
+        for name, info in sources.items()
+    }))
+    calls = []
+
+    def install(*args):
+        calls.append(args)
+        return {"ok": True}
+
+    monkeypatch.setattr(hub, "_run_cli", install)
+    url = endpoint + "/api/v1/command"
+    headers = {"X-Api-Key": "test-update-owner"}
+    for target in (["ready", "failed"], ["ready", "stale"], ["ready"]):
+        response = requests.post(url, headers=headers, timeout=5, json={
+            "name": "ApplyPluginUpdates", "request_id": "a" * 32, "target": target,
+        })
+        response.raise_for_status()
+        assert response.json()["ok"] == (target == ["ready"])
+    assert calls == [("plugin", "install", "https://github.com/example/ready")]
+
+
 @pytest.mark.parametrize(("runtime_available", "confined", "supported"), [
     (False, True, False), (True, False, False), (True, True, True),
 ])

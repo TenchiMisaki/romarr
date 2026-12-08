@@ -1117,7 +1117,7 @@ def plugin_update_status():
         return pending, _plugin_update_receipts.copy(), plugins
 
 
-def update_plugins(*, updater_reserved=None, request_id=None) -> dict:
+def update_plugins(*, updater_reserved=None, request_id=None, verified_names=None) -> dict:
     """Run one plugin batch at a time across manual and scheduled callers."""
     global _plugin_batch_running, _plugin_batch_generation
     with plugin_update_guard() as acquired:
@@ -1131,7 +1131,7 @@ def update_plugins(*, updater_reserved=None, request_id=None) -> dict:
             _plugin_batch_generation += 1
             _plugin_batch_running = True
         try:
-            result = _update_plugins()
+            result = _update_plugins() if verified_names is None else _update_plugins(verified_names)
             if request_id:
                 with _plugin_batch_state_lock:
                     _plugin_update_receipts.pop(request_id, None)
@@ -1144,8 +1144,8 @@ def update_plugins(*, updater_reserved=None, request_id=None) -> dict:
                 _plugin_batch_running = False
 
 
-def _update_plugins() -> dict:
-    """Re-install every plugin from its recorded source, pulling the latest.
+def _update_plugins(verified_names=None) -> dict:
+    """Update all recorded sources or only explicitly requested verified offers.
 
     A plugin pinned to a ref updates within that ref (a branch moves, a tag
     does not). A migration pins an ambiguous (bare) ref to the installed
@@ -1157,6 +1157,22 @@ def _update_plugins() -> dict:
     plugin failing never stops the rest.
     """
     sources = plugin_sources()
+    if verified_names is not None:
+        checks = _plugin_check_results()
+        selected = {}
+        stale = {}
+        for name in verified_names:
+            info, check = sources.get(name), checks.get(name)
+            if (info and isinstance(check, dict) and check.get("installed") == _plugin_identity(info)
+                    and check.get("status") in ("available", "source_moved")
+                    and check.get("last_success_status") == check["status"] and check.get("last_success")):
+                selected[name] = info
+            else:
+                stale[name] = "The verified update offer changed. Check again."
+        if stale:
+            return {"ok": False, "updated": [], "failed": stale,
+                    "message": "The verified update offers changed. Check again."}
+        sources = selected
     if not sources:
         return {"ok": True, "updated": [], "failed": {},
                 "message": "no installed plugins"}

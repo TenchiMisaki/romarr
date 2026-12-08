@@ -1333,7 +1333,7 @@ let finishPlugin,finishCheck,reads=0;
 const verified={...data,check_status:{state:'available',channel:'stable',last_success_channel:'stable',last_success_id:'new'}};
 const j=async(url,options)=>{
   if(url==='/api/v1/command'){
-    if(JSON.parse(options.body).name==='PluginUpdate')return new Promise(resolve=>{finishPlugin=resolve;});
+    if(JSON.parse(options.body).name==='ApplyPluginUpdates')return new Promise(resolve=>{finishPlugin=resolve;});
     verified.check_status.last_success_request_id=JSON.parse(options.body).request_id;
     return {ok:true,state:'available'};
   }
@@ -1470,7 +1470,7 @@ const document={activeElement:null,body:{}};
 let finishCheck,failPlugin,reads=0,writes=0;
 const j=async(url,options)=>{
   if(url==='/api/v1/command'){
-    if(JSON.parse(options.body).name==='PluginUpdate'){
+    if(JSON.parse(options.body).name==='ApplyPluginUpdates'){
       writes++;
       return new Promise((_,reject)=>{failPlugin=()=>reject(Error('Plugin reply lost'));});
     }
@@ -2533,7 +2533,7 @@ const document={activeElement:null,body:{}};
 let resolveBatch, resolveOldInventory, statusReads=0;
 const j=async(url,options)=>{
   if(url==='/api/v1/command'){
-    if(JSON.parse(options.body).name==='PluginUpdate')return new Promise(resolve=>{resolveBatch=resolve;});
+    if(JSON.parse(options.body).name==='ApplyPluginUpdates')return new Promise(resolve=>{resolveBatch=resolve;});
     return {ok:true,state:'current'};
   }
   if(++statusReads===1)return data;
@@ -2610,7 +2610,7 @@ let requestId, failInventory=false;
 const j=async(url,opt)=>{
   if(url==='/api/v1/command'){
     const command=JSON.parse(opt.body);
-    if(command.name==='PluginUpdate'){
+    if(command.name==='ApplyPluginUpdates'){
       failInventory=true;
       return {ok:false,updated:[],failed:{Example:'fixture failure'}};
     }
@@ -3038,7 +3038,7 @@ let unavailable=false,writes=0;
 const j=async(url,options)=>{
   if(url==='/api/v1/command'){
     const command=JSON.parse(options.body).name;
-    if(command==='PluginUpdate'){
+    if(command==='ApplyPluginUpdates'){
       writes++;
       return {ok:true};
     }
@@ -3530,7 +3530,7 @@ const document={activeElement:null,body:{}};
 let reads=0, applies=0;
 const j=async(url,options)=>{
   if(url==='/api/v1/command'){
-    if(JSON.parse(options.body).name==='PluginUpdate')throw Error('Reply lost');
+    if(JSON.parse(options.body).name==='ApplyPluginUpdates')throw Error('Reply lost');
     applies++;
     return {ok:false};
   }
@@ -4324,7 +4324,7 @@ def test_preview_check_flushes_a_deferred_plugin_inventory_refresh():
 const document={activeElement:null,body:{}};
 let finishPlugin,finishCheck,reads=0;
 const j=async(url,options)=>{
-  if(url==='/api/v1/command'&&JSON.parse(options.body).name==='PluginUpdate')
+  if(url==='/api/v1/command'&&JSON.parse(options.body).name==='ApplyPluginUpdates')
     return new Promise(resolve=>{finishPlugin=resolve;});
   if(url==='/api/v1/update/pr-preview/check')
     return new Promise(resolve=>{finishCheck=resolve;});
@@ -4705,7 +4705,7 @@ return {initial,checked,showedMove,showedCurrent,checkOnly,focused,finished,newe
     assert got == {"initial": True, "checked": True, "showedMove": False,
                    "showedCurrent": check_status == "source_moved",
                    "checkOnly": True, "focused": True,
-                   "finished": True, "newer": False, "writes": ["PluginUpdateCheck", "PluginUpdate"]}
+                   "finished": True, "newer": False, "writes": ["PluginUpdateCheck", "ApplyPluginUpdates"]}
 
 
 @pytest.mark.parametrize("updated", [False, True])
@@ -4753,7 +4753,7 @@ def test_failed_plugin_check_only_offers_retry_without_a_verified_update(failure
     """Failed checks never offer a reinstall. A verified update can still be applied."""
     got = _update_actions("""
 let status='current';
-const writes=[];
+const writes=[], targets=[];
 const document={activeElement:null,body:{}};
 globalThis.previewConfirm=()=>{throw new Error('Unexpected reinstall confirmation');};
 const j=async(url,options)=>{
@@ -4765,6 +4765,7 @@ const j=async(url,options)=>{
       status=data.failure==='unavailable'?'unavailable':'failed';
       return {ok:true};
     }
+    targets.push(JSON.parse(options.body).target);
     return {ok:true,updated:[],unchanged:['other']};
   }
   const plugins={example:{...data.plugins.example,update_check:{status,last_success:1}}};
@@ -4780,14 +4781,14 @@ const retry=markup.includes('id="up-plugins">Check Now</button>');
 const fallback=markup.includes('id="up-plugins-fallback"');
 const afterCheck=writes.slice();
 await click('#up-plugins');
-return {offered,retry,fallback,afterCheck,writes};
+return {offered,retry,fallback,afterCheck,writes,targets};
 """, _payload(plugins={"example":{"source":"fixture"}},worker_reserved=False,
               plugin_update_supported=supported,failure=failure,settings={"update_check":False}))
     offered = failure == "mixed" and supported
     assert got == {
         "offered": offered, "retry": not offered, "fallback": False,
-        "afterCheck": ["PluginUpdateCheck"],
-        "writes": ["PluginUpdateCheck", "PluginUpdate" if offered else "PluginUpdateCheck"],
+        "afterCheck": ["PluginUpdateCheck"], "targets": [["other"]] if offered else [],
+        "writes": ["PluginUpdateCheck", "ApplyPluginUpdates" if offered else "PluginUpdateCheck"],
     }
 
 

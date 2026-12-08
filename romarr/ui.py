@@ -11422,17 +11422,18 @@ RENDER.update=async()=>{
       ?result:undefined;
   };
   const pluginUpdatesSupported=data=>data.plugin_update_supported!==false;
-  const pluginCanUpdate=data=>pluginUpdatesSupported(data)&&Object.entries(data.plugins||{}).some(([name,plugin])=>{
+  const pluginUpdateTargets=data=>pluginUpdatesSupported(data)
+    ?Object.entries(data.plugins||{}).filter(([name,plugin])=>{
     const status=plugin.update_check?.status;
     return checkedPluginObservations.get(name)===pluginObservation(plugin)
       &&(status==='available'||status==='source_moved')
       &&retainedPluginResult(name,plugin)?.tone!=='current';
-  });
+    }):[];
   const updateDetailsButton=(label,attributes)=>'<button type="button" class="btn ghost" aria-label="'+esc(label)+'" '+attributes+'>Details</button>';
   const pluginMarkup=data=>{
     const plugins=Object.entries(data.plugins||{});
     if(!plugins.length)return '';
-    const canUpdate=!checkingPlugins&&pluginCanUpdate(data);
+    const canUpdate=!checkingPlugins&&pluginUpdateTargets(data).length>0;
     return '<section class="card update-plugins" aria-labelledby="up-plugin-heading">'
       +'<div class="update-plugin-header"><h3 id="up-plugin-heading">ROM Hub Plugins</h3>'
       +'<div class="update-check-row"><div id="up-plugin-status-slot"></div>'
@@ -11788,7 +11789,7 @@ RENDER.update=async()=>{
   };
   const cmd=(name,target,timeout,requestId)=>updateRequest('/api/v1/command',
     {method:'POST',headers:{'content-type':'application/json'},
-      body:JSON.stringify(requestId?{name,request_id:requestId}:target?{name,target}:{name})},timeout);
+      body:JSON.stringify({name,...(requestId?{request_id:requestId}:{}),...(target?{target}:{})})},timeout);
   const newRequestId=()=>Array.from(globalThis.crypto.getRandomValues(new Uint8Array(16)),
     byte=>byte.toString(16).padStart(2,'0')).join('');
   const workerStatusUnverified=()=>workerStatusBlocks(d)&&(verifiedWorkerLog===null||d.update_log!==verifiedWorkerLog);
@@ -12521,7 +12522,8 @@ RENDER.update=async()=>{
     button.onclick=async()=>{
       if(!currentUpdate()||pluginBlocked()||checkingPlugins)return;
       const restoreFocus=typeof document!=='undefined'&&document.activeElement===button;
-      if(!pluginCanUpdate(d)){
+      const targets=pluginUpdateTargets(d);
+      if(!targets.length){
         const started=performance.now();
         checkingPlugins=true;
         renderPlugins(d);
@@ -12558,7 +12560,7 @@ RENDER.update=async()=>{
         }
         return;
       }
-      checkedPlugins={...d.plugins};
+      checkedPlugins=Object.fromEntries(targets);
       updatingPlugins=true;
       button.disabled=true;
       renderSummary(d);
@@ -12569,7 +12571,7 @@ RENDER.update=async()=>{
         // The server updates plugins sequentially. Bound client wait while leaving time for a batch.
         pendingPluginReceipt=newRequestId();
         pluginUpdatePostPending=true;
-        const result=await cmd('PluginUpdate',null,300000,pendingPluginReceipt);
+        const result=await cmd('ApplyPluginUpdates',Object.keys(checkedPlugins),300000,pendingPluginReceipt);
         pluginUpdatePostPending=false;
         if(!currentUpdate())return;
         pendingPluginReceipt=null;
