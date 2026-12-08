@@ -2172,6 +2172,38 @@ return {requestId,html:$('#up-plugin-panel').innerHTML,message:$('#up-plugin-msg
     assert result["message"] == ""
 
 
+def test_plugin_update_keeps_its_older_receipt_when_the_post_fails():
+    result = _update_actions("""
+const document={activeElement:null};
+let requestId='', published=false, rejectPost;
+const moved={source:'https://git.romarr.app/romarr/rom-hub-homebrew',ref:'v1',commit:'a'.repeat(40)};
+const j=async(url,options)=>{
+  if(url==='/api/v1/command'){
+    requestId=JSON.parse(options.body).request_id;
+    return new Promise((_,reject)=>{rejectPost=reject;});
+  }
+  if(!published)return {...data,plugin_update_pending:false};
+  return {...data,plugin_update_pending:false,plugins:{homebrew:moved},
+    plugin_update_result:{request_id:'f'.repeat(32),result:{ok:false}},
+    plugin_update_receipts:{[requestId]:{request_id:requestId,
+      result:{ok:true,updated:[],unchanged:['homebrew'],migrated:{homebrew:moved}}}}};
+};
+""", """
+const post=click('#up-plugins');
+await new Promise(resolve=>setImmediate(resolve));
+published=true;
+await startStatusRead();
+await new Promise(resolve=>setImmediate(resolve));
+rejectPost(Error('Reply lost after receipt arrived'));
+await post;
+return {html:$('#up-plugin-panel').innerHTML,message:$('#up-plugin-msg').innerHTML};
+""", _payload(plugins={"homebrew":{"source":"https://github.com/BlizzHacker/rom-hub-homebrew",
+                                   "ref":"v1","commit":"a"*40}}, plugin_update_pending=False,
+              worker_reserved=False, settings={"update_check":False}), plugin_update=True)
+    assert "Up to Date" in result["html"] and "Result unconfirmed" not in result["html"]
+    assert result["message"] == ""
+
+
 def test_check_now_recovers_without_a_status_refresh_button():
     """The automatic status read unlocks Check Now without another user action."""
     result = _update_actions("""

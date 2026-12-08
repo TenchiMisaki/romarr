@@ -318,10 +318,13 @@ def test_update_check_command_accepts_only_a_well_formed_correlation_id(endpoint
 
 
 def test_plugin_update_command_keeps_receipt_in_update_status(endpoint, monkeypatch):
-    from romarr import hub
+    from romarr import hub, selfupdate
 
     result = {"ok": True, "updated": [], "unchanged": ["homebrew"]}
-    monkeypatch.setattr(hub, "_last_plugin_batch_result", None)
+    monkeypatch.setattr(hub, "_plugin_update_receipts", {})
+    monkeypatch.setattr(hub, "_PLUGIN_RECEIPT_LIMIT", 2)
+    monkeypatch.setattr(lxc_update, "supported", lambda _path: False)
+    monkeypatch.setattr(selfupdate, "worker_reserved", lambda _env: False)
     monkeypatch.setattr(hub, "_update_plugins", lambda: result)
     url = endpoint + "/api/v1/command"
     headers = {"X-Api-Key": "test-update-owner"}
@@ -334,6 +337,17 @@ def test_plugin_update_command_keeps_receipt_in_update_status(endpoint, monkeypa
     assert response.json() == result
     status = requests.get(endpoint + "/api/v1/update", headers=headers, timeout=5).json()
     assert status["plugin_update_result"] == {"request_id": request_id, "result": result}
+    assert status["plugin_update_receipts"] == {request_id: status["plugin_update_result"]}
+    second_id, third_id = "c" * 32, "d" * 32
+    requests.post(url, headers=headers, timeout=5,
+                  json={"name": "PluginUpdate", "request_id": second_id}).raise_for_status()
+    assert hub.update_plugins() == result
+    status = requests.get(endpoint + "/api/v1/update", headers=headers, timeout=5).json()
+    assert set(status["plugin_update_receipts"]) == {request_id, second_id}
+    requests.post(url, headers=headers, timeout=5,
+                  json={"name": "PluginUpdate", "request_id": third_id}).raise_for_status()
+    status = requests.get(endpoint + "/api/v1/update", headers=headers, timeout=5).json()
+    assert set(status["plugin_update_receipts"]) == {second_id, third_id}
     assert status["plugin_update_pending"] is False
 
 

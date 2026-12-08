@@ -11354,7 +11354,16 @@ RENDER.update=async()=>{
     return autoApplyDetail(settings,install);
   };
   let pluginResults=new Map(), checkedPlugins={}, checkingPlugins=false, updatingPlugins=false;
-  let pendingPluginReceipt=null;
+  let pendingPluginReceipt=null, pluginUpdatePostPending=false;
+  const recoverPluginReceipt=data=>{
+    if(!pendingPluginReceipt||pluginUpdatePostPending||data.plugin_update_pending)return false;
+    const receipt=data.plugin_update_receipts?.[pendingPluginReceipt]||data.plugin_update_result;
+    if(receipt?.request_id!==pendingPluginReceipt)return false;
+    pendingPluginReceipt=null;
+    applyPluginBatchResult(receipt.result);
+    say('',false,'#up-plugin-msg');
+    return true;
+  };
   let checkedPluginObservations=view.checkedPluginObservations||new Map();
   const expandedPlugins=view.expandedPlugins;
   const persistedPluginStatus={
@@ -11890,12 +11899,7 @@ RENDER.update=async()=>{
       if(d.plugin_update_pending===false)pluginStatusUnverified=false;
       pluginInventoryStale=false;
       if(pendingPluginCheck&&!checkingPlugins)recordPluginCheck();
-      const receipt=d.plugin_update_result;
-      if(pendingPluginReceipt&&receipt?.request_id===pendingPluginReceipt){
-        pendingPluginReceipt=null;
-        applyPluginBatchResult(receipt.result);
-        say('',false,'#up-plugin-msg');
-      }
+      recoverPluginReceipt(d);
     }
     if(!pluginStatusUnverified&&!pluginInventoryStale&&d.plugin_update_pending!==true)pluginPollWarning=false;
     legacyCheckReady=d.worker_reserved===undefined;
@@ -12573,7 +12577,9 @@ RENDER.update=async()=>{
       try{
         // The server updates plugins sequentially. Bound client wait while leaving time for a batch.
         pendingPluginReceipt=newRequestId();
+        pluginUpdatePostPending=true;
         const result=await cmd('PluginUpdate',null,300000,pendingPluginReceipt);
+        pluginUpdatePostPending=false;
         if(!currentUpdate())return;
         pendingPluginReceipt=null;
         pluginInventoryStale=true;
@@ -12582,7 +12588,8 @@ RENDER.update=async()=>{
         if(!currentUpdate())return;
         applyPluginBatchResult(result);
       }catch(error){
-        if(currentUpdate()){
+        pluginUpdatePostPending=false;
+        if(currentUpdate()&&!recoverPluginReceipt(d)){
           pluginStatusUnverified=true;
           pluginInventoryStale=true;
           pluginInventoryGeneration++;

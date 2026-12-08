@@ -139,6 +139,43 @@ def test_plugin_check_deduplicates_and_keeps_last_verified_status(monkeypatch, t
     assert "update_check" not in hub.installed_plugin_details()["one"]
 
 
+def test_plugin_check_shares_deadline_without_serializing_sources(monkeypatch, tmp_path):
+    from threading import Event
+    from romarr.github_metadata import GitHubMetadataError
+
+    monkeypatch.setattr(hub, "HOME", tmp_path)
+    names = ("homebrew", "igir")
+    sources = {
+        slug: {"source": f"https://github.com:443/BlizzHacker/rom-hub-{slug}", "commit": "a" * 40, "ref": None}
+        for slug in names
+    }
+    (tmp_path / "state.json").write_text(hub._json.dumps(sources), encoding="utf-8")
+    other_source = Event()
+    deadlines = []
+
+    def verify(host, repository, ref, *, deadline):
+        assert host == "git.romarr.app"
+        deadlines.append(deadline)
+        if repository.endswith("homebrew"):
+            assert other_source.wait(3), "Independent source lookups ran in sequence"
+        else:
+            other_source.set()
+        return "b" * 40
+
+    def history(target, *_args, deadline):
+        assert deadline == deadlines[0]
+        if target[1].endswith("igir"):
+            raise GitHubMetadataError("deadline_exceeded")
+        return False
+
+    monkeypatch.setattr(hub, "_verify_forge_plugin_revision", verify)
+    monkeypatch.setattr(hub, "_verify_plugin_move", history)
+    assert hub.check_plugin_updates()["ok"]
+    assert len(deadlines) == 2 and deadlines[0] == deadlines[1]
+    checks = hub._plugin_check_results()
+    assert {slug: checks[slug]["status"] for slug in names} == {"homebrew": "failed", "igir": "unavailable"}
+
+
 def test_plugin_metadata_does_not_probe_unrecognized_hosts(monkeypatch, tmp_path):
     from romarr import release_controls
 
@@ -256,13 +293,14 @@ def test_migrated_plugin_preserves_saved_pin(monkeypatch, tmp_path, slug, ref, o
             raise ValueError("forge unavailable")
         return ("b" if outcome == "wrong_revision" else "a") * 40
 
-    def install(*args, verified_install):
+    def install(*args, verified_install, original_ref):
         """Model the registry write performed by the Hub CLI after install succeeds."""
         assert verified_install == (slug, "a" * 40, "a" * 40)
+        assert original_ref == ref
         installs.append(args)
         if outcome == "install_failed":
             return {"ok": False, "err": "install failed", "out": ""}
-        state[slug]["source"] = replacement
+        state[slug].update(source=replacement, ref="a" * 40, romarr_original_ref=ref)
         state_file.write_text(hub._json.dumps(state))
         return {"ok": True}
 
@@ -287,14 +325,19 @@ def test_migrated_plugin_preserves_saved_pin(monkeypatch, tmp_path, slug, ref, o
     assert state_file.read_text() == before and not installs
     result = hub.update_plugins()
     assert requests == [("git.romarr.app", f"romarr/rom-hub-{slug}", ref)] * 2
-    assert installs == ([("plugin", "install", replacement, "--ref", ref)] if safe else [])
+    assert installs == ([("plugin", "install", replacement, "--ref", "a" * 40)] if safe else [])
     assert result["ok"] is (outcome == "install")
     if outcome == "install":
         assert result["unchanged"] == [slug]
-        assert result["migrated"] == {slug: {"source": replacement, "ref": ref, "commit": "a" * 40}}
-        assert hub._json.loads(state_file.read_text())[slug] == {
-            "source": replacement, "ref": ref, "commit": "a" * 40, "enabled": False,
+        assert result["migrated"] == {
+            slug: {"source": replacement, "ref": "a" * 40, "commit": "a" * 40, "original_ref": ref},
         }
+        assert hub._json.loads(state_file.read_text())[slug] == {
+            "source": replacement, "ref": "a" * 40, "commit": "a" * 40,
+            "enabled": False, "romarr_original_ref": ref,
+        }
+        assert hub.update_plugins()["unchanged"] == [slug]
+        assert installs[-1] == ("plugin", "install", replacement, "--ref", "a" * 40)
     else:
         assert slug in result["failed"]
         assert state_file.read_text() == before
@@ -387,7 +430,7 @@ def test_migrated_plugins_get_independent_verification_deadlines(monkeypatch, tm
     state_file = tmp_path / "state.json"
     state = {
         slug: {"source": f"https://github.com/BlizzHacker/rom-hub-{slug}",
-               "commit": "a" * 40, "ref": "main"}
+               "commit": "a" * 40, "ref": "refs/heads/main"}
         for slug in ("homebrew", "igir")
     }
     state_file.write_text(hub._json.dumps(state))
@@ -471,27 +514,29 @@ def test_verified_plugin_install_rejects_changed_staging_before_swap(monkeypatch
     assert accepted["ok"], accepted["err"]
     assert hub.plugin_sources()["fixture"] == {"source": str(repository), "ref": "main", "commit": new}
 
+    pinned = hub._run_cli("plugin", "install", str(repository), "--ref", new,
+                          verified_install=("fixture", new, new), original_ref="stable")
+    assert pinned["ok"], pinned["err"]
+    commit("3.0.0")
+    assert hub.update_plugins()["unchanged"] == ["fixture"]
+    assert hub.plugin_sources()["fixture"] == {
+        "source": str(repository), "ref": new, "commit": new, "original_ref": "stable",
+    }
+
 
 def test_catalogue_source_moves_migrate_together(monkeypatch, tmp_path):
     """Check and reinstall all supported moves through the normal batch paths."""
-    romarr = hub._ROMARR_PLUGIN_MOVES
-    moveweight = hub._MOVEWEIGHT_PLUGIN_MOVES
-    assert not romarr & moveweight
-    cases = [
-        (slug, f"https://github.com/BlizzHacker/rom-hub-{slug}.git/",
-         f"https://{forge}/rom-hub-{slug}")
-        for slugs, forge in ((romarr, "git.romarr.app/romarr"),
-                             (moveweight, "git.moveweight.com/BlizzHacker"))
-        for slug in sorted(slugs)
-    ]
-    cases.extend((slug, old, new) for (slug, old), new in hub._PLUGIN_MOVE_EXCEPTIONS.items())
+    from pathlib import Path
+
+    fixture = Path(__file__).with_name("fixtures") / "plugin_source_migrations.json"
+    cases = hub._json.loads(fixture.read_text(encoding="utf-8"))["moves"]
     assert len(cases) == len({slug for slug, _, _ in cases}) == 60
     assert len({new for _, _, new in cases}) == 60
     monkeypatch.setattr(hub, "HOME", tmp_path)
     state_path = tmp_path / "state.json"
     commit = "a" * 40
     original = {
-        slug: {"source": old, "ref": "v1.0.0", "commit": commit, "enabled": bool(i % 2)}
+        slug: {"source": old, "ref": "refs/tags/v1.0.0", "commit": commit, "enabled": bool(i % 2)}
         for i, (slug, old, _) in enumerate(cases)
     }
     state_path.write_text(hub._json.dumps(original))
@@ -499,11 +544,11 @@ def test_catalogue_source_moves_migrate_together(monkeypatch, tmp_path):
 
     def verify(host, repository, ref, *, deadline):
         assert f"https://{host}/{repository}" in pending
-        assert ref == "v1.0.0"
+        assert ref == "refs/tags/v1.0.0"
         return commit
 
     def install(*args, verified_install):
-        assert args[:2] == ("plugin", "install") and args[3:] == ("--ref", "v1.0.0")
+        assert args[:2] == ("plugin", "install") and args[3:] == ("--ref", "refs/tags/v1.0.0")
         source = args[2]
         slug = pending[source]
         assert verified_install == (slug, commit, commit)
@@ -535,6 +580,8 @@ def test_catalogue_source_moves_migrate_together(monkeypatch, tmp_path):
     ("igir", "https://github.com/example/rom-hub-igir"),
     ("igir", "https://github.com/BlizzHacker/another-repository"),
     ("igir", "https://github.com/BlizzHacker/rom-hub-igir?key=example"),
+    ("igir", "https://github.com:8443/BlizzHacker/rom-hub-igir"),
+    ("igir", "https://name@github.com:443/BlizzHacker/rom-hub-igir"),
     ("igir", "https://git.romarr.app/romarr/rom-hub-igir"),
 ])
 def test_other_plugin_sources_are_not_redirected(slug, source):

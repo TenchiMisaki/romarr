@@ -11,6 +11,7 @@ registry on disk (`$ROM_HUB_HOME`). ROMarr never edits it directly.
 """
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 import dataclasses
 import hashlib
@@ -554,7 +555,7 @@ _VERIFIED_PLUGIN_INSTALL = """
 import sys
 from rom_hub import cli, registry
 
-expected_slug, expected_commit, installed_commit = sys.argv[1:4]
+expected_slug, expected_commit, installed_commit, original_ref = sys.argv[1:5]
 
 class VerifiedRegistry(registry.Registry):
     def _fetch(self, source, ref, staging):
@@ -580,12 +581,17 @@ class VerifiedRegistry(registry.Registry):
             if ancestry.returncode:
                 raise registry.RegistryError("Could not verify the replacement history.")
 
+    def _write_state(self, state):
+        if original_ref:
+            state[expected_slug]["romarr_original_ref"] = original_ref
+        super()._write_state(state)
+
 cli.Registry = VerifiedRegistry
-sys.exit(cli.main(sys.argv[4:]))
+sys.exit(cli.main(sys.argv[5:]))
 """
 
 
-def _run_cli(*args, timeout=180, verified_install=None):
+def _run_cli(*args, timeout=180, verified_install=None, original_ref=""):
     """Run the Hub CLI in ROMarr's own interpreter and capture the result.
 
     Install/enable/disable are one-shot operations the Hub already implements;
@@ -606,7 +612,7 @@ def _run_cli(*args, timeout=180, verified_install=None):
         return {"ok": False, "out": "", "err": "ROM Hub subprocess plugins are not bundled with Android. Connect to a ROMarr server for plugin sources.", "code": -1}
     script = Path(sys.executable).with_name("rom-hub")
     if verified_install is not None:
-        cmd = [sys.executable, "-c", _VERIFIED_PLUGIN_INSTALL, *verified_install, *args]
+        cmd = [sys.executable, "-c", _VERIFIED_PLUGIN_INSTALL, *verified_install, original_ref, *args]
     elif script.exists():
         cmd = [str(script), *args]
     else:
@@ -658,6 +664,10 @@ def plugin_sources(*, require_readable: bool = False) -> dict:
                 "ref": str(entry.get("ref") or "") or None,
                 "commit": str(entry.get("commit") or ""),
             }
+            original_ref = entry.get("romarr_original_ref")
+            if (isinstance(original_ref, str) and original_ref and
+                    out[slug]["ref"] == out[slug]["commit"] and re.fullmatch(r"[0-9a-f]{40}", out[slug]["commit"])):
+                out[slug]["original_ref"] = original_ref
     return out
 
 
@@ -703,7 +713,9 @@ def installed_plugin_details() -> dict:
 
 _plugin_update_lock = threading.Lock()
 _plugin_batch_running = False
-_last_plugin_batch_result = None
+_PLUGIN_RECEIPT_LIMIT = 8
+_plugin_receipt_lock = threading.Lock()
+_plugin_update_receipts = {}
 
 # ROM Hub's published catalogue moves. Match both the installed slug and
 # recorded repository so a custom installation cannot be redirected by name.
@@ -736,9 +748,11 @@ _PLUGIN_MOVE_EXCEPTIONS = {
 
 def _replacement_plugin_source(slug, source):
     """Look up the published replacement for an exact legacy install."""
-    if not source.isascii():
+    match = re.fullmatch(r"https://([a-z0-9.-]+)(?::443)?(/[a-z0-9_-]+/[a-z0-9_.-]+)/?",
+                         source, flags=re.ASCII | re.IGNORECASE)
+    if not match:
         return None
-    original = source.lower().removesuffix("/").removesuffix(".git")
+    original = ("https://" + match[1] + match[2]).lower().removesuffix(".git")
     destination = _PLUGIN_MOVE_EXCEPTIONS.get((slug, original))
     if destination:
         return destination
@@ -881,7 +895,7 @@ def _check_plugin_updates() -> dict:
         except Exception:
             log.warning("Could not resolve installed plugin catalogue entries")
     previous = _plugin_check_results()
-    results, revisions = {}, {}
+    results, checks = {}, {}
     deadline = time.monotonic() + 45
     with _GITHUB_TOKEN_LOCK:
         token = _GITHUB_TOKEN or os.environ.get("ROM_HUB_GITHUB_TOKEN", "").strip() or None
@@ -890,38 +904,55 @@ def _check_plugin_updates() -> dict:
         record = previous.get(name)
         if not isinstance(record, dict) or record.get("installed") != identity:
             record = {"installed": identity}
+        results[name] = {**record, "status": "unavailable"}
         replacement = _replacement_plugin_source(name, info["source"])
         target = _plugin_update_target({**info, "source": replacement or info["source"]}, catalogue)
-        status = "unavailable"
         if target and re.fullmatch(r"[0-9a-fA-F]{40}", info["commit"]):
-            if target not in revisions:
-                try:
-                    host, repository, ref = target
-                    if host == "github.com":
-                        revisions[target] = _verify_plugin_revision(repository, ref, token=token,
-                                                                    deadline=deadline)
-                    else:
-                        revisions[target] = _verify_forge_plugin_revision(host, repository, ref,
-                                                                          deadline=deadline)
-                except (OSError, ValueError):
-                    revisions[target] = None
-            revision = revisions[target]
-            installed = info["commit"].lower()
+            checks[name] = (target, info["commit"].lower(), bool(replacement))
+
+    def error_status(error):
+        if time.monotonic() >= deadline or getattr(error, "reason", None) == "deadline_exceeded":
+            return "unavailable"
+        return "failed"
+
+    def lookup(target):
+        if time.monotonic() >= deadline:
+            return None, "unavailable"
+        host, repository, ref = target
+        try:
+            if host == "github.com":
+                return _verify_plugin_revision(repository, ref, token=token, deadline=deadline), None
+            return _verify_forge_plugin_revision(host, repository, ref, deadline=deadline), None
+        except (OSError, ValueError) as error:
+            return None, error_status(error)
+
+    def verify(check):
+        target, installed, moved = check
+        revision, error = revisions[target]
+        if error:
+            return error
+        if moved and revision != installed:
+            if time.monotonic() >= deadline:
+                return "unavailable"
             try:
-                verified = revision is not None and (
-                    not replacement or _verify_plugin_move(target, installed, revision, deadline=deadline)
-                )
-            except (OSError, ValueError):
-                verified = False
-            if verified:
-                if revision != installed:
-                    status = "available"
-                else:
-                    status = "source_moved" if replacement else "current"
-                record = {**record, "last_success": int(time.time()), "last_success_status": status}
-            else:
-                status = "failed"
-        results[name] = {**record, "status": status}
+                if not _verify_plugin_move(target, installed, revision, deadline=deadline):
+                    return "failed"
+            except (OSError, ValueError) as exc:
+                return error_status(exc)
+        if revision != installed:
+            return "available"
+        return "source_moved" if moved else "current"
+
+    if checks:
+        targets = dict.fromkeys(check[0] for check in checks.values())
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            # Give every source a revision lookup before spending the shared
+            # deadline on ancestry for individual migrations.
+            revisions = dict(zip(targets, pool.map(lookup, targets)))
+            for name, status in zip(checks, pool.map(verify, checks.values())):
+                results[name]["status"] = status
+                if status in ("current", "source_moved", "available"):
+                    results[name].update(last_success=int(time.time()), last_success_status=status)
     tmp = None
     try:
         with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=HOME, delete=False) as handle:
@@ -971,7 +1002,12 @@ def repair_plugin(slug: str) -> dict:
             arguments = ["plugin", "install", source["source"]]
             if source["ref"]:
                 arguments.extend(("--ref", source["ref"]))
-            result = _run_cli(*arguments)
+            original_ref = source.get("original_ref")
+            if original_ref:
+                result = _run_cli(*arguments, verified_install=(slug, source["commit"], source["commit"]),
+                                  original_ref=original_ref)
+            else:
+                result = _run_cli(*arguments)
             if not result["ok"]:
                 raise RuntimeError("plugin reinstall failed")
             registry.Registry(HOME).get(slug)
@@ -981,14 +1017,15 @@ def repair_plugin(slug: str) -> dict:
     return {"ok": True}
 
 
-def plugin_update_result():
-    """Return the most recent browser-requested batch receipt for status polling."""
-    return _last_plugin_batch_result
+def plugin_update_receipts():
+    """Snapshot completed browser batches without waiting for a running install."""
+    with _plugin_receipt_lock:
+        return _plugin_update_receipts.copy()
 
 
 def update_plugins(*, updater_reserved=None, request_id=None) -> dict:
     """Run one plugin batch at a time across manual and scheduled callers."""
-    global _plugin_batch_running, _last_plugin_batch_result
+    global _plugin_batch_running
     with plugin_update_guard() as acquired:
         if not acquired:
             return {"ok": False, "busy": True, "updated": [], "failed": {},
@@ -1000,7 +1037,11 @@ def update_plugins(*, updater_reserved=None, request_id=None) -> dict:
         try:
             result = _update_plugins()
             if request_id:
-                _last_plugin_batch_result = {"request_id": request_id, "result": result}
+                with _plugin_receipt_lock:
+                    _plugin_update_receipts.pop(request_id, None)
+                    _plugin_update_receipts[request_id] = {"request_id": request_id, "result": result}
+                    if len(_plugin_update_receipts) > _PLUGIN_RECEIPT_LIMIT:
+                        del _plugin_update_receipts[next(iter(_plugin_update_receipts))]
             return result
         finally:
             _plugin_batch_running = False
@@ -1010,7 +1051,7 @@ def _update_plugins() -> dict:
     """Re-install every plugin from its recorded source, pulling the latest.
 
     A plugin pinned to a ref updates within that ref (a branch moves, a tag
-    does not). Verified source moves keep the existing ref. A plugin
+    does not). A migration pins an ambiguous ref to the verified SHA. A plugin
     installed from a catalog slug updates when its catalog does. Uses the
     Hub's own install path, so staging, state.json
     and the manifest check are the Hub's -- nothing here reaches around them.
@@ -1039,10 +1080,20 @@ def _update_plugins() -> dict:
             if not verified:
                 failed[slug] = "Could not verify the saved plugin ref at its new source."
                 continue
+        ref = info["ref"]
+        original_ref = info.get("original_ref")
+        if replacement and ref and not (ref.startswith(("refs/heads/", "refs/tags/"))
+                                        or re.fullmatch(r"[0-9a-fA-F]{40}", ref)):
+            # A bare name could have been a tag on the retired repository.
+            original_ref, ref = ref, revision
         args = ["plugin", "install", replacement or info["source"]]
-        if info["ref"]:
-            args += ["--ref", info["ref"]]
-        if replacement:
+        if ref:
+            args += ["--ref", ref]
+        if original_ref:
+            expected = revision if replacement else info["commit"]
+            result = _run_cli(*args, verified_install=(slug, expected, info["commit"].lower()),
+                              original_ref=original_ref)
+        elif replacement:
             result = _run_cli(*args, verified_install=(slug, revision, info["commit"].lower()))
         else:
             result = _run_cli(*args)
@@ -1051,8 +1102,9 @@ def _update_plugins() -> dict:
                             "install failed")[:200]
             continue
         installed = plugin_sources().get(slug, {})
-        if replacement and (installed.get("source") != replacement or installed.get("ref") != info["ref"]
-                            or installed.get("commit", "").lower() != revision):
+        if replacement and (installed.get("source") != replacement or installed.get("ref") != ref
+                            or installed.get("commit", "").lower() != revision
+                            or installed.get("original_ref") != original_ref):
             unverified.append(slug)
             continue
         before = info["commit"].lower()
