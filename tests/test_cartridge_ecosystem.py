@@ -108,12 +108,14 @@ def test_cartridge_hub_launch_installed(tmp_path, monkeypatch):
     cartridge_exe.write_bytes(b"dummy exe")
 
     spawned = []
-    monkeypatch.setattr("subprocess.Popen", lambda args, cwd: spawned.append((args, cwd)))
+    def record_spawn(args, cwd, *, shell=False):
+        spawned.append((args, cwd, shell))
+
+    monkeypatch.setattr("subprocess.Popen", record_spawn)
 
     result = hub.launch(port=6868, game_id="super-mario-64")
     assert result["ok"] is True
     assert result["launched"] is True
-    assert len(spawned) == 1
-    args, cwd = spawned[0]
-    assert "--game" in args
-    assert "super-mario-64" in args
+    assert spawned == [
+        ([str(cartridge_exe), "--game", "super-mario-64"], str(hub.root), False),
+    ]
