@@ -481,8 +481,7 @@ DESCRIPTIONS: dict[str, tuple[str, str]] = {
     "/api/v1/webhook/ggrequestz": ("POST", "Inbound request, GG Requestz shape."),
     "/api/search": ("GET", "Search every configured indexer."),
     "/api/import": ("POST", "Import a finished download."),
-    "/api/v1/command": ("POST", "Run a task. ApplyPluginUpdates accepts a request_id and "
-                                "a target object mapping installed plugin slugs to their verified commit IDs."),
+    "/api/v1/command": ("POST", "Run a task: search, import or refresh."),
     "/api/v1/log": ("GET", "Recent log lines."),
     "/api/v1/release/grab": ("POST", "Grab a specific release from an "
                                      "interactive search."),

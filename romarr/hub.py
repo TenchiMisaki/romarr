@@ -494,7 +494,7 @@ def _confinement_possible() -> bool:
     return sys.platform.startswith("linux")
 
 
-def _sandbox_policy(*, warn: bool = True) -> bool:
+def _sandbox_policy() -> bool:
     """Require confinement wherever it can exist, unless the operator opts out.
 
     On Linux a missing filter is a fixable deployment gap, so plugins are
@@ -506,17 +506,15 @@ def _sandbox_policy(*, warn: bool = True) -> bool:
     if ok:
         return False
     if not _confinement_possible():
-        if warn:
-            log.warning("running plugins WITHOUT confinement: %s; seccomp is Linux-only, "
-                        "so plugins on this system have no network or exec boundary", why)
+        log.warning("running plugins WITHOUT confinement: %s; seccomp is Linux-only, "
+                    "so plugins on this system have no network or exec boundary", why)
         return True
     if os.environ.get("ROMARR_ALLOW_UNSANDBOXED_PLUGINS") != "1":
         raise RuntimeError(
             "ROM Hub plugin confinement is unavailable: " + why
             + ". Install Linux pyseccomp or explicitly set "
             "ROMARR_ALLOW_UNSANDBOXED_PLUGINS=1 to allow no confinement.")
-    if warn:
-        log.warning("running plugins WITHOUT confinement by explicit operator choice: %s", why)
+    log.warning("running plugins WITHOUT confinement by explicit operator choice: %s", why)
     return True
 
 
@@ -696,7 +694,7 @@ def installed_plugin_details() -> dict:
         check = checks.get(name)
         if isinstance(check, dict) and check.get("installed") == _plugin_identity(source):
             source["update_check"] = {key: check[key] for key in
-                                      ("status", "last_success", "last_success_status", "offered_revision") if key in check}
+                                      ("status", "last_success", "last_success_status") if key in check}
     try:
         _, registry = _import()
         installed = _installed_slugs(registry)
@@ -905,15 +903,12 @@ def _check_plugin_updates() -> dict:
     if not sources:
         return {"ok": True, "message": "No installed plugins."}
     catalogue = {}
-    catalogue_complete = False
     if any(re.fullmatch(r"[a-zA-Z0-9_-]+", info["source"]) for info in sources.values()):
         try:
             catalog_sources, _ = _import()
-            merged = catalog_sources.load_all(HOME)
-            for sourced in merged.entries:
+            for sourced in catalog_sources.load_all(HOME).entries:
                 entry = getattr(sourced, "entry", sourced)
                 catalogue[entry.slug] = entry
-            catalogue_complete = getattr(merged, "complete", True) and not getattr(merged, "stale", ())
         except Exception:
             log.warning("Could not resolve installed plugin catalogue entries")
     previous = _plugin_check_results()
@@ -931,19 +926,10 @@ def _check_plugin_updates() -> dict:
         if not isinstance(record, dict) or record.get("installed") != identity:
             record = {"installed": identity}
         results[name] = {**record, "status": "unavailable"}
-        results[name].pop("offered_revision", None)
         replacement = _replacement_plugin_source(name, info["source"])
         target = _plugin_update_target({**info, "source": replacement or info["source"]}, catalogue)
-        catalogue_source = re.fullmatch(r"[a-zA-Z0-9_-]+", info["source"])
-        if catalogue_source:
-            if target or catalogue_complete:
-                results[name]["remote_source"] = target is not None
-            elif _saved_remote_plugin_source(record):
-                results[name]["remote_source"] = True
         if not target:
-            reason = ("catalogue lookup incomplete" if catalogue_source and not catalogue_complete
-                      else "no supported saved repository")
-            record_failure(name, "unavailable", reason)
+            record_failure(name, "unavailable", "no supported saved repository")
         elif not re.fullmatch(r"[0-9a-fA-F]{40}", info["commit"]):
             record_failure(name, "unavailable", "no valid installed Git commit")
         else:
@@ -951,12 +937,12 @@ def _check_plugin_updates() -> dict:
 
     deadline_failure = ("unavailable", "the shared verification deadline expired")
 
-    def error_status(error: Exception, reason: str) -> tuple[str, str]:
+    def error_status(error, reason):
         if time.monotonic() >= deadline or getattr(error, "reason", None) == "deadline_exceeded":
             return deadline_failure
         return "failed", f"{reason} ({type(error.__cause__ or error).__name__})"
 
-    def lookup(target) -> tuple[str | None, tuple[str, str] | None]:
+    def lookup(target):
         if time.monotonic() >= deadline:
             return None, deadline_failure
         host, repository, ref = target
@@ -970,23 +956,22 @@ def _check_plugin_updates() -> dict:
     def verify(check):
         target, installed, moved = check
         revision, error = revisions[target]
-        if error is not None:
-            status, reason = error
-            return status, reason, None
+        if error:
+            return error
         if moved and revision != installed:
             if time.monotonic() >= deadline:
-                return (*deadline_failure, None)
+                return deadline_failure
             try:
                 if not _verify_plugin_move(target, installed, revision, deadline=deadline):
-                    return "failed", "the replacement history or saved ref could not be verified", None
+                    return "failed", "the replacement history or saved ref could not be verified"
             except (OSError, ValueError) as exc:
-                return (*error_status(exc, "replacement history lookup failed"), None)
+                return error_status(exc, "replacement history lookup failed")
             if _bare_ref(target[2]):
                 # Migration keeps the installed commit; nothing newer is offered.
-                return "source_moved", None, installed
+                return "source_moved", None
         if revision != installed:
-            return "available", None, revision
-        return ("source_moved" if moved else "current"), None, revision if moved else None
+            return "available", None
+        return ("source_moved" if moved else "current"), None
 
     if checks:
         targets = dict.fromkeys(check[0] for check in checks.values())
@@ -1000,13 +985,11 @@ def _check_plugin_updates() -> dict:
             # deadline on ancestry for individual migrations.
             revisions = dict(zip(forge_targets, pool.map(lookup, forge_targets)))
             revisions.update(github_revisions.result())
-            for name, (status, reason, offered_revision) in zip(checks, pool.map(verify, checks.values())):
+            for name, (status, reason) in zip(checks, pool.map(verify, checks.values())):
                 if reason:
                     record_failure(name, status, reason)
                 else:
                     results[name].update(status=status, last_success=int(time.time()), last_success_status=status)
-                    if offered_revision:
-                        results[name]["offered_revision"] = offered_revision
     tmp = None
     try:
         with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=HOME, delete=False) as handle:
@@ -1072,58 +1055,18 @@ def repair_plugin(slug: str) -> dict:
     return {"ok": True}
 
 
-def _saved_remote_plugin_source(check: dict) -> bool:
-    """Recognize previously verified catalogue sources, including older receipts."""
-    return bool(check.get("remote_source", check.get("last_success") or check.get("status") == "failed"))
-
-
-def _remote_plugin_inventory():
-    """Return the remote inventory and whether saved catalogue sources can be checked."""
-    inventory = {}
-    catalogue_check_available = False
-    saved_checks = None
-    for name, info in installed_plugin_details().items():
-        source = info["source"]
-        replacement = _replacement_plugin_source(name, source)
-        if _plugin_update_target({**info, "source": replacement or source}, {}):
-            inventory[name] = info
-        elif re.fullmatch(r"[a-zA-Z0-9_-]+", source):
-            catalogue_check_available = True
-            # Legacy registrations can store a catalogue slug. Opening Update
-            # must not fetch a remote catalogue just to render the inventory.
-            if saved_checks is None:
-                saved_checks = _plugin_check_results()
-            check = saved_checks.get(name)
-            if not isinstance(check, dict) or check.get("installed") != _plugin_identity(info):
-                continue
-            if _saved_remote_plugin_source(check):
-                inventory[name] = info
-    return inventory, catalogue_check_available
-
-
-def plugin_update_supported() -> bool:
-    """Report whether this runtime can run the plugin installer."""
-    if sys.platform == "android" or not available():
-        return False
-    try:
-        _sandbox_policy(warn=False)
-    except RuntimeError:
-        return False
-    return True
-
-
 def plugin_update_status():
     """Read inventory and receipts, reporting pending if a batch overlaps the read."""
     with _plugin_batch_state_lock:
         was_running = _plugin_batch_running
         generation = _plugin_batch_generation
-    plugins, catalogue_check_available = _remote_plugin_inventory()
+    plugins = installed_plugin_details()
     with _plugin_batch_state_lock:
         pending = was_running or _plugin_batch_running or generation != _plugin_batch_generation
-        return pending, _plugin_update_receipts.copy(), plugins, catalogue_check_available
+        return pending, _plugin_update_receipts.copy(), plugins
 
 
-def update_plugins(*, updater_reserved=None, request_id=None, verified_offers=None) -> dict:
+def update_plugins(*, updater_reserved=None, request_id=None) -> dict:
     """Run one plugin batch at a time across manual and scheduled callers."""
     global _plugin_batch_running, _plugin_batch_generation
     with plugin_update_guard() as acquired:
@@ -1137,7 +1080,7 @@ def update_plugins(*, updater_reserved=None, request_id=None, verified_offers=No
             _plugin_batch_generation += 1
             _plugin_batch_running = True
         try:
-            result = _update_plugins() if verified_offers is None else _update_plugins(verified_offers)
+            result = _update_plugins()
             if request_id:
                 with _plugin_batch_state_lock:
                     _plugin_update_receipts.pop(request_id, None)
@@ -1150,8 +1093,8 @@ def update_plugins(*, updater_reserved=None, request_id=None, verified_offers=No
                 _plugin_batch_running = False
 
 
-def _update_plugins(verified_offers=None) -> dict:
-    """Update all recorded sources or only explicitly requested verified offers.
+def _update_plugins() -> dict:
+    """Re-install every plugin from its recorded source, pulling the latest.
 
     A plugin pinned to a ref updates within that ref (a branch moves, a tag
     does not). A migration pins an ambiguous (bare) ref to the installed
@@ -1163,26 +1106,6 @@ def _update_plugins(verified_offers=None) -> dict:
     plugin failing never stops the rest.
     """
     sources = plugin_sources()
-    offered_revisions = {}
-    if verified_offers is not None:
-        checks = _plugin_check_results()
-        selected = {}
-        stale = {}
-        for name, displayed_revision in verified_offers.items():
-            info, check = sources.get(name), checks.get(name)
-            revision = check.get("offered_revision") if isinstance(check, dict) else None
-            if (info and isinstance(revision, str) and re.fullmatch(r"[0-9a-f]{40}", revision)
-                    and revision == displayed_revision and check.get("installed") == _plugin_identity(info)
-                    and check.get("status") in ("available", "source_moved")
-                    and check.get("last_success_status") == check["status"] and check.get("last_success")):
-                offered_revisions[name] = revision
-                selected[name] = info
-            else:
-                stale[name] = "The verified update offer changed. Check again."
-        if stale:
-            return {"ok": False, "updated": [], "failed": stale,
-                    "message": "The verified update offers changed. Check again."}
-        sources = selected
     if not sources:
         return {"ok": True, "updated": [], "failed": {},
                 "message": "no installed plugins"}
@@ -1215,12 +1138,6 @@ def _update_plugins(verified_offers=None) -> dict:
             # Reported only once the install and the inventory check succeed.
             pin_note = (f"now pinned to {ref[:12]} instead of following "
                         f"'{original_ref}'; reinstall it from the catalogue to follow a branch")
-        offered_revision = offered_revisions.get(slug)
-        if offered_revision and (replacement or original_ref):
-            expected = revision if replacement else info["commit"]
-            if offered_revision != expected:
-                failed[slug] = "The checked plugin revision changed. Check again."
-                continue
         args = ["plugin", "install", replacement or info["source"]]
         if ref:
             args += ["--ref", ref]
@@ -1230,9 +1147,6 @@ def _update_plugins(verified_offers=None) -> dict:
                               original_ref=original_ref)
         elif replacement:
             result = _run_cli(*args, verified_install=(slug, revision, info["commit"].lower()))
-        elif offered_revision:
-            # Verify the staged commit without imposing migration-only ancestry rules.
-            result = _run_cli(*args, verified_install=(slug, offered_revision, offered_revision))
         else:
             result = _run_cli(*args)
         if not result["ok"]:
