@@ -4657,7 +4657,7 @@ return {checks,retry:!!$('#up-status-retry'),stale:!inventory.hidden,note:invent
     assert "could not be refreshed" in got["note"]
 
 
-@pytest.mark.parametrize("check_status", ["available", "source_moved", "unavailable"])
+@pytest.mark.parametrize("check_status", ["available", "source_moved"])
 def test_plugin_card_uses_one_control_to_check_then_update(check_status):
     """A check never installs, and only the same control starts an available update."""
     got = _update_actions("""
@@ -4748,26 +4748,24 @@ return {rendered,afterChange};
 
 
 @pytest.mark.parametrize("supported", [False, True])
-@pytest.mark.parametrize("confirm_update", [False, True])
-@pytest.mark.parametrize("failure", ["row", "request", "mixed"])
-def test_plugin_metadata_failure_allows_explicit_install(confirm_update, failure, supported):
-    """Check Now stays read-only and the fallback needs its own confirmation."""
+@pytest.mark.parametrize("failure", ["row", "request", "unavailable", "mixed"])
+def test_failed_plugin_check_only_offers_retry_without_a_verified_update(failure, supported):
+    """Failed checks never offer a reinstall. A verified update can still be applied."""
     got = _update_actions("""
 let status='current';
-const writes=[], prompts=[];
+const writes=[];
 const document={activeElement:null,body:{}};
-globalThis.confirm=message=>{prompts.push(message);return data.confirm_update;};
+globalThis.confirm=()=>{throw new Error('Unexpected reinstall confirmation');};
 const j=async(url,options)=>{
   if(url==='/api/v1/command'){
     const name=JSON.parse(options.body).name;
     writes.push(name);
     if(name==='PluginUpdateCheck'){
       if(data.failure==='request')return {ok:false};
-      status='failed';
+      status=data.failure==='unavailable'?'unavailable':'failed';
       return {ok:true};
     }
-    status='current';
-    return {ok:true,updated:[],unchanged:['example']};
+    return {ok:true,updated:[],unchanged:['other']};
   }
   const plugins={example:{...data.plugins.example,update_check:{status,last_success:1}}};
   if(data.failure==='mixed')plugins.other={source:'other',
@@ -4775,29 +4773,21 @@ const j=async(url,options)=>{
   return {...data,plugins};
 };
 """, """
-const initiallyHidden=!root.innerHTML.includes('id="up-plugins-fallback"');
 await click('#up-plugins');
-const checked=$('#up-plugin-panel').innerHTML.includes('id="up-plugins">Check Now</button>');
-const offered=$('#up-plugin-panel').innerHTML.includes('id="up-plugins-fallback"');
+const markup=$('#up-plugin-panel').innerHTML;
+const offered=markup.includes('id="up-plugins">Update Plugins</button>');
+const retry=markup.includes('id="up-plugins">Check Now</button>');
+const fallback=markup.includes('id="up-plugins-fallback"');
 const afterCheck=writes.slice();
-if(offered)await click('#up-plugins-fallback');
-else if(!checked)await click('#up-plugins');
-return {initiallyHidden,checked,offered,afterCheck,writes,prompts,
-  stillOffered:$('#up-plugin-panel').innerHTML.includes('id="up-plugins-fallback"')};
+await click('#up-plugins');
+return {offered,retry,fallback,afterCheck,writes};
 """, _payload(plugins={"example":{"source":"fixture"}},worker_reserved=False,
-              confirm_update=confirm_update,failure=failure,settings={"update_check":False},
-              plugin_update_supported=supported))
-    if not supported:
-        assert got == {"initiallyHidden": True, "checked": True, "offered": False,
-                       "afterCheck": ["PluginUpdateCheck"], "writes": ["PluginUpdateCheck"],
-                       "prompts": [], "stillOffered": False}
-        return
+              plugin_update_supported=supported,failure=failure,settings={"update_check":False}))
+    offered = failure == "mixed" and supported
     assert got == {
-        "initiallyHidden": True, "checked": failure != "mixed", "offered": failure != "mixed",
+        "offered": offered, "retry": not offered, "fallback": False,
         "afterCheck": ["PluginUpdateCheck"],
-        "writes": ["PluginUpdateCheck", "PluginUpdate"] if confirm_update else ["PluginUpdateCheck"],
-        "prompts": ["Some plugin checks failed. Reinstall all plugins from their recorded sources?"],
-        "stillOffered": not confirm_update and failure != "mixed",
+        "writes": ["PluginUpdateCheck", "PluginUpdate" if offered else "PluginUpdateCheck"],
     }
 
 

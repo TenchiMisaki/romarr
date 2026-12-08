@@ -848,7 +848,6 @@ html:not(.sidebar-ready):has(#fallback-accent-5:checked){--accent:#7bd88f;}
 .update-pr-details summary{cursor:pointer}
 .update-plugin-header{display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:8px}
 .update-plugin-header .update-check-row{margin-inline-start:auto}
-.update-plugin-header .update-check-row:has(#up-plugins-fallback){flex-wrap:wrap}
 .update-plugin-header #up-plugin-status-slot{text-align:end}
 #up-plugin-progress:empty{display:none}
 .update-plugin-header h3{margin:0;min-width:0}
@@ -11426,25 +11425,20 @@ RENDER.update=async()=>{
   const pluginCanUpdate=data=>pluginUpdatesSupported(data)&&Object.entries(data.plugins||{}).some(([name,plugin])=>{
     const status=plugin.update_check?.status;
     return checkedPluginObservations.get(name)===pluginObservation(plugin)
-      &&(status==='available'||status==='source_moved'||status==='unavailable'&&plugin.source)
+      &&(status==='available'||status==='source_moved')
       &&retainedPluginResult(name,plugin)?.tone!=='current';
   });
-  const pluginCanUpdateAfterFailure=data=>pluginUpdatesSupported(data)
-    &&Object.values(data.plugins||{}).some(plugin=>plugin.source)
-    &&view.pluginCheckFailure?.inventory===pluginCheckInventory(data);
   const updateDetailsButton=(label,attributes)=>'<button type="button" class="btn ghost" aria-label="'+esc(label)+'" '+attributes+'>Details</button>';
   const pluginMarkup=data=>{
     const plugins=Object.entries(data.plugins||{});
     if(!plugins.length)return '';
     const canUpdate=!checkingPlugins&&pluginCanUpdate(data);
-    const canRetryInstall=!checkingPlugins&&!canUpdate&&pluginCanUpdateAfterFailure(data);
     return '<section class="card update-plugins" aria-labelledby="up-plugin-heading">'
       +'<div class="update-plugin-header"><h3 id="up-plugin-heading">ROM Hub Plugins</h3>'
       +'<div class="update-check-row"><div id="up-plugin-status-slot"></div>'
       +(plugins.length?'<span id="up-plugin-progress" role="status"></span>'
         +'<button class="btn'+(canUpdate?'':' ghost')+'" id="up-plugins">'+(canUpdate?'Update Plugins':'Check Now')
         +'</button>':'')
-      +(canRetryInstall?'<button class="btn ghost" id="up-plugins-fallback" type="button">Update Plugins</button>':'')
       +'</div></div>'
       +'<div class="update-plugin-table" role="region" tabindex="0" aria-label="Installed plugin details"><table role="table"><thead><tr>'
       +'<th scope="col">Plugin</th><th scope="col">Installed version</th><th scope="col" class="update-plugin-status-heading"><span>Status</span></th><th scope="col">Details</th></tr></thead><tbody>'
@@ -12457,13 +12451,11 @@ RENDER.update=async()=>{
       'Installed plugin revisions could not be refreshed.':'';
     if(markup!==pluginPanelMarkup){
       const focused=typeof document==='undefined'?null:document.activeElement;
-      const primary=$('#up-plugins'), fallback=$('#up-plugins-fallback');
-      const focusSelector=focused&&focused===fallback?'#up-plugins-fallback'
-        :focused&&focused===primary?'#up-plugins':'';
+      const restoreFocus=focused&&focused===$('#up-plugins');
       panel.after?.($('#up-plugin-msg'));
       panel.innerHTML=pluginPanelMarkup=markup;
       positionPluginStatus();
-      if(focusSelector)($(focusSelector)||$('#up-plugins'))?.focus?.({preventScroll:true});
+      if(restoreFocus)$('#up-plugins')?.focus?.({preventScroll:true});
     }
     syncPluginCheckFailure();
     alignPluginStatuses();
@@ -12477,10 +12469,7 @@ RENDER.update=async()=>{
     const indicator=busy?checkIndicatorMarkup('checking')
       +'<span class="update-check-status-text">'+(checkingPlugins?'Checking plugin updates':'Update in progress')+'</span>':'';
     if(progress&&progress.innerHTML!==indicator)progress.innerHTML=indicator;
-    const fallback=$('#up-plugins-fallback');
-    const disabled=pluginBlocked()||checkingPlugins;
-    if(button)button.disabled=disabled;
-    if(fallback)fallback.disabled=disabled;
+    if(button)button.disabled=pluginBlocked()||checkingPlugins;
   }
   function restorePluginFocus(button,focused){
     if(focused!==document.body&&focused!==button)return;
@@ -12529,12 +12518,10 @@ RENDER.update=async()=>{
       alignPluginStatuses();
       pluginPanelMarkup=pluginMarkup(d);
     };
-    const runPluginAction=async(button,afterFailedCheck=false)=>{
+    button.onclick=async()=>{
       if(!currentUpdate()||pluginBlocked()||checkingPlugins)return;
-      const checkFailed=pluginCanUpdateAfterFailure(d);
-      if(afterFailedCheck&&(!checkFailed||pluginCanUpdate(d)))return;
       const restoreFocus=typeof document!=='undefined'&&document.activeElement===button;
-      if(!afterFailedCheck&&!pluginCanUpdate(d)){
+      if(!pluginCanUpdate(d)){
         const started=performance.now();
         checkingPlugins=true;
         renderPlugins(d);
@@ -12571,7 +12558,6 @@ RENDER.update=async()=>{
         }
         return;
       }
-      if(checkFailed&&!globalThis.confirm('Some plugin checks failed. Reinstall all plugins from their recorded sources?'))return;
       checkedPlugins={...d.plugins};
       updatingPlugins=true;
       button.disabled=true;
@@ -12615,9 +12601,6 @@ RENDER.update=async()=>{
         }
       }
     };
-    button.onclick=()=>runPluginAction(button);
-    const fallback=$('#up-plugins-fallback');
-    if(fallback)fallback.onclick=()=>runPluginAction(fallback,true);
   }
   renderSummary(d);
   bindCheck();
