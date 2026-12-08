@@ -318,6 +318,7 @@ def test_plugin_check_compares_forge_revision_without_installing(monkeypatch, tm
     checks = hub.installed_plugin_details()
     assert checks["one"]["update_check"]["status"] == "current"
     assert checks["two"]["update_check"]["status"] == "available"
+    assert hub._plugin_check_results()["two"]["offered_revision"] == revision
     assert calls == [("https://git.romarr.app/api/v1/repos/romarr/rom-hub-if-archive/commits",
                       {"limit": 1, "sha": ref})]
 

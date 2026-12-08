@@ -364,13 +364,13 @@ def test_verified_plugin_update_skips_plugins_without_matching_offers(endpoint, 
     (tmp_path / "update-checks.json").write_text(hub._json.dumps({
         name: {"installed": hub._plugin_identity(info) if name != "stale" else "old-identity",
                "status": "failed" if name == "failed" else "available",
-               "last_success": 1, "last_success_status": "available"}
+               "last_success": 1, "last_success_status": "available", "offered_revision": "b" * 40}
         for name, info in sources.items()
     }))
     calls = []
 
-    def install(*args):
-        calls.append(args)
+    def install(*args, verified_install):
+        calls.append((args, verified_install))
         return {"ok": True}
 
     monkeypatch.setattr(hub, "_run_cli", install)
@@ -382,7 +382,8 @@ def test_verified_plugin_update_skips_plugins_without_matching_offers(endpoint, 
         })
         response.raise_for_status()
         assert response.json()["ok"] == (target == ["ready"])
-    assert calls == [("plugin", "install", "https://github.com/example/ready")]
+    assert calls == [(("plugin", "install", "https://github.com/example/ready"),
+                      ("ready", "b" * 40, "b" * 40))]
 
 
 @pytest.mark.parametrize(("runtime_available", "confined", "supported"), [

@@ -12561,6 +12561,7 @@ RENDER.update=async()=>{
         return;
       }
       checkedPlugins=Object.fromEntries(targets);
+      for(const [name] of targets)checkedPluginObservations.delete(name);
       updatingPlugins=true;
       button.disabled=true;
       renderSummary(d);

@@ -931,6 +931,7 @@ def _check_plugin_updates() -> dict:
         if not isinstance(record, dict) or record.get("installed") != identity:
             record = {"installed": identity}
         results[name] = {**record, "status": "unavailable"}
+        results[name].pop("offered_revision", None)
         replacement = _replacement_plugin_source(name, info["source"])
         target = _plugin_update_target({**info, "source": replacement or info["source"]}, catalogue)
         catalogue_source = re.fullmatch(r"[a-zA-Z0-9_-]+", info["source"])
@@ -970,21 +971,21 @@ def _check_plugin_updates() -> dict:
         target, installed, moved = check
         revision, error = revisions[target]
         if error:
-            return error
+            return (*error, None)
         if moved and revision != installed:
             if time.monotonic() >= deadline:
-                return deadline_failure
+                return (*deadline_failure, None)
             try:
                 if not _verify_plugin_move(target, installed, revision, deadline=deadline):
-                    return "failed", "the replacement history or saved ref could not be verified"
+                    return "failed", "the replacement history or saved ref could not be verified", None
             except (OSError, ValueError) as exc:
-                return error_status(exc, "replacement history lookup failed")
+                return (*error_status(exc, "replacement history lookup failed"), None)
             if _bare_ref(target[2]):
                 # Migration keeps the installed commit; nothing newer is offered.
-                return "source_moved", None
+                return "source_moved", None, installed
         if revision != installed:
-            return "available", None
-        return ("source_moved" if moved else "current"), None
+            return "available", None, revision
+        return ("source_moved" if moved else "current"), None, revision if moved else None
 
     if checks:
         targets = dict.fromkeys(check[0] for check in checks.values())
@@ -998,11 +999,13 @@ def _check_plugin_updates() -> dict:
             # deadline on ancestry for individual migrations.
             revisions = dict(zip(forge_targets, pool.map(lookup, forge_targets)))
             revisions.update(github_revisions.result())
-            for name, (status, reason) in zip(checks, pool.map(verify, checks.values())):
+            for name, (status, reason, offered_revision) in zip(checks, pool.map(verify, checks.values())):
                 if reason:
                     record_failure(name, status, reason)
                 else:
                     results[name].update(status=status, last_success=int(time.time()), last_success_status=status)
+                    if offered_revision:
+                        results[name]["offered_revision"] = offered_revision
     tmp = None
     try:
         with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=HOME, delete=False) as handle:
@@ -1157,15 +1160,19 @@ def _update_plugins(verified_names=None) -> dict:
     plugin failing never stops the rest.
     """
     sources = plugin_sources()
+    offered_revisions = {}
     if verified_names is not None:
         checks = _plugin_check_results()
         selected = {}
         stale = {}
         for name in verified_names:
             info, check = sources.get(name), checks.get(name)
-            if (info and isinstance(check, dict) and check.get("installed") == _plugin_identity(info)
+            revision = check.get("offered_revision") if isinstance(check, dict) else None
+            if (info and isinstance(revision, str) and re.fullmatch(r"[0-9a-f]{40}", revision)
+                    and check.get("installed") == _plugin_identity(info)
                     and check.get("status") in ("available", "source_moved")
                     and check.get("last_success_status") == check["status"] and check.get("last_success")):
+                offered_revisions[name] = revision
                 selected[name] = info
             else:
                 stale[name] = "The verified update offer changed. Check again."
@@ -1205,6 +1212,12 @@ def _update_plugins(verified_names=None) -> dict:
             # Reported only once the install and the inventory check succeed.
             pin_note = (f"now pinned to {ref[:12]} instead of following "
                         f"'{original_ref}'; reinstall it from the catalogue to follow a branch")
+        offered_revision = offered_revisions.get(slug)
+        if offered_revision and (replacement or original_ref):
+            expected = revision if replacement else info["commit"]
+            if offered_revision != expected:
+                failed[slug] = "The checked plugin revision changed. Check again."
+                continue
         args = ["plugin", "install", replacement or info["source"]]
         if ref:
             args += ["--ref", ref]
@@ -1214,6 +1227,9 @@ def _update_plugins(verified_names=None) -> dict:
                               original_ref=original_ref)
         elif replacement:
             result = _run_cli(*args, verified_install=(slug, revision, info["commit"].lower()))
+        elif offered_revision:
+            # Verify the staged commit without imposing migration-only ancestry rules.
+            result = _run_cli(*args, verified_install=(slug, offered_revision, offered_revision))
         else:
             result = _run_cli(*args)
         if not result["ok"]:
