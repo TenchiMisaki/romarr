@@ -3874,7 +3874,9 @@ const j=async url=>{
     return {ok:false,updated:['fresh'],unchanged:['same'],
       failed:{demo:'no recorded source',broken:'service failure'},unverified:['uncertain']};
   }
-  return updated?{...data,plugins:{...data.plugins,fresh:{...data.plugins.fresh,commit:'b'.repeat(40)}}}:data;
+  return updated?{...data,plugins:{...data.plugins,
+    fresh:{...data.plugins.fresh,commit:'a'.repeat(40),update_check:undefined},
+    same:{...data.plugins.same,update_check:{status:'current'}}}}:data;
 };
 """, """
 await click('#up-plugins');
@@ -4701,6 +4703,37 @@ return {reads,updated:afterInstall.includes('Updated from 0.2.0'),
               hidden=hidden, settings={"update_check": False}))
     refreshes = supported and not hidden
     assert got == {"reads": 3 if refreshes else 1, "updated": refreshes, "current": refreshes}
+
+
+def test_a_second_batch_keeps_the_previous_plugin_failure():
+    got = _update_actions("""
+let offerSecond=false,installed=false;
+const writes=[];
+const j=async(url,options)=>{
+  if(url==='/api/v1/command'){
+    const target=JSON.parse(options.body).target;
+    writes.push(Object.keys(target));
+    if(Object.hasOwn(target,'first'))return {ok:false,updated:[],failed:{first:'plugin failed'}};
+    installed=true;
+    return {ok:true,updated:['second']};
+  }
+  return {...data,plugins:{first:data.plugins.first,second:{...data.plugins.second,
+    commit:installed?'c'.repeat(40):'a'.repeat(40),
+    update_check:installed?undefined:offerSecond?{status:'available',offered_revision:'c'.repeat(40)}:{status:'current'}}}};
+};
+""", """
+await click('#up-plugins');
+offerSecond=true;
+await pollUpdateStatus(true);
+await click('#up-plugins');
+const rows=$('#up-plugin-panel').innerHTML.split('</tr>');
+return {writes,failed:rows.find(row=>row.includes('<td>first</td>')).includes('Update failed'),
+  updated:rows.find(row=>row.includes('<td>second</td>')).includes('Updated')};
+""", _payload(plugins={
+        "first":{"source":"first-source","commit":"a"*40,"update_check":{"status":"available","offered_revision":"b"*40}},
+        "second":{"source":"second-source"},
+    },worker_reserved=False,plugin_update_pending=False,settings={"update_check":False}),expose_poll=True)
+    assert got == {"writes":[["first"],["second"]],"failed":True,"updated":True}
 
 
 def test_a_new_offer_during_install_refresh_is_not_hidden_by_completion():

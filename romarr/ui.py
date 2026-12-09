@@ -11395,11 +11395,12 @@ RENDER.update=async()=>{
     plugin?.update_check?.status,plugin?.update_check?.last_success,plugin?.update_check?.offered_revision,
   ]);
   const pluginIdentity=plugin=>JSON.stringify([plugin?.source,plugin?.ref,plugin?.commit,plugin?.version]);
-  const pluginHasOffer=plugin=>['available','source_moved'].includes(plugin.update_check?.status)
-    &&/^[0-9a-f]{40}$/.test(plugin.update_check?.offered_revision||'');
+  const pluginOfferIsActionable=(name,plugin)=>['available','source_moved'].includes(plugin.update_check?.status)
+    &&/^[0-9a-f]{40}$/.test(plugin.update_check?.offered_revision||'')
+    &&attemptedPluginObservations.get(name)!==pluginObservation(plugin);
   const retainedPluginResult=(name,plugin)=>{
     const result=pluginResults.get(name);
-    if((result?.updatedFrom||result?.tone==='current')&&pluginHasOffer(plugin)){
+    if((result?.updatedFrom||result?.tone==='current')&&pluginOfferIsActionable(name,plugin)){
       pluginResults.delete(name);
       return undefined;
     }
@@ -11430,8 +11431,7 @@ RENDER.update=async()=>{
   };
   const pluginUpdatesSupported=data=>data.plugin_update_supported!==false;
   const pluginUpdateTargets=data=>pluginUpdatesSupported(data)
-    ?Object.entries(data.plugins||{}).filter(([name,plugin])=>pluginHasOffer(plugin)
-      &&attemptedPluginObservations.get(name)!==pluginObservation(plugin)):[];
+    ?Object.entries(data.plugins||{}).filter(([name,plugin])=>pluginOfferIsActionable(name,plugin)):[];
   const updateDetailsButton=(label,attributes)=>'<button type="button" class="btn ghost" aria-label="'+esc(label)+'" '+attributes+'>Details</button>';
   const pluginMarkup=data=>{
     if(!pluginUpdatesSupported(data))return '';
@@ -12496,24 +12496,27 @@ RENDER.update=async()=>{
     const failed=result.failed||{};
     const batchBlocked=result.busy||result.ok===false&&!Object.keys(failed).length
       &&!Array.isArray(result.updated)&&!Array.isArray(result.unchanged);
-    pluginResults=new Map(Object.keys(checkedPlugins).map(name=>{
-      if(batchBlocked)return [name,{text:'—',tone:'info',icon:''}];
-      if(Object.hasOwn(failed,name))return [name,{
+    for(const name of Object.keys(checkedPlugins)){
+      if(batchBlocked){
+        pluginResults.delete(name);
+        continue;
+      }
+      pluginResults.set(name,pluginBatchResult(name));
+    }
+    function pluginBatchResult(name){
+      if(Object.hasOwn(failed,name))return {
         text:checkedPlugins[name]?.source?'Update failed':'No update source',tone:'warning',icon:'⚠',
-        identity:pluginIdentity(checkedPlugins[name])}];
+        identity:pluginIdentity(checkedPlugins[name]),observation:pluginObservation(checkedPlugins[name])};
       const migrated=Object.hasOwn(result.migrated||{},name)?result.migrated[name]:undefined;
       const observation=pluginObservation(d.plugins?.[name]);
       if(result.updated?.includes(name)){
-        return [name,{updatedFrom:checkedPlugins[name],migrated}];
+        return {updatedFrom:checkedPlugins[name],migrated};
       }
-      if(result.unchanged?.includes(name))return [name,{text:'Up to Date',tone:'current',icon:'✓',migrated,observation,
-        identity:pluginIdentity(checkedPlugins[name])}];
-      return [name,{text:'Result unconfirmed',tone:'warning',icon:'⚠'}];
-    }));
-    if(batchBlocked){
-      pluginResults=new Map();
-      if(!result.busy)say('Couldn’t start plugin updates.',true,'#up-plugin-msg');
+      if(result.unchanged?.includes(name))return {text:'Up to Date',tone:'current',icon:'✓',migrated,observation,
+        identity:pluginIdentity(checkedPlugins[name])};
+      return {text:'Result unconfirmed',tone:'warning',icon:'⚠'};
     }
+    if(batchBlocked&&!result.busy)say('Couldn’t start plugin updates.',true,'#up-plugin-msg');
   };
   function bindPlugins(){
     const button=$('#up-plugins');
@@ -12601,7 +12604,8 @@ RENDER.update=async()=>{
           pluginStatusUnverified=true;
           pluginInventoryStale=true;
           pluginInventoryGeneration++;
-          pluginResults=new Map(Object.keys(checkedPlugins).map(name=>[name,{text:'Result unconfirmed',tone:'warning',icon:'⚠'}]));
+          for(const name of Object.keys(checkedPlugins))
+            pluginResults.set(name,{text:'Result unconfirmed',tone:'warning',icon:'⚠'});
           say('Couldn’t confirm the plugin update.',true,'#up-plugin-msg');
           if(actionPending())pluginRefreshPending=true;
           else await refresh(false,5000);
