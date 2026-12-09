@@ -11395,8 +11395,14 @@ RENDER.update=async()=>{
     plugin?.update_check?.status,plugin?.update_check?.last_success,plugin?.update_check?.offered_revision,
   ]);
   const pluginIdentity=plugin=>JSON.stringify([plugin?.source,plugin?.ref,plugin?.commit,plugin?.version]);
+  const pluginHasOffer=plugin=>['available','source_moved'].includes(plugin.update_check?.status)
+    &&/^[0-9a-f]{40}$/.test(plugin.update_check?.offered_revision||'');
   const retainedPluginResult=(name,plugin)=>{
     const result=pluginResults.get(name);
+    if((result?.updatedFrom||result?.tone==='current')&&pluginHasOffer(plugin)){
+      pluginResults.delete(name);
+      return undefined;
+    }
     const moved=result?.migrated;
     if(moved&&(pluginInventoryStale||moved.source!==plugin.source
         ||moved.ref!==plugin.ref||moved.commit!==plugin.commit))return {
@@ -11424,13 +11430,8 @@ RENDER.update=async()=>{
   };
   const pluginUpdatesSupported=data=>data.plugin_update_supported!==false;
   const pluginUpdateTargets=data=>pluginUpdatesSupported(data)
-    ?Object.entries(data.plugins||{}).filter(([name,plugin])=>{
-    const status=plugin.update_check?.status;
-    return attemptedPluginObservations.get(name)!==pluginObservation(plugin)
-      &&(status==='available'||status==='source_moved')
-      &&/^[0-9a-f]{40}$/.test(plugin.update_check?.offered_revision||'')
-      &&retainedPluginResult(name,plugin)?.tone!=='current';
-    }):[];
+    ?Object.entries(data.plugins||{}).filter(([name,plugin])=>pluginHasOffer(plugin)
+      &&attemptedPluginObservations.get(name)!==pluginObservation(plugin)):[];
   const updateDetailsButton=(label,attributes)=>'<button type="button" class="btn ghost" aria-label="'+esc(label)+'" '+attributes+'>Details</button>';
   const pluginMarkup=data=>{
     if(!pluginUpdatesSupported(data))return '';

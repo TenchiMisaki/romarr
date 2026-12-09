@@ -4703,6 +4703,31 @@ return {reads,updated:afterInstall.includes('Updated from 0.2.0'),
     assert got == {"reads": 3 if refreshes else 1, "updated": refreshes, "current": refreshes}
 
 
+def test_a_new_offer_during_install_refresh_is_not_hidden_by_completion():
+    got = _update_actions("""
+let applied=false;
+const writes=[];
+const j=async(url,options)=>{
+  if(url==='/api/v1/command'){
+    const command=JSON.parse(options.body);
+    writes.push(command.target);
+    applied=true;
+    return {ok:true,updated:['example']};
+  }
+  return applied?{...data,plugins:{example:{...data.plugins.example,commit:'b'.repeat(40),
+    version:'0.3.1',update_check:{status:'available',offered_revision:'c'.repeat(40)}}}}:data;
+};
+""", """
+await click('#up-plugins');
+const after=$('#up-plugin-panel').innerHTML;
+await click('#up-plugins');
+return {available:after.includes('Update available'),write:writes};
+""", _payload(plugins={"example":{"source":"fixture","ref":"main","version":"0.2.0","commit":"a"*40,
+        "update_check":{"status":"available","offered_revision":"b"*40}}},
+        worker_reserved=False,plugin_update_pending=False,settings={"update_check":False}))
+    assert got == {"available": True, "write": [{"example": "b"*40}, {"example": "c"*40}]}
+
+
 @pytest.mark.parametrize("status", ["available", "source_moved"])
 def test_saved_plugin_offer_is_actionable_without_another_check(status):
     got = _update_actions("""
