@@ -11364,7 +11364,7 @@ RENDER.update=async()=>{
     say('',false,'#up-plugin-msg');
     return true;
   };
-  let checkedPluginObservations=view.checkedPluginObservations||new Map();
+  const attemptedPluginObservations=view.attemptedPluginObservations??=new Map();
   const expandedPlugins=view.expandedPlugins;
   const failedPluginCheckStatus={text:'Check failed',tone:'warning',icon:'⚠'};
   const persistedPluginStatus={
@@ -11425,7 +11425,7 @@ RENDER.update=async()=>{
   const pluginUpdateTargets=data=>pluginUpdatesSupported(data)
     ?Object.entries(data.plugins||{}).filter(([name,plugin])=>{
     const status=plugin.update_check?.status;
-    return checkedPluginObservations.get(name)===pluginObservation(plugin)
+    return attemptedPluginObservations.get(name)!==pluginObservation(plugin)
       &&(status==='available'||status==='source_moved')
       &&/^[0-9a-f]{40}$/.test(plugin.update_check?.offered_revision||'')
       &&retainedPluginResult(name,plugin)?.tone!=='current';
@@ -12298,8 +12298,7 @@ RENDER.update=async()=>{
   };
   function recordPluginCheck(){
     pendingPluginCheck=false;
-    view.checkedPluginObservations=checkedPluginObservations=new Map(Object.entries(d.plugins||{})
-      .map(([name,plugin])=>[name,pluginObservation(plugin)]));
+    attemptedPluginObservations.clear();
     const statuses=Object.values(d.plugins||{}).map(plugin=>plugin.update_check?.status);
     if(statuses.includes('failed'))recordPluginCheckFailure();
     else{
@@ -12564,7 +12563,7 @@ RENDER.update=async()=>{
         return;
       }
       checkedPlugins=Object.fromEntries(targets);
-      for(const [name] of targets)checkedPluginObservations.delete(name);
+      for(const [name,plugin] of targets)attemptedPluginObservations.set(name,pluginObservation(plugin));
       updatingPlugins=true;
       button.disabled=true;
       renderSummary(d);

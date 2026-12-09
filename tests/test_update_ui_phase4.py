@@ -925,11 +925,6 @@ def _update_actions(setup: str, exercise: str, payload: dict, *, timer=None, exp
     renderer = ui.JS[start:stop]
     if not hold_feedback:
         renderer = renderer.replace("const CHECK_MINIMUM_MS=2000;", "const CHECK_MINIMUM_MS=0;")
-    if plugin_update:
-        seed = "  const shell="
-        assert renderer.count(seed) == 1
-        renderer = renderer.replace(seed,
-            "  checkedPluginObservations=new Map(Object.entries(d.plugins||{}).map(([name,plugin])=>[name,pluginObservation(plugin)]));\n" + seed)
     if expose_poll or "startStatusRead()" in exercise:
         anchor = "  function bindCheck(){"
         assert renderer.count(anchor) == 1
@@ -4678,6 +4673,31 @@ return {checked,check:initial.includes('id="up-plugins">Check Now</button>'),
     assert result == {"checked": True, "check": True, "table": False, "offer": True}
 
 
+@pytest.mark.parametrize("status", ["available", "source_moved"])
+def test_saved_plugin_offer_is_actionable_without_another_check(status):
+    got = _update_actions("""
+const writes=[];
+const j=async(url,options)=>{
+  if(url==='/api/v1/command'){
+    writes.push(JSON.parse(options.body));
+    return {ok:false,failed:{example:'The checked plugin revision changed. Check again.'},updated:[]};
+  }
+  return data;
+};
+""", """
+const initial=root.innerHTML.includes('id="up-plugins">Update Plugins</button>');
+await click('#up-plugins');
+const retry=$('#up-plugin-panel').innerHTML.includes('id="up-plugins">Check Now</button>');
+return {initial,retry,writes:writes.map(({name,target})=>({name,target}))};
+""", _payload(plugins={"example": {"source": "fixture", "update_check": {
+        "status": status, "last_success": 1, "last_success_status": status, "offered_revision": "b" * 40,
+    }}}, worker_reserved=False, plugin_update_pending=False, settings={"update_check": False}))
+    assert got == {
+        "initial": True, "retry": True,
+        "writes": [{"name": "ApplyPluginUpdates", "target": {"example": "b" * 40}}],
+    }
+
+
 @pytest.mark.parametrize("check_status", ["available", "source_moved"])
 def test_plugin_card_uses_one_control_to_check_then_update(check_status):
     """A check never installs, and only the same control starts an available update."""
@@ -4726,7 +4746,7 @@ return {initial,checked,showedMove,showedCurrent,checkOnly,focused,finished,newe
     assert got == {"initial": True, "checked": True, "showedMove": False,
                    "showedCurrent": check_status == "source_moved",
                    "checkOnly": True, "focused": True,
-                   "finished": True, "newer": False, "writes": ["PluginUpdateCheck", "ApplyPluginUpdates"]}
+                   "finished": True, "newer": True, "writes": ["PluginUpdateCheck", "ApplyPluginUpdates"]}
 
 
 @pytest.mark.parametrize("updated", [False, True])
