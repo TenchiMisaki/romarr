@@ -2138,7 +2138,8 @@ return {batchTimeout,blocked,message,writes,unlocked:!$('#up-plugins').disabled}
     assert "Couldn’t confirm the plugin update." in result["message"]
 
 
-def test_plugin_update_recovers_its_receipt_after_the_reply_is_lost():
+@pytest.mark.parametrize("blocked", [False, True])
+def test_plugin_update_recovers_its_receipt_after_the_reply_is_lost(blocked):
     result = _update_actions("""
 const document={activeElement:null};
 let requestId='',published=false;
@@ -2150,8 +2151,8 @@ const j=async(url,options)=>{
   }
   if(!published)return {...data,plugin_update_pending:!!requestId};
   return {...data,plugin_update_pending:false,plugins:{homebrew:updated},
-    plugin_update_result:{request_id:requestId,result:{ok:true,updated:[],unchanged:['homebrew'],
-      migrated:{homebrew:updated}}}};
+    plugin_update_result:{request_id:requestId,result:data.blocked?{ok:false,error:'Update rejected'}:
+      {ok:true,updated:[],unchanged:['homebrew'],migrated:{homebrew:updated}}}};
 };
 """, """
 await click('#up-plugins');
@@ -2160,11 +2161,15 @@ await startStatusRead();
 await new Promise(resolve=>setImmediate(resolve));
 return {requestId,html:$('#up-plugin-panel').innerHTML,message:$('#up-plugin-msg').innerHTML};
 """, _payload(plugins={"homebrew":{"source":"https://github.com/BlizzHacker/rom-hub-homebrew",
-                                     "ref":"v1","commit":"a"*40}},plugin_update_pending=False),
+                                     "ref":"v1","commit":"a"*40}},plugin_update_pending=False, blocked=blocked),
       plugin_update=True)
     assert len(result["requestId"]) == 32
-    assert "Up to Date" in result["html"] and "Result unconfirmed" not in result["html"]
-    assert result["message"] == ""
+    assert "Result unconfirmed" not in result["html"]
+    if blocked:
+        assert "Couldn’t start plugin updates." in result["message"]
+    else:
+        assert "Up to Date" in result["html"]
+        assert result["message"] == ""
 
 
 def test_plugin_update_keeps_its_older_receipt_when_the_post_fails():

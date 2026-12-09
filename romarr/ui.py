@@ -11360,8 +11360,8 @@ RENDER.update=async()=>{
     const receipt=data.plugin_update_receipts?.[pendingPluginReceipt]||data.plugin_update_result;
     if(receipt?.request_id!==pendingPluginReceipt)return false;
     pendingPluginReceipt=null;
-    applyPluginBatchResult(receipt.result);
     say('',false,'#up-plugin-msg');
+    applyPluginBatchResult(receipt.result);
     return true;
   };
   const attemptedPluginObservations=view.attemptedPluginObservations??=new Map();
