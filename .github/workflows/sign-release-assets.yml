@@ -64,6 +64,14 @@ jobs:
           printf '%s' "$TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(-(alpha|beta|rc)\.[0-9]+)?$' \
             || { echo "::error::'$TAG' is not a release tag like v1.20.0"; exit 1; }
 
+      - name: Match the signing identity to this repository
+        run: |
+          set -eu
+          printf '%s' "$GITHUB_REPOSITORY" | grep -Eq '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$'
+          repository_pattern=$(printf '%s' "$GITHUB_REPOSITORY" | sed 's/[.]/\\./g')
+          printf 'SIGNATURE_IDENTITY_REGEXP=^https://github\.com/%s/\.github/workflows/sign-release-assets\.yml@refs/(tags/v[0-9].*|heads/main)$\n' \
+            "$repository_pattern" >> "$GITHUB_ENV"
+
       - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
 
       # "Settled" means the set of attached files (signature bundles excluded)
@@ -105,7 +113,6 @@ jobs:
         run: |
           set -eu
           cd assets
-          identity='^https://github\.com/BlizzHacker/romarr/\.github/workflows/sign-release-assets\.yml@refs/(tags/v[0-9].*|heads/main)$'
           issuer='https://token.actions.githubusercontent.com'
           signed=0
           for file in *; do
@@ -118,7 +125,7 @@ jobs:
             # stale bundle behind, which is replaced here instead of blocking.
             if [ -e "$file.sigstore.json" ]; then
               if cosign verify-blob "$file" --bundle "$file.sigstore.json" \
-                   --certificate-identity-regexp "$identity" --certificate-oidc-issuer "$issuer" > /dev/null 2>&1; then
+                   --certificate-identity-regexp "$SIGNATURE_IDENTITY_REGEXP" --certificate-oidc-issuer "$issuer" > /dev/null 2>&1; then
                 echo "already signed: $file"; continue
               fi
               echo "stale bundle for $file; signing again"
@@ -134,7 +141,6 @@ jobs:
         run: |
           set -eu
           cd assets
-          identity='^https://github\.com/BlizzHacker/romarr/\.github/workflows/sign-release-assets\.yml@refs/(tags/v[0-9].*|heads/main)$'
           issuer='https://token.actions.githubusercontent.com'
           for bundle in *.sigstore.json; do
             [ -e "$bundle" ] || { echo "::error::nothing was signed"; exit 1; }
@@ -145,7 +151,7 @@ jobs:
               echo "ignoring bundle without a file: $bundle"; rm -f "$bundle"; continue
             fi
             cosign verify-blob "$file" --bundle "$bundle" \
-              --certificate-identity-regexp "$identity" --certificate-oidc-issuer "$issuer" > /dev/null
+              --certificate-identity-regexp "$SIGNATURE_IDENTITY_REGEXP" --certificate-oidc-issuer "$issuer" > /dev/null
             echo "verified: $file" >> "$GITHUB_STEP_SUMMARY"
           done
           gh release upload "$TAG" ./*.sigstore.json --repo "$GITHUB_REPOSITORY" --clobber

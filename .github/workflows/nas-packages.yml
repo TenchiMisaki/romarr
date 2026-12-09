@@ -35,6 +35,8 @@ env:
 
 jobs:
   image:
+    # Keep upstream image packages off contributor releases.
+    if: github.event_name != 'release' || github.repository_id != '1486459831'
     name: published image
     # A hard bound over the 60-minute wait, whatever a single request does.
     timeout-minutes: 62

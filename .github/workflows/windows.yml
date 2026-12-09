@@ -240,7 +240,8 @@ jobs:
   release-assets:
     name: Attach tested desktop packages to release
     needs: desktop
-    if: github.event_name == 'release'
+    # The contributor release already contains the checked Windows assets.
+    if: github.event_name == 'release' && github.repository_id != '1486459831'
     runs-on: windows-latest
     permissions:
       contents: write

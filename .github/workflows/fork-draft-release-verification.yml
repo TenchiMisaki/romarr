@@ -1,0 +1,95 @@
+name: Verify contributor draft release
+
+on:
+  push:
+    branches: [ci/fork-draft-release-verification]
+    paths: [.github/workflows/fork-draft-release-verification.yml]
+  workflow_dispatch:
+    inputs:
+      commit:
+        description: Full commit SHA used to build the draft assets
+        required: true
+        type: string
+      version:
+        description: Windows build version, such as 1.24.0
+        required: true
+        type: string
+      checksum_sha256:
+        description: Independently verified SHA-256 of SHA256SUMS.txt
+        required: true
+        type: string
+
+permissions: {}
+
+jobs:
+  verify:
+    if: github.repository_id == '1486459831' && github.repository == 'TenchiMisaki/romarr'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      # GitHub requires push access to read draft release assets.
+      contents: write
+    steps:
+      - name: Verify the draft and its Windows assets
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUILD_COMMIT: ${{ inputs.commit || '40526496a7442f55595403efbf5bd62b6654c837' }}
+          BUILD_VERSION: ${{ inputs.version || '1.24.0' }}
+          CHECKSUM_SHA256: ${{ inputs.checksum_sha256 || 'd75e37674dda7ccf82f48d58b0ed1e9bbeebe04dc99a2383f7cdf8cb051ad22f' }}
+        run: |
+          set -euo pipefail
+          [[ "$BUILD_COMMIT" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$BUILD_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          [[ "$CHECKSUM_SHA256" =~ ^[0-9a-f]{64}$ ]]
+          draft_name="rehearsal-windows-${BUILD_COMMIT:0:7}"
+          repo="repos/$GITHUB_REPOSITORY"
+          workspace=$(mktemp -d)
+          cd "$workspace"
+
+          # The by-tag endpoint only returns published releases.
+          draft_id=$(gh api --method GET --paginate "$repo/releases" |
+            jq -ser --arg tag "$draft_name" '
+              [.[][] | select(.tag_name == $tag)] | select(length == 1) | .[0].id')
+          [[ "$draft_id" =~ ^[0-9]+$ ]]
+
+          read_assets() {
+            gh api --method GET "$repo/releases/$draft_id" |
+              jq -ce --arg tag "$draft_name" --arg commit "$BUILD_COMMIT" '
+                select(.draft == true and .published_at == null and
+                       .tag_name == $tag and .target_commitish == $commit) |
+                [.assets[] | {id, name, state, size, digest}] | sort_by(.name)'
+          }
+          read_assets > assets.json
+          msix="ROMarr-$BUILD_VERSION-win-x64-unsigned.msix"
+          zip="ROMarr-$BUILD_VERSION-win-x64.zip"
+          sums=SHA256SUMS.txt
+          jq -e --arg msix "$msix" --arg zip "$zip" --arg sums "$sums" '
+            (map(.name) == ([$msix, $zip, $sums] | sort)) and
+            all(.[]; .state == "uploaded" and .size > 0 and
+                (.digest | test("^sha256:[0-9a-f]{64}$")))' assets.json >/dev/null
+
+          for name in "$sums" "$msix" "$zip"; do
+            entry=$(jq -ce --arg name "$name" '.[] | select(.name == $name)' assets.json)
+            asset_id=$(jq -r '.id' <<< "$entry")
+            [[ "$asset_id" =~ ^[0-9]+$ ]]
+            gh api --method GET "$repo/releases/assets/$asset_id" \
+              -H 'Accept: application/octet-stream' > "$name"
+
+            digest=$(sha256sum "$name")
+            digest=${digest%% *}
+            test "$(stat -c %s "$name")" = "$(jq -r '.size' <<< "$entry")"
+            test "sha256:$digest" = "$(jq -r '.digest' <<< "$entry")"
+            if [[ "$name" == "$sums" ]]; then
+              test "$digest" = "$CHECKSUM_SHA256"
+            else
+              printf '%s  %s\n' "$digest" "$name" >> actual-checksums.txt
+            fi
+          done
+
+          # Match only the two known filenames and digests without treating
+          # downloaded checksum text as instructions to open paths.
+          diff -q <(sort actual-checksums.txt) <(tr -d '\r' < "$sums" | sort)
+          read_assets > assets-after-download.json
+          cmp -s assets.json assets-after-download.json
+          echo "Verified the unpublished contributor draft and all three asset downloads."

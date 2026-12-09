@@ -9,6 +9,7 @@ quality guard, not a sandbox against malicious code on the same runner.
 from __future__ import annotations
 
 import argparse
+from functools import partial
 import hashlib
 import importlib.util
 import json
@@ -25,6 +26,7 @@ from urllib.request import Request, urlopen
 import xml.etree.ElementTree as ET
 
 REPOSITORY = "BlizzHacker/romarr"
+REPOSITORY_IDS = {REPOSITORY: 1314859463, "TenchiMisaki/romarr": 1486459831}
 STATES = ("passed", "failed", "error", "skipped")
 FILES = {"summary.json", "cases.json"}
 STRUCTURAL = [f"tests/test_{name}.py" for name in (
@@ -57,8 +59,17 @@ def read(path):
     return json.loads(path.read_text(encoding="utf-8"))
 
 
-def api(path):
-    """Read live official repository metadata using the appropriate credential."""
+def workflow_repository():
+    """Match the runner's repository name and immutable ID."""
+    repository = os.environ.get("GITHUB_REPOSITORY", "")
+    if (repository not in REPOSITORY_IDS
+            or os.environ.get("GITHUB_REPOSITORY_ID") != str(REPOSITORY_IDS[repository])):
+        raise SourcePinError("workflow repository does not match")
+    return repository
+
+
+def api(path, *, repository=REPOSITORY):
+    """Read approved repository metadata using a token only in metadata steps."""
     headers = {"Accept": "application/vnd.github+json", "User-Agent": "ROMarr-CI-evidence"}
     # Public fork PRs can read this endpoint without an Actions token.
     public_pr = (os.environ.get("CI_EVIDENCE_PUBLIC_PR") == "true"
@@ -66,7 +77,7 @@ def api(path):
     token = os.environ.get("GH_TOKEN")
     if token and not public_pr:
         headers["Authorization"] = "Bearer " + token
-    request = Request("https://api.github.com/repos/" + REPOSITORY + "/" + path, headers=headers)
+    request = Request("https://api.github.com/repos/" + repository + "/" + path, headers=headers)
     for attempt, delay in enumerate((2, 4, 0), start=1):
         try:
             with urlopen(request, timeout=15) as response:
@@ -89,13 +100,16 @@ def api(path):
         sleep(delay)
 
 
-def live(pr, ref, fetch=api):
-    """Resolve official base identity and immutable PR head/base, or one ref."""
+def live(pr, ref, fetch=None, *, repository=REPOSITORY):
+    """Resolve the approved PR base identity and exact source, or one ref."""
+    fetch = fetch if fetch is not None else partial(api, repository=repository)
     if pr:
         if not re.fullmatch(r"[1-9][0-9]{0,6}", pr):
             raise ValueError("invalid PR")
         data = fetch("pulls/" + pr)
-        if (data["base"]["repo"]["full_name"] != REPOSITORY
+        base_repository = data["base"]["repo"]
+        if (base_repository["full_name"] != repository
+                or base_repository.get("id") != REPOSITORY_IDS[repository]
                 or data["number"] != int(pr) or data["state"] != "open"):
             raise ValueError("unexpected source identity")
         return {"head": sha(data["head"]["sha"]), "base": sha(data["base"]["sha"])}
@@ -168,15 +182,15 @@ def collect(path):
 
 
 def pin(args):
-    """Save the pre-test official source snapshot after checking exact checkout."""
-    if os.environ.get("GITHUB_REPOSITORY") != REPOSITORY:
-        raise SourcePinError("workflow repository does not match")
-    target = live(args.pr, args.ref)
+    """Save the pre-test source snapshot after checking the exact checkout."""
+    repository = workflow_repository()
+    target = live(args.pr, args.ref, repository=repository)
     if target["head"] != sha(args.expected):
         raise SourcePinError("live revision does not match the expected revision")
     if not clean(args.root, target["head"]):
         raise SourcePinError("checkout is unclean, inaccessible, or at the wrong revision")
-    write(args.private / "pin.json", {**target, "pr": args.pr, "ref": args.ref})
+    write(args.private / "pin.json", {
+        **target, "repository": repository, "pr": args.pr, "ref": args.ref})
 
 
 def run(args):
@@ -204,7 +218,7 @@ def finalize(args):
     """Publish sanitized accounting and independently verify the live source."""
     target = read(args.private / "pin.json")
     args.public.mkdir(parents=True, exist_ok=False)
-    summary = {"schema": 1, "repository": REPOSITORY, "tested_head": sha(target["head"]),
+    summary = {"schema": 1, "repository": target["repository"], "tested_head": sha(target["head"]),
                "tested_base": sha(target["base"]), "scope": args.scope,
                "environment": "FAIL", "test": "NOT_RUN", "collection": "FAIL",
                "source": "STALE_OR_UNVERIFIED", "exit": None, "counts": None}
@@ -223,9 +237,11 @@ def finalize(args):
     except (OSError, ValueError, KeyError, ET.ParseError):
         pass
     try:
-        observed = live(target["pr"], target["ref"])
-        if observed == {key: target[key] for key in ("head", "base")} and clean(args.root, target["head"]):
-            summary["source"] = "UNCHANGED"
+        repository = workflow_repository()
+        if repository == target["repository"]:
+            observed = live(target["pr"], target["ref"], repository=repository)
+            if observed == {key: target[key] for key in ("head", "base")} and clean(args.root, target["head"]):
+                summary["source"] = "UNCHANGED"
     except (OSError, ValueError, KeyError):
         pass
     write(args.public / "summary.json", summary)

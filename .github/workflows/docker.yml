@@ -16,6 +16,7 @@ permissions:
 
 jobs:
   test:
+    name: ${{ github.event_name == 'workflow_dispatch' && 'ROMarr test suite (manual)' || 'ROMarr test suite' }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -125,7 +126,7 @@ jobs:
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
       - name: Log in to GHCR
-        if: github.event_name != 'pull_request'
+        if: github.repository == 'BlizzHacker/romarr' && github.repository_id == '1314859463' && github.event_name != 'pull_request'
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
@@ -270,7 +271,7 @@ jobs:
         with:
           context: .
           platforms: linux/amd64,linux/arm64,linux/arm/v7
-          push: ${{ github.event_name != 'pull_request' }}
+          push: ${{ github.repository == 'BlizzHacker/romarr' && github.repository_id == '1314859463' && github.event_name != 'pull_request' }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           # The release tag, not the image tag: metadata-action gives the browser
@@ -298,12 +299,12 @@ jobs:
       # (docs/SUPPLY-CHAIN.md). A failure on a release tag fails the job; on a
       # branch build it is reported but does not stop the publish.
       - name: Install cosign
-        if: github.event_name != 'pull_request'
+        if: github.repository == 'BlizzHacker/romarr' && github.repository_id == '1314859463' && github.event_name != 'pull_request'
         continue-on-error: ${{ !startsWith(github.ref, 'refs/tags/') }}
         uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
 
       - name: Sign the image and check the signature
-        if: github.event_name != 'pull_request'
+        if: github.repository == 'BlizzHacker/romarr' && github.repository_id == '1314859463' && github.event_name != 'pull_request'
         continue-on-error: ${{ !startsWith(github.ref, 'refs/tags/') }}
         env:
           DIGEST: ${{ steps.push.outputs.digest }}
@@ -316,7 +317,7 @@ jobs:
             --certificate-oidc-issuer https://token.actions.githubusercontent.com > /dev/null
 
       - name: Attest build provenance
-        if: github.event_name != 'pull_request'
+        if: github.repository == 'BlizzHacker/romarr' && github.repository_id == '1314859463' && github.event_name != 'pull_request'
         continue-on-error: ${{ !startsWith(github.ref, 'refs/tags/') }}
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
@@ -345,7 +346,7 @@ jobs:
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
       - name: Log in to GHCR
-        if: github.event_name != 'pull_request'
+        if: github.repository == 'BlizzHacker/romarr' && github.repository_id == '1314859463' && github.event_name != 'pull_request'
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
@@ -420,7 +421,7 @@ jobs:
           context: .
           file: Dockerfile.browser
           platforms: linux/amd64,linux/arm64
-          push: ${{ github.event_name != 'pull_request' }}
+          push: ${{ github.repository == 'BlizzHacker/romarr' && github.repository_id == '1314859463' && github.event_name != 'pull_request' }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           # The release tag, not the image tag: metadata-action gives the browser
@@ -445,12 +446,12 @@ jobs:
       # (docs/SUPPLY-CHAIN.md). A failure on a release tag fails the job; on a
       # branch build it is reported but does not stop the publish.
       - name: Install cosign
-        if: github.event_name != 'pull_request'
+        if: github.repository == 'BlizzHacker/romarr' && github.repository_id == '1314859463' && github.event_name != 'pull_request'
         continue-on-error: ${{ !startsWith(github.ref, 'refs/tags/') }}
         uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
 
       - name: Sign the image and check the signature
-        if: github.event_name != 'pull_request'
+        if: github.repository == 'BlizzHacker/romarr' && github.repository_id == '1314859463' && github.event_name != 'pull_request'
         continue-on-error: ${{ !startsWith(github.ref, 'refs/tags/') }}
         env:
           DIGEST: ${{ steps.push.outputs.digest }}
@@ -463,7 +464,7 @@ jobs:
             --certificate-oidc-issuer https://token.actions.githubusercontent.com > /dev/null
 
       - name: Attest build provenance
-        if: github.event_name != 'pull_request'
+        if: github.repository == 'BlizzHacker/romarr' && github.repository_id == '1314859463' && github.event_name != 'pull_request'
         continue-on-error: ${{ !startsWith(github.ref, 'refs/tags/') }}
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
