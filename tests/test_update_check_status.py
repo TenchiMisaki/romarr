@@ -41,6 +41,20 @@ class Release:
         return {"tag_name": "v1.8.2", "html_url": "https://example.test/release"}
 
 
+def test_scheduled_giveaway_refresh_does_not_run_in_test_background(tmp_path, monkeypatch):
+    """Keep unrelated giveaway requests out of update test mocks."""
+    svc = _svc(tmp_path)
+    refreshes = []
+    monkeypatch.setattr(svc.free_game_collector, "_refresh", lambda: refreshes.append(True))
+    job = next(job for job in svc.scheduler._jobs if job.name == "FreeGameCollector")
+
+    svc.scheduler._run_scheduled(job)
+    assert refreshes == []
+
+    svc.scheduler.run_now("FreeGameCollector")
+    assert refreshes == [True]
+
+
 def test_initial_status_is_never_checked_even_with_legacy_cached_flag(tmp_path):
     """Ignore legacy cached availability until a validated comparison exists."""
     svc = _svc(tmp_path)
