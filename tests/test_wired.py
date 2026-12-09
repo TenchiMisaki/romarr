@@ -51,6 +51,7 @@ def imported_names(path: pathlib.Path) -> set[str]:
     return found
 
 
+@pytest.fixture(scope="module")
 def reachable() -> set[str]:
     """Everything app.py imports, plus what those modules import."""
     seen = imported_names(ROOT / "app.py")
@@ -68,8 +69,8 @@ def reachable() -> set[str]:
 
 
 @pytest.mark.parametrize("module", modules())
-def test_the_service_can_reach_every_module(module):
-    assert module in reachable(), (
+def test_the_service_can_reach_every_module(module, reachable):
+    assert module in reachable, (
         f"romarr/{module}.py is never imported by the running service. "
         "Either wire it up or delete it -- a tested module nobody calls is "
         "dead code with a certificate."
