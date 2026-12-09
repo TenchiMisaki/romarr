@@ -6,15 +6,16 @@ import pytest
 
 
 @pytest.fixture(scope="session", autouse=True)
-def disable_background_github_update_checks():
-    """Keep disposable services from running background update checks during tests."""
+def disable_background_external_checks():
+    """Keep unrelated scheduled network checks out of tests' HTTP mocks."""
     from romarr.scheduler import Scheduler
 
     original_due = Scheduler._due
 
     def due(scheduler, job):
-        # Explicit invocations still exercise the update jobs.
-        return job.name not in ("UpdateCheck", "PluginUpdateCheck") and original_due(scheduler, job)
+        # Explicit invocations still exercise these jobs.
+        return (job.name not in ("UpdateCheck", "PluginUpdateCheck", "FreeGameCollector")
+                and original_due(scheduler, job))
 
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(Scheduler, "_due", due)
