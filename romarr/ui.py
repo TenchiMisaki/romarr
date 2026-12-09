@@ -11407,7 +11407,8 @@ RENDER.update=async()=>{
       if(pluginInventoryStale||pluginIdentity(before)===pluginIdentity(plugin)
           ||!moved&&(before.source!==plugin.source||before.ref!==plugin.ref))return undefined;
       const acknowledged={text:before.version&&plugin.version&&before.version!==plugin.version
-        ?'Updated from '+before.version:'Updated',tone:'current',icon:'✓',identity:pluginIdentity(plugin)};
+        ?'Updated from '+before.version:'Updated',tone:'current',icon:'✓',
+        identity:pluginIdentity(plugin),observation:pluginObservation(plugin)};
       pluginResults.set(name,acknowledged);
       return acknowledged;
     }
@@ -11866,6 +11867,15 @@ RENDER.update=async()=>{
     if(submittedChannel===savedChannel){
       submittedChannel=null;
       if(channelSelect.value===savedChannel)channelEdited=false;
+    }
+    if(background&&!updatingPlugins&&!pendingPluginReceipt&&data.plugin_update_pending!==true){
+      for(const [name,plugin] of Object.entries(data.plugins||{})){
+        const before=d.plugins?.[name];
+        if(!plugin.update_check&&before?.commit&&plugin.commit&&before.commit!==plugin.commit
+            &&before.source===plugin.source&&before.ref===plugin.ref){
+          pluginResults.set(name,{updatedFrom:before});
+        }
+      }
     }
     d=data;
     if(!browseOnly()&&!channelSavePending&&!channelEdited&&channelSelect.value!==savedChannel){
@@ -13621,7 +13631,9 @@ RENDER.update=async()=>{
     const timer=window.setInterval(()=>{
       if(!currentUpdate()){window.clearInterval(timer);return;}
       if(document.hidden||actionPending()||polling)return;
-      if(d.settings?.update_check===true||waitingForCheck())
+      const hasPluginStatus=pluginUpdatesSupported(d)
+        &&(Object.keys(d.plugins||{}).length>0||d.plugin_catalogue_check_available);
+      if(d.settings?.update_check===true||hasPluginStatus||waitingForCheck())
         void refresh(true,5000,!RENDER.update.deferredChannelCheck);
     },60000);
   }

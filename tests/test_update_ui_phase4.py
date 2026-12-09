@@ -4673,6 +4673,36 @@ return {checked,check:initial.includes('id="up-plugins">Check Now</button>'),
     assert result == {"checked": True, "check": True, "table": False, "offer": True}
 
 
+@pytest.mark.parametrize("supported,hidden", [(True, False), (True, True), (False, False)])
+def test_background_refresh_tracks_plugin_updates_with_app_checks_off(supported, hidden):
+    got = _update_actions("""
+let reads=0, tick, after=false, checked=false;
+const document={hidden:data.hidden};
+const window={setInterval(callback){tick=callback;return 1;},clearInterval(){}};
+const j=async url=>{
+  if(url!=='/api/v1/update')throw Error('Background refresh must read status only');
+  reads++;
+  if(!after)return data;
+  return {...data,plugins:{example:{...data.plugins.example,commit:'b'.repeat(40),version:'0.3.1',
+    update_check:checked?{status:'current'}:undefined}}};
+};
+""", """
+after=true;
+tick();
+await new Promise(resolve=>setImmediate(resolve));
+const afterInstall=$('#up-plugin-panel').innerHTML||'';
+checked=true;
+tick();
+await new Promise(resolve=>setImmediate(resolve));
+return {reads,updated:afterInstall.includes('Updated from 0.2.0'),
+  current:($('#up-plugin-panel').innerHTML||'').includes('Up to Date')};
+""", _payload(plugins={"example":{"source":"fixture","ref":"main","version":"0.2.0","commit":"a"*40}},
+              plugin_update_supported=supported, worker_reserved=False, plugin_update_pending=False,
+              hidden=hidden, settings={"update_check": False}))
+    refreshes = supported and not hidden
+    assert got == {"reads": 3 if refreshes else 1, "updated": refreshes, "current": refreshes}
+
+
 @pytest.mark.parametrize("status", ["available", "source_moved"])
 def test_saved_plugin_offer_is_actionable_without_another_check(status):
     got = _update_actions("""
