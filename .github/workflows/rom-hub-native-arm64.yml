@@ -7,6 +7,7 @@ on:
       - '.github/workflows/rom-hub-native-arm64.yml'
       - 'scripts/rom-hub-native-pilot.py'
       - 'Dockerfile'
+      - '.dockerignore'
       - 'docker/**'
       - 'requirements*.txt'
       - 'romarr/app.py'
