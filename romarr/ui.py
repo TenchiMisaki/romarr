@@ -468,8 +468,9 @@ table .rp-selector .rp-arrow-icon{right:8px;width:12px;height:12px}
   border-radius:var(--r-sm) var(--r-sm) 0 0;transition:all var(--t)}
 .tab:hover{color:var(--fg);background:var(--surface-2)}
 .tab.on{color:var(--accent-text);border-bottom-color:var(--accent)}
+/* Modal controls must sit above the floating AI Chat controls and dock. */
 .modal{position:fixed;inset:0;background:color-mix(in srgb,#000 55%,transparent);
-  -webkit-backdrop-filter:blur(3px);backdrop-filter:blur(3px);z-index:60;
+  -webkit-backdrop-filter:blur(3px);backdrop-filter:blur(3px);z-index:97;
   display:flex;align-items:flex-start;justify-content:center;
   padding:60px 20px;overflow-y:auto;animation:fade .16s ease}
 .modal .box{background:var(--surface);border:1px solid var(--line);
