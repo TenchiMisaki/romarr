@@ -1,0 +1,34 @@
+name: ROM Hub native ARM64 pilot
+
+on:
+  push:
+    branches: [test/native-arm64-rom-hub-pilot]
+
+permissions:
+  contents: read
+
+jobs:
+  rom-hub-native:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Build on native ARM64
+        run: |
+          test "$(uname -m)" = aarch64
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          docker build --platform linux/arm64 --tag romarr:arm64-pilot .
+          test "$(docker image inspect romarr:arm64-pilot --format '{{.Architecture}}')" = arm64
+      - name: Verify the sandbox, replacement and recreation
+        run: |
+          fixture="$(mktemp -d)"
+          chmod 0777 "$fixture"
+          for mode in install verify; do
+            if [ "$mode" = install ]; then set --; else set -- verify; fi
+            docker run --rm --network none --user "$(id -u):$(id -g)" \
+              --volume "$fixture:/config" \
+              --volume "$PWD/scripts/rom-hub-native-pilot.py:/pilot.py:ro" \
+              --entrypoint python romarr:arm64-pilot /pilot.py "$@"
+          done
