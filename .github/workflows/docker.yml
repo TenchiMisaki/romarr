@@ -29,6 +29,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: ${{ github.repository_id == '1486459831' && github.event_name == 'pull_request' && '0' || '1' }}
           persist-credentials: false
 
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
@@ -66,6 +67,19 @@ jobs:
           --root "$GITHUB_WORKSPACE" --private "$RUNNER_TEMP/romarr-evidence-private"
           --public "$RUNNER_TEMP/romarr-evidence-public"
 
+      - name: Prepare changed-line coverage
+        id: coverage
+        if: github.repository_id == '1486459831' && github.event_name == 'pull_request'
+        continue-on-error: true
+        run: |
+          PR_BASE=$(python -c 'import json, sys; print(json.load(open(sys.argv[1]))["base"])' "$RUNNER_TEMP/romarr-evidence-private/pin.json")
+          git diff --no-ext-diff --no-textconv "$PR_BASE...HEAD" -- ':(glob)romarr/**/*.py' > "$RUNNER_TEMP/romarr-coverage.diff"
+          if [[ -s "$RUNNER_TEMP/romarr-coverage.diff" ]] ||
+             [[ -n "$(git diff --name-only "$PR_BASE...HEAD" -- .github/workflows/docker.yml scripts/ci_evidence.py locks/coverage.in locks/coverage.txt)" ]]; then
+            pip install --require-hashes -r locks/coverage.txt
+            printf 'enabled=true\n' >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Test without credentials
         id: source_tests
         env:
@@ -74,6 +88,7 @@ jobs:
           python -I "$RUNNER_TEMP/romarr-ci-evidence.py" run
           --root "$GITHUB_WORKSPACE" --private "$RUNNER_TEMP/romarr-evidence-private"
           --public "$RUNNER_TEMP/romarr-evidence-public"
+          ${{ steps.coverage.outputs.enabled == 'true' && '--coverage' || '' }}
 
       - name: Verify source and reconcile test counts
         id: source_finalize
@@ -98,6 +113,7 @@ jobs:
             ${{ runner.temp }}/romarr-evidence-public/manifest.json
 
       - name: Require passing evidence and successful upload
+        id: evidence_gate
         if: ${{ always() && steps.source_pin.outcome == 'success' }}
         env:
           ARTIFACT_STATUS: ${{ steps.evidence_upload.outcome }}
@@ -105,6 +121,18 @@ jobs:
           python -I "$RUNNER_TEMP/romarr-ci-evidence.py" gate
           --root "$GITHUB_WORKSPACE" --private "$RUNNER_TEMP/romarr-evidence-private"
           --public "$RUNNER_TEMP/romarr-evidence-public"
+
+      - name: Report changed-line coverage
+        if: steps.coverage.outputs.enabled == 'true' && steps.evidence_gate.outcome == 'success'
+        continue-on-error: true
+        run: |
+          python -m coverage xml --data-file="$RUNNER_TEMP/romarr-evidence-private/.coverage" -o "$RUNNER_TEMP/romarr-coverage.xml"
+          diff-cover "$RUNNER_TEMP/romarr-coverage.xml" --diff-file="$RUNNER_TEMP/romarr-coverage.diff" \
+            > "$RUNNER_TEMP/romarr-coverage.txt"
+          {
+            printf '## Changed-line coverage\n\n'
+            sed '/^Diff: /d; s/^/    /' "$RUNNER_TEMP/romarr-coverage.txt"
+          } >> "$GITHUB_STEP_SUMMARY"
 
   image:
     needs: test
