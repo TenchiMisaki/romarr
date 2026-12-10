@@ -24,11 +24,10 @@ jobs:
       - name: Verify the sandbox, replacement and recreation
         run: |
           fixture="$(mktemp -d)"
-          chmod 0777 "$fixture"
           for mode in install verify; do
             if [ "$mode" = install ]; then set --; else set -- verify; fi
             docker run --rm --network none --user "$(id -u):$(id -g)" \
               --volume "$fixture:/config" \
-              --volume "$PWD/scripts/rom-hub-native-pilot.py:/pilot.py:ro" \
-              --entrypoint python romarr:arm64-pilot /pilot.py "$@"
+              --volume "$PWD/scripts/rom-hub-native-pilot.py:/app/pilot.py:ro" \
+              --entrypoint python romarr:arm64-pilot /app/pilot.py "$@"
           done
