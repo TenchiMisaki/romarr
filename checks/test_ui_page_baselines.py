@@ -10,7 +10,7 @@ from playwright.sync_api import expect
 from test_general_and_plugins_browser import plugin_catalogue
 from test_ui_browser import origin, page
 from ui_layout_fixtures import (
-    CAPTURE_VIEWS, mock_clients, mock_queue, mock_status, open_palette, set_compact_french_view,
+    CAPTURE_VIEWS, mock_clients, mock_queue, mock_status, open_palette, set_compact_view,
 )
 
 
@@ -24,8 +24,8 @@ def test_capture_page_baseline(page, origin, plugin_catalogue, request, view):
         mock_queue(page, origin)
     if slug == "clients":
         mock_clients(page, origin)
-    if view.endswith("-compact-fr"):
-        set_compact_french_view(page)
+    if view.endswith("-compact"):
+        set_compact_view(page)
     if slug == "status":
         mock_status(page, origin)
     page.goto(f"{origin}/#{slug}")

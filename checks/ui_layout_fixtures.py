@@ -7,8 +7,8 @@ CAPTURE_VIEWS = {
     "queue": ("queue", "#q-refresh"),
     "status": ("status", "#status-dats"),
     "dialog": ("general", "#s-save"),
-    "queue-compact-fr": ("queue", "#q-refresh"),
-    "clients-compact-fr": ("clients", "table"),
+    "queue-compact": ("queue", "#q-refresh"),
+    "clients-compact": ("clients", "table"),
 }
 
 
@@ -48,6 +48,5 @@ def mock_clients(page, origin):
     page.route(f"{origin}/api/v1/downloadclient", lambda route: route.fulfill(json={"items": [client]}))
 
 
-def set_compact_french_view(page):
+def set_compact_view(page):
     page.set_viewport_size({"width": 700, "height": 900})
-    page.set_extra_http_headers({"Accept-Language": "fr-FR,fr;q=0.9"})

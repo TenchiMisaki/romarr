@@ -7,7 +7,6 @@ on:
       - 'romarr/static/**'
       - 'checks/test_ui_browser.py'
       - 'checks/test_ui_breakpoints.py'
-      - 'romarr/locales/**'
       - 'checks/test_ui_layout_families.py'
       - 'checks/ui_layout_fixtures.py'
       - 'checks/test_general_and_plugins_browser.py'
