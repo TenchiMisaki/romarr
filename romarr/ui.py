@@ -347,9 +347,15 @@ thead th:last-child{border-top-right-radius:var(--r-sm)}
 tbody tr{transition:background var(--t)}
 tbody tr:hover td{background:var(--surface-2)}
 tbody tr:last-child td{border-bottom:0}
-/* Queue and History put a table straight on the page with no card around it,
-   so the table has to carry its own chrome there. */
-#page>table{background:var(--surface);border:1px solid var(--line);
+/* Keep History controls usable on both narrow and wide screens. */
+.history-controls{display:flex;flex-wrap:wrap;align-items:flex-end;gap:8px 12px;margin-bottom:8px}
+.history-controls label{display:grid;gap:4px;min-width:0}
+.history-search{flex:1 1 220px}
+.history-controls input,.history-controls select{width:100%;max-width:100%;min-width:0}
+.history-count{margin:0 0 8px}
+
+/* Activity tables carry their own chrome outside cards. */
+#page>table,#history-results>table{background:var(--surface);border:1px solid var(--line);
   border-radius:var(--r-lg);box-shadow:var(--shadow-1),var(--edge);
   overflow:hidden}
 .mini{padding:4px 12px;font-size:12px;border:1px solid var(--line);
@@ -7256,16 +7262,81 @@ RENDER.queue=async()=>{
 };
 
 RENDER.history=async()=>{
-  const d=await j('/api/v1/history?limit=100');
-  $('#page').innerHTML=d.items.length?`<table><thead><tr><th>When</th><th>Event</th>
-    <th>Game</th><th>Platform</th><th>Release</th><th>Indexer</th></tr></thead><tbody>
-    ${d.items.map(e=>`<tr><td style="color:var(--dim)" title="${esc(e.at)}">${esc(fmtDateTime(e.at))}</td>
-      <td><span class="pill ${esc(e.kind)}">${esc(e.kind)}</span></td>
-      <td>${esc(e.game)}</td><td>${esc(e.platform)}</td>
-      <td style="color:var(--dim)">${esc(e.release||'—')}
-        ${e.kind==='compress'&&e.detail?`<div class="help">${esc(e.detail)}</div>`:''}</td>
-      <td style="color:var(--dim)">${esc(e.indexer||'—')}</td></tr>`).join('')}</tbody></table>`
-    :'<div class="empty">No history yet.</div>';
+  const version=pageVersion;
+  const root=$('#page');
+  root.innerHTML=`<div class="history-controls">
+    <label class="history-search">Search history<input id="history-search" type="search"></label>
+    <label>Event type<select id="history-event"><option value="">All events</option></select></label>
+    <button class="btn ghost" id="history-clear" type="button">Clear filters</button>
+    <button class="btn ghost" id="history-refresh" type="button">Refresh</button>
+  </div>
+  <p id="history-count" class="help history-count" role="status">Loading history…</p>
+  <div id="history-results" aria-busy="true"></div>`;
+  const search=$('#history-search'), event=$('#history-event'), clear=$('#history-clear');
+  const refresh=$('#history-refresh'), status=$('#history-count'), results=$('#history-results');
+  const current=()=>version===pageVersion&&activePage==='history';
+  let items=[], loaded=false, loading=false, failed=false;
+
+  function draw(){
+    const query=search.value.trim().toLowerCase();
+    clear.disabled=!search.value&&!event.value;
+    if(!loaded)return;
+    const visible=items.filter(item=>(!event.value||item.kind===event.value)&&
+      (!query||[item.game,item.platform,item.release,item.indexer,item.kind,item.detail]
+        .some(value=>String(value??'').toLowerCase().includes(query))));
+    const count=visible.length===items.length?`${items.length} events`:
+      `${visible.length} of ${items.length} events`;
+    status.textContent=loading?'Refreshing history…':
+      (failed?`Could not refresh history. Showing saved results: ${count}.`:count);
+    if(!visible.length){
+      results.innerHTML=items.length?'<div class="empty">No events match these filters.</div>':
+        '<div class="empty">No history yet.</div>';
+      return;
+    }
+    results.innerHTML=`<table aria-label="History events"><thead><tr><th scope="col">When</th>
+      <th scope="col">Event</th><th scope="col">Game</th><th scope="col">Platform</th>
+      <th scope="col">Release</th><th scope="col">Indexer</th></tr></thead><tbody>
+      ${visible.map(e=>`<tr><td style="color:var(--dim)" title="${esc(e.at)}">${esc(fmtDateTime(e.at))}</td>
+        <td><span class="pill ${esc(e.kind)}">${esc(e.kind)}</span></td>
+        <td>${esc(e.game)}</td><td>${esc(e.platform)}</td>
+        <td style="color:var(--dim)">${esc(e.release||'—')}
+          ${e.kind==='compress'&&e.detail?`<div class="help">${esc(e.detail)}</div>`:''}</td>
+        <td style="color:var(--dim)">${esc(e.indexer||'—')}</td></tr>`).join('')}</tbody></table>`;
+  }
+
+  async function load(){
+    if(loading)return;
+    loading=true;
+    refresh.setAttribute('aria-disabled','true');
+    results.setAttribute('aria-busy','true');
+    status.textContent=loaded?'Refreshing history…':'Loading history…';
+    const data=await j('/api/v1/history?limit=100').catch(()=>null);
+    if(!current())return;
+    loading=false;
+    refresh.removeAttribute('aria-disabled');
+    results.setAttribute('aria-busy','false');
+    failed=!Array.isArray(data?.items);
+    if(failed&&!loaded){
+      status.textContent='Could not load history. Try Refresh.';
+      return;
+    }
+    if(!failed){
+      items=data.items;
+      loaded=true;
+      const selected=event.value;
+      const kinds=[...new Set(items.map(item=>item.kind).filter(Boolean))].sort();
+      if(selected&&!kinds.includes(selected))kinds.push(selected);
+      event.replaceChildren(new Option('All events',''),...kinds.map(kind=>new Option(kind,kind)));
+      event.value=selected;
+    }
+    draw();
+  }
+
+  search.oninput=event.onchange=draw;
+  clear.onclick=()=>{search.value='';event.value='';draw();search.focus();};
+  refresh.onclick=load;
+  draw();
+  await load();
 };
 
 

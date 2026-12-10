@@ -190,3 +190,69 @@ def test_long_editor_cancels_delete_and_saves_the_full_path_with_keyboard(page, 
     expect(page.get_by_text("Saved", exact=True).last).to_be_visible()
     assert writes == [("POST", {"name": "Fixture indexer", "type": "fixture", "id": "fixture",
                               "path": path + "/Final", **{f"option_{i}": f"Value {i}" for i in range(1, 13)}})]
+
+
+@pytest.mark.parametrize("width", [320, 1366])
+def test_history_filters_and_recovers_after_refresh_failure(page, origin, width):
+    """Exercise local filters, retry, and focus on the normal History page."""
+    page.set_viewport_size({"width": width, "height": 640})
+    rows = [
+        {"at": "2026-12-01T12:00:00Z", "kind": "import", "game": "Fixture Adventure",
+         "platform": "snes", "release": "Fixture Adventure (Revision 2).zip", "indexer": "Archive"},
+        {"at": "2026-12-01T12:05:00Z", "kind": "compress", "game": "Fixture Racers",
+         "platform": "psx", "release": "Fixture Racers.chd", "detail": "Converted and verified"},
+    ]
+    requests = []
+
+    def history(route):
+        """Fail the first load and one refresh, then return a new event."""
+        requests.append(route.request.method)
+        if len(requests) in {1, 3}:
+            route.fulfill(status=503, json={"error": "Fixture history unavailable"})
+        else:
+            items = rows if len(requests) == 2 else [
+                *rows, {**rows[0], "game": "Fixture Adventure II"},
+            ]
+            route.fulfill(json={"items": items})
+
+    page.route(f"{origin}/api/v1/history?limit=100", history)
+    open_page(page, origin, "history")
+    search = page.get_by_role("searchbox", name="Search history")
+    kinds = page.get_by_label("Event type")
+    refresh = page.get_by_role("button", name="Refresh", exact=True)
+    clear = page.get_by_role("button", name="Clear filters")
+    status = page.locator("#history-count")
+    table = page.get_by_role("table", name="History events")
+
+    expect(status).to_have_text("Could not load history. Try Refresh.")
+    refresh.press("Enter")
+    expect(status).to_have_text("2 events")
+    expect(clear).to_be_disabled()
+    assert_shell_fits(page, "history")
+    assert_fits_viewport(table)
+    assert_fits_viewport(search)
+
+    search.fill("  revision 2 ")
+    expect(table.locator("tbody tr")).to_have_count(1)
+    expect(status).to_have_text("1 of 2 events")
+    kinds.select_option("compress")
+    expect(page.get_by_text("No events match these filters.")).to_be_visible()
+    expect(status).to_have_text("0 of 2 events")
+    clear.press("Enter")
+    expect(search).to_be_focused()
+    expect(table.locator("tbody tr")).to_have_count(2)
+    expect(table.get_by_text("Converted and verified")).to_be_visible()
+    assert requests == ["GET", "GET"]
+
+    kinds.select_option("import")
+    refresh.press("Enter")
+    expect(status).to_contain_text("Could not refresh history")
+    expect(table.locator("tbody tr")).to_have_count(1)
+    expect(kinds).to_have_value("import")
+    expect(refresh).to_be_focused()
+    refresh.press("Enter")
+    expect(status).to_have_text("2 of 3 events")
+    expect(table.get_by_role("cell", name="Fixture Adventure II")).to_be_visible()
+    expect(kinds).to_have_value("import")
+    expect(refresh).to_be_focused()
+    assert requests == ["GET", "GET", "GET", "GET"]
