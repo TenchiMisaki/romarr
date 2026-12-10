@@ -163,7 +163,7 @@ def source_test_name(root, case, cache):
     relative = module.replace(".", "/") + ".py"
     if relative not in cache:
         source = root / relative
-        declarations = set()
+        declarations = {}
         if source.is_file() and source.resolve() == source:
             try:
                 tree = ast.parse(source.read_bytes())
@@ -172,17 +172,18 @@ def source_test_name(root, case, cache):
                 return None
             for node in tree.body:
                 if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                    declarations.add(("", node.name))
+                    declarations["", node.name] = node.lineno
                 if isinstance(node, ast.ClassDef):
-                    declarations.update((node.name, method.name) for method in node.body
+                    declarations.update(((node.name, method.name), method.lineno) for method in node.body
                                         if isinstance(method, (ast.FunctionDef, ast.AsyncFunctionDef)))
         cache[relative] = declarations
     if (class_name, name) in cache[relative]:
-        return "::".join(part for part in (relative, class_name, name) if part)
+        return ("::".join(part for part in (relative, class_name, name) if part),
+                cache[relative][class_name, name])
     return None
 
 
-def write_diagnostics(diagnostics):
+def write_diagnostics(diagnostics, head):
     """Show a bounded list in the job summary; the artifact has the full list."""
     path = os.environ.get("GITHUB_STEP_SUMMARY")
     if not path or not diagnostics:
@@ -191,7 +192,11 @@ def write_diagnostics(diagnostics):
         output.write("## Failed, errored, and skipped tests\n\n")
         for case in diagnostics[:50]:
             test = case["test"] or "source name unavailable"
-            output.write(f'- {case["outcome"]} · case {case["id"]} · `{test}`\n')
+            ordinal = f'case {case["id"]}'
+            if case["line"] is not None:
+                source = test.split("::", 1)[0]
+                ordinal = f"[{ordinal}](https://github.com/{FORK}/blob/{head}/{source}#L{case['line']})"
+            output.write(f'- {case["outcome"]} · {ordinal} · `{test}`\n')
         if len(diagnostics) > 50:
             output.write("\nSee verified-source-evidence for the full list.\n")
 
@@ -222,7 +227,8 @@ def collect(path, source_root=None):
             record = {"id": len(cases) + 1, "outcome": state}
             cases.append(record)
             if source_root is not None and state != "passed":
-                diagnostics.append({**record, "test": source_test_name(source_root, case.attrib, declarations)})
+                test, line = source_test_name(source_root, case.attrib, declarations) or (None, None)
+                diagnostics.append({**record, "test": test, "line": line})
         expected = {key: int(suite.attrib[key]) for key in ("tests", "failures", "errors", "skipped")}
         if (min(expected.values()) < 0 or expected["tests"] != sum(actual.values())
                 or expected["failures"] != actual["failed"] or expected["errors"] != actual["error"]
@@ -307,7 +313,10 @@ def finalize(args):
     except (OSError, ValueError, KeyError):
         pass
     write(args.public / "summary.json", summary)
-    write_diagnostics(summary.get("diagnostics", []))
+    try:
+        write_diagnostics(summary.get("diagnostics", []), summary["tested_head"])
+    except OSError:
+        print("Job summary unavailable; publishing the evidence artifact.", file=sys.stderr)
     members = sorted(p.name for p in args.public.iterdir() if p.name in FILES)
     write(args.public / "manifest.json", {name: hashlib.sha256((args.public / name).read_bytes()).hexdigest()
                                         for name in members})

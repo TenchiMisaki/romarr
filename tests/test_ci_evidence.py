@@ -378,14 +378,16 @@ def test_fork_diagnostics_publish_only_declared_source_names(args, monkeypatch):
     ci.finalize(args)
     summary = ci.read(args.public / "summary.json")
     assert summary["diagnostics"] == [
-        {"id": 1, "outcome": "failed", "test": "tests/test_proof.py::test_fails"},
-        {"id": 2, "outcome": "skipped", "test": "tests/test_proof.py::TestExample::test_skips"},
-        {"id": 3, "outcome": "error", "test": None},
+        {"id": 1, "outcome": "failed", "test": "tests/test_proof.py::test_fails", "line": 1},
+        {"id": 2, "outcome": "skipped", "test": "tests/test_proof.py::TestExample::test_skips", "line": 3},
+        {"id": 3, "outcome": "error", "test": None, "line": None},
     ]
     public = (args.public / "summary.json").read_text() + summary_path.read_text()
     assert all(secret not in public for secret in (
         "private-parameter", "private traceback", "private reason", "test_private_unlisted"))
-    assert "case 1 · `tests/test_proof.py::test_fails`" in summary_path.read_text()
+    report = summary_path.read_text()
+    assert f"[case 1](https://github.com/{ci.FORK}/blob/{HEAD}/tests/test_proof.py#L1)" in report
+    assert "error · case 3 · `source name unavailable`" in report
     assert not ci.gate(args)
 
 
@@ -396,3 +398,17 @@ def test_unparseable_source_keeps_ordinal_evidence(tmp_path):
     source.write_text("def test_broken(): [")
     assert ci.source_test_name(tmp_path, {"classname": "tests.test_broken",
                                          "name": "test_broken"}, {}) is None
+
+
+
+def test_summary_write_failure_preserves_artifact(args, monkeypatch):
+    """A broken job summary must not prevent verification of the artifact."""
+    prepared(args, monkeypatch)
+
+    def broken(*_):
+        """Simulate the job summary destination becoming unavailable."""
+        raise OSError("private detail")
+
+    monkeypatch.setattr(ci, "write_diagnostics", broken)
+    ci.finalize(args)
+    assert ci.gate(args)
