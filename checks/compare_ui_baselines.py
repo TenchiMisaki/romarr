@@ -4,6 +4,8 @@ import json
 from pathlib import Path
 import sys
 
+from ui_layout_fixtures import CAPTURE_VIEWS
+
 
 def findings(path):
     return {(rule["id"], json.dumps(target)) for rule in json.loads(path.read_text(encoding="utf-8"))
@@ -12,10 +14,10 @@ def findings(path):
 
 def main(directory):
     base, head = directory / "base", directory / "head"
-    print("## General and Plugins browser comparison\n")
+    print("## Browser layout comparison\n")
     print("| View | Screenshot | New axe findings |\n|---|---|---|")
     new_findings = []
-    for slug in ("general", "hub"):
+    for slug in CAPTURE_VIEWS:
         for engine in ("chromium", "webkit"):
             name = f"{slug}-{engine}"
             image = f"{name}.png"

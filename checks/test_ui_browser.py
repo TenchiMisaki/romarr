@@ -61,6 +61,15 @@ def page(request, origin):
             browser.close()
 
 
+def assert_shell_fits(page, slug):
+    bounds = page.locator("#main").evaluate("""element => {
+        const {left, right} = element.getBoundingClientRect();
+        return {left, right, viewport: document.documentElement.clientWidth};
+    }""")
+    assert bounds["left"] >= -1 and bounds["right"] <= bounds["viewport"] + 1, (slug, bounds)
+    expect(page.locator("#cmd-trigger")).to_be_visible()
+
+
 def test_all_sidebar_pages_can_be_opened(page, origin):
     """Exercise the actual sidebar on both viewport sizes."""
     page.goto(origin + "/#library")
@@ -78,6 +87,7 @@ def test_all_sidebar_pages_can_be_opened(page, origin):
             expect(page).to_have_url(re.compile(rf"#{slug}$"))
             expect(page.locator("#top h1")).not_to_be_empty()
             expect(page.locator("#page")).not_to_be_empty()
+            assert_shell_fits(page, slug)
 
 
 def test_update_buttons_and_read_only_preview(page, origin):
