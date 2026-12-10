@@ -190,3 +190,9 @@ def test_long_editor_cancels_delete_and_saves_the_full_path_with_keyboard(page, 
     expect(page.get_by_text("Saved", exact=True).last).to_be_visible()
     assert writes == [("POST", {"name": "Fixture indexer", "type": "fixture", "id": "fixture",
                               "path": path + "/Final", **{f"option_{i}": f"Value {i}" for i in range(1, 13)}})]
+
+
+def test_rehearsal_library_navigation_state(page, origin):
+    """Exercise the Library navigation state in the watcher rehearsal."""
+    page.goto(origin + "/#library")
+    expect(page.locator("#nav-library")).to_have_attribute("aria-current", "rehearsal", timeout=1500)
