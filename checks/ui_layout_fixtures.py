@@ -1,5 +1,7 @@
 """Stable data and view openers shared by layout and comparison tests."""
 
+from playwright.sync_api import expect
+
 
 CAPTURE_VIEWS = {
     "general": ("general", "#s-save"),
@@ -10,6 +12,13 @@ CAPTURE_VIEWS = {
     "queue-compact": ("queue", "#q-refresh"),
     "clients-compact": ("clients", "table"),
 }
+
+THEMED_VIEWS = {
+    f"{view}-{theme}": (view, theme)
+    for view in ("general", "hub", "queue", "dialog")
+    for theme in ("light", "sepia")
+}
+CAPTURE_VIEWS.update({name: CAPTURE_VIEWS[view] for name, (view, _) in THEMED_VIEWS.items()})
 
 
 QUEUE_ROWS = [
@@ -50,3 +59,19 @@ def mock_clients(page, origin):
 
 def set_compact_view(page):
     page.set_viewport_size({"width": 700, "height": 900})
+
+
+def select_theme(page, theme):
+    menu = page.locator("#sidebar-menu")
+    drawer = menu.is_visible()
+    if drawer:
+        menu.click()
+    appearance = page.locator("#appearance-toggle")
+    appearance.click()
+    switch = page.locator(f'[data-theme-set="{theme}"]')
+    switch.click()
+    expect(switch).to_have_attribute("aria-pressed", "true")
+    expect(page.locator('[data-theme-set][aria-pressed="true"]')).to_have_count(1)
+    appearance.click()
+    if drawer:
+        page.locator("#sidebar-close").click()

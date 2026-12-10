@@ -980,7 +980,8 @@ CSS += """
 }
 @media(max-width:700px){
   #top{flex-wrap:wrap}
-  #top h1{min-width:0;overflow-wrap:anywhere;flex:1}
+  #top h1{min-width:0;white-space:normal;overflow-wrap:anywhere;flex:1}
+  #page .help{overflow-wrap:anywhere}
   #top #search{flex:1 1 100%;width:100%;margin-left:0}
   button,.btn,.mini,.tab,.navlinks .nav,.navhead{min-height:44px}
   input:not([type=checkbox]):not([type=radio]),select{min-height:44px;font-size:16px}
