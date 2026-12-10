@@ -787,6 +787,42 @@ def test_lxc_check_requires_auth_and_apply_consumes_confirmed_exact_receipt(endp
     assert started == [(target, result["receipt"])]
 
 
+def test_lxc_apply_rejects_a_matching_receipt_at_expiry(endpoint, monkeypatch):
+    target = lxc_update.Target("beta", "v1.22.0-beta.1", "a" * 40)
+    clock = SimpleNamespace(now=1000)
+    monkeypatch.setattr(app_module, "time", SimpleNamespace(monotonic=lambda: clock.now))
+    monkeypatch.setattr(lxc_update, "supported", lambda _: True)
+    monkeypatch.setattr(lxc_update, "reserved", lambda: False)
+    monkeypatch.setattr(lxc_update, "find_target_details", lambda _: (target, ""))
+    started = []
+    monkeypatch.setattr(
+        lxc_update, "launch", lambda target, *, attempt_id: started.append((target, attempt_id)),
+    )
+    base = endpoint + "/api/v1/update/lxc/"
+    headers = {"X-Api-Key": "test-update-owner"}
+
+    def post(action, payload):
+        return requests.post(base + action, headers=headers, json=payload, timeout=5)
+
+    check = post("check", {"channel": "beta"})
+    assert check.status_code == 200
+    offer = check.json()
+    assert offer["expires_in"] == 300
+
+    clock.now += offer["expires_in"]
+    expired = post("apply", {**offer, "confirm": True})
+    assert expired.status_code == 409
+    assert "Check now again" in expired.json()["error"]
+    assert started == []
+
+    check = post("check", {"channel": "beta"})
+    assert check.status_code == 200
+    fresh = check.json()
+    assert fresh["receipt"] != offer["receipt"]
+    assert post("apply", {**fresh, "confirm": True}).status_code == 200
+    assert started == [(target, fresh["receipt"])]
+
+
 @pytest.mark.parametrize("reservation", [True, None, False])
 def test_friend_transfer_admission_during_lxc_update(monkeypatch, tmp_path, reservation):
     """Reserve the LXC service before another friend transfer enters the queue."""
