@@ -27,10 +27,28 @@ jobs:
           printf '%s\n' '900919a84f2229bac68ca9cd4103ea297abc35e9689ebb842c6e34a3d1b01b0a  actionlint.tar.gz' \
             | sha256sum --check
           tar -xzf actionlint.tar.gz actionlint
-      - name: Lint changed workflows
+      - name: List changed workflows
         shell: bash
         run: |
           # The PR merge commit's first parent is the base used to build it.
           git diff --name-only --diff-filter=ACMRT -z HEAD^1 HEAD -- \
             ':(glob).github/workflows/*.yml' ':(glob).github/workflows/*.yaml' \
-            | xargs -0 -r "$RUNNER_TEMP/actionlint" -shellcheck= -pyflakes= --
+            > "$RUNNER_TEMP/changed-workflows"
+      - name: Lint changed workflows
+        shell: bash
+        run: |
+          xargs -0 -r "$RUNNER_TEMP/actionlint" -shellcheck= -pyflakes= -- < "$RUNNER_TEMP/changed-workflows"
+      - name: Audit changed workflows with zizmor
+        continue-on-error: true
+        shell: bash
+        run: |
+          if [[ ! -s "$RUNNER_TEMP/changed-workflows" ]]; then
+            exit 0
+          fi
+          curl --fail --silent --show-error --location --output "$RUNNER_TEMP/zizmor.tar.gz" \
+            https://github.com/zizmorcore/zizmor/releases/download/v1.33.1/zizmor-x86_64-unknown-linux-gnu.tar.gz
+          printf '%s  %s\n' '3e6a301c7a820a2501915f5a9de8c0486da82bdec7965f068477538a98743d43' "$RUNNER_TEMP/zizmor.tar.gz" \
+            | sha256sum --check
+          tar -C "$RUNNER_TEMP" -xzf "$RUNNER_TEMP/zizmor.tar.gz" zizmor
+          xargs -0 -r "$RUNNER_TEMP/zizmor" --offline --format=github --min-severity=medium --no-exit-codes -- \
+            < "$RUNNER_TEMP/changed-workflows"
