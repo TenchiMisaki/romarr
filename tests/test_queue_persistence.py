@@ -68,6 +68,7 @@ def test_the_queue_survives_a_restart(tmp_path):
 
 
 def test_interrupted_queue_write_preserves_last_committed_state(tmp_path, monkeypatch):
+    """Keep the last saved state readable and persist queued changes on retry."""
     path = tmp_path / "state.json"
     store = Store(path)
     store.update_settings({"preferred_regions": ["USA", "EUR"]})
@@ -75,6 +76,7 @@ def test_interrupted_queue_write_preserves_last_committed_state(tmp_path, monkey
     before = path.read_bytes()
 
     def fail_replacement(source, destination):
+        """Interrupt the atomic write before it replaces persisted state."""
         assert destination == path
         raise OSError("simulated interruption before replacing persisted state")
 

@@ -788,6 +788,7 @@ def test_lxc_check_requires_auth_and_apply_consumes_confirmed_exact_receipt(endp
 
 
 def test_lxc_apply_rejects_a_matching_receipt_at_expiry(endpoint, monkeypatch):
+    """Reject an expired matching receipt without launching the LXC updater."""
     target = lxc_update.Target("beta", "v1.22.0-beta.1", "a" * 40)
     clock = SimpleNamespace(now=1000)
     monkeypatch.setattr(app_module, "time", SimpleNamespace(monotonic=lambda: clock.now))
@@ -802,6 +803,7 @@ def test_lxc_apply_rejects_a_matching_receipt_at_expiry(endpoint, monkeypatch):
     headers = {"X-Api-Key": "test-update-owner"}
 
     def post(action, payload):
+        """Send an authenticated updater request to the fixture server."""
         return requests.post(base + action, headers=headers, json=payload, timeout=5)
 
     check = post("check", {"channel": "beta"})

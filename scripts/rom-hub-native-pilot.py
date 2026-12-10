@@ -10,10 +10,12 @@ from romarr import hub
 
 
 def fixture_payload(version):
+    """Return distinct plugin bytes for each fixture revision."""
     return f"# Disposable plugin fixture {version}\n".encode("ascii")
 
 
 def main():
+    """Verify native replacement and state readback after recreation."""
     assert platform.machine() == "aarch64", platform.machine()
     assert hub.plugin_update_supported(), "ROM Hub plugin sandbox unavailable"
     home = Path(os.environ["ROM_HUB_HOME"])
@@ -31,6 +33,7 @@ def main():
         repository = Path(temporary)
 
         def git(*args):
+            """Run Git in the disposable fixture repository."""
             return subprocess.check_output(
                 ["git", "-c", "user.name=ROM Hub fixture", "-c",
                  "user.email=fixture@example.invalid", *args],
@@ -38,6 +41,7 @@ def main():
             ).strip()
 
         def commit(version):
+            """Commit a fixture version and return its exact revision."""
             (repository / "manifest.toml").write_text(
                 '[plugin]\nslug = "pilot-fixture"\nname = "Pilot fixture"\n'
                 f'version = "{version}"\nrpp_version = "1"\n'
