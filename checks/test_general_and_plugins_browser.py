@@ -104,3 +104,154 @@ def test_plugins_filter_install_and_recover_from_failed_actions(page, origin, pl
     page.locator("#pd-back").press("Enter")
     expect(card.get_by_role("button", name="Enable", exact=True)).to_be_visible()
     assert plugin_catalogue == [("fixture-guides", action) for action in ("install", "install", "disable", "disable")]
+
+
+QUEUE_ITEM = {"game": "Fixture Game", "platform": "snes", "release": "Fixture Release",
+              "seeders": 1, "state": "failed"}
+
+PAGES = [
+    pytest.param("general", "/api/v1/config", "#s-save", {"auto_import": True}, id="general"),
+    pytest.param("hub", "/api/v1/hub/catalogue", "#pq",
+                 {"items": [{"slug": "stale", "name": "Stale plugin"}]}, id="plugins"),
+    pytest.param("queue", "/api/v1/queue", "#q-refresh", {"items": [QUEUE_ITEM]}, id="queue"),
+]
+
+
+def open_page(page, origin, slug):
+    page.goto(f"{origin}/#{slug}")
+    expect(page.locator(f"#nav-{slug}")).to_have_attribute("aria-current", "page")
+
+
+def navigate(page, slug):
+    page.evaluate("(slug) => { location.hash = slug; }", slug)
+    expect(page.locator(f"#nav-{slug}")).to_have_attribute("aria-current", "page")
+
+
+def settle_response(page):
+    # Give promise callbacks and their immediate DOM work a render turn.
+    page.evaluate("() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))")
+
+
+@pytest.mark.parametrize(("slug", "path", "control", "payload"), PAGES)
+def test_late_page_response_does_not_replace_current_view(page, origin, slug, path, control, payload):
+    open_page(page, origin, "library")
+    held = []
+    page.route(f"{origin}{path}*", lambda route: held.append(route))
+    with page.expect_request(lambda request: request.url.startswith(origin + path)):
+        navigate(page, slug)
+    navigate(page, "reports")
+    expect(page.get_by_role("heading", name="Send ROMarr feedback")).to_be_visible()
+    title = page.get_by_role("textbox", name="Issue title")
+    title.focus()
+    assert len(held) == 1
+    with page.expect_response(lambda response: response.url.startswith(origin + path)):
+        held.pop().fulfill(json=payload)
+    settle_response(page)
+    expect(page.locator("#nav-reports")).to_have_attribute("aria-current", "page")
+    expect(page.locator(control)).to_have_count(0)
+    expect(title).to_be_focused()
+
+
+ACTIONS = [
+    pytest.param("general", "/api/v1/config", "PUT", "#s-save", None, id="general"),
+    pytest.param("hub", "/api/v1/hub/plugin", "POST", '[data-slug="fixture-guides"][data-act="install"]',
+                 {"slug": "fixture-guides", "action": "install"}, id="plugins"),
+    pytest.param("queue", "/api/v1/queue/action", "POST", '[data-qretry="0"]',
+                 {"index": 0, "action": "retry"}, id="queue"),
+]
+
+
+@pytest.mark.parametrize(("slug", "path", "method", "selector", "action"), ACTIONS)
+def test_action_ignores_second_click_and_can_retry_after_failure(
+    page, origin, plugin_catalogue, slug, path, method, selector, action,
+):
+    if slug == "queue":
+        page.route(f"{origin}/api/v1/queue", lambda route: route.fulfill(json={"items": [QUEUE_ITEM]}))
+    writes = []
+
+    def intercept(route):
+        if route.request.method == method:
+            writes.append(route)
+        else:
+            route.fallback()
+
+    page.route(f"{origin}{path}", intercept)
+    open_page(page, origin, slug)
+    button = page.locator(selector)
+    expect(button).to_be_enabled()
+    with page.expect_request(lambda request: request.url == origin + path and request.method == method):
+        button.evaluate("(el) => { el.click(); el.click(); }")
+    expect(button).to_be_disabled()
+    settle_response(page)
+    assert len(writes) == 1
+    if action is not None:
+        assert writes[0].request.post_data_json == action
+    writes[0].fulfill(status=409, json={"error": "Fixture action failed"})
+    expect(page.get_by_text("Fixture action failed").first).to_be_visible()
+    expect(button).to_be_enabled()
+    with page.expect_request(lambda request: request.url == origin + path and request.method == method):
+        button.press("Enter")
+    expect(button).to_be_disabled()
+    assert len(writes) == 2
+    if action is not None:
+        assert writes[1].request.post_data_json == action
+    if slug == "general":
+        writes[1].fallback()
+        expect(page.locator(".toast").last).to_have_text("Saved")
+    else:
+        writes[1].fulfill(json={"ok": True, "message": "Fixture retry succeeded"})
+        if slug == "hub":
+            expect(page.get_by_role("heading", name="Fixture Guides", exact=True)).to_be_visible()
+        else:
+            expect(page.locator(".toast").last).to_have_text("Fixture retry succeeded")
+            expect(button).to_be_enabled()
+
+
+@pytest.mark.parametrize(("slug", "path", "method", "selector", "action"), ACTIONS)
+def test_late_write_response_does_not_redirect_or_redraw(page, origin, plugin_catalogue, slug,
+                                                        path, method, selector, action):
+    if slug == "queue":
+        page.route(f"{origin}/api/v1/queue", lambda route: route.fulfill(json={"items": [QUEUE_ITEM]}))
+    held = []
+
+    def intercept(route):
+        if route.request.method == method:
+            held.append(route)
+        else:
+            route.fallback()
+
+    page.route(f"{origin}{path}", intercept)
+    open_page(page, origin, slug)
+    with page.expect_request(lambda request: request.url == origin + path and request.method == method):
+        page.locator(selector).click()
+    navigate(page, "reports")
+    title = page.get_by_role("textbox", name="Issue title")
+    expect(title).to_be_visible()
+    title.focus()
+    assert len(held) == 1
+    if action is not None:
+        assert held[0].request.post_data_json == action
+    with page.expect_response(lambda response: response.url == origin + path):
+        held.pop().fulfill(json={"ok": True, "message": "Stale action finished"})
+    settle_response(page)
+    expect(page.locator("#nav-reports")).to_have_attribute("aria-current", "page")
+    expect(title).to_be_focused()
+    expect(page.locator(".toast")).to_have_count(0)
+
+
+@pytest.mark.parametrize("slug", ["general", "hub", "queue"])
+def test_keyboard_dismissal_restores_navigation_focus(page, origin, slug):
+    page.set_viewport_size({"width": 390, "height": 844})
+    open_page(page, origin, slug)
+    menu = page.locator("#sidebar-menu")
+    rail = page.locator("#rail")
+    menu.focus()
+    page.keyboard.press("Enter")
+    expect(rail).to_have_attribute("aria-modal", "true")
+    expect(rail.locator(".navgroup[open] .navhead")).to_be_focused()
+    page.keyboard.press("Tab")
+    expect(rail.locator(":focus")).to_have_count(1)
+    page.keyboard.press("Escape")
+    expect(menu).to_have_attribute("aria-expanded", "false")
+    expect(menu).to_be_focused()
+    expect(page.locator(f"#nav-{slug}")).to_have_attribute("aria-current", "page")

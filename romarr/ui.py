@@ -2809,6 +2809,7 @@ RENDER.hub=async()=>{
     };
 
     p.querySelectorAll('button[data-act]').forEach(b=>b.onclick=async()=>{
+      if(b.disabled||!isCurrentHub(version))return;
       const slug=b.dataset.slug, action=b.dataset.act;
       b.disabled=true; b.textContent='Working…'; actionError='';
       try{
@@ -2817,6 +2818,7 @@ RENDER.hub=async()=>{
           body:JSON.stringify({slug,action})});
         let result={};
         try{result=await r.json();}catch(_){result={};}
+        if(!isCurrentHub(version))return;
         if(!r.ok||result.ok!==true){
           actionError=result.error||result.reason
             ||('Could not '+action+' '+slug+' (HTTP '+r.status+').');
@@ -2825,13 +2827,15 @@ RENDER.hub=async()=>{
         actionError='Could not '+action+' '+slug+': '
           +(e&&e.message?e.message:'ROMarr did not answer.');
       }
+      if(!isCurrentHub(version))return;
       hs=await j('/api/v1/hub/status').catch(()=>hs);
+      if(!isCurrentHub(version))return;
       if(action==='repair'&&!actionError) toast('Plugin repaired.');
       if(action==='install'&&!actionError){
         toast('Installed. Here is what it does and how to set it up.');
         return openDashboard(slug);
       }
-      render(await load());
+      await reloadAndRender();
     });
 
     $('#ownadd').onclick=async()=>{
@@ -7149,13 +7153,25 @@ RENDER.queue=async()=>{
       body:JSON.stringify({state:'failed'})});
     go('queue'); refreshCounts();
   };
+  let rowActionPending=false;
+  const ownsQueueView=()=>activePage==='queue'&&pageVersion===ver;
   const act=async(index,action)=>{
+    if(rowActionPending||!ownsQueueView())return;
+    rowActionPending=true;
+    const controls=Array.from(document.querySelectorAll(
+      '#q-import,#q-refresh,#q-clearfail,[data-qplan],[data-qresume],[data-qretry],[data-qremove]'
+    )).filter(button=>!button.disabled);
+    controls.forEach(button=>button.disabled=true);
     clearInterval(RENDER._queueTimer); RENDER._queueTimer=null;
     RENDER._qVer=(RENDER._qVer||0)+1;
     const r=await j('/api/v1/queue/action',{method:'POST',
       headers:{'content-type':'application/json'},
-      body:JSON.stringify({index:Number(index),action})});
+      body:JSON.stringify({index:Number(index),action})})
+      .catch(()=>({error:'Could not complete the queue action.'}));
+    if(!ownsQueueView())return;
     toast(r.error||r.message||(action==='retry'?(r.ok?'Grabbed':'Still no luck'):'Removed'));
+    rowActionPending=false;
+    controls.forEach(button=>button.disabled=false);
     go('queue'); refreshCounts();
   };
   document.querySelectorAll('[data-qplan]').forEach(b=>b.onclick=async()=>{
@@ -7416,7 +7432,10 @@ function settingsPage(title, help, body, after){
     <p class="help">${help}</p>${body}
     <button class="btn" id="s-save">${esc(t('Save'))}</button></div>`;
   if(after) after();
-  $('#s-save').onclick=async()=>{
+  const save=$('#s-save'), version=pageVersion;
+  const current=()=>pageVersion===version&&save.isConnected;
+  save.onclick=async()=>{
+    if(save.disabled||!current())return;
     const patch={};
     try{
       document.querySelectorAll('[data-k]').forEach(el=>{
@@ -7435,13 +7454,22 @@ function settingsPage(title, help, body, after){
         : el.value;
       });
     }catch(err){toast(err.message||'Invalid DAT mapping');return;}
-    const saved=await j('/api/v1/config',{method:'PUT',
-      headers:{'content-type':'application/json'},body:JSON.stringify(patch)});
-    if(saved.error){toast(saved.error);return;}
-    const relang=(SETTINGS.ui_language||'')!==(saved.ui_language||'');
-    SETTINGS=saved;
-    if(relang) await loadI18n();
-    toast(t('Saved'));
+    save.disabled=true;
+    try{
+      const response=await fetch('/api/v1/config',{method:'PUT',
+        headers:{'content-type':'application/json'},body:JSON.stringify(patch)});
+      const saved=await response.json();
+      if(!current())return;
+      if(!response.ok||saved.error){toast(saved.error||'Could not save settings.');return;}
+      const relang=(SETTINGS.ui_language||'')!==(saved.ui_language||'');
+      SETTINGS=saved;
+      if(relang) await loadI18n();
+      if(current())toast(t('Saved'));
+    }catch(_){
+      if(current())toast('Could not save settings.');
+    }finally{
+      if(current())save.disabled=false;
+    }
   };
 }
 const fld=(k,label,val,type='text',extra='')=>`<div class="field"><label>${label}</label>
