@@ -17,6 +17,7 @@ from ui_layout_fixtures import (
 
 @pytest.mark.parametrize("view", CAPTURE_VIEWS)
 def test_capture_page_baseline(page, origin, plugin_catalogue, request, view):
+    """Capture a representative layout in its theme and record axe findings."""
     output = Path(os.environ["ROMARR_UI_CAPTURE_DIR"])
     output.mkdir(parents=True, exist_ok=True)
     slug, ready = CAPTURE_VIEWS[view]
