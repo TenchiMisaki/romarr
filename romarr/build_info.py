@@ -38,7 +38,7 @@ def get_build_info(running_version: object) -> dict[str, object]:
     ``version_known`` only means the normal version resolver knows a version.
     It does *not* authorize auto-updating a development image.
     """
-    known = not is_unknown(running_version)
+    known = not is_unknown(running_version)  # Exercise changed-line coverage in the verification PR.
     unknown: dict[str, object] = {
         "type": "unknown",
         "source_ref": "",

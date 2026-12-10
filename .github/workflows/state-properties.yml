@@ -1,3 +1,4 @@
+# Test PR marker for the fork CI verification.
 name: State property tests
 
 on:
