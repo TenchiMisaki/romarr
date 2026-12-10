@@ -43,7 +43,7 @@ jobs:
           UPDATE_TYPE: ${{ steps.meta.outputs.update-type }}
           GHSA: ${{ steps.meta.outputs.ghsa-id }}
           DEPS: ${{ steps.meta.outputs.dependency-names }}
-        run: |
+        run: &dependabot-decision |
           safe=false
           if [ -n "$GHSA" ] && [ "$UPDATE_TYPE" != "version-update:semver-major" ]; then
             safe=true; why="security update ($GHSA, $UPDATE_TYPE)"
@@ -64,3 +64,38 @@ jobs:
         run: |
           gh pr review --approve "$PR_URL" --body "Auto-approved: safe Dependabot update. It merges once every required check passes." || true
           gh pr merge --auto --squash "$PR_URL"
+
+  automerge-dry-run:
+    name: Verify Dependabot auto-merge policy (dry run)
+    if: github.repository_id == '1486459831'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - name: Exercise patch, minor, major, and security update decisions
+        shell: bash
+        env:
+          DECISION: *dependabot-decision
+        run: |
+          output="$RUNNER_TEMP/dependabot-decision"
+          summary="$RUNNER_TEMP/dependabot-fixture-summary"
+          while IFS='|' read -r update advisory expected; do
+            : > "$output"
+            UPDATE_TYPE="$update" GHSA="$advisory" DEPS="fixture-dependency" \
+              GITHUB_OUTPUT="$output" GITHUB_STEP_SUMMARY="$summary" bash -e -c "$DECISION"
+            actual=$(cat "$output")
+            if [[ "$actual" != "safe=$expected" ]]; then
+              printf 'Unexpected decision for %s (advisory: %s). Expected safe=%s, got %s\n' \
+                "$update" "$advisory" "$expected" "$actual" >&2
+              exit 1
+            fi
+            printf '%s (advisory: %s) => %s\n' "$update" "$advisory" "$actual"
+          done <<'CASES'
+          version-update:semver-patch||true
+          version-update:semver-minor||false
+          version-update:semver-major||false
+          version-update:semver-patch|fixture-advisory|true
+          version-update:semver-minor|fixture-advisory|true
+          version-update:semver-major|fixture-advisory|false
+          CASES

@@ -237,6 +237,57 @@ jobs:
           compression-level: 0
           if-no-files-found: error
           retention-days: 7
+  release-assets-dry-run:
+    name: Validate desktop release assets (dry run)
+    needs: desktop
+    if: github.event_name == 'pull_request' && github.repository_id == '1486459831'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef83337 # v8.0.2
+        with:
+          name: ROMarr-Windows-desktop-packages
+          path: assets
+      - name: Verify the attachment files and their checksums
+        run: |
+          python3 - <<'PY'
+          import hashlib
+          import re
+          import zipfile
+          from pathlib import Path
+
+          assets = Path("assets")
+          checksums = assets / "SHA256SUMS.txt"
+          packages = {path.name: path for path in assets.iterdir() if path != checksums}
+          archives = [p for p in packages.values() if p.is_file() and p.suffix == ".zip"]
+          installers = [p for p in packages.values() if p.is_file() and p.suffix == ".msix"]
+          if len(packages) != 2 or len(archives) != 1 or len(installers) != 1:
+              raise SystemExit("Expected one ZIP and one MSIX alongside SHA256SUMS.txt")
+
+          recorded = {}
+          for line in checksums.read_text(encoding="utf-8").splitlines():
+              match = re.fullmatch(r"([0-9a-f]{64})  ([^/\\]+)", line)
+              if match is None or match[2] in recorded:
+                  raise SystemExit("Invalid or duplicate entry in SHA256SUMS.txt")
+              recorded[match[2]] = match[1]
+          if recorded.keys() != packages.keys():
+              raise SystemExit("Checksum manifest does not match the attachment files")
+          for name, path in packages.items():
+              with path.open("rb") as stream:
+                  if hashlib.file_digest(stream, "sha256").hexdigest() != recorded[name]:
+                      raise SystemExit(f"Checksum mismatch: {name}")
+
+          with zipfile.ZipFile(archives[0]) as bundle:
+              if not any(name.rsplit("/", 1)[-1] == "ROMarr.exe" for name in bundle.namelist()):
+                  raise SystemExit("Portable ZIP is missing ROMarr.exe")
+          with zipfile.ZipFile(installers[0]) as package:
+              if not {"AppxManifest.xml", "AppxBlockMap.xml"}.issubset(package.namelist()):
+                  raise SystemExit("MSIX is missing its manifest or block map")
+          print("Desktop attachment dry run passed: ZIP, MSIX, and recorded SHA-256 digests.")
+          PY
+
   release-assets:
     name: Attach tested desktop packages to release
     needs: desktop
