@@ -7,6 +7,8 @@ CAPTURE_VIEWS = {
     "queue": ("queue", "#q-refresh"),
     "status": ("status", "#status-dats"),
     "dialog": ("general", "#s-save"),
+    "queue-compact": ("queue", "#q-refresh"),
+    "clients-compact": ("clients", "table"),
 }
 
 
@@ -37,3 +39,14 @@ def mock_status(page, origin, status=SYSTEM_STATUS):
 def open_palette(page):
     page.locator("#cmd-trigger").press("Enter")
     return page.get_by_role("dialog", name="Quick Command Palette")
+
+
+def mock_clients(page, origin):
+    client = {"name": "Fixture torrent client with a long download destination name",
+              "protocol": "torrent", "configured": True, "ok": True,
+              "url": "http://fixture-client.invalid:8080", "category": "fixture"}
+    page.route(f"{origin}/api/v1/downloadclient", lambda route: route.fulfill(json={"items": [client]}))
+
+
+def set_compact_view(page):
+    page.set_viewport_size({"width": 700, "height": 900})

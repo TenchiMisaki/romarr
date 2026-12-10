@@ -9,7 +9,9 @@ from playwright.sync_api import expect
 
 from test_general_and_plugins_browser import plugin_catalogue
 from test_ui_browser import origin, page
-from ui_layout_fixtures import CAPTURE_VIEWS, mock_queue, mock_status, open_palette
+from ui_layout_fixtures import (
+    CAPTURE_VIEWS, mock_clients, mock_queue, mock_status, open_palette, set_compact_view,
+)
 
 
 @pytest.mark.parametrize("view", CAPTURE_VIEWS)
@@ -20,6 +22,10 @@ def test_capture_page_baseline(page, origin, plugin_catalogue, request, view):
     path = output / f"{view}-{request.node.callspec.params['page']}"
     if slug == "queue":
         mock_queue(page, origin)
+    if slug == "clients":
+        mock_clients(page, origin)
+    if view.endswith("-compact"):
+        set_compact_view(page)
     if slug == "status":
         mock_status(page, origin)
     page.goto(f"{origin}/#{slug}")
@@ -27,6 +33,7 @@ def test_capture_page_baseline(page, origin, plugin_catalogue, request, view):
     page.evaluate("document.fonts.ready")
     page.evaluate("scrollTo(0, 0)")
     if view == "dialog":
+        # Capture the shared command palette open over General.
         expect(open_palette(page)).to_be_visible()
     page.screenshot(path=path.with_suffix(".png"), animations="disabled", caret="hide", scale="css")
     page.add_script_tag(path=os.environ["ROMARR_AXE_JS"])
