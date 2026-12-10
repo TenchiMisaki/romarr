@@ -1,0 +1,35 @@
+"""Report changed screenshots and new axe targets for fixture pages."""
+
+import json
+from pathlib import Path
+import sys
+
+
+def findings(path):
+    return {(rule["id"], json.dumps(target)) for rule in json.loads(path.read_text(encoding="utf-8"))
+            for target in rule["targets"]}
+
+
+def main(directory):
+    base, head = directory / "base", directory / "head"
+    print("## General and Plugins browser comparison\n")
+    print("| View | Screenshot | New axe findings |\n|---|---|---|")
+    new_findings = []
+    for slug in ("general", "hub"):
+        for engine in ("chromium", "webkit"):
+            name = f"{slug}-{engine}"
+            image = f"{name}.png"
+            audit = f"{name}.json"
+            changed = (base / image).read_bytes() != (head / image).read_bytes()
+            new = sorted(findings(head / audit) - findings(base / audit))
+            print(f"| {name} | {'Changed · review artifact' if changed else 'Matches base'} | {len(new)} |")
+            new_findings.extend((name, rule, target) for rule, target in new)
+    if new_findings:
+        print("\nNew axe findings by view, rule, and target:\n")
+        for name, rule, target in new_findings:
+            print("    " + json.dumps([name, rule, json.loads(target)]))
+    return bool(new_findings)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(Path(sys.argv[1])))

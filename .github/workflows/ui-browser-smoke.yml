@@ -6,6 +6,9 @@ on:
       - 'romarr/**/*.py'
       - 'romarr/static/**'
       - 'checks/test_ui_browser.py'
+      - 'checks/test_general_and_plugins_browser.py'
+      - 'checks/test_ui_page_baselines.py'
+      - 'checks/compare_ui_baselines.py'
       - 'locks/extra-checks.*'
       - '.github/workflows/ui-browser-smoke.yml'
 
@@ -15,7 +18,7 @@ permissions:
 jobs:
   browser:
     runs-on: ubuntu-latest
-    timeout-minutes: 12
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -27,5 +30,42 @@ jobs:
         run: |
           python -m pip install --require-hashes -r locks/extra-checks.txt
           python -m playwright install --with-deps chromium webkit
-      - name: Test sidebar navigation and Update controls
-        run: python -m pytest -q checks/test_ui_browser.py
+      - name: Test sidebar navigation, General, Plugins and Update controls
+        run: python -m pytest -q checks/test_ui_browser.py checks/test_general_and_plugins_browser.py
+      - name: Check out the PR base for comparisons
+        id: baseline
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: ui-comparison-base
+          persist-credentials: false
+      - name: Compare General and Plugins screenshots and accessibility
+        if: steps.baseline.outcome == 'success'
+        continue-on-error: true
+        shell: bash
+        run: |
+          captures="$RUNNER_TEMP/ui-comparison"
+          mkdir -p "$captures"
+          curl --fail --silent --show-error --location --output "$captures/axe.tgz" \
+            https://registry.npmjs.org/axe-core/-/axe-core-4.11.1.tgz
+          actual=$(openssl dgst -sha512 -binary "$captures/axe.tgz" | openssl base64 -A)
+          test "$actual" = 'BASOg+YwO2C+346x3LZOeoovTIoTrRqEsqMa6fmfAV0P+U9mFr9NsyOEpiYvFjbc64NMrSswhV50WdXzdb/Z5A=='
+          tar -xOzf "$captures/axe.tgz" package/axe.min.js > "$captures/axe.min.js"
+          rm "$captures/axe.tgz"
+          export ROMARR_AXE_JS="$captures/axe.min.js"
+          capture_tests="$GITHUB_WORKSPACE/checks/test_ui_page_baselines.py"
+          (cd ui-comparison-base && ROMARR_UI_CAPTURE_DIR="$captures/base" python -m pytest -q "$capture_tests")
+          ROMARR_UI_CAPTURE_DIR="$captures/head" python -m pytest -q "$capture_tests"
+          python checks/compare_ui_baselines.py "$captures" >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload UI comparison images and findings
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ui-comparison
+          path: |
+            ${{ runner.temp }}/ui-comparison/base/
+            ${{ runner.temp }}/ui-comparison/head/
+          if-no-files-found: ignore
+          retention-days: 7
