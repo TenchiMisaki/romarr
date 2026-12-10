@@ -205,12 +205,14 @@ def test_history_filters_and_recovers_after_refresh_failure(page, origin, width)
     requests = []
 
     def history(route):
-        """Fail the first load and one refresh, then return a new event."""
+        """Serve an empty load and fail a refresh before returning new data."""
         requests.append(route.request.method)
-        if len(requests) in {1, 3}:
+        if len(requests) in {1, 4}:
             route.fulfill(status=503, json={"error": "Fixture history unavailable"})
+        elif len(requests) == 2:
+            route.fulfill(json={"items": []})
         else:
-            items = rows if len(requests) == 2 else [
+            items = rows if len(requests) == 3 else [
                 *rows, {**rows[0], "game": "Fixture Adventure II"},
             ]
             route.fulfill(json={"items": items})
@@ -226,11 +228,26 @@ def test_history_filters_and_recovers_after_refresh_failure(page, origin, width)
 
     expect(status).to_have_text("Could not load history. Try Refresh.")
     refresh.press("Enter")
+    expect(status).to_have_text("0 events")
+    expect(page.get_by_text("No history yet.")).to_be_visible()
+    expect(kinds.locator("option")).to_have_count(1)
+    refresh.press("Enter")
     expect(status).to_have_text("2 events")
     expect(clear).to_be_disabled()
     assert_shell_fits(page, "history")
     assert_fits_viewport(table)
     assert_fits_viewport(search)
+    if width == 320:
+        assert table.evaluate("node => getComputedStyle(node).overflowX") == "auto"
+        assert table.evaluate("node => node.scrollWidth > node.clientWidth")
+        assert table.evaluate("""node => {
+            node.scrollLeft = node.scrollWidth;
+            const indexer = node.getElementsByTagName('th')[5];
+            const view = node.getBoundingClientRect();
+            const header = indexer.getBoundingClientRect();
+            node.scrollLeft = 0;
+            return header.left < view.right && header.right > view.left;
+        }""")
 
     search.fill("  revision 2 ")
     expect(table.locator("tbody tr")).to_have_count(1)
@@ -242,7 +259,7 @@ def test_history_filters_and_recovers_after_refresh_failure(page, origin, width)
     expect(search).to_be_focused()
     expect(table.locator("tbody tr")).to_have_count(2)
     expect(table.get_by_text("Converted and verified")).to_be_visible()
-    assert requests == ["GET", "GET"]
+    assert requests == ["GET"] * 3
 
     kinds.select_option("import")
     refresh.press("Enter")
@@ -255,4 +272,4 @@ def test_history_filters_and_recovers_after_refresh_failure(page, origin, width)
     expect(table.get_by_role("cell", name="Fixture Adventure II")).to_be_visible()
     expect(kinds).to_have_value("import")
     expect(refresh).to_be_focused()
-    assert requests == ["GET", "GET", "GET", "GET"]
+    assert requests == ["GET"] * 5

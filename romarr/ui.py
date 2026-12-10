@@ -978,7 +978,7 @@ CSS += """
 }
 
 @media(max-width:820px){
-  table,#page>table{display:block;max-width:100%;overflow-x:auto;overscroll-behavior-x:contain}
+  table,#page>table,#history-results>table{display:block;max-width:100%;overflow-x:auto;overscroll-behavior-x:contain}
   th,td{min-width:90px;overflow-wrap:anywhere}
   .rowact{flex-wrap:wrap}
   .card h3{flex-wrap:wrap}
@@ -7287,7 +7287,7 @@ RENDER.history=async()=>{
     const count=visible.length===items.length?`${items.length} events`:
       `${visible.length} of ${items.length} events`;
     status.textContent=loading?'Refreshing history…':
-      (failed?`Could not refresh history. Showing saved results: ${count}.`:count);
+      (failed?`Could not refresh history. Showing previous results: ${count}.`:count);
     if(!visible.length){
       results.innerHTML=items.length?'<div class="empty">No events match these filters.</div>':
         '<div class="empty">No history yet.</div>';
