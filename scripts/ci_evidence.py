@@ -199,8 +199,12 @@ def run(args):
     result = {"environment": "FAIL", "test": "NOT_RUN", "exit": None}
     if test_environment() and clean(args.root, sha(target["head"])):
         result["environment"] = "PASS"
-        command = [sys.executable, "-m", "pytest", *(["tests/"] if args.scope == "full" else STRUCTURAL),
-                   "-q", "--junitxml=" + str(args.private / "junit.xml")]
+        command = [sys.executable, "-m"]
+        if args.coverage:
+            command.extend(("coverage", "run", "--source=romarr",
+                            "--data-file=" + str(args.private / ".coverage"), "-m"))
+        command.extend(("pytest", *(["tests/"] if args.scope == "full" else STRUCTURAL),
+                        "-q", "--junitxml=" + str(args.private / "junit.xml")))
         with (args.private / "pytest.log").open("wb") as output:
             worker = subprocess.Popen(command, cwd=args.root, env=test_env(), stdout=output,
                                       stderr=subprocess.STDOUT, start_new_session=True)
@@ -278,6 +282,7 @@ def main():
     parser.add_argument("--root", type=Path, default=Path.cwd())
     parser.add_argument("--private", type=Path, required=True)
     parser.add_argument("--public", type=Path, required=True)
+    parser.add_argument("--coverage", action="store_true")
     parser.add_argument("--scope", choices=("full", "structural"), default="full")
     parser.add_argument("--pr", default=os.environ.get("CI_EVIDENCE_PR", ""))
     parser.add_argument("--ref", default=os.environ.get("GITHUB_REF", ""))
