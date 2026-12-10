@@ -114,9 +114,10 @@ def test_populated_plugin_grid_keeps_long_labels_and_actions_reachable(page, ori
     assert details == [target["slug"]]
 
 
-def test_long_editor_cancels_delete_and_saves_the_full_path_with_keyboard(page, origin):
+@pytest.mark.parametrize("width", [320, 390])
+def test_long_editor_cancels_delete_and_saves_the_full_path_with_keyboard(page, origin, width):
     """Dismiss a native confirmation, then Tab to Save in the same populated editor."""
-    page.set_viewport_size({"width": 320, "height": 480})
+    page.set_viewport_size({"width": width, "height": 480})
     endpoint = f"{origin}/api/v1/indexer"
     path = "/media/games/collections/handheld/classic/complete regional editions/verified releases"
     item = {"id": "fixture", "type": "fixture", "name": "Fixture indexer", "enable": True, "path": path}
@@ -142,9 +143,15 @@ def test_long_editor_cancels_delete_and_saves_the_full_path_with_keyboard(page, 
         "types": {"fixture": {"label": "Fixture connection", "fields": fields}}
     }))
     open_page(page, origin, "indexers")
+    chat = page.locator("#chat-dock-fab")
+    expect(chat).to_be_visible()
     page.get_by_role("button", name="Edit", exact=True).press("Enter")
     editor = page.locator(".modal .box")
     expect(editor.get_by_role("heading", name="Edit Fixture connection")).to_be_visible()
+    assert chat.evaluate("""button => {
+        const {x, y, width, height} = button.getBoundingClientRect();
+        return Boolean(document.elementFromPoint(x + width / 2, y + height / 2)?.closest('.modal'));
+    }""")
     field = editor.locator('[data-f="path"]')
     expect(field).to_have_value(path)
     field.focus()
@@ -171,7 +178,9 @@ def test_long_editor_cancels_delete_and_saves_the_full_path_with_keyboard(page, 
     assert prompts == [("confirm", "Remove Fixture indexer?")]
     assert writes == []
     page.keyboard.press("Tab")
-    expect(editor.get_by_role("button", name="Cancel", exact=True)).to_be_focused()
+    cancel = editor.get_by_role("button", name="Cancel", exact=True)
+    expect(cancel).to_be_focused()
+    assert_control_unobscured(cancel)
     page.keyboard.press("Tab")
     save = editor.get_by_role("button", name="Save", exact=True)
     expect(save).to_be_focused()
