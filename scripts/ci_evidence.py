@@ -167,7 +167,7 @@ def source_test_name(root, case, cache):
         if source.is_file() and source.resolve() == source:
             try:
                 tree = ast.parse(source.read_bytes())
-            except (OSError, SyntaxError, UnicodeError):
+            except (OSError, SyntaxError, ValueError, RecursionError, MemoryError):
                 cache[relative] = declarations
                 return None
             for node in tree.body:
