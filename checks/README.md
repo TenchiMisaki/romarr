@@ -9,3 +9,14 @@ For a layout change outside the existing captures, add a representative fixture 
 The cross-page checks sweep sidebar routes at 320 CSS pixels, increase line, word, letter and paragraph spacing on representative layouts, and exercise touch where supported. Short-screen checks cover the sidebar drawer, command palette and a scrollable editor. Direct game links also exercise browser Back and Forward between a detail route and settings.
 
 Theme checks cover the dark, light and sepia settings and keyboard focus. The advisory comparison captures those themes on a form, a populated table, the plugin catalogue and the command palette. Inspect new axe findings alongside the screenshots.
+
+The populated workflow checks use a 32-row Queue, a 25-card Plugins catalogue, and a shared editor with a deep folder path. They verify which row or plugin receives a keyboard action, that cancelling Delete sends no write, and that Save keeps the full edited path.
+
+## Native preview for major UI changes
+
+Use a disposable ROMarr preview with English data. Record the source commit, device, and result in the PR.
+
+| Surface | Check |
+| --- | --- |
+| iPhone Safari | Open a populated table and scroll it sideways. Open a long editor, show the on-screen keyboard, and reach the bottom actions with the keyboard open and dismissed. |
+| Windows WebView2 | Resize the ROMarr desktop window. Tab through a populated page, open an editor, cancel a confirmation, and check that focus stays visible and window resizing leaves the main actions reachable. |
