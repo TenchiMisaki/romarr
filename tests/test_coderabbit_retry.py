@@ -24,16 +24,16 @@ def test_restart_does_not_repeat_attempt(tmp_path, monkeypatch, ambiguous):
     args = SimpleNamespace(pr=25, head="a" * 40, epoch=0)
     attempts = []
 
-    def post(path, *options):
+    def post(pr):
         """Observe the persisted intent before simulating a comment result."""
         assert (tmp_path / "attempted").is_file()
-        attempts.append((path, options))
+        attempts.append(pr)
         if ambiguous:
             raise OSError("connection lost")
         return {"html_url": "https://github.com/TenchiMisaki/romarr/pull/25#issuecomment-1"}
 
     monkeypatch.setattr(retry, "current", lambda _: True)
-    monkeypatch.setattr(retry, "api", post)
+    monkeypatch.setattr(retry, "post_comment", post)
     if ambiguous:
         with pytest.raises(OSError):
             retry.send(args, tmp_path)
@@ -42,3 +42,23 @@ def test_restart_does_not_repeat_attempt(tmp_path, monkeypatch, ambiguous):
     retry.send(args, tmp_path)
     assert len(attempts) == 1
     assert (tmp_path / "sent").exists() != ambiguous
+
+
+def test_metadata_retries_transient_failure(monkeypatch):
+    """Retry a GitHub 503 and preserve the shared metadata request headers."""
+    calls = []
+    waits = []
+    headers = {"Authorization": "Bearer synthetic"}
+
+    def read(url, *, headers):
+        """Fail one metadata read and then return a response."""
+        calls.append((url, headers))
+        if len(calls) == 1:
+            raise retry.metadata.GitHubMetadataError("http_error", status_code=503)
+        return {"ok": True}
+
+    monkeypatch.setattr(retry.metadata, "read_json", read)
+    monkeypatch.setattr(retry, "sleep", waits.append)
+    assert retry.read_api("user", headers) == {"ok": True}
+    assert calls == [("https://api.github.com/user", headers)] * 2
+    assert waits == [5]

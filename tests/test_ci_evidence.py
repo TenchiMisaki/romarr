@@ -387,3 +387,12 @@ def test_fork_diagnostics_publish_only_declared_source_names(args, monkeypatch):
         "private-parameter", "private traceback", "private reason", "test_private_unlisted"))
     assert "case 1 · `tests/test_proof.py::test_fails`" in summary_path.read_text()
     assert not ci.gate(args)
+
+
+def test_unparseable_source_keeps_ordinal_evidence(tmp_path):
+    """Keep reporting other cases if a test declaration cannot be parsed."""
+    source = tmp_path / "tests/test_broken.py"
+    source.parent.mkdir()
+    source.write_text("def test_broken(): [")
+    assert ci.source_test_name(tmp_path, {"classname": "tests.test_broken",
+                                         "name": "test_broken"}, {}) is None

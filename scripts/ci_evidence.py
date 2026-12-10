@@ -165,7 +165,11 @@ def source_test_name(root, case, cache):
         source = root / relative
         declarations = set()
         if source.is_file() and source.resolve() == source:
-            tree = ast.parse(source.read_bytes())
+            try:
+                tree = ast.parse(source.read_bytes())
+            except (OSError, SyntaxError, UnicodeError):
+                cache[relative] = declarations
+                return None
             for node in tree.body:
                 if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
                     declarations.add(("", node.name))

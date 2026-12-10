@@ -8,7 +8,15 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import sys
 from time import sleep
+
+SCRIPT = Path(__file__).resolve()
+if (SCRIPT.parent / "github_metadata.py").is_file():
+    import github_metadata as metadata
+else:
+    sys.path.insert(0, str(SCRIPT.parents[1]))
+    from romarr import github_metadata as metadata
 
 REPO = "TenchiMisaki/romarr"
 REPO_ID = 1486459831
@@ -23,28 +31,36 @@ def command(*args):
     return subprocess.run(args, check=True, capture_output=True, text=True, timeout=45).stdout.strip()
 
 
-def api(path, *args):
-    """Call the fork's GitHub API with the verified local CLI."""
+def gh_command(*args):
+    """Use the same CLI credentials in the interactive and scheduled environments."""
     environment = {"HOME": str(HOME), "PATH": "/usr/local/bin:/usr/bin:/bin",
                    "GH_PROMPT_DISABLED": "1"}
+    result = subprocess.run([GH, *args], check=True, capture_output=True,
+                            text=True, timeout=20, env=environment)
+    return result.stdout
+
+
+def read_api(path, headers):
+    """Use the shared bounded metadata transport and retry transient reads only."""
     for attempt in range(1, 4):
         try:
-            result = subprocess.run([GH, "api", path, *args], check=True,
-                                    capture_output=True, text=True, timeout=20, env=environment)
-            return json.loads(result.stdout)
-        except subprocess.CalledProcessError as error:
-            transient = re.search(
-                r"HTTP (?:500|502|503|504)\b|network is unreachable|connection refused|"
-                r"temporary failure|no such host|i/o timeout|TLS handshake timeout",
-                error.stderr or "", re.IGNORECASE)
-            if args or attempt == 3 or not transient:
-                raise
-        except subprocess.TimeoutExpired:
-            if args or attempt == 3:
+            return metadata.read_json(f"{metadata.API}/{path}", headers=headers)
+        except metadata.GitHubMetadataError as error:
+            transient = (error.status_code in (500, 502, 503, 504)
+                         or error.reason in {"deadline_exceeded", "transport_failed",
+                                             "ConnectionError", "ConnectTimeout", "ReadTimeout",
+                                             "socket_timeout", "dns_failed"})
+            if attempt == 3 or not transient:
                 raise
         print(f"GitHub metadata temporarily unavailable. Attempt {attempt}/3. Retrying in 5s.",
               flush=True)
         sleep(5)
+
+
+def post_comment(pr):
+    """Send the authorized review request once through the CLI write path."""
+    return json.loads(gh_command("api", f"repos/{REPO}/issues/{pr}/comments", "-X", "POST",
+                                 "-f", "body=@coderabbitai review"))
 
 
 def verify_machine():
@@ -58,26 +74,31 @@ def verify_machine():
 
 def current(args):
     """Require the authorized fork, open PR, base, head, and rate-limited check."""
-    if api("user")["login"] != "TenchiMisaki":
+    token = gh_command("auth", "token", "--hostname", "github.com").strip()
+    if not token:
+        raise ValueError("GitHub CLI has no stored credential")
+    headers = {"Authorization": f"Bearer {token}"}
+    if read_api("user", headers)["login"] != "TenchiMisaki":
         raise ValueError("GitHub account mismatch")
-    if not matching_pr(args):
+    if not matching_pr(args, headers):
         return False
-    checks = api(f"repos/{REPO}/commits/{args.head}/check-runs?check_name=CodeRabbit&per_page=100")
+    checks = read_api(
+        f"repos/{REPO}/commits/{args.head}/check-runs?check_name=CodeRabbit&per_page=100", headers)
     check = next((check for check in checks["check_runs"] if check["name"] == "CodeRabbit"), None)
     return bool(check and check["status"] == "completed" and check["conclusion"] == "neutral"
                 and check["output"]["title"] == "Review rate limited"
-                and matching_pr(args))
+                and matching_pr(args, headers))
 
 
-def matching_pr(args):
+def matching_pr(args, headers):
     """Read the exact PR and current fork base immediately before use."""
-    pr = api(f"repos/{REPO}/pulls/{args.pr}")
+    pr = read_api(f"repos/{REPO}/pulls/{args.pr}", headers)
     if (pr["base"]["repo"]["id"] != REPO_ID or pr["base"]["ref"] != "main"
             or pr["head"]["repo"]["id"] != REPO_ID or pr["number"] != args.pr
             or pr["state"] != "open" or pr["draft"]
             or pr["base"]["sha"] != args.base or pr["head"]["sha"] != args.head):
         return False
-    if api(f"repos/{REPO}/git/ref/heads/main")["object"]["sha"] != args.base:
+    if read_api(f"repos/{REPO}/git/ref/heads/main", headers)["object"]["sha"] != args.base:
         return False
     return True
 
@@ -110,8 +131,7 @@ def send(args, folder):
         receipt(intent, f"{datetime.now(timezone.utc).isoformat()} {REPO} #{args.pr} {args.head}")
     except FileExistsError:
         return
-    result = api(f"repos/{REPO}/issues/{args.pr}/comments", "-X", "POST",
-                 "-f", "body=@coderabbitai review")
+    result = post_comment(args.pr)
     receipt(folder / "sent", result["html_url"])
     print(result["html_url"])
 
@@ -137,8 +157,11 @@ def install_timer(args, folder, deadline):
     created = []
     try:
         script = folder / "retry.py"
-        shutil.copyfile(Path(__file__), script)
+        shutil.copyfile(SCRIPT, script)
+        transport = folder / "github_metadata.py"
+        shutil.copyfile(Path(metadata.__file__), transport)
         script.chmod(0o600)
+        transport.chmod(0o600)
         UNITS.mkdir(parents=True, exist_ok=True)
         with service.open("x", encoding="utf-8") as output:
             created.append(service)
