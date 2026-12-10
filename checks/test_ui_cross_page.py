@@ -15,6 +15,7 @@ from ui_layout_fixtures import QUEUE_ROWS, mock_queue, open_palette, select_them
 
 
 def activate(page, control):
+    """Tap on touch contexts and click on desktop contexts."""
     if page.evaluate("navigator.maxTouchPoints > 0"):
         control.tap()
     else:
@@ -22,6 +23,7 @@ def activate(page, control):
 
 
 def assert_control_unobscured(control):
+    """Scroll to the control and verify that its center can receive input."""
     control.scroll_into_view_if_needed()
     assert_fits_viewport(control)
     assert control.evaluate("""element => {
@@ -30,7 +32,8 @@ def assert_control_unobscured(control):
     }"""), control
 
 
-def test_sidebar_pages_keep_document_width_at_320px(page, origin):
+def test_sidebar_pages_keep_document_width_at_320px(page, origin, plugin_catalogue):
+    """Check document width and title wrapping after each sidebar page renders."""
     page.set_viewport_size({"width": 320, "height": 640})
     overflowing = []
     for _, entries in NAV:
@@ -40,6 +43,8 @@ def test_sidebar_pages_keep_document_width_at_320px(page, origin):
             expect(page.locator(f"#nav-{slug}")).to_have_attribute("aria-current", "page")
             expect(page.locator("#page")).not_to_be_empty()
             expect(page.locator("#page .empty").filter(has_text=re.compile(r"^Loading"))).to_have_count(0)
+            if slug == "hub":
+                expect(page.locator(".pcard")).to_have_count(2)
             if slug == "emulators":
                 expect(page.locator("#emu-cards .card").first).to_be_visible()
             settle_response(page)
@@ -54,6 +59,7 @@ def test_sidebar_pages_keep_document_width_at_320px(page, origin):
 
 @pytest.mark.parametrize("slug", ["general", "hub", "queue"])
 def test_spaced_text_and_primary_controls_fit_small_screen(page, origin, plugin_catalogue, slug):
+    """Keep fixture text readable and primary controls reachable with increased spacing."""
     page.set_viewport_size({"width": 320, "height": 640})
     mock_queue(page, origin)
     open_page(page, origin, slug)
@@ -83,6 +89,7 @@ def test_spaced_text_and_primary_controls_fit_small_screen(page, origin, plugin_
 
 
 def test_small_screen_menu_and_palette_restore_focus(page, origin):
+    """Reach and dismiss shared overlays on a short phone viewport."""
     page.set_viewport_size({"width": 320, "height": 480})
     open_page(page, origin, "general")
     menu = page.locator("#sidebar-menu")
@@ -107,6 +114,7 @@ def test_small_screen_menu_and_palette_restore_focus(page, origin):
 
 
 def test_small_screen_editor_actions_can_be_reached(page, origin):
+    """Reach the actions at the bottom of a scrollable editor."""
     page.set_viewport_size({"width": 320, "height": 480})
     endpoint = f"{origin}/api/v1/indexer"
     fields = [{"name": f"field_{i}", "label": f"Connection setting {i}", "type": "text"}
@@ -132,6 +140,7 @@ def test_small_screen_editor_actions_can_be_reached(page, origin):
 
 @pytest.mark.parametrize("theme", ["dark", "light", "sepia"])
 def test_theme_applies_and_persists_across_views(page, origin, plugin_catalogue, theme):
+    """Check focus, Save feedback, and persistence for the selected theme."""
     page.set_viewport_size({"width": 1280, "height": 900})
     mock_queue(page, origin)
     open_page(page, origin, "general")
@@ -140,6 +149,7 @@ def test_theme_applies_and_persists_across_views(page, origin, plugin_catalogue,
     pending = []
 
     def hold_save(route):
+        """Hold the write until the disabled Save control has been checked."""
         if route.request.method == "PUT":
             pending.append(route)
         else:
@@ -182,10 +192,12 @@ def test_theme_applies_and_persists_across_views(page, origin, plugin_catalogue,
 
 
 def test_direct_detail_and_settings_routes_follow_browser_history(page, origin):
+    """Keep the URL, selected navigation item, and content in sync with history."""
     game_hash = "#game/snes/~Fixture%20Game/"
     queries = []
 
     def game_detail(route):
+        """Record the decoded route and return the unavailable-game fixture."""
         queries.append(parse_qs(urlsplit(route.request.url).query))
         route.fulfill(json={"error": "Fixture game is unavailable"})
 
@@ -193,6 +205,7 @@ def test_direct_detail_and_settings_routes_follow_browser_history(page, origin):
     page.goto(f"{origin}/{game_hash}")
 
     def expect_game():
+        """Verify the detail route and its recovery action."""
         expect(page).to_have_url(f"{origin}/{game_hash}")
         expect(page.locator("#top h1")).to_have_text("Game")
         expect(page.locator("#nav-library")).to_have_attribute("aria-current", "page")
@@ -201,6 +214,7 @@ def test_direct_detail_and_settings_routes_follow_browser_history(page, origin):
         assert queries[-1] == {"platform": ["snes"], "title": ["Fixture Game"]}
 
     def expect_general():
+        """Verify the settings route and its Save action."""
         expect(page).to_have_url(re.compile(r"#general$"))
         expect(page.locator("#top h1")).to_have_text("General")
         expect(page.locator("#nav-general")).to_have_attribute("aria-current", "page")

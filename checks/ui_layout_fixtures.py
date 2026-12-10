@@ -62,6 +62,7 @@ def set_compact_view(page):
 
 
 def select_theme(page, theme):
+    """Select a theme, opening and closing the drawer on narrow screens."""
     menu = page.locator("#sidebar-menu")
     drawer = menu.is_visible()
     if drawer:
