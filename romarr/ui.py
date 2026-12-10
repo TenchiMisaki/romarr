@@ -7467,7 +7467,6 @@ function settingsPage(title, help, body, after){
       const relang=(SETTINGS.ui_language||'')!==(saved.ui_language||'');
       // Other settings pages reuse this cache even after the saving form closes.
       SETTINGS=saved;
-      if(!current())return;
       if(relang) await loadI18n();
       if(current())toast(t('Saved'));
     }catch(_){

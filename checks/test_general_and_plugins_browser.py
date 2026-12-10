@@ -304,3 +304,28 @@ def test_media_settings_save_finishing_off_page_updates_the_cache(page, origin):
     expect(page.locator(".toast")).to_have_count(0)
     navigate(page, "media")
     expect(overwrite).to_have_js_property("checked", not original)
+
+
+def test_saved_language_switch_applies_after_navigation(page, origin):
+    held = []
+
+    def hold_save(route):
+        if route.request.method == "PUT":
+            held.append(route)
+        else:
+            route.fallback()
+
+    page.route(f"{origin}/api/v1/config", hold_save)
+    open_page(page, origin, "general")
+    page.locator('[data-k="ui_language"]').select_option("es")
+    with page.expect_request(lambda request: request.url == f"{origin}/api/v1/config" and request.method == "PUT"):
+        page.get_by_role("button", name="Save", exact=True).click()
+    assert len(held) == 1
+    navigate(page, "reports")
+    title = page.get_by_role("textbox", name="Issue title")
+    expect(title).to_be_visible()
+    title.focus()
+    held.pop().fallback()
+    expect(page.locator("html")).to_have_attribute("lang", "es")
+    expect(title).to_be_focused()
+    expect(page.locator(".toast")).to_have_count(0)
