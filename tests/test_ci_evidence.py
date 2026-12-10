@@ -24,7 +24,7 @@ def args(tmp_path):
     private = tmp_path / "private"
     private.mkdir()
     return SimpleNamespace(private=private, public=tmp_path / "public", root=tmp_path / "source",
-                           scope="full", pr="188", ref="refs/pull/188/merge", expected=HEAD)
+                           scope="full", coverage=False, pr="188", ref="refs/pull/188/merge", expected=HEAD)
 
 
 def junit(args, body='<testcase name="private-token-example"/>', **totals):
