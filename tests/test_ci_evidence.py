@@ -49,8 +49,14 @@ def prepared(args, monkeypatch):
     junit(args)
 
 
-def test_sanitized_success_contains_no_case_names_or_raw_output(args, monkeypatch):
+@pytest.mark.parametrize("repository", [ci.REPOSITORY, ci.FORK])
+def test_sanitized_success_contains_no_case_names_or_raw_output(args, monkeypatch, repository):
+    """Allow all-passing evidence for both repositories without exposing raw names."""
     prepared(args, monkeypatch)
+    pin = args.private / "pin.json"
+    ci.write(pin, ci.read(pin) | {"repository": repository})
+    monkeypatch.setenv("GITHUB_REPOSITORY", repository)
+    monkeypatch.setenv("GITHUB_REPOSITORY_ID", str(ci.REPOSITORY_IDS[repository]))
     ci.finalize(args)
     assert ci.gate(args)
     public = "".join(path.read_text() for path in args.public.iterdir())
@@ -323,7 +329,7 @@ def test_tokens_are_absent_from_actual_pytest_process(args, monkeypatch):
     monkeypatch.setattr(ci, "clean", lambda *a: True)
     ci.run(args)
     assert ci.read(args.private / "run.json")["test"] == "PASS"
-    counts, cases = ci.collect(args.private / "junit.xml")
+    counts, cases, diagnostics = ci.collect(args.private / "junit.xml")
     assert counts["passed"] == 1 and cases == [{"id": 1, "outcome": "passed"}]
 
 
@@ -349,3 +355,35 @@ def test_windows_desktop_workflow_sanitizes_native_proof_artifact():
     assert "Get-Content -LiteralPath $evidence\n" not in text, "Raw smoke-proof JSON should not be dumped to workflow logs"
     assert "Get-ChildItem -LiteralPath $proof -Filter '*error*'" not in text, "Raw error/traceback dumps should not be spewed to workflow logs"
 
+
+
+def test_fork_diagnostics_publish_only_declared_source_names(args, monkeypatch):
+    """Report failed and skipped declarations without names from runtime data."""
+    prepared(args, monkeypatch)
+    pin = args.private / "pin.json"
+    ci.write(pin, ci.read(pin) | {"repository": ci.FORK})
+    monkeypatch.setenv("GITHUB_REPOSITORY", ci.FORK)
+    monkeypatch.setenv("GITHUB_REPOSITORY_ID", str(ci.REPOSITORY_IDS[ci.FORK]))
+    summary_path = args.private / "job-summary.md"
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary_path))
+    source = args.root / "tests/test_proof.py"
+    source.parent.mkdir(parents=True)
+    source.write_text("def test_fails(): pass\nclass TestExample:\n    def test_skips(self): pass\n")
+    junit(args, '<testcase classname="tests.test_proof" name="test_fails[private-parameter]">'
+          '<failure>private traceback</failure></testcase>'
+          '<testcase classname="tests.test_proof.TestExample" name="test_skips">'
+          '<skipped message="private reason"/></testcase>'
+          '<testcase classname="tests.test_proof" name="test_private_unlisted"><error/></testcase>',
+          tests=3, failures=1, skipped=1, errors=1)
+    ci.finalize(args)
+    summary = ci.read(args.public / "summary.json")
+    assert summary["diagnostics"] == [
+        {"id": 1, "outcome": "failed", "test": "tests/test_proof.py::test_fails"},
+        {"id": 2, "outcome": "skipped", "test": "tests/test_proof.py::TestExample::test_skips"},
+        {"id": 3, "outcome": "error", "test": None},
+    ]
+    public = (args.public / "summary.json").read_text() + summary_path.read_text()
+    assert all(secret not in public for secret in (
+        "private-parameter", "private traceback", "private reason", "test_private_unlisted"))
+    assert "case 1 · `tests/test_proof.py::test_fails`" in summary_path.read_text()
+    assert not ci.gate(args)
