@@ -62,7 +62,9 @@ def page(request, origin):
 
 
 def assert_shell_fits(page, slug):
-    bounds = page.locator("#main").evaluate("""element => {
+    main = page.locator("#main")
+    expect(main).to_be_visible()
+    bounds = main.evaluate("""element => {
         const {left, right} = element.getBoundingClientRect();
         return {left, right, viewport: document.documentElement.clientWidth};
     }""")

@@ -6,6 +6,8 @@ on:
       - 'romarr/**/*.py'
       - 'romarr/static/**'
       - 'checks/test_ui_browser.py'
+      - 'checks/test_ui_breakpoints.py'
+      - 'romarr/locales/**'
       - 'checks/test_ui_layout_families.py'
       - 'checks/ui_layout_fixtures.py'
       - 'checks/test_general_and_plugins_browser.py'
@@ -33,7 +35,7 @@ jobs:
           python -m pip install --require-hashes -r locks/extra-checks.txt
           python -m playwright install --with-deps chromium webkit
       - name: Test navigation, shared layouts, and interactions
-        run: python -m pytest -q checks/test_ui_browser.py checks/test_general_and_plugins_browser.py checks/test_ui_layout_families.py
+        run: python -m pytest -q checks/test_ui_browser.py checks/test_general_and_plugins_browser.py checks/test_ui_layout_families.py checks/test_ui_breakpoints.py
       - name: Check out the PR base for comparisons
         id: baseline
         continue-on-error: true
