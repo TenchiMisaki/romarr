@@ -67,7 +67,9 @@ def verify_machine():
     """Require a user-owned Linux home and a GitHub CLI before continuing."""
     if (os.getuid() == 0 or HOME.stat().st_uid != os.getuid() or not GH
             or not re.fullmatch(r"/[A-Za-z0-9_./-]+", str(HOME))
-            or not re.fullmatch(r"/[A-Za-z0-9_./-]+", GH)):
+            or not re.fullmatch(r"/[A-Za-z0-9_./-]+", GH)
+            or not re.fullmatch(r"/[A-Za-z0-9_./-]+", sys.executable)
+            or not os.access(sys.executable, os.X_OK)):
         raise ValueError("unsupported local account or GitHub CLI")
     return Path("/etc/machine-id").read_text(encoding="ascii").strip()
 
@@ -168,7 +170,7 @@ def install_timer(args, folder, deadline):
             output.write("[Service]\nType=oneshot\nUMask=0077\nTimeoutStartSec=10min\n"
                          f"Environment=ROMARR_RETRY_GH={GH}\n"
                          f"Environment=ROMARR_RETRY_MACHINE={verify_machine()}\n"
-                         f"ExecStart=/usr/bin/python3 {script} send {args.pr} {args.base} "
+                         f"ExecStart={sys.executable} {script} send {args.pr} {args.base} "
                          f"{args.head} {args.epoch}\n")
         with timer.open("x", encoding="utf-8") as output:
             created.append(timer)
