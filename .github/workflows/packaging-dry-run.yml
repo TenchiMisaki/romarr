@@ -1,0 +1,36 @@
+name: Packaging dry run
+
+on:
+  pull_request:
+    paths:
+      - 'packaging/**'
+      - 'homeassistant/**'
+      - 'scripts/release/**'
+      - 'scripts/build-windows-desktop.ps1'
+      - '.github/workflows/*release*.yml'
+      - '.github/workflows/packaging-dry-run.yml'
+      - 'tests/test_release_scripts.py'
+
+permissions:
+  contents: read
+
+jobs:
+  render:
+    name: Winget and Homebrew dry run
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up test environment
+        run: |
+          python3 -m venv "$RUNNER_TEMP/packaging-test"
+          "$RUNNER_TEMP/packaging-test/bin/python" -m pip install -r requirements.txt pytest
+      - name: Render packages and verify release metadata
+        run: |
+          "$RUNNER_TEMP/packaging-test/bin/python" -m pytest -q \
+            tests/test_release_scripts.py::test_the_checked_in_packaging_is_consistent \
+            tests/test_release_scripts.py::test_bump_moves_every_package_and_verifies_clean \
+            tests/test_release_scripts.py::test_bump_repeats_the_digest_and_archive_checksums \
+            tests/test_release_scripts.py::test_verify_catches_each_kind_of_drift
