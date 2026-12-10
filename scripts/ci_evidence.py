@@ -3,12 +3,14 @@
 
 Independent implementation inspired by TenchiMisaki/romarr-ci-controller.
 Raw output stays in the private directory; only allowlisted aggregate facts
-and anonymous case outcomes enter the public artifact. This is an evidence
+and anonymous case outcomes enter the public artifact. The contributor fork
+adds source-verified names for failed, errored, and skipped cases. This is an evidence
 quality guard, not a sandbox against malicious code on the same runner.
 """
 from __future__ import annotations
 
 import argparse
+import ast
 from functools import partial
 import hashlib
 import importlib.util
@@ -26,7 +28,8 @@ from urllib.request import Request, urlopen
 import xml.etree.ElementTree as ET
 
 REPOSITORY = "BlizzHacker/romarr"
-REPOSITORY_IDS = {REPOSITORY: 1314859463, "TenchiMisaki/romarr": 1486459831}
+FORK = "TenchiMisaki/romarr"
+REPOSITORY_IDS = {REPOSITORY: 1314859463, FORK: 1486459831}
 STATES = ("passed", "failed", "error", "skipped")
 FILES = {"summary.json", "cases.json"}
 STRUCTURAL = [f"tests/test_{name}.py" for name in (
@@ -147,7 +150,58 @@ def test_env():
             and not k.startswith(("GIT_", "ACTIONS_"))}
 
 
-def collect(path):
+def source_test_name(root, case, cache):
+    """Match a JUnit case to a declared test without exposing its parameters."""
+    module, _, class_name = case.get("classname", "").rpartition(".")
+    if not class_name.startswith("Test"):
+        module, class_name = case.get("classname", ""), ""
+    name = case.get("name", "").partition("[")[0]
+    if (not re.fullmatch(r"tests(?:\.[a-zA-Z0-9_]+)*\.test_[a-zA-Z0-9_]+", module)
+            or not re.fullmatch(r"test_[a-zA-Z0-9_]+", name)
+            or (class_name and not re.fullmatch(r"Test[a-zA-Z0-9_]*", class_name))):
+        return None
+    relative = module.replace(".", "/") + ".py"
+    if relative not in cache:
+        source = root / relative
+        declarations = {}
+        if source.is_file() and source.resolve() == source:
+            try:
+                tree = ast.parse(source.read_bytes())
+            except (OSError, SyntaxError, ValueError, RecursionError, MemoryError):
+                cache[relative] = declarations
+                return None
+            for node in tree.body:
+                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    declarations["", node.name] = node.lineno
+                if isinstance(node, ast.ClassDef):
+                    declarations.update(((node.name, method.name), method.lineno) for method in node.body
+                                        if isinstance(method, (ast.FunctionDef, ast.AsyncFunctionDef)))
+        cache[relative] = declarations
+    if (class_name, name) in cache[relative]:
+        return ("::".join(part for part in (relative, class_name, name) if part),
+                cache[relative][class_name, name])
+    return None
+
+
+def write_diagnostics(diagnostics, head):
+    """Show a bounded list in the job summary; the artifact has the full list."""
+    path = os.environ.get("GITHUB_STEP_SUMMARY")
+    if not path or not diagnostics:
+        return
+    with open(path, "a", encoding="utf-8") as output:
+        output.write("## Failed, errored, and skipped tests\n\n")
+        for case in diagnostics[:50]:
+            test = case["test"] or "source name unavailable"
+            ordinal = f'case {case["id"]}'
+            if case["line"] is not None:
+                source = test.split("::", 1)[0]
+                ordinal = f"[{ordinal}](https://github.com/{FORK}/blob/{head}/{source}#L{case['line']})"
+            output.write(f'- {case["outcome"]} · {ordinal} · `{test}`\n')
+        if len(diagnostics) > 50:
+            output.write("\nSee verified-source-evidence for the full list.\n")
+
+
+def collect(path, source_root=None):
     """Reconcile declared JUnit totals with every serialized anonymous case."""
     if path.stat().st_size > 32 * 1024 * 1024:
         raise ValueError("oversized JUnit")
@@ -157,6 +211,8 @@ def collect(path):
         raise ValueError("invalid JUnit structure")
     counts = dict.fromkeys(STATES, 0)
     cases = []
+    diagnostics = []
+    declarations = {}
     for suite in suites:
         if suite.tag != "testsuite" or suite.find("testsuite") is not None:
             raise ValueError("invalid nested suite")
@@ -168,7 +224,11 @@ def collect(path):
                 raise ValueError("conflicting outcomes")
             state = outcomes[0] if outcomes else "passed"
             actual[state] += 1
-            cases.append({"id": len(cases) + 1, "outcome": state})
+            record = {"id": len(cases) + 1, "outcome": state}
+            cases.append(record)
+            if source_root is not None and state != "passed":
+                test, line = source_test_name(source_root, case.attrib, declarations) or (None, None)
+                diagnostics.append({**record, "test": test, "line": line})
         expected = {key: int(suite.attrib[key]) for key in ("tests", "failures", "errors", "skipped")}
         if (min(expected.values()) < 0 or expected["tests"] != sum(actual.values())
                 or expected["failures"] != actual["failed"] or expected["errors"] != actual["error"]
@@ -178,7 +238,7 @@ def collect(path):
             counts[state] += actual[state]
     if not cases:
         raise ValueError("no test cases")
-    return counts, cases
+    return counts, cases, diagnostics
 
 
 def pin(args):
@@ -233,7 +293,11 @@ def finalize(args):
                 or (result["exit"] is not None and type(result["exit"]) is not int)):
             raise ValueError("invalid run status")
         summary.update({key: result[key] for key in ("environment", "test", "exit")})
-        counts, cases = collect(args.private / "junit.xml")
+        source_root = (args.root.resolve() if target["repository"] == FORK
+                       and clean(args.root, target["head"]) else None)
+        counts, cases, diagnostics = collect(args.private / "junit.xml", source_root)
+        if source_root is not None:
+            summary["diagnostics"] = diagnostics
         summary.update(counts=counts, collection="PASS")
         if summary["exit"] == 0 and (counts["failed"] or counts["error"]):
             summary["test"] = "FAIL"
@@ -249,6 +313,10 @@ def finalize(args):
     except (OSError, ValueError, KeyError):
         pass
     write(args.public / "summary.json", summary)
+    try:
+        write_diagnostics(summary.get("diagnostics", []), summary["tested_head"])
+    except OSError:
+        print("Job summary unavailable; publishing the evidence artifact.", file=sys.stderr)
     members = sorted(p.name for p in args.public.iterdir() if p.name in FILES)
     write(args.public / "manifest.json", {name: hashlib.sha256((args.public / name).read_bytes()).hexdigest()
                                         for name in members})
