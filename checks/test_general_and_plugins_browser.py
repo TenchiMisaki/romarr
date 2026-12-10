@@ -255,3 +255,52 @@ def test_keyboard_dismissal_restores_navigation_focus(page, origin, slug):
     expect(menu).to_have_attribute("aria-expanded", "false")
     expect(menu).to_be_focused()
     expect(page.locator(f"#nav-{slug}")).to_have_attribute("aria-current", "page")
+
+
+def test_queue_row_action_works_after_import_preview_fails(page, origin):
+    item = {**QUEUE_ITEM, "can_preview_import": True}
+    page.route(f"{origin}/api/v1/queue", lambda route: route.fulfill(json={"items": [item]}))
+    page.route(f"{origin}/api/v1/queue/import-plan?*", lambda route: route.fulfill(
+        status=409, json={"error": "Fixture preview failed"}))
+    page.route(f"{origin}/api/v1/queue/action", lambda route: route.fulfill(
+        json={"ok": True, "message": "Fixture queue action succeeded"}))
+    open_page(page, origin, "queue")
+    with page.expect_response(f"{origin}/api/v1/queue"):
+        page.get_by_role("button", name="Preview import").click()
+    expect(page.locator(".toast").last).to_have_text("Fixture preview failed")
+    with page.expect_request(f"{origin}/api/v1/queue/action") as action:
+        page.get_by_role("button", name="Remove", exact=True).click()
+    assert action.value.post_data_json == {"index": 0, "action": "remove"}
+    expect(page.locator(".toast").last).to_have_text("Fixture queue action succeeded")
+
+
+def test_media_settings_save_finishing_off_page_updates_the_cache(page, origin):
+    held = []
+
+    def hold_save(route):
+        if route.request.method == "PUT":
+            held.append(route)
+        else:
+            route.fallback()
+
+    page.route(f"{origin}/api/v1/config", hold_save)
+    open_page(page, origin, "media")
+    overwrite = page.locator('[data-k="overwrite_existing"]')
+    original = overwrite.is_checked()
+    with page.expect_request(lambda request: request.url == f"{origin}/api/v1/config" and request.method == "PUT"):
+        # The setting lives in a collapsed advanced section.
+        overwrite.evaluate("(input) => input.click()")
+        page.get_by_role("button", name="Save", exact=True).click()
+    assert len(held) == 1
+    assert held[0].request.post_data_json["overwrite_existing"] is not original
+    navigate(page, "reports")
+    title = page.get_by_role("textbox", name="Issue title")
+    expect(title).to_be_visible()
+    title.focus()
+    with page.expect_response(f"{origin}/api/v1/config"):
+        held.pop().fallback()
+    settle_response(page)
+    expect(title).to_be_focused()
+    expect(page.locator(".toast")).to_have_count(0)
+    navigate(page, "media")
+    expect(overwrite).to_have_js_property("checked", not original)

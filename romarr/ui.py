@@ -7182,9 +7182,10 @@ RENDER.queue=async()=>{
     const previewQVer=RENDER._qVer;
     const index=Number(b.dataset.qplan);
     const post=body=>j('/api/v1/queue/import-plan',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({index,...body})});
-    const data=await j('/api/v1/queue/import-plan?index='+index);
+    const data=await j('/api/v1/queue/import-plan?index='+index)
+      .catch(()=>({error:'Could not load the import preview.'}));
     if((typeof activePage!=='undefined'&&activePage!=='queue')||(typeof pageVersion==='number'&&pageVersion!==previewVer)||(RENDER._qVer||0)!==previewQVer) return;
-    if(data.error){toast(data.error);return;}
+    if(data.error){toast(data.error);go('queue');return;}
     const plan=data.preview;
     const saved=d.items[index].import_intent||{};
     const selected=new Map((saved.choices||[]).map(c=>[c.primary,c.role]));
@@ -7459,10 +7460,14 @@ function settingsPage(title, help, body, after){
       const response=await fetch('/api/v1/config',{method:'PUT',
         headers:{'content-type':'application/json'},body:JSON.stringify(patch)});
       const saved=await response.json();
-      if(!current())return;
-      if(!response.ok||saved.error){toast(saved.error||'Could not save settings.');return;}
+      if(!response.ok||saved.error){
+        if(current())toast(saved.error||'Could not save settings.');
+        return;
+      }
       const relang=(SETTINGS.ui_language||'')!==(saved.ui_language||'');
+      // Other settings pages reuse this cache even after the saving form closes.
       SETTINGS=saved;
+      if(!current())return;
       if(relang) await loadI18n();
       if(current())toast(t('Saved'));
     }catch(_){
