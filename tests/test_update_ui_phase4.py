@@ -5487,3 +5487,39 @@ const setTimeout=callback=>{delayed=callback;};
 })().catch(error=>{console.error(error);process.exitCode=1;});
 """
     assert json.loads(_node(setup + ui.JS[start:stop] + exercise, {})) == 1
+
+
+@pytest.mark.parametrize("outcome", ["success", "error", "rejected"])
+def test_status_restore_does_not_write_after_navigation(outcome):
+    """Only a successful restore schedules a reload after leaving Status."""
+    source = ui.JS
+    start = source.index("$('#bk-file').onchange=async")
+    end = source.index("  for(const select", start)
+    setup = """
+const data=JSON.parse(process.argv[2]);
+const field={value:'backup.json',files:[{name:'backup.json',text:async()=>'{}'}]};
+let complete, failure, active=true, reloads=0;
+const $=()=>field, current=()=>active, confirm=()=>true;
+const messages=[];
+const msg=(...details)=>{messages.push(details);};
+const j=()=>new Promise((resolve,reject)=>{complete=resolve;failure=reject;});
+const location={reload:()=>reloads++};
+const setTimeout=callback=>callback();
+"""
+    exercise = """
+(async()=>{
+  const pending=field.onchange({target:field});
+  await Promise.resolve();
+  active=false;
+  if(data.outcome==='rejected')failure(new Error('request failed'));
+  else complete(data.outcome==='success'?{ok:true}:{error:'restore failed'});
+  await pending;
+  console.log(JSON.stringify({messages,reloads,input:field.value}));
+})().catch(error=>{console.error(String(error));process.exitCode=1;});
+"""
+    result = json.loads(_node(setup + source[start:end] + exercise, {"outcome": outcome}))
+    assert result == {
+        "messages": [[True, "Restoring settings…"]],
+        "reloads": int(outcome == "success"),
+        "input": "",
+    }

@@ -9689,9 +9689,11 @@ RENDER.status=async()=>{
     try{
       const r=await j('/api/v1/restore',{method:'POST',
         headers:{'Content-Type':'application/json'}, body:await file.text()});
-      msg(!r.error, r.error||'Settings restored. Reloading…');
+      if(current())msg(!r.error, r.error||'Settings restored. Reloading…');
       if(!r.error) setTimeout(()=>location.reload(),1200);
-    }catch(_){ msg(false,'Couldn’t restore settings. Check the backup file and try again.'); }
+    }catch(_){
+      if(current())msg(false,'Couldn’t restore settings. Check the backup file and try again.');
+    }
     e.target.value='';
   };
   for(const select of [$('#ex-what'),$('#ex-fmt')]){
@@ -9804,7 +9806,7 @@ const moonlightCard=m=>{
   const pend=(m.pairing||{}).pending||[];
   const canList=(m.pairing||{}).can_list_pending;
 
-  return `<div class="card status-section"><h3>${esc(m.kind_label||'Moonlight')}</h3>
+  return `<div class="card status-section" id="status-moonlight"><h3>${esc(m.kind_label||'Moonlight')}</h3>
     <div class="status-playback-metrics">
       <div><b>${esc(m.hostname||m.host||'?')}</b><span>Host</span></div>
       <div><b>${esc(m.appversion||'?')}</b><span>Version</span></div>
@@ -9828,7 +9830,7 @@ const moonlightCard=m=>{
       ? (pend.length
           ? `<p class="help">${pend.length} client${pend.length===1?'':'s'}
              waiting:</p>`
-          : `<p class="help">Add <code>${esc(m.host||'')}</code> in Moonlight, then enter the PIN it shows you here.</p>`)
+          : `<p class="help">Add <code>${esc(m.host||'')}</code> in Moonlight. When Moonlight shows a PIN, check for pending clients.</p>`)
       : `<p class="help">${esc((m.pairing||{}).detail||'')}</p>`}
     <div class="row" style="flex-wrap:wrap;gap:8px;align-items:center">
       ${canList&&pend.length
@@ -9839,6 +9841,7 @@ const moonlightCard=m=>{
       <input id="ml-pin" aria-label="PIN from Moonlight" placeholder="PIN from your Moonlight client"
              maxlength="8" style="max-width:230px" ${canList&&!pend.length?'disabled':''}>
       <button class="btn ghost accent-label" id="ml-send" ${canList&&!pend.length?'disabled':''}>Send PIN to Host</button>
+      ${canList&&!pend.length?'<button class="btn ghost" id="ml-refresh" type="button">Check for Pending Clients</button>':''}
     </div>
     <div id="ml-msg" class="testline" role="status"></div>
 
@@ -9851,10 +9854,31 @@ const moonlightCard=m=>{
     </div>`;
 };
 
-// Wired after every status render, and defensive about the card being absent:
-// it is not drawn at all when no host is configured, and this runs regardless.
+// Bind the pairing controls on Status and after a pairing card refresh.
 const wireMoonlight=isCurrent=>{
   const send=$('#ml-send'); if(!send) return;
+  const refresh=$('#ml-refresh');
+  if(refresh)refresh.onclick=async()=>{
+    if(!isCurrent()||refresh.getAttribute('aria-disabled')==='true')return;
+    const out=$('#ml-msg');
+    refresh.setAttribute('aria-disabled','true');
+    out.className='testline'; out.textContent='Checking for pending clients…';
+    const host=await j('/api/v1/moonlight',undefined,true).catch(()=>null);
+    if(!isCurrent())return;
+    refresh.removeAttribute('aria-disabled');
+    if(!host?.ok||!host.pairing?.can_list_pending){
+      out.className='testline bad'; out.textContent='Couldn’t check for pending clients.';
+      return;
+    }
+    if(!host.pairing.pending?.length){
+      out.textContent='No clients are waiting to pair.';
+      return;
+    }
+    const moveFocus=document.activeElement===refresh;
+    $('#status-moonlight').outerHTML=moonlightCard(host);
+    wireMoonlight(isCurrent);
+    if(moveFocus)$('#ml-pin').focus();
+  };
   send.onclick=async()=>{
     const out=$('#ml-msg');
     const pin=($('#ml-pin')||{}).value||'';
