@@ -742,3 +742,19 @@ def test_disc_audit_prefers_the_complete_revision_when_tracks_are_shared(tmp_pat
             archive.writestr(name, data)
     result = audit_zip(path, resolve("psx"), dats)
     assert (result.status, result.game) == ("verified", match)
+
+
+def test_audit_platforms_only_lists_supported_files_in_audit_folders(tmp_path):
+    svc = _svc(tmp_path)
+    svc.store.update_settings({"platform_folders": {"snes": "Custom Nintendo"}})
+    for folder, filename in [
+        ("Custom Nintendo/subfolder", "Cart.SMC"),
+        ("gba", "Cart.gba"),
+        ("psx", "README.txt"),
+    ]:
+        path = svc.library / folder / filename
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"sample")
+    assert [item["slug"] for item in svc.audit_platforms()] == ["gba", "snes"]
+    (svc.library / "gba" / "Cart.gba").unlink()
+    assert [item["slug"] for item in svc.audit_platforms()] == ["snes"]

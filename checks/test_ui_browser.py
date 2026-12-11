@@ -172,7 +172,7 @@ def test_stats_layout_and_advanced_controls(page, origin):
     expect(toggle).to_have_attribute("aria-expanded", "true")
     expect(panel).to_be_visible()
     expect(panel.get_by_role("button", name="Audit", exact=True)).to_be_visible()
-    expect(panel.get_by_role("button", name="Preview safe renames")).to_be_visible()
+    expect(panel.get_by_role("button", name="Preview Safe Renames")).to_be_visible()
     initial_viewport = page.viewport_size
     if page.context.browser.browser_type.name == "webkit":
         for width, height in ((320, 568), (844, 390), (390, 844)):
@@ -182,7 +182,7 @@ def test_stats_layout_and_advanced_controls(page, origin):
             assert chart.evaluate("el => el.scrollWidth <= el.clientWidth + 1")
         page.set_viewport_size(initial_viewport)
     expect(page.locator("#rl-out")).to_be_empty()
-    page.get_by_role("button", name="Pick my next game").click()
+    page.get_by_role("button", name="Pick My Next Game").click()
     expect(page.locator("#rl-out")).to_contain_text("Sample Game")
     page.reload()
     expect(panel).to_be_visible()
@@ -265,8 +265,8 @@ def test_stats_resumes_running_maintenance(page, origin):
     expect(page.locator("#rn-out")).to_contain_text("Checking files")
     assert not fail_once
     finish = True
-    expect(page.locator("#au-out")).to_contain_text("4 scanned")
-    expect(page.locator("#rn-out")).to_contain_text("1 candidate file")
+    expect(page.locator("#au-out dl > div").filter(has_text="Scanned").locator("dd")).to_have_text("4")
+    expect(page.locator("#rn-out")).to_contain_text("Files Checked")
     audit_error = True
     page.goto(origin + "/#logs")
     page.goto(origin + "/#stats")
@@ -279,5 +279,88 @@ def test_stats_resumes_running_maintenance(page, origin):
     expect(retry).to_be_visible(timeout=11000)
     audit_offline = False
     retry.click()
-    expect(page.locator("#au-out")).to_contain_text("4 scanned")
+    expect(page.locator("#au-out dl > div").filter(has_text="Scanned").locator("dd")).to_have_text("4")
     assert starts == []
+
+
+def test_stats_audit_picker_and_approved_results(page, origin):
+    """Exercise the scannable-platform picker and compact maintenance results."""
+    audit_platforms = [
+        {"slug": "gba", "name": "Game Boy Advance"},
+        {"slug": "snes", "name": "Super Nintendo Entertainment System"},
+    ]
+    finished = False
+    posts = []
+    long_name = "VeryLongFilenameWithoutSpaces" * 6 + ".gba"
+    page.route(f"{origin}/api/v1/audit/platforms", lambda route: route.fulfill(json=audit_platforms))
+
+    def audit(route):
+        if route.request.method == "POST":
+            posts.append(route.request.post_data_json)
+        data = {"status": "never run"} if not posts else {
+            "status": "done" if finished else "running", "platform": "gba",
+            "scanned": 48 if finished else 24, "verified": 42, "bad": 2, "unknown": 4,
+            "archive_skipped": 1, "bad_files": [{"file": long_name, "detail": "Checksum mismatch"}],
+            "duplicates": [{"file": long_name, "same_as": "Existing.gba", "size": 12 * 1024 * 1024}],
+        }
+        route.fulfill(json=data)
+
+    page.route(f"{origin}/api/v1/audit", audit)
+    page.route(f"{origin}/api/v1/audit/quarantine", lambda route: route.fulfill(json={
+        "manifests": [{"manifest_id": "fixture", "entries": [
+            {"id": "old", "original": "Old Copy.gba", "status": "quarantined"}]}]}))
+    page.route(f"{origin}/api/v1/audit/renames", lambda route: route.fulfill(json={
+        "preview": {"platform": "gba", "status": "done", "offset": 0, "scanned": 2,
+                    "eligible": 1, "blocked": 1,
+                    "entries": [{"file": "subfolder/" + long_name, "target": long_name, "eligible": True},
+                                {"file": "Skipped.gba", "reason": "No exact DAT match", "eligible": False}]},
+        "manifests": []}))
+    page.goto(origin + "/#stats")
+    toggle = page.locator("#stats-advanced-toggle")
+    toggle.click()
+    picker = page.get_by_role("textbox", name="Audit platform")
+    expect(picker).to_have_attribute("placeholder", "Select a Platform")
+    audit_button = page.get_by_role("button", name="Audit", exact=True)
+    expect(audit_button).to_be_disabled()
+    picker.press("ArrowDown")
+    expect(page.locator("#au-plat + .rp-selector .rp-opt")).to_have_text(
+        ["Game Boy Advance", "Super Nintendo Entertainment System"])
+    picker.press("ArrowDown")
+    picker.press("Enter")
+    expect(audit_button).to_be_enabled()
+    audit_button.click()
+    expect(page.locator("#au-out .update-check-icon")).to_have_attribute("data-state", "checking")
+    expect(page.locator("#au-out")).to_contain_text("24 scanned")
+    expect(audit_button).to_be_disabled()
+    assert posts == [{"platform": "gba"}]
+    finished = True
+    expect(page.locator("#au-out")).to_contain_text("Audit complete")
+    expect(audit_button).to_be_enabled()
+    expect(page.locator("#stats-exact-duplicates")).to_contain_text("12 MiB in duplicates")
+    expect(page.get_by_role("heading", name="Quarantined Files")).to_be_visible()
+    page.locator("#stats-bad-dumps summary").click()
+    expect(page.get_by_text("Checksum mismatch")).to_be_visible()
+    page.locator("#stats-exact-duplicates input").check()
+    expect(page.get_by_role("button", name="Quarantine Selected (1)")).to_be_enabled()
+    page.locator("#rn-list input").check()
+    expect(page.get_by_role("button", name="Rename Selected (1)")).to_be_enabled()
+    if page.context.browser.browser_type.name == "webkit":
+        for width, height in ((320, 568), (390, 844), (844, 390)):
+            page.set_viewport_size({"width": width, "height": height})
+            assert_shell_fits(page, "stats")
+            for selector in ("#stats-bad-dumps", "#stats-exact-duplicates", "#rn-list"):
+                assert page.locator(selector).evaluate("el => el.scrollWidth <= el.clientWidth + 1")
+    audit_platforms.clear()
+    toggle.click()
+    toggle.click()
+    expect(picker).to_have_attribute("placeholder", "No Platforms to Audit")
+    expect(picker).to_be_disabled()
+    expect(audit_button).to_be_disabled()
+    # Rename still offers platforms outside the primary audit root.
+    rename_picker = page.get_by_role("textbox", name="Rename platform")
+    rename_picker.press("ArrowDown")
+    expect(page.locator('#rn-plat + .rp-selector .rp-opt[data-value="psx"]')).to_be_visible()
+    rename_picker.press("Escape")
+    page.evaluate("loadI18n('de')")
+    expect(page.locator("#rn-out dt").filter(has_text="Vorgeschlagene Änderungen")).to_have_count(1)
+    expect(page.locator("#rn-out summary").filter(has_text="Vorgeschlagene Änderungen")).to_contain_text("1")

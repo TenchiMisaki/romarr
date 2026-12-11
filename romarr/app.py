@@ -43,7 +43,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager, suppress
 from copy import copy, deepcopy
 import logging
-from typing import NamedTuple
+from typing import Iterator, NamedTuple
 import os
 import platform as host_platform
 import socket
@@ -132,7 +132,7 @@ from .metadata import rawg_platforms
 from .openapi import spec as openapi_spec
 from .ops import (LogRing, RateLimiter, make_backup, read_backup,
                   render_metrics, to_csv)
-from .platforms import PLATFORMS, by_slug, resolve, romm_fs_slug
+from .platforms import PLATFORMS, Platform, by_slug, resolve, romm_fs_slug
 from .sso import ForwardAuth, trusted_peer
 from .totp import Totp
 from .playability import (
@@ -10732,6 +10732,33 @@ class ROMarr:
     _audit_state: dict = {}
     _audit_thread = None
 
+    @staticmethod
+    def _audit_files(root: Path, platform: Platform) -> Iterator[Path]:
+        """Yield the supported, regular files under an audit platform folder."""
+        from .audit_archive import ZIP_ARCHIVES
+        from .libraries import FolderLibrary
+
+        extensions = {
+            "." + ext.lower().lstrip(".")
+            for ext in (set(platform.extensions)
+                        | set(MANUAL_EXTENSIONS.get(platform.slug, ()))
+                        | set(FolderLibrary.ARCHIVES) | ZIP_ARCHIVES)
+        }
+        return (path for path in root.rglob("*")
+                if path.suffix.lower() in extensions
+                and not path.is_symlink() and path.is_file())
+
+    def audit_platforms(self) -> list[dict[str, str]]:
+        """List platforms with at least one file eligible for this audit."""
+        library_root = self.library
+        folders = self.platform_folders()
+        found = []
+        for platform in sorted(PLATFORMS, key=lambda item: item.name.casefold()):
+            root = platform_dir(library_root, platform, platform_folders=folders)
+            if next(self._audit_files(root, platform), None) is not None:
+                found.append({"slug": platform.slug, "name": platform.name})
+        return found
+
     def audit_library(self, platform_slug: str) -> dict:
         """Verify what is already on the shelf, one platform at a time.
 
@@ -10782,20 +10809,8 @@ class ROMarr:
             # so a re-audit after a cleanup does not leave netplay offering
             # dumps that are no longer on disk.
             self.hashes.clear_platform(platform.slug)
-            from .libraries import FolderLibrary
-            allowed_extensions = {
-                ext.lower() if ext.startswith(".") else f".{ext.lower()}"
-                for ext in (
-                    set(platform.extensions)
-                    | set(MANUAL_EXTENSIONS.get(platform.slug, ()))
-                    | set(FolderLibrary.ARCHIVES)
-                    | ZIP_ARCHIVES
-                )
-            }
             try:
-                files = [p for p in sorted(root.rglob("*"))
-                         if p.is_file() and not p.is_symlink()
-                         and p.suffix.lower() in allowed_extensions][:50_000]
+                files = sorted(self._audit_files(root, platform))[:50_000]
             except OSError as err:
                 state.update(status="failed", error=str(err))
                 return
@@ -15106,6 +15121,8 @@ def make_handler(service: ROMarr):
             if route.path == "/api/v1/ecosystem":
                 from .ecosystem import as_dict
                 return self._json(200, {"categories": as_dict()})
+            if route.path == "/api/v1/audit/platforms":
+                return self._json(200, service.audit_platforms())
             if route.path == "/api/v1/audit":
                 return self._json(200, dict(service._audit_state)
                                   or {"status": "never run"})
