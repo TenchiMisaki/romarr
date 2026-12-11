@@ -7341,13 +7341,17 @@ RENDER.stats=async()=>{
   const watchMaintenance=(url,paint,isRunning)=>{
     let generation=0,timer;
     const stop=()=>{clearTimeout(timer);return ++generation;};
-    const refresh=async(token=stop(),keepTrying=false)=>{
+    const refresh=async(token=stop(),failures=0)=>{
       if(!current()||token!==generation)return;
-      const data=await j(url,undefined,true).catch(()=>null);
+      const response=await fetch(url).catch(()=>null);
+      const data=response?.ok?await response.json().catch(()=>null):null;
       if(!current()||token!==generation)return;
-      if(data&&!data.error)paint(data);
-      const running=data&&!data.error?isRunning(data):keepTrying;
-      if(running)timer=setTimeout(()=>refresh(token,true),2000);
+      if(data&&!data.error){
+        paint(data);
+        if(isRunning(data))timer=setTimeout(()=>refresh(token),2000);
+      }else if(failures<3&&(!response||[500,502,503,504].includes(response.status))){
+        timer=setTimeout(()=>refresh(token,failures+1),2000);
+      }
     };
     return {stop,refresh};
   };
@@ -7355,6 +7359,7 @@ RENDER.stats=async()=>{
   const refreshQuarantine=async()=>{
     if(!current())return;
     const node=$('#au-quarantine');
+    if(!node)return;
     const q=await j('/api/v1/audit/quarantine',undefined,true).catch(()=>null);
     if(!current()||!q)return;
     const pending=(q.manifests||[]).flatMap(m=>
@@ -7440,6 +7445,7 @@ RENDER.stats=async()=>{
     const platform=$('#au-plat').value;
     if(!platform){toast('Select a platform');return;}
     const button=$('#au-go');
+    if(button.disabled)return;
     button.disabled=true;
     auditWatch.stop();
     const a=await j('/api/v1/audit',{method:'POST',
@@ -7454,7 +7460,7 @@ RENDER.stats=async()=>{
     }
     selectedDuplicateFiles.clear(); auditDuplicateOffset=0;
     paintAudit(a);
-    if(a.status==='running')auditWatch.refresh(undefined,true);
+    if(a.status==='running')auditWatch.refresh();
   };
 
   const rnOut=$('#rn-out'), rnJournals=$('#rn-journals');
@@ -7580,7 +7586,7 @@ RENDER.stats=async()=>{
       // Preserve the displayed journal while a new preview is running.
       rnOut.textContent='Checking files against the loaded DATs…';
     }
-    renameWatch.refresh(undefined,true);
+    renameWatch.refresh();
   };
   $('#rn-preview').onclick=()=>startRenamePreview(0);
 };

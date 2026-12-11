@@ -217,14 +217,23 @@ def test_stats_resumes_running_maintenance(page, origin):
     """Reopening Stats resumes audit and rename progress without another POST."""
     finish = False
     starts = []
+    fail_once = set()
 
     def audit(route):
         if route.request.method == "POST":
             starts.append("audit")
+        if "audit" in fail_once:
+            fail_once.remove("audit")
+            route.fulfill(status=503, json={"error": "Temporarily unavailable"})
+            return
         route.fulfill(json={"platform": "gba", "scanned": 4 if finish else 1,
                             "status": "done" if finish else "running"})
 
     def rename(route):
+        if "rename" in fail_once:
+            fail_once.remove("rename")
+            route.fulfill(status=503, json={"error": "Temporarily unavailable"})
+            return
         route.fulfill(json={"preview": {"platform": "gba",
                             "status": "done" if finish else "running",
                             "offset": 0, "scanned": 1 if finish else 0},
@@ -242,9 +251,11 @@ def test_stats_resumes_running_maintenance(page, origin):
     expect(page.locator("#au-out")).to_contain_text("1 scanned")
     expect(page.locator("#rn-out")).to_contain_text("Checking files")
     page.goto(origin + "/#logs")
+    fail_once.update(("audit", "rename"))
     page.goto(origin + "/#stats")
     expect(page.locator("#au-out")).to_contain_text("1 scanned")
     expect(page.locator("#rn-out")).to_contain_text("Checking files")
+    assert not fail_once
     finish = True
     expect(page.locator("#au-out")).to_contain_text("4 scanned")
     expect(page.locator("#rn-out")).to_contain_text("1 candidate file")
