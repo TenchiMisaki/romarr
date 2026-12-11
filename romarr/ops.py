@@ -263,11 +263,15 @@ def read_backup(payload) -> tuple[dict, str]:
     if not isinstance(settings, dict):
         raise ValueError("backup contains no settings")
     warning = ""
-    if not payload.get("contains_secrets"):
+    settings = _backup_settings(settings)
+    if payload.get("contains_secrets") is not True:
+        # Older backups contain blank placeholders. Removing these fields from
+        # the restore patch preserves the destination install's login and keys.
+        for key in SECRET_KEYS:
+            settings.pop(key, None)
         warning = ("This backup was taken without credentials. Download "
                    "clients, indexers and libraries will need their passwords "
                    "and API keys entered again.")
-    settings = _backup_settings(settings)
     if type(payload.get("version")) is int and payload["version"] == 1:
         from .store import normalize_legacy_update_toggles
 
