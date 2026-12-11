@@ -602,7 +602,7 @@ pending.then(()=>console.log(JSON.stringify(root.innerHTML)))
 def test_stats_and_status_share_verified_build_metadata():
     """Status shows the installed channel beside the version or build date."""
     source = ui.JS
-    assert "esc(statusVersionLabel(h.build,h.version,h.installed_channel))" in source
+    assert "esc(statusVersionLabel(h.build,h.version,h.installed_channel,h))" in source
     assert "installedBuildIdentity(build,data.running_version,nightlyRevision)" in source
     assert "installedBuildIdentity(build,runningVersion)" in source
     assert "up.running_version===s.version?up.build:null,s.version" in source
@@ -5523,3 +5523,24 @@ const setTimeout=callback=>callback();
         "reloads": int(outcome == "success"),
         "input": "",
     }
+
+
+def test_status_nightly_label_prefers_the_checked_installed_date():
+    """Use the Update date formatter, with provenance and revision fallbacks."""
+    date_helpers = ui.JS[ui.JS.index("const _parseUtc="):ui.JS.index("let PLATFORMS=")]
+    result = json.loads(_node(date_helpers + _helpers() + """
+const official={type:'development',source_ref:'refs/heads/main',
+  source_repository:'BlizzHacker/romarr',source_revision:'a'.repeat(40)};
+const checked={installed_build_date:'2026-12-01'};
+const committed={...official,source_committed_at:'2026-12-02'};
+console.log(JSON.stringify({
+  checked:statusVersionLabel(committed,'0.0.0+unknown','nightly',checked),
+  committed:statusVersionLabel(committed,'0.0.0+unknown','nightly',{}),
+  revision:statusVersionLabel(official,'0.0.0+unknown','nightly',{}),
+  expectedChecked:'Nightly · '+publicationBuildDate('2026-12-01').label,
+  expectedCommitted:'Nightly · '+publicationBuildDate('2026-12-02').label
+}));
+""", {}))
+    assert result["checked"] == result["expectedChecked"]
+    assert result["committed"] == result["expectedCommitted"]
+    assert result["revision"] == "Nightly · aaaaaaaa"

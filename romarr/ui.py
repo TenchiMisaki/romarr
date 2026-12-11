@@ -7166,20 +7166,25 @@ const buildDate=(value,stamp)=>{
   return {label:instant?formatDay(instant):formatDay(date,calendarDay),instant};
 };
 const publicationBuildDate=value=>buildDate(typeof value==='string'?value.slice(0,10):'',value);
+const installedBuildDate=(build,check)=>{
+  const checked=buildDate(check.installed_build_date,check.installed_build_at);
+  return checked.label==='—'
+    ?publicationBuildDate(hasUpdateBuildIdentity(build)?build.source_committed_at:''):checked;
+};
 const buildIdentityLine=(build,runningVersion)=>{
   const {known,type,label}=installedBuildIdentity(build,runningVersion);
   return '<p class="help">Build: <b>'+esc(label)+'</b>'
     +(known?' &middot; <code>'+esc(build.source_ref)+'</code>':'')
     +(type==='Release'?' &middot; <code>'+esc(build.source_revision.slice(0,8))+'</code>':'')+'</p>';
 };
-const statusVersionLabel=(build,runningVersion,installedChannel)=>{
+const statusVersionLabel=(build,runningVersion,installedChannel,check)=>{
   const channel=updateChannels.find(([id])=>id===installedChannel)?.[1];
   const {known,type,revision}=installedBuildIdentity(build,runningVersion);
   const version=type==='Release'?displayStableVersion(revision)
     :runningVersion&&runningVersion!=='0.0.0+unknown'&&build?.version_known!==false
       ?displayStableVersion(runningVersion):'';
   if(!channel)return version||'—';
-  const date=publicationBuildDate(known?build.source_committed_at:'').label;
+  const date=installedBuildDate(build,check).label;
   const detail=installedChannel==='stable'?version
     :date!=='—'?date:type==='Release'?version:known?build.source_revision.slice(0,8):'';
   return channel+(detail?' · '+detail:'');
@@ -9606,6 +9611,12 @@ RENDER.status=async()=>{
     return (host.includes(':')&&!host.startsWith('[')?'['+host+']':host)+':'+service.port;
   };
   const g=h.ggrequestz||{}, clamav=h.clamav||{}, retro=h.retroarch_nci||{}, moonlight=h.moonlight||{};
+  const retroActivity=retro.ok
+    ?retro.state==='playing'||retro.state==='paused'
+      ?(retro.state==='paused'?'Paused: ':'Playing: ')+(retro.game||'content')+(retro.system_id?' ('+retro.system_id+')':'')
+      :'Nothing loaded'
+    :retro.problem;
+  const retroDetails=[hostTarget(retro),retroActivity].filter(Boolean).join(' — ');
   const connectionRows=[
     row('Prowlarr',false,h.prowlarr_url,h.prowlarr?'Configured':'Not configured'),
     ...(h.clients||[]).map(c=>row(c.name,c.ok,c.url||c.save_path,
@@ -9620,7 +9631,7 @@ RENDER.status=async()=>{
     row('Stream server',false,h.stream_url,h.stream_url?'Configured':'Not configured'),
     row('ClamAV',clamav.ok,clamav.configured?clamav.address:'Enable in Media Management',
       clamav.configured?undefined:'Not configured'),
-    row('RetroArch (network commands)',retro.ok,retro.configured?hostTarget(retro):'Set RETROARCH_NCI_HOST',
+    row('RetroArch (network commands)',retro.ok,retro.configured?retroDetails:'Set RETROARCH_NCI_HOST',
       retro.configured?undefined:'Not configured'),
     row(moonlight.kind_label||'Moonlight host',moonlight.ok,hostTarget(moonlight),
       moonlight.configured?undefined:'Not configured'),
@@ -9630,7 +9641,7 @@ RENDER.status=async()=>{
     ${connectionRows.join('')}
     </tbody></table></div>
     <div class="card status-overview"><h3>About</h3><div class="status-metrics">
-      <div><b>${esc(statusVersionLabel(h.build,h.version,h.installed_channel))}</b><span>Version</span></div>
+      <div><b>${esc(statusVersionLabel(h.build,h.version,h.installed_channel,h))}</b><span>Version</span></div>
       <div><b>${h.platforms}</b><span>Platforms</span></div>
       <div id="status-dats"><b>${h.dats_loading?"…":(h.dats||0)}</b><span>${h.dats_loading?"Loading DATs…":"DATs loaded"}</span></div>
       <div id="status-dat-games"><b>${h.dat_games||0}</b><span>Games in DATs</span></div>
@@ -12471,9 +12482,7 @@ RENDER.update=async()=>{
     const comparable=verified||stableReleaseFound||check.last_success_channel===channel;
     const release=verified||stableReleaseFound?data.latest_version:check.last_success_version;
     const latestDateMatches=nightly&&check.last_success_channel===channel;
-    const committedDate=publicationBuildDate(known?build.source_committed_at:'');
-    const checkedInstalledDate=buildDate(check.installed_build_date,check.installed_build_at);
-    const installedDate=checkedInstalledDate.label==='—'?committedDate:checkedInstalledDate;
+    const installedDate=installedBuildDate(build,check);
     const previewCheck=previewBuild?data.preview_check:null;
     const installedPreviewDate=publicationBuildDate(previewCheck?.installed_at||build.source_committed_at);
     const newerPreview=previewCheck?.state==='available'&&validSha(previewCheck.latest_revision)
@@ -15324,7 +15333,10 @@ JS += r"""
       const toggle=document.getElementById(prefix+'-advanced-toggle');
       if(!panel||!toggle)continue;
       const label=adv?'Hide Advanced':'Show Advanced';
-      if(toggle.textContent!==label)toggle.textContent=label;
+      if(toggle.textContent!==t(label)||(toggle.firstChild?.__i18nEn??toggle.textContent)!==label){
+        toggle.textContent=label;
+        i18nEl(toggle);
+      }
       toggle.setAttribute('aria-expanded',String(adv));
       if(panel.hidden===adv){
         if(!adv&&panel.contains(document.activeElement))toggle.focus();
