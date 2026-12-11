@@ -5541,6 +5541,7 @@ console.log(JSON.stringify({
   expectedCommitted:'Nightly · '+publicationBuildDate('2026-12-02').label
 }));
 """, {}))
+    assert result["expectedChecked"] != result["expectedCommitted"]
     assert result["checked"] == result["expectedChecked"]
     assert result["committed"] == result["expectedCommitted"]
     assert result["revision"] == "Nightly · aaaaaaaa"
