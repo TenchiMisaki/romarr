@@ -218,6 +218,35 @@ DESCRIPTIONS: dict[str, tuple[str, str]] = {
     "/api/v1/arcade-punks/search": ("GET", "Search the public Arcade Punks catalogue through its ROM Hub plugin (q, limit). Each item carries the post link, where members download, and the pack parsed from its title: kind, front end, device, capacity, platform."),
     "/api/v1/arcade-punks/grab": ("POST", "Send one Arcade Punks NZB zip, .torrent, Mega or Rapidgator link to the client that can take it. Queued and imported like a grab when a platform is known; otherwise downloaded and recorded only."),
     "/api/v1/hub/fleet": ("GET", "Multi-device and network library sync profiles for ES-DE, RetroPie/ArcadePunks, Batocera, Argosy, Grout, Steam Deck, and RetroArch WebDAV (POST builds a 1G1R + gamelist.xml sync plan)."),
+    "/api/v1/plugins/builtin": ("GET", "Built-in plugins that ship with ROMarr (today: Handheld Sync, the RetroBridge workflow), with whether each is switched on, its credit and licence note."),
+    "/api/v1/plugins/builtin/toggle": ("POST", "Switch a built-in plugin on or off (`slug`, boolean `enabled`)."),
+    "/api/v1/handheld/status": ("GET", "Handheld Sync overview: whether it is on, its settings (no secrets), OS profiles, exclude templates, collection-builder templates and the current job. 404 while the plugin is off, like every /api/v1/handheld route."),
+    "/api/v1/handheld/presets": ("GET", "Saved projection and deploy presets (`kind` project-rom, project-bios, deploy-rom or deploy-bios to filter). Deploy presets say only whether a password is saved."),
+    "/api/v1/handheld/mappings": ("GET", "The OS folder mapping tables: name, ROM or BIOS, whether bundled or edited, and row count."),
+    "/api/v1/handheld/mapping": ("GET", "One mapping table's TSV text (`name`, e.g. roms-batocera)."),
+    "/api/v1/handheld/protected": ("GET", "The protected-folder packs: device folders Handheld Sync never writes to or deletes from."),
+    "/api/v1/handheld/job": ("GET", "The running or last Handheld Sync job, with progress and its result (plans, deploy summaries, tool output, audits), plus recent job history."),
+    "/api/v1/handheld/health": ("GET", "Eight checks: RomM 5.5.2 or newer, folder permissions, hardlinks on one filesystem, mapping tables, presets, arcade routing, built projections and rclone."),
+    "/api/v1/handheld/projections": ("GET", "Projection folders built so far and whether each has its inventory TSV."),
+    "/api/v1/handheld/inventory": ("GET", "The folder/file inventory TSV of one projection (`name`)."),
+    "/api/v1/handheld/settings": ("POST", "Save the projections folder (`projections_root`, must share a filesystem with the library), and optionally a RomM address (`romm_url`) and API token (`romm_api_token`, stored apart and never returned)."),
+    "/api/v1/handheld/presets/save": ("POST", "Save a preset (`kind`, `preset`, optional `previous_name` to rename). A deploy preset's `password` is obscured by rclone and stored apart from the preset."),
+    "/api/v1/handheld/presets/delete": ("POST", "Delete a preset (`kind`, `name`) and any password saved for it."),
+    "/api/v1/handheld/presets/copy": ("POST", "Copy a preset (`kind`, `name`, `new_name`, optional `to_kind`, `source`, `remote_path`), e.g. a ROM deploy into its BIOS twin."),
+    "/api/v1/handheld/presets/password": ("POST", "Set or clear (empty `password`) the SFTP password of a deploy preset (`kind`, `name`)."),
+    "/api/v1/handheld/mappings/save": ("POST", "Save a mapping table (`name` roms-* or bios-*, `text` as TSV). Unsafe folder names are refused."),
+    "/api/v1/handheld/mappings/delete": ("POST", "Delete a mapping table (`name`). A bundled table can be restored later."),
+    "/api/v1/handheld/mappings/restore": ("POST", "Put a bundled mapping table back to ROMarr's default (`name`)."),
+    "/api/v1/handheld/protected/save": ("POST", "Save the protected-folder packs (`text`)."),
+    "/api/v1/handheld/protected/restore": ("POST", "Put the protected-folder packs back to ROMarr's default."),
+    "/api/v1/handheld/project": ("POST", "Start a projection job (`name`, `kind` rom or bios, boolean `apply`). Without apply it is a dry run listing adds, updates and deletes; with it ROMs are hardlinked and BIOS files downloaded and MD5-checked. 409 while another job runs."),
+    "/api/v1/handheld/deploy": ("POST", "Push a projection to a handheld over SFTP with rclone (`kind` deploy-rom or deploy-bios, `name`, `dry_run` true by default, optional `endpoint` lan or wan). ROMs sync with --delete-after and --max-delete; BIOS files are only copied."),
+    "/api/v1/handheld/deploy/test": ("POST", "Test a deploy preset's SFTP login: list the device folder, then make and remove a sentinel folder (`kind`, `name`, optional `endpoint`)."),
+    "/api/v1/handheld/tools": ("POST", "Run a curation tool on the RomM catalogue (`tool` export, setops, build-preview, build-create, import-preview or import-create). The two create tools make a new RomM collection and need a token with collections.write."),
+    "/api/v1/handheld/audit": ("POST", "Run an audit (`audit` coverage, arcade, duplicates, hygiene or arcade-sources). Read-only."),
+    "/api/v1/handheld/job/cancel": ("POST", "Ask the running job to stop at the next file."),
+    "/api/v1/handheld/job/reset": ("POST", "Forget a job that never finished so a new one can start."),
+    "/api/v1/handheld/purge": ("POST", "Remove left-over temporary files in the projections folder and clear job history."),
     "/api/v1/chat": ("POST", "Send one message to the built-in chat agent and stream its reply as NDJSON events (text, tool_call, tool_result, confirm, notice, error, done). Refused while the agent is disabled."),
     "/api/v1/chat/confirm": ("POST", "Approve or decline one action the chat agent proposed (`id`, boolean `approve`), then stream the rest of the reply as NDJSON. Single-use; only the user the action was proposed to can answer it."),
     "/api/v1/chat/config": ("GET", "Chat agent settings: enabled, provider (ollama, openai, anthropic), base URL, model, tool mode and limits. The API key is never returned, only whether one is saved (POST saves)."),
@@ -343,14 +372,17 @@ DESCRIPTIONS: dict[str, tuple[str, str]] = {
     "/api/v1/queue/action": ("POST", "Act on one queue row by index: retry "
                                      "re-runs the request, remove forgets it; resume-retained explicitly resumes an owned retained collection."),
     "/api/v1/queue/clear": ("POST", "Empty the queue, or only the rows in "
-                                    "{state} (e.g. failed)."),
+                                    "{state} (e.g. failed or imported)."),
     "/api/v1/backlog/journal": ("GET", "A game's play journal and screenshots (?title=&platform= or ?game_key=): dated sessions newest first, each with minutes and a note, and the screenshot list."),
     "/api/v1/backlog/journal/delete": ("POST", "Delete one play journal entry ({id})."),
     "/api/v1/backlog/screenshot": ("GET", "One uploaded screenshot's image (?id=), served with the type its bytes prove."),
     "/api/v1/backlog/screenshot/delete": ("POST", "Delete one uploaded screenshot ({id})."),
-    "/api/v1/lancache/prefill": ("GET", "LanCache prefill: whether SteamPrefill is set up, the mode and OS it runs with, and the last run (running, exit code, the end of its output)."),
+    "/api/v1/lancache/prefill": ("GET", "LanCache prefill: which prefill programs (SteamPrefill, EpicPrefill, BattleNetPrefill) are set up, the mode, OS and schedule they run with, and the last run (running, exit code, the end of its output)."),
+    "/api/v1/lancache/check": ("GET", "Whether Steam on this network would use the LanCache: resolves lancache.steamcontent.com and compares it with lancache_address (or any private address when that is blank)."),
     "/api/v1/i18n": ("GET", "The web UI's translated strings: the chosen language (?lang=, else the ui_language setting, else Accept-Language, else English), the languages ROMarr has and their strings, keyed by the English text."),
+    "/api/v1/game/trending-mods": ("GET", "The mods trending on Nexus Mods for a game (?title=), when nexus_mods_api_key is set: name, summary, author, endorsements and link for up to ten mods, and the game's trending page. Cached for six hours."),
     "/api/v1/game/time-to-beat": ("GET", "How long a game takes to beat (?title=), from IGDB when it is configured: seconds to finish hastily, normally and completely, and how many players reported. Cached for a week."),
+    "/api/v1/themes": ("GET", "Web UI themes: the built-in and community themes shipped with ROMarr and the user's own (at most 50), each with an id, name, author, description, base mode (dark, light or sepia), corner radius (sharp, default or round) and one #rrggbb colour per token; plus the token list, bases and radii the format allows."),
     "/api/v1/discover/saved": ("GET", "Saved Discover filters: each has a name, mode (library or web), shelf, genre, platform, sort and search text. At most 20."),
     "/api/v1/discover/scene": ("GET", "Latest scene game and console releases from xREL.to (?limit=1-100, ?refresh=1), cached for 30 minutes. Each row has the release name, group, pre time, game title, platform when the name declares one, and whether the library already owns it."),
     "/api/v1/discover/platform": ("GET", "Browse one platform's catalogue: "
@@ -444,6 +476,21 @@ DESCRIPTIONS: dict[str, tuple[str, str]] = {
                                          "and recent P2P friend transfers."),
     "/api/v1/friends/transfers/cancel": ("POST", "Cancel one or all active/queued "
                                                  "P2P friend transfers."),
+    "/api/v1/friends/transfers/retry": ("POST", "Retry a failed P2P friend transfer, "
+                                                "resuming from the files already received."),
+    "/api/v1/friends/emulators": ("GET", "List the emulator packages a linked ROMarr "
+                                         "shares, marked installed and fitting this computer."),
+    "/api/v1/friends/emulators/install": ("POST", "Copy one (or every missing) emulator package "
+                                                  "from a linked ROMarr, verify it and install it here."),
+    "/api/v1/friends/emulators/source": ("POST", "Choose the linked ROMarr that missing emulators "
+                                                 "and BIOS are copied from, and whether copied games "
+                                                 "are set up ready to play."),
+    "/api/v1/peer/emulators-folder": ("POST", "Choose this server's emulators folder shared "
+                                              "with friends allowed to install emulators."),
+    "/api/v1/peer/bios-folder": ("POST", "Choose the BIOS folder, such as a network share with "
+                                         "one folder per platform. Missing BIOS files are copied "
+                                         "from it when a system is set up, and it is shared with "
+                                         "friends allowed emulators and BIOS."),
     "/api/v1/ecosystem": ("GET", "The projects ROMarr stands on: library "
                                  "servers, players, indexers, DAT databases "
                                  "-- repo, site and install command for each."),
@@ -558,6 +605,8 @@ DESCRIPTIONS: dict[str, tuple[str, str]] = {
     "/api/v1/library/schema": ("GET", "Library backend types and their fields."),
     "/api/v1/library/config": ("GET", "One library's stored configuration."),
     "/api/v1/library/test": ("POST", "Test one library server."),
+    "/api/v1/library/scrape": ("POST", "Box art and metadata for a Folder or RetroBat library (`library` = its id). Without `apply` it previews from disk and spends no provider quota; with `apply` it starts a background run (`limit` games, default 200) that never overwrites existing media or gamelist fields."),
+    "/api/v1/library/scrape/status": ("GET", "Progress of the current or last media scrape."),
     "/api/v1/backlog": ("GET", "List play-status backlog entries and counts."),
     "/api/v1/backlog/roulette": ("GET", "Spin Backlog Roulette to pick a random unplayed game from the library."),
     "/api/v1/pc-intel": ("GET", "Zero-key ProtonDB and PCGamingWiki lookup links for a game title."),
@@ -599,6 +648,10 @@ def served_routes(source: str | None = None) -> set[str]:
         # Cloud storage dispatches through cloud_routes, which lists its paths.
         from .cloud_routes import GET_PATHS, POST_PATHS
         found.update(GET_PATHS + POST_PATHS)
+    if 'route.path.startswith("/api/v1/handheld/")' in source:
+        # Handheld Sync dispatches through handheld_routes, which lists its paths.
+        from .handheld_routes import GET_PATHS as HANDHELD_GET, POST_PATHS as HANDHELD_POST
+        found.update(HANDHELD_GET + HANDHELD_POST)
     return found
 
 
@@ -687,7 +740,9 @@ def spec(version: str = "0.0.0", *, base_url: str = "") -> dict:
     paths["/api/v1/backlog/screenshot"].update(_operation(
         "/api/v1/backlog/screenshot", "POST", "Upload a screenshot for a game: {title, platform} or {game_key}, caption, and data as base64 PNG, JPEG, WebP or GIF of at most 8 MB."))
     paths["/api/v1/lancache/prefill"].update(_operation(
-        "/api/v1/lancache/prefill", "POST", "Start one SteamPrefill run in the background with the saved mode and OS ({dry_run: true} returns the command without running it). 400 when SteamPrefill is not set up, 409 while a run is going."))
+        "/api/v1/lancache/prefill", "POST", "Start a prefill run in the background with the saved mode and OS: {provider: steam|epic|battlenet|all}, where all runs every configured program in turn ({dry_run: true} returns the commands without running them). 400 when the program is not set up, 409 while a run is going."))
+    paths["/api/v1/themes"].update(_operation(
+        "/api/v1/themes", "POST", "Save a theme of your own, replacing one with the same id ({theme}); check one without saving ({theme, check: true}); or delete one ({id, delete: true}). A theme holds only colours, a base mode and a radius name, and text must clear WCAG contrast; a refused theme returns 400 with every problem listed."))
     paths["/api/v1/discover/saved"].update(_operation(
         "/api/v1/discover/saved", "POST", "Save a Discover filter under a name, replacing one of the same name ({name, filter}), or delete one ({name, delete: true}). Returns the new list."))
     paths["/api/v1/queue/import-plan"].update(_operation(

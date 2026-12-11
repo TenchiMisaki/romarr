@@ -204,6 +204,10 @@ class QueueItem:
     # from the later of this and `at`, so a torrent that sat in the queue
     # past the timeout still gets the whole timeout to start once it leaves.
     waited_at: str = ""
+    # When this row finished importing, so finished rows can be cleared from
+    # the queue after a set time (#548). Empty on rows imported before this
+    # field existed; those age from `at`.
+    imported_at: str = ""
 
 
 @dataclass
@@ -274,6 +278,13 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     # The built-in chat agent (romarr/chat_agent.py): provider, model and a
     # masked API key. Written only through /api/v1/chat/config.
     "chat_agent": {},
+    # Built-in plugins (romarr/builtin_plugins.py): slug -> on/off. Written
+    # through /api/v1/plugins/builtin/toggle.
+    "builtin_plugins": {},
+    # Handheld Sync (romarr/handheld_sync.py): projections folder and an
+    # optional RomM address. Its passwords and tokens live in a 0600 file
+    # beside romarr.json, never here.
+    "handheld_sync": {},
     "soundtrack_sources": "zophar,archive",
     "music_library_root": "",
     # How a friend's server reaches this one, e.g. https://romarr.example.com.
@@ -385,6 +396,8 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "lancache_prefill_interval_hours": 0,  # 0 = manual only
     "lancache_prefill_mode": "selected",
     "lancache_prefill_os": "windows",
+    "nexus_mods_api_key": "",  # nexus_mods.py: the user's own key; "" turns trending mods off
+    "lancache_address": "",   # lancache.py: the cache's IP, for the DNS check; "" = any private address
     "game_package_folders": True,   # RomM libraries: base/update/DLC in <Title>/, update/, dlc/
     "retain_downloads_after_import": True,
     "overwrite_existing": False,
@@ -431,6 +444,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     # never resurrects a title that was acquired and fulfilled.
     "import_lists": [],
     "discover_saved_filters": [],   # see discover_saved.py
+    "custom_themes": [],            # see ui_themes.py
     "owned_devices": [],
     "list_sync_interval_hours": 6,
     # Download clients and indexers, each a list of stored configurations.
@@ -468,6 +482,9 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     # When on, retired/blocklisted failed downloads are removed from the
     # Activity queue automatically once logged to History and returned to Wanted.
     "auto_clear_failed_queue": True,
+    # Hours an imported row stays in the queue before it is cleared
+    # automatically (#548). 0 keeps imported rows until cleared by hand.
+    "auto_clear_imported_queue_hours": 0,
     # How long a grabbed download may sit without finishing before it counts
     # as stalled, in minutes. 0 disables stall detection entirely, leaving
     # only outright failures to be retired. Generous by default: a large disc
@@ -560,27 +577,47 @@ class Store:
         except ValueError:
             return self.MAX_QUEUE
 
-    def _trim_queue_locked(self, *, allow_active: bool = True) -> None:
+    #: Rows that are finished with; anything else is still being worked on.
+    TERMINAL_QUEUE_STATES = ("failed", "import-failed", "imported")
+
+    @property
+    def queue_active(self) -> int:
+        """Rows still downloading, waiting or awaiting import."""
+        with self._lock:
+            return sum(1 for q in self.queue if q.state not in self.TERMINAL_QUEUE_STATES)
+
+    @property
+    def queue_room(self) -> int:
+        """How many more downloads fit under the queue cap."""
+        return max(0, self.queue_limit - self.queue_active)
+
+    def _trim_queue_locked(self, *, allow_active: bool = False) -> None:
+        """Bring the queue down to the cap by dropping finished rows only.
+
+        Failed rows go first, then imported ones, oldest first. A row that is
+        still downloading is never dropped: it is the only record of which
+        game a finished download belongs to, and dropping it left finished
+        downloads in the client that nothing ever imported, an invisible
+        backlog once a large collection set filled the queue. Grabs that
+        respect the cap (collection sets) wait for room instead.
+        """
         limit = self.queue_limit
         excess = len(self.queue) - limit
         if excess <= 0:
             return
-        # Trim oldest failed rows first so stale failures never evict active downloads.
-        failed_states = {"failed", "import-failed"}
         drop_indices: set[int] = set()
-        for idx, row in enumerate(self.queue):
-            if len(drop_indices) >= excess:
-                break
-            if row.state in failed_states:
-                drop_indices.add(idx)
-        if allow_active and len(drop_indices) < excess:
-            for idx in range(len(self.queue)):
+        for states in (("failed", "import-failed"), ("imported",)):
+            for idx, row in enumerate(self.queue):
                 if len(drop_indices) >= excess:
                     break
-                if idx not in drop_indices:
+                if row.state in states:
                     drop_indices.add(idx)
         if drop_indices:
             self.queue = [row for idx, row in enumerate(self.queue) if idx not in drop_indices]
+        # Last resort so the file can never grow without bound: past the
+        # hard ceiling, the oldest rows go whatever their state.
+        if len(self.queue) > self.MAX_QUEUE_LIMIT:
+            self.queue = self.queue[-self.MAX_QUEUE_LIMIT:]
 
     def __init__(self, path: str | Path):
         self.path = Path(path)
@@ -1191,6 +1228,15 @@ class Store:
             patch = dict(patch, plugin_hosts=", ".join(parse_hosts(patch["plugin_hosts"])))
         if "max_queue" in patch:
             patch = dict(patch, max_queue=self.parse_max_queue(patch["max_queue"]))
+        if "auto_clear_imported_queue_hours" in patch:
+            raw_hours = patch["auto_clear_imported_queue_hours"]
+            try:
+                hours = int(raw_hours if raw_hours not in (None, "") else 0)
+            except (TypeError, ValueError):
+                raise ValueError("auto_clear_imported_queue_hours must be a whole number of hours") from None
+            if not 0 <= hours <= 8760:
+                raise ValueError("auto_clear_imported_queue_hours must be between 0 and 8760")
+            patch = dict(patch, auto_clear_imported_queue_hours=hours)
         if "ui_language" in patch:
             from . import i18n
             value = str(patch["ui_language"] or "").strip().lower()
@@ -1218,6 +1264,14 @@ class Store:
                     from .lancache import validate_program
                     validate_program(path, prov)
                 patch = dict(patch, **{key: path})
+        if "nexus_mods_api_key" in patch:
+            key = str(patch["nexus_mods_api_key"] or "").strip()
+            if len(key) > 512 or any(c.isspace() or not c.isprintable() for c in key):
+                raise ValueError("nexus_mods_api_key must be the API key from your Nexus Mods account")
+            patch = dict(patch, nexus_mods_api_key=key)
+        if "lancache_address" in patch:
+            from .lancache import parse_address
+            patch = dict(patch, lancache_address=parse_address(patch["lancache_address"]))
         if "lancache_prefill_interval_hours" in patch:
             raw_hrs = patch["lancache_prefill_interval_hours"]
             if raw_hrs in (None, ""):
@@ -1256,7 +1310,7 @@ class Store:
                 if key in DEFAULT_SETTINGS:
                     self.settings[key] = mapping if key == "dat_catalog_platforms" else value
             if "max_queue" in patch:
-                self._trim_queue_locked(allow_active=False)
+                self._trim_queue_locked()
             out = dict(self.settings)
         self.save()
         return out

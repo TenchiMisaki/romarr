@@ -70,7 +70,7 @@ Quarantine is reversible storage; it is not permanent deletion. Keep the quarant
 
 For Gaseous, use the appropriate import directory or its background library scan. A reachable server and a successful file copy do not prove that its catalogue has refreshed; check the backend's task/scan result.
 
-The **folder** destination needs only a path. Frontends such as ES-DE, Batocera and EmuDeck still have their own expected directory names and emulator configuration. Check a small import before adopting a whole collection.
+The **folder** destination needs only a path. Frontends such as ES-DE, Batocera and EmuDeck still have their own expected directory names and emulator configuration. Check a small import before adopting a whole collection. A folder or RetroBat library can also get box art and gamelist metadata on disk; see [Box art for folder libraries](FOLDER-MEDIA.md).
 
 Genesis imports use the RomM filesystem slug `genesis`. Existing `genesis-slash-megadrive` folders are not moved automatically; keep an explicit mapping or plan a migration.
 
@@ -119,6 +119,10 @@ CAPTCHAs, access challenges and blocked downloads can stop a fetch. The client r
 
 Connect Google Drive, OneDrive, Dropbox, MEGA, Box, pCloud, S3/B2/Wasabi/R2 and every other provider rclone supports, or use the built-in Google Drive and OneDrive clients. Jobs back up, mirror or offload library folders, import from a cloud folder or a Google Drive share link, and back up ROMarr's settings; an rclone mount can be a library root. Rapidgator and 1fichier premium accounts fetch those hosts' links, and MultiUp links are split into their mirrors. See [Cloud storage](CLOUD-STORAGE.md).
 
+## Handheld Sync
+
+A built-in plugin, off until you switch it on in **Hub → Handheld Sync**. It builds a folder per handheld OS from RomM (ROMs hardlinked, BIOS files downloaded and MD5-checked), pushes it to the device over SFTP with rclone, and adds RomM collection tools and catalogue audits. The workflow comes from [RetroBridge](https://github.com/gerpy/retrobridge) by Tokumeino, rewritten for ROMarr. See [Handheld Sync](HANDHELD-SYNC.md).
+
 ## Notifications
 
 ![Notification providers in Settings -> Connections](img/connect.png)
@@ -165,6 +169,7 @@ Release grabs use the ID returned by search so clients do not need indexer downl
 
 - [ROM Hub plugins](PLUGINS.md)
 - [Federation protocol](FEDERATION-PROTOCOL.md)
+- [Copy games between your own ROMarrs, and with friends](LINKED-DEVICES.md)
 - [Dated test evidence and known gaps](PROOF.md)
 - [Roadmap and community requests](../ROADMAP.md)
 

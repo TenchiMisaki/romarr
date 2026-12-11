@@ -26,6 +26,8 @@ import struct
 import zlib
 from functools import lru_cache
 
+from . import ui_themes
+
 CSS = """
 *{box-sizing:border-box;margin:0;padding:0}
 
@@ -253,6 +255,44 @@ a:hover{text-decoration:underline;text-underline-offset:2px}
 .pcard:hover{border-color:var(--accent-line);transform:translateY(-2px);
   box-shadow:var(--shadow-2)}
 .pcard.installed{border-left:3px solid var(--ok)}
+/* ---- themes page ---- */
+.thm-pack{display:flex;align-items:center;gap:8px;margin:-4px 2px 10px;font-size:11.5px}
+#theme-pack-name{font-weight:600;color:var(--fg);flex:1;min-width:0;overflow:hidden;
+  text-overflow:ellipsis;white-space:nowrap}
+#theme-gallery-link{margin-left:auto;white-space:nowrap}
+.theme-card.on{border-color:var(--accent-line);box-shadow:var(--ring)}
+/* The preview paints with the theme's own colours through --tp-* properties,
+   scoped to this box, so the gallery can show every theme at once without
+   any of them touching the page around it. */
+.theme-prev{display:flex;height:92px;border-radius:var(--r-sm);overflow:hidden;
+  border:1px solid var(--tp-line);background:var(--tp-bg)}
+.tp-rail{width:28%;background:var(--tp-rail);padding:8px 6px;display:flex;
+  flex-direction:column;gap:6px;border-right:1px solid var(--tp-line)}
+.tp-rail i{display:block;height:7px;border-radius:4px;background:var(--tp-fg-2);opacity:.45}
+.tp-rail i.on{background:var(--tp-accent);opacity:1}
+.tp-main{flex:1;padding:10px}
+.tp-card{background:var(--tp-surface);border:1px solid var(--tp-line);border-radius:6px;
+  padding:8px;display:flex;flex-direction:column;gap:5px;height:100%}
+.tp-card b{display:block;height:8px;width:55%;border-radius:4px;background:var(--tp-fg)}
+.tp-card span{display:block;height:6px;width:85%;border-radius:3px;background:var(--tp-fg-2);opacity:.7}
+.tp-card span.short{width:60%;background:var(--tp-dim)}
+.tp-row{display:flex;gap:5px;margin-top:auto;align-items:center}
+.tp-row em{display:block;width:34px;height:12px;border-radius:4px;background:var(--tp-accent)}
+.tp-row u{display:block;width:8px;height:8px;border-radius:50%;background:var(--tp-ok)}
+.tp-row u.bad{background:var(--tp-bad)}
+.theme-ed-meta{display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));
+  gap:10px;margin:6px 0 14px}
+.theme-ed-meta label{display:flex;flex-direction:column;gap:4px;font-size:12px;
+  font-weight:600;color:var(--fg-2)}
+.theme-ed-meta label.wide{grid-column:1/-1}
+.theme-ed-colours{display:grid;grid-template-columns:repeat(auto-fill,minmax(190px,1fr));gap:8px}
+.theme-ed-col{display:flex;align-items:center;gap:9px;padding:6px 8px;
+  border:1px solid var(--line-soft);border-radius:var(--r-sm);background:var(--surface-2)}
+.theme-ed-col input[type=color]{width:34px;height:28px;padding:0;border:1px solid var(--line);
+  border-radius:6px;background:none;cursor:pointer;flex:none}
+.theme-ed-col span{display:flex;flex-direction:column;font-size:12.5px;line-height:1.3}
+.theme-ed-col small{color:var(--dim);font-size:11px;font-family:monospace}
+.theme-problems{margin:10px 0 0 18px;color:var(--bad);font-size:12.5px;line-height:1.5}
 .pcard h4{font-size:14px;font-weight:650;display:flex;align-items:center;
   gap:8px;margin:0;letter-spacing:-.01em}
 .pcard .by{color:var(--dim);font-size:11px;font-weight:400}
@@ -1044,10 +1084,50 @@ ACCENTS = [
 THEME_BOOT = r"""
 (function(){
   var MODES=['dark','light','sepia'], KEY='romarr.theme', AKEY='romarr.accent',
-      FALLBACK='ACCENT_FALLBACK', root=document.documentElement;
+      FALLBACK='ACCENT_FALLBACK', root=document.documentElement,
+      PKEY='romarr.themePack', TOKENS=THEME_TOKENS, RADII=THEME_RADII;
 
   function store(k,v){ try{ localStorage.setItem(k,v); }catch(e){} }
   function recall(k){ try{ return localStorage.getItem(k); }catch(e){ return null; } }
+  function forget(k){ try{ localStorage.removeItem(k); }catch(e){} }
+
+  /* A theme pack is data from a stranger even after the server checked it:
+     localStorage is writable by anything on this origin, so every value is
+     checked again here, before it reaches a style property. Only #rrggbb
+     colours for known tokens and a radius name from the fixed list survive;
+     anything else and the whole pack is refused, never half applied. */
+  function cleanPack(p){
+    if(!p||typeof p!=='object'||MODES.indexOf(p.base)<0) return null;
+    var id=String(p.id||'');
+    if(!/^[a-z0-9][a-z0-9-]{1,39}$/.test(id)) return null;
+    var given=p.colors||{}, colours={};
+    for(var i=0;i<TOKENS.length;i++){
+      var v=String(given[TOKENS[i]]||'');
+      if(!/^#[0-9a-fA-F]{6}$/.test(v)) return null;
+      colours[TOKENS[i]]=v.toLowerCase();
+    }
+    var radius=Object.prototype.hasOwnProperty.call(RADII,p.radius)?p.radius:'default';
+    return {id:id,name:String(p.name||id).slice(0,40),base:p.base,
+            radius:radius,colors:colours};
+  }
+  function paintPack(p){
+    for(var i=0;i<TOKENS.length;i++)
+      if(TOKENS[i]!=='accent') root.style.removeProperty('--'+TOKENS[i]);
+    ['--r-sm','--r-md','--r-lg'].forEach(function(k){ root.style.removeProperty(k); });
+    if(!p){ root.removeAttribute('data-theme-pack'); return; }
+    for(var j=0;j<TOKENS.length;j++)
+      if(TOKENS[j]!=='accent') root.style.setProperty('--'+TOKENS[j],p.colors[TOKENS[j]]);
+    if(p.radius!=='default'){
+      var r=RADII[p.radius];
+      root.style.setProperty('--r-sm',r[0]);
+      root.style.setProperty('--r-md',r[1]);
+      root.style.setProperty('--r-lg',r[2]);
+    }
+    root.setAttribute('data-theme-pack',p.id);
+  }
+  function readPack(){
+    try{ return cleanPack(JSON.parse(recall(PKEY)||'null')); }catch(e){ return null; }
+  }
 
   function rgb(h){
     h=String(h||'').trim().replace('#','');
@@ -1130,6 +1210,11 @@ THEME_BOOT = r"""
   }
   var accent=recall(AKEY);
   if(!rgb(accent)) accent=FALLBACK;
+  // A chosen theme supplies the mode its colours were made for; the accent
+  // stays whatever was stored, so a swatch picked on top of a theme sticks.
+  var pack=readPack();
+  if(pack) mode=pack.base;
+  paintPack(pack);
   apply(mode,accent);
 
   var UKEY='romarr.uiMode';
@@ -1185,13 +1270,46 @@ THEME_BOOT = r"""
       try{ store(BKEY,JSON.stringify(next)); }catch(e){}
     },
     set:function(mode,accent){
+      // Picking a plain mode is leaving any theme: its colours would
+      // otherwise sit inline on top of the mode that was asked for.
+      if(MODES.indexOf(mode)>=0){ forget(PKEY); paintPack(null); }
       var m=MODES.indexOf(mode)>=0?mode:this.mode(),
           a=rgb(accent)?accent:this.accent();
       apply(m,a); store(KEY,m); store(AKEY,a);
+    },
+    pack:function(){ return readPack(); },
+    // Applies a theme and remembers it in this browser; null goes back to
+    // the plain mode underneath. False when the pack does not validate.
+    setPack:function(p){
+      if(p===null){
+        forget(PKEY); paintPack(null); apply(this.mode(),this.accent());
+        return true;
+      }
+      var c=cleanPack(p);
+      if(!c) return false;
+      store(PKEY,JSON.stringify(c)); store(KEY,c.base); store(AKEY,c.colors.accent);
+      paintPack(c); apply(c.base,c.colors.accent);
+      return true;
+    },
+    // The editor's live preview: painted, never stored, undone by
+    // endPreview() or by leaving the page.
+    preview:function(p){
+      var c=cleanPack(p);
+      if(!c) return false;
+      paintPack(c); apply(c.base,c.colors.accent);
+      return true;
+    },
+    endPreview:function(){
+      var c=readPack(), a=recall(AKEY);
+      paintPack(c);
+      apply(c?c.base:(MODES.indexOf(recall(KEY))>=0?recall(KEY):this.mode()),
+            rgb(a)?a:FALLBACK);
     }
   };
 })();
-""".replace("ACCENT_FALLBACK", ACCENTS[0][0])
+""".replace("ACCENT_FALLBACK", ACCENTS[0][0]).replace(
+    "THEME_TOKENS", json.dumps(list(ui_themes.TOKENS))).replace(
+    "THEME_RADII", json.dumps(ui_themes.RADII))
 
 
 def _theme_control_html() -> str:
@@ -1235,6 +1353,8 @@ def _theme_control_html() -> str:
         '<label class="thm thm-fallback"><input type="radio" id="fallback-mode-sepia" '
         'name="fallback-theme">Warm</label>'
         '</div>'
+        '<div class="thm-pack"><span id="theme-pack-name" hidden></span>'
+        '<a id="theme-gallery-link" href="#themes" data-page="themes">More themes…</a></div>'
         '<div class="thm-accents" role="group" aria-label="Accent colour">'
         + swatches + fallback_swatches +
         '<label class="sw pick" title="Any colour you like">'
@@ -1323,6 +1443,7 @@ NAV = [
         ('hub', 'Plugins', None),
         ('emulators', 'Emulators', None),
         ('portal', 'Library & Devices', None),
+        ('handheld', 'Handheld Sync', None),
         ('peers', 'Friends', None),
         ('ecosystem', 'Ecosystem', None),
         ('agents', 'AI Agents', None),
@@ -1330,6 +1451,7 @@ NAV = [
     ]),
     ('Settings', [
         ('general', 'General', None),
+        ('themes', 'Themes', None),
         ('media', 'Media Management', None),
         ('profiles', 'Profiles', None),
         ('indexers', 'Indexers', None),
@@ -1599,21 +1721,75 @@ function toast(msg){
 // back the English text when no translation exists.
 let I18N={language:'en',languages:{en:'English'},strings:{}};
 const t=s=>(I18N.strings&&I18N.strings[s])||s;
-function applyI18n(root=document){
-  for(const el of root.querySelectorAll('.navgroup .group-title, .navlinks .nav .lbl, [data-i18n]')){
-    const key=el.dataset.i18nKey||el.textContent;
-    el.dataset.i18nKey=key;
-    el.textContent=t(key);
+// Pages render English. Rather than wrap every template string, the
+// translator swaps UI text whose whole value is a catalog key: the direct
+// text of buttons, labels, headings, table headers, options, help lines,
+// empty states and toasts, plus placeholder, title and aria-label. Data
+// (table cells, tiles, game names) is never matched, and anything inside
+// [data-no-i18n] is left alone. The English is remembered, so switching
+// language, or back to English, re-translates in place.
+const I18N_TEXT='button,label,th,h1,h2,h3,h4,h5,summary,option,optgroup,legend,.help,.hint,.empty,.toast,.pill,.btn,.tab,.navgroup .group-title,.navlinks .nav .lbl,[data-i18n]';
+const I18N_ATTRS=['placeholder','title','aria-label'];
+let I18N_SEEN=false;
+function i18nNode(n){
+  const raw=n.nodeValue;
+  if(n.__i18nOut!==raw){n.__i18nEn=raw.trim(); if(!n.__i18nEn) return;}
+  const en=n.__i18nEn, out=t(en);
+  if(out===en&&n.__i18nOut===undefined) return;
+  const next=raw.replace(raw.trim(),out);
+  n.__i18nOut=next;
+  if(next!==raw) n.nodeValue=next;
+}
+function i18nEl(el){
+  if(el.closest('[data-no-i18n]')) return;
+  if(el.matches(I18N_TEXT))
+    for(const n of el.childNodes) if(n.nodeType===3) i18nNode(n);
+  for(const a of I18N_ATTRS){
+    if(!el.hasAttribute(a)) continue;
+    const memo=el.__i18nAttr||(el.__i18nAttr={}), cur=el.getAttribute(a);
+    if(!memo[a]||memo[a].out!==cur) memo[a]={en:cur.trim()};
+    const next=t(memo[a].en);
+    memo[a].out=next;
+    if(next!==cur) el.setAttribute(a,next);
   }
-  for(const el of root.querySelectorAll('[data-i18n-placeholder]'))
-    el.placeholder=t(el.dataset.i18nPlaceholder);
+  if(el.dataset.i18nPlaceholder) el.placeholder=t(el.dataset.i18nPlaceholder);
+}
+const I18N_QUERY=I18N_TEXT+','+I18N_ATTRS.map(a=>'['+a+']').join(',')+',[data-i18n-placeholder]';
+function applyI18n(root=document){
+  if(!I18N_SEEN&&!Object.keys(I18N.strings||{}).length) return;
+  I18N_SEEN=true;
+  const top=root.nodeType===1?root:document.body;
+  if(!top) return;
+  if(top.matches&&top.matches(I18N_QUERY)) i18nEl(top);
+  for(const el of top.querySelectorAll(I18N_QUERY)) i18nEl(el);
   document.documentElement.lang=I18N.language||'en';
+}
+let I18N_OBSERVER;
+function watchI18n(){
+  if(I18N_OBSERVER||typeof MutationObserver==='undefined'||!document.body) return;
+  I18N_OBSERVER=new MutationObserver(list=>{
+    if(!I18N_SEEN) return;
+    for(const m of list){
+      if(m.type==='characterData'){
+        const p=m.target.parentElement;
+        if(p&&p.matches(I18N_TEXT)&&!p.closest('[data-no-i18n]')) i18nNode(m.target);
+        continue;
+      }
+      for(const n of m.addedNodes){
+        if(n.nodeType===1) applyI18n(n);
+        else if(n.nodeType===3&&n.parentElement) i18nEl(n.parentElement);
+      }
+    }
+  });
+  I18N_OBSERVER.observe(document.body,{childList:true,subtree:true,characterData:true});
 }
 async function loadI18n(lang=''){
   try{
     I18N=await j('/api/v1/i18n'+(lang?'?lang='+encodeURIComponent(lang):''));
   }catch(_){return;}
+  document.documentElement.lang=I18N.language||'en';
   applyI18n();
+  watchI18n();
 }
 function sidebarSyncNav(page){
   const current = [...document.querySelectorAll('.nav[data-page]')]
@@ -1753,6 +1929,7 @@ function go(pageSpec){
   if(!Object.prototype.hasOwnProperty.call(RENDER,page)){page='library';pageSpec='library';ROUTE_ARGS=[];ROUTE_SPEC='library';}
   if(typeof RENDER!=='undefined'&&RENDER._queueTimer){clearInterval(RENDER._queueTimer);RENDER._queueTimer=null;}
   if(RENDER._libraryTimer){clearTimeout(RENDER._libraryTimer);RENDER._libraryTimer=null;}
+  if(activePage==='themes'&&page!=='themes'&&typeof ROMTHEME!=='undefined'&&ROMTHEME.endPreview) ROMTHEME.endPreview();
   activePage=page;
   ++pageVersion;
   metadataLookup?.abort();
@@ -1761,10 +1938,10 @@ function go(pageSpec){
   sidebarSyncNav(page==='game'?'library':page);
   const titles={soundtracks:'Soundtracks',switch:'Switch Updates & DLC',library:'Games',game:'Game',add:'Add New Game',search:'Interactive Search',
     missing:'Wanted — Missing',lists:'Import Lists',stats:'Statistics',
-    discover:'Discover',ecosystem:'The Ecosystem',peers:'Friends',
+    discover:'Discover',ecosystem:'The Ecosystem',peers:'Friends',handheld:'Handheld Sync',
     queue:'Queue',history:'History',media:'Media Management',profiles:'Profiles',
     indexers:'Indexers',clients:'Download Clients',libraries:'Libraries',
-    general:'General',
+    general:'General',themes:'Themes',
     status:'System Status',health:'Health',platforms:'Platforms',tasks:'Tasks',logs:'Logs',
     update:'Update',
     blocklist:'Blocklist',connections:'Connections',metadata:'Metadata',
@@ -3593,10 +3770,10 @@ RENDER.game=async()=>{
     ${cover?`<img src="${esc(cover)}" alt="${esc(d.title)} cover" referrerpolicy="no-referrer" width="120" loading="lazy" style="height:auto;max-width:100%">`:''}
     <p class="help">${d.in_library?'In your library':w?(w.monitored?'Monitored':'Wishlist'):'Not added'}</p>
     <p class="help" id="game-ttb" hidden></p>
-    ${d.title?`<p class="help" id="game-mods">Trending mods:
+    ${d.title?`<div id="game-mods"><p class="help">Mods:
       <a href="https://www.nexusmods.com/search/?gsearch=${encodeURIComponent(d.title)}" target="_blank" rel="noopener noreferrer">Nexus Mods ↗</a> ·
       <a href="https://gamebanana.com/search?_sSearchString=${encodeURIComponent(d.title)}" target="_blank" rel="noopener noreferrer">GameBanana ↗</a> ·
-      <a href="https://www.moddb.com/mods?filter=t&kw=${encodeURIComponent(d.title)}" target="_blank" rel="noopener noreferrer">ModDB ↗</a></p>`:''}
+      <a href="https://www.moddb.com/mods?filter=t&kw=${encodeURIComponent(d.title)}" target="_blank" rel="noopener noreferrer">ModDB ↗</a></p></div>`:''}
     ${offlineNote?`<p class="help" role="status">${esc(offlineNote)}</p>`:''}
     ${d.link_notice?`<p class="help" role="status" id="game-link-notice">${esc(d.link_notice)}</p>`:''}
     <div class="row">${d.romm_url?`<a class="btn" id="game-romm" target="_blank" rel="noopener noreferrer">Open in RomM</a>`:''}
@@ -3613,6 +3790,7 @@ RENDER.game=async()=>{
   wireOtherPlatforms(d,current);
   if(d.title)gameJournal(d,current);
   if(d.title)gameTimeToBeat(d,current);
+  if(d.title)gameTrendingMods(d,current);
   const romm=$('#game-romm');
   if(romm){const url=gameDetailURL(d.romm_url);if(url)romm.href=url;else romm.remove();}
   $('#game-notes').onclick=()=>shelfEditor({name:d.title,platform:it.platform||d.platform},d.meta||{});
@@ -3674,6 +3852,25 @@ async function gameTimeToBeat(d,current){
   if(!parts.length)return;
   el.textContent=`Time to beat: ${parts.join(' · ')} (IGDB${r.count?`, ${r.count} players`:''})`;
   el.hidden=false;
+}
+// Nexus Mods' trending mods for the game, after the page, when the user set
+// their own Nexus Mods key. Without one the search links stay as they are.
+function trendingModsHtml(r){
+  if(!r||!Array.isArray(r.mods)||!r.mods.length) return '';
+  const rows=r.mods.map(m=>`<li><a href="${esc(m.url)}" target="_blank" rel="noopener noreferrer">${esc(m.name)}</a>`
+    +(m.author?` <span class="help">by ${esc(m.author)}</span>`:'')
+    +(m.endorsements?` <span class="help">· ${esc(m.endorsements)} endorsements</span>`:'')
+    +(m.summary?`<div class="help">${esc(m.summary)}</div>`:'')+`</li>`).join('');
+  return `<h3>Trending mods</h3><ol style="margin:4px 0 6px 18px;padding:0">${rows}</ol>`
+    +(r.page?`<p class="help"><a href="${esc(r.page)}" target="_blank" rel="noopener noreferrer">More on Nexus Mods ↗</a></p>`:'');
+}
+async function gameTrendingMods(d,current){
+  const r=await j('/api/v1/game/trending-mods?title='+encodeURIComponent(d.title)).catch(()=>null);
+  const box=$('#game-mods');
+  if(!current()||!box||!r||!r.configured)return;
+  if(r.error){box.insertAdjacentHTML('beforeend',`<p class="help">${esc(r.error)}</p>`);return;}
+  const html=trendingModsHtml(r);
+  if(html) box.insertAdjacentHTML('afterbegin',html);
 }
 // Play journal and screenshots: dated sessions with a length and a note,
 // and the user's own screenshots. Keyed like the backlog, by platform and
@@ -4623,7 +4820,7 @@ RENDER.peers=async()=>{
   const list=d.peers||[];
   const hx=await j('/api/v1/hashes').catch(()=>({count:0}));
   const scopeLabel={none:'Nothing',platforms:'Named platforms only',
-    verified:'Verified dumps only',all:'Everything'};
+    verified:'Verified dumps only',libraries:'Chosen libraries only',all:'Everything'};
   const accessLabel={catalogue:'See titles only',stream:'Play here',
     fetch:'Download from me'};
   $('#page').innerHTML=`<div class="card">
@@ -4762,7 +4959,10 @@ RENDER.peers=async()=>{
         <div style="color:var(--dim);font-size:11.5px">${esc(p.url||'')}</div></td>
         <td>${esc(scopeLabel[p.scope]||p.scope)}${
           p.scope==='platforms'&&(p.platforms||[]).length
-            ?`<div style="color:var(--dim);font-size:11.5px">${esc(p.platforms.join(', '))}</div>`:''}</td>
+            ?`<div style="color:var(--dim);font-size:11.5px">${esc(p.platforms.join(', '))}</div>`:''}${
+          p.scope==='libraries'&&(p.libraries||[]).length
+            ?`<div style="color:var(--dim);font-size:11.5px">${esc(p.libraries.join(', '))}</div>`:''}${
+          p.share_emulators?' <span class="pill">emulators &amp; BIOS</span>':''}</td>
         <td>${p.access==='fetch'?'<span class="pill imported">Download from me</span>':esc(accessLabel[p.access]||p.access)}${
           p.delegate_users?' <span class="pill">their users too</span>':''}</td>
         <td>${p.confirmed?'<span class="pill imported">confirmed</span>'
@@ -4773,11 +4973,27 @@ RENDER.peers=async()=>{
                      +'so there is nowhere to call. Ask them to set their '
                      +'public URL and send a fresh invitation."'}
              >Browse &amp; Pull</button>
+            ${p.kind==='romm'?'':`<button data-pemu="${esc(p.peer_id)}">Emulators</button>`}
             <button data-pedit="${i}">Sharing</button>`
             :`<button data-pconfirm="${esc(p.peer_id)}">Confirm</button>`}
           <button data-prevoke="${esc(p.peer_id)}">Remove</button>
         </div></td></tr>`).join('')}</tbody></table>
+      <div class="row" style="gap:10px;align-items:center;flex-wrap:wrap;margin-top:10px;font-size:12px">
+        <label class="check" style="margin:0"><input type="checkbox" id="p-ready"${d.ready_to_play?' checked':''}>
+          <span>Set up the emulator for games I copy, so they are ready to play</span></label>
+        <span class="dim">${d.emulators_folder
+          ?`Emulators folder you can share: <code>${esc(d.emulators_folder)}</code>`
+          :'No <code>emulators</code> folder found beside your libraries to share.'}</span>
+      </div>
+      <div class="row" style="gap:8px;align-items:center;flex-wrap:wrap;margin-top:8px;font-size:12px">
+        <label for="p-bios" class="dim">BIOS folder</label>
+        <input type="text" id="p-bios" style="flex:1;min-width:240px" value="${esc(d.bios_folder_setting||'')}"
+          placeholder="${esc(d.bios_folder||'\\\\nas\\games\\bios  (one folder per platform)')}">
+        <button class="mini" id="p-bios-save">Save</button>
+        <span class="dim" id="p-bios-found">${d.bios_folder?'Using <code>'+esc(d.bios_folder)+'</code>':''}</span>
+      </div>
       <div id="p-transfers" style="margin-top:14px"></div>
+      <div id="p-emus"></div>
       <div id="p-shelf"></div></div>`
       :'<div class="empty">No friends yet. Invite someone, or paste an invitation they sent you.</div>'}`;
 
@@ -4937,6 +5153,25 @@ RENDER.peers=async()=>{
     sharingEditor(list[Number(b.dataset.pedit)]));
   document.querySelectorAll('[data-pbrowse]').forEach(b=>b.onclick=()=>
     friendShelf(b.dataset.pbrowse));
+  document.querySelectorAll('[data-pemu]').forEach(b=>b.onclick=()=>
+    friendEmulators(b.dataset.pemu, d.emulator_source));
+  const biosSave=$('#p-bios-save');
+  if(biosSave) biosSave.onclick=async()=>{
+    const r=await j('/api/v1/peer/bios-folder',{method:'POST',
+      headers:{'content-type':'application/json'},
+      body:JSON.stringify({path:$('#p-bios').value})});
+    if(r.ok){
+      $('#p-bios-found').innerHTML=r.folder?'Using <code>'+esc(r.folder)+'</code>':'No BIOS folder found';
+      toast('BIOS folder saved');
+    }else toast(r.error||'Could not use that folder');
+  };
+  const ready=$('#p-ready');
+  if(ready) ready.onchange=async()=>{
+    const r=await j('/api/v1/friends/emulators/source',{method:'POST',
+      headers:{'content-type':'application/json'},
+      body:JSON.stringify({ready_to_play:ready.checked})});
+    toast(r.ready_to_play?'Copied games will be set up ready to play':'Copied games are imported only');
+  };
 
   //: Poll while the background read is running, so the page shows it moving
   //: rather than looking stuck. Stops itself when the page changes.
@@ -5320,7 +5555,9 @@ async function refreshPeerTransfers(){
         :t.bytes_total?mb(t.bytes_total):'—'}</td>
       <td><span class="pill ${pillCls(t.state)}">${esc(t.state)}</span></td>
       <td>${['queued','downloading'].includes(t.state)
-        ?`<button class="mini" data-pxcancel="${esc(t.id)}">Cancel</button>`:''}</td>
+        ?`<button class="mini" data-pxcancel="${esc(t.id)}">Cancel</button>`
+        :['failed','cancelled'].includes(t.state)
+        ?`<button class="mini" data-pxretry="${esc(t.id)}">${t.resumable?'Resume':'Retry'}</button>`:''}</td>
     </tr>`).join('')}</tbody></table></div>`;
   const ref=$('#px-refresh'); if(ref) ref.onclick=refreshPeerTransfers;
   const call=$('#px-cancel-all');
@@ -5328,11 +5565,76 @@ async function refreshPeerTransfers(){
     await j('/api/v1/friends/transfers/cancel',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({all:true})});
     toast('Cancelled active P2P transfers'); refreshPeerTransfers();
   };
+  box.querySelectorAll('[data-pxretry]').forEach(b=>b.onclick=async()=>{
+    const r=await j('/api/v1/friends/transfers/retry',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({id:b.dataset.pxretry})});
+    if(r&&r.error) toast(r.error);
+    refreshPeerTransfers();
+  });
   box.querySelectorAll('[data-pxcancel]').forEach(b=>b.onclick=async()=>{
     await j('/api/v1/friends/transfers/cancel',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({id:b.dataset.pxcancel})});
     refreshPeerTransfers();
   });
   if(d.active>0) PEER_XFER_TIMER=setTimeout(refreshPeerTransfers,2000);
+}
+
+//: Emulators a linked ROMarr shares -- normally your own server's emulators
+//: folder. Installing one copies it, checks every file and writes the
+//: recommended settings, so a game copied next is ready to play.
+async function friendEmulators(peerId, source){
+  const box=$('#p-emus');
+  if(!box) return;
+  box.innerHTML='<div class="dim" style="margin-top:12px">Asking for their emulators…</div>';
+  const d=await j('/api/v1/friends/emulators?peer_id='+encodeURIComponent(peerId)).catch(()=>null);
+  if(!box.isConnected) return;
+  if(!d||!d.ok){
+    box.innerHTML=`<div class="panel panel-warn" style="margin-top:12px">${esc((d&&d.error)||'Could not read their emulators')}</div>`;
+    return;
+  }
+  const mb=n=>n>=1073741824?(n/1073741824).toFixed(2)+' GB':(n/1048576).toFixed(1)+' MB';
+  const rows=d.items||[];
+  box.innerHTML=`<div class="proof-bar" style="margin-top:12px">
+    <div class="row" style="justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px">
+      <b>Emulators from ${esc(d.friend)}</b>
+      <div class="row" style="gap:6px;flex-wrap:wrap">
+        <label class="check" style="margin:0;font-size:12px"><input type="checkbox" id="pe-source"${d.source?' checked':''}>
+          <span>Install missing emulators and BIOS from here first</span></label>
+        <button class="mini accent" id="pe-all">Install all missing</button>
+      </div>
+    </div>
+    ${rows.length?`<table><thead><tr><th>Package</th><th>Emulator</th><th>Size</th><th></th></tr></thead><tbody>
+    ${rows.map(r=>`<tr><td><b>${esc(r.name)}</b>${r.host?` <span class="pill">${esc(r.host)}</span>`:''}</td>
+      <td>${esc(r.slug||'not recognised')}</td><td>${mb(r.bytes||0)}</td>
+      <td style="text-align:right">${r.installed?'<span class="pill imported">installed</span>'
+        :r.kind==='installer'?'<span class="dim">installer: run it yourself</span>'
+        :!r.fits_this_computer?'<span class="dim">for another system</span>'
+        :r.slug?`<button class="mini" data-peinst="${esc(r.entry)}">Install</button>`:''}</td></tr>`).join('')}
+    </tbody></table>`:'<div class="dim">They have not shared any emulators with you.</div>'}
+    <div id="pe-out"></div></div>`;
+  const out=$('#pe-out');
+  const install=async(body,label)=>{
+    out.innerHTML=`<div class="dim" style="margin-top:8px">${esc(label)}…</div>`;
+    const r=await j('/api/v1/friends/emulators/install',{method:'POST',
+      headers:{'content-type':'application/json'},
+      body:JSON.stringify({peer_id:peerId,...body})}).catch(()=>null);
+    if(!out.isConnected) return;
+    if(r&&r.ok){
+      toast(r.detail||('Installed '+(r.slug||'emulator')));
+      friendEmulators(peerId, source);
+    }else{
+      const failed=(r&&r.failed)||[];
+      out.innerHTML=`<div class="panel panel-warn" style="margin-top:8px">${esc((r&&r.error)||
+        failed.map(f=>f.entry+': '+f.error).join(' · ')||'Install failed')}</div>`;
+    }
+  };
+  $('#pe-all').onclick=()=>install({all:true},'Installing every missing emulator');
+  box.querySelectorAll('[data-peinst]').forEach(b=>b.onclick=()=>
+    install({entry:b.dataset.peinst},'Installing '+b.dataset.peinst));
+  $('#pe-source').onchange=async e=>{
+    const r=await j('/api/v1/friends/emulators/source',{method:'POST',
+      headers:{'content-type':'application/json'},
+      body:JSON.stringify({peer_id:e.target.checked?peerId:''})});
+    toast(r.error||(e.target.checked?'Missing emulators will come from '+d.friend+' first':'Emulators come from their official downloads'));
+  };
 }
 
 //: Browsing a friend's library. Their shelf is fetched once and filtered
@@ -5557,11 +5859,14 @@ function sharingEditor(peer){
         ${opt('none',peer.scope,'Nothing (peered for netplay only)')}
         ${opt('platforms',peer.scope,'Only the platforms I name')}
         ${opt('verified',peer.scope,'Only DAT-verified dumps')}
+        ${opt('libraries',peer.scope,'Only the libraries I pick')}
         ${opt('all',peer.scope,'Everything in my library')}
       </select></div>
-    <div class="field"><label>Platforms (comma separated, for the option above)</label>
+    <div class="field"><label>Platforms (comma separated, for "Only the platforms I name")</label>
       <input type="text" data-f="platforms" data-list="1"
         value="${esc((peer.platforms||[]).join(', '))}" placeholder="snes, n64"></div>
+    <div class="field"><label>Libraries (for "Only the libraries I pick")</label>
+      <div id="p-libs" class="dim" style="font-size:12px">Loading your libraries…</div></div>
     <div class="field"><label>They may</label>
       <select data-f="access">
         ${opt('catalogue',peer.access,'See titles only — they acquire it themselves')}
@@ -5574,10 +5879,34 @@ function sharingEditor(peer){
     <label class="check"><input type="checkbox" data-f="delegate_users"
       ${peer.delegate_users?'checked':''}><span>Their users get this too,
       not just them</span></label>
+    <label class="check"><input type="checkbox" data-f="share_emulators"
+      ${peer.share_emulators?'checked':''}><span>They may install the emulators
+      and BIOS files on this server</span></label>
+    <div class="field"><label>Their address on your home network (optional)</label>
+      <input type="text" data-f="lan_url" value="${esc(peer.lan_url||'')}"
+        placeholder="http://192.168.1.20:6868">
+      <div style="color:var(--dim);font-size:11.5px;margin-top:4px">
+        Tried first, so copies run at home-network speed when you are home.</div></div>
     <div class="foot">
+      <button class="btn ghost" id="p-mine" title="Share everything, allow downloads and emulators">This is my own device</button>
       <button class="btn ghost sp" data-close>Cancel</button>
       <button class="btn" id="p-save">Save</button></div></div>`;
   document.body.append(m);
+  j('/api/v1/library/config').catch(()=>({items:[]})).then(cfg=>{
+    const box=m.querySelector('#p-libs');
+    if(!box||!box.isConnected) return;
+    const names=[...new Set((cfg.items||[]).map(l=>l.name).filter(Boolean))];
+    const chosen=new Set(peer.libraries||[]);
+    box.innerHTML=names.length?names.map(n=>`<label class="check" style="margin:2px 0">
+      <input type="checkbox" data-lib="${esc(n)}"${chosen.has(n)?' checked':''}><span>${esc(n)}</span></label>`).join('')
+      :'No named libraries are configured.';
+  });
+  m.querySelector('#p-mine').onclick=()=>{
+    m.querySelector('[data-f="scope"]').value='all';
+    m.querySelector('[data-f="access"]').value='fetch';
+    m.querySelector('[data-f="share_emulators"]').checked=true;
+    toast('Set to share everything with your own device. Press Save to keep it.');
+  };
   m.onclick=e=>{ if(e.target===m||e.target.dataset.close!==undefined) closeModal(); };
   m.querySelector('#p-save').onclick=async()=>{
     const f=readForm();
@@ -5585,7 +5914,9 @@ function sharingEditor(peer){
       headers:{'content-type':'application/json'},
       body:JSON.stringify({peer_id:peer.peer_id,scope:f.scope,
         access:f.access,platforms:f.platforms,
-        delegate_users:f.delegate_users})});
+        delegate_users:f.delegate_users,share_emulators:f.share_emulators,
+        lan_url:f.lan_url||'',
+        libraries:[...m.querySelectorAll('[data-lib]:checked')].map(x=>x.dataset.lib)})});
     closeModal(); toast(r.error||'Saved'); go('peers');
   };
 }
@@ -6285,6 +6616,268 @@ RENDER.agents=async()=>{
     $('#mcp-copy').onclick=async()=>{try{await navigator.clipboard.writeText(config());toast('Copied connection example');}catch{toast('Copy failed');}};
 };
 
+// Handheld Sync: the built-in plugin that brings RetroBridge's curate, project
+// and deploy workflow to ROMarr. Every RomM read, projection and push is a job
+// on the server; this page starts jobs and polls /api/v1/handheld/job.
+let HH_TIMER=null, HH_TAB='overview';
+const hhCur=v=>activePage==='handheld'&&pageVersion===v;
+const hhPost=(url,body)=>fetch(url,{method:'POST',headers:{'content-type':'application/json'},
+  body:JSON.stringify(body||{})}).then(async r=>{const d=await r.json().catch(()=>({}));
+  if(!r.ok) throw new Error(d.error||('HTTP '+r.status)); return d;});
+const hhList=v=>String(v||'').split(/[\s,]+/).map(s=>s.trim()).filter(Boolean);
+const hhJson=(text,fallback)=>{const t=String(text||'').trim(); if(!t) return fallback; return JSON.parse(t);};
+RENDER.handheld=async()=>{
+  const version=pageVersion;
+  if(HH_TIMER){clearInterval(HH_TIMER);HH_TIMER=null;}
+  $('#page').innerHTML='<div class="empty">Loading Handheld Sync…</div>';
+  const cat=await j('/api/v1/plugins/builtin').catch(()=>({plugins:[]}));
+  if(!hhCur(version)) return;
+  const plugin=(cat.plugins||[]).find(p=>p.slug==='handheld-sync')||{};
+  const about=`<p class="help">${esc(plugin.summary||'')}</p>
+    <p class="help">${esc(plugin.credit||'')} ${esc(plugin.licence_note||'')}</p>`;
+  if(!plugin.enabled){
+    $('#page').innerHTML=`<div class="card"><h3>Handheld Sync</h3>${about}
+      <div class="row"><button class="btn" id="hh-on">Turn on Handheld Sync</button>
+      <a class="btn ghost" href="${esc(plugin.upstream_url||'https://github.com/gerpy/retrobridge')}" target="_blank" rel="noopener noreferrer">RetroBridge on GitHub</a></div></div>`;
+    $('#hh-on').onclick=async()=>{try{await hhPost('/api/v1/plugins/builtin/toggle',{slug:'handheld-sync',enabled:true});toast('Handheld Sync is on');RENDER.handheld();}catch(e){toast(e.message);}};
+    return;
+  }
+  let st, presets, tables;
+  try{
+    [st,presets,tables]=await Promise.all([j('/api/v1/handheld/status'),j('/api/v1/handheld/presets'),j('/api/v1/handheld/mappings')]);
+    if(st.error) throw new Error(st.error);
+  }catch(e){ if(hhCur(version)) $('#page').innerHTML=`<div class="empty">Could not load Handheld Sync: ${esc(e.message)}</div>`; return; }
+  if(!hhCur(version)) return;
+  const names=(tables.tables||[]).map(t=>t.name);
+  const opts=(list,sel)=>list.map(n=>`<option value="${esc(n)}"${n===sel?' selected':''}>${esc(n)}</option>`).join('');
+  const tabs=[['overview','Overview'],['project','Projections'],['deploy','Deploy'],['mappings','Mappings'],['tools','Collection tools'],['audits','Audits']];
+  const jobBox=`<div class="card" id="hh-job-card"><h3>Current job</h3><div id="hh-job" class="help">No job yet.</div>
+    <div class="row"><button class="btn ghost" id="hh-cancel">Cancel job</button><button class="btn ghost" id="hh-reset">Reset stuck job</button></div></div>`;
+  const presetRows=(kind)=>(presets[kind]||[]).map(p=>`<tr><td>${esc(p.name)}</td>
+    <td>${esc(p.target||p.source||'')}</td><td>${esc(p.mapping||(p.endpoints&&((p.endpoints.lan||{}).host||(p.endpoints.wan||{}).host))||'')}</td>
+    <td class="rowact" style="flex-wrap:wrap;gap:4px">
+    <button class="btn ghost" data-hh-edit="${esc(kind)}" data-name="${esc(p.name)}">Edit</button>
+    ${kind.startsWith('project')?`<button class="btn ghost" data-hh-plan="${esc(kind)}" data-name="${esc(p.name)}">Dry run</button>
+      <button class="btn" data-hh-apply="${esc(kind)}" data-name="${esc(p.name)}">Apply</button>`
+     :`<button class="btn ghost" data-hh-test="${esc(kind)}" data-name="${esc(p.name)}">Test SFTP</button>
+      <button class="btn ghost" data-hh-dry="${esc(kind)}" data-name="${esc(p.name)}">Dry run</button>
+      <button class="btn" data-hh-push="${esc(kind)}" data-name="${esc(p.name)}">Push</button>`}
+    <button class="btn ghost" data-hh-copy="${esc(kind)}" data-name="${esc(p.name)}">Copy for ${kind.endsWith('rom')?'BIOS':'ROMs'}</button>
+    <button class="btn ghost" data-hh-del="${esc(kind)}" data-name="${esc(p.name)}">Delete</button></td></tr>`).join('')
+    ||'<tr><td colspan="4" class="help">No presets yet.</td></tr>';
+  const projectForm=(kind)=>`<details class="adv"><summary>New or edited ${kind==='project-rom'?'ROM':'BIOS'} projection preset</summary>
+    <div class="grid2">
+      <label>Name<input id="${kind}-name"></label>
+      <label>Folder under the projections folder<input id="${kind}-target" placeholder="RG35XX"></label>
+      <label>Mapping table<select id="${kind}-mapping">${opts(names.filter(n=>n.startsWith(kind==='project-rom'?'roms-':'bios-')))}</select></label>
+      <label>Platforms<select id="${kind}-pmode"><option value="all">All platforms</option><option value="include">Only these</option><option value="exclude">All but these</option></select></label>
+      <label>Platform slugs (comma separated)<input id="${kind}-pslugs" placeholder="gba, snes, psx"></label>
+      ${kind==='project-rom'?`<label>Multi-disc games<select id="${kind}-multi">
+        <option value="folder">One folder per game</option><option value="folder-m3u">One folder per game, named Game.m3u (ES-DE)</option>
+        <option value="m3u-root">.m3u at the system root, discs in a hidden folder</option><option value="flat">Flat, all files side by side</option></select></label>
+      <label>Protected packs to switch off (comma separated)<input id="${kind}-packs" placeholder="frontends"></label>`:''}
+    </div>
+    ${kind==='project-rom'?`<label>Collections and arcade routing (JSON, optional)
+      <textarea id="${kind}-adv" rows="6" placeholder='{"collections":{"blocks":[{"all":["Favourites"],"none":["Hacks"]}],"scope":"platforms"},"arcade":{"sources":{"mame":{"enabled":false}},"priority":["fbneo","mame"],"overrides":{}}}'></textarea></label>`:''}
+    <div class="row"><button class="btn" data-hh-save="${kind}">Save preset</button></div></details>`;
+  const deployForm=(kind)=>`<details class="adv"><summary>New or edited ${kind==='deploy-rom'?'ROM':'BIOS'} deploy preset</summary>
+    <div class="grid2">
+      <label>Name<input id="${kind}-name"></label>
+      <label>Projection folder to push<input id="${kind}-source" placeholder="RG35XX"></label>
+      <label>SSH user<input id="${kind}-user" placeholder="root"></label>
+      <label>SSH password<input id="${kind}-pass" type="password" autocomplete="new-password" placeholder="leave empty to keep"></label>
+      <label>Device folder<input id="${kind}-path" placeholder="${kind==='deploy-rom'?'/userdata/roms':'/userdata/bios'}"></label>
+      <label>Address to use<select id="${kind}-use"><option value="lan">LAN</option><option value="wan">WAN</option></select></label>
+      <label>LAN host<input id="${kind}-lanhost" placeholder="192.168.1.50"></label>
+      <label>LAN port and bandwidth limit<input id="${kind}-lanport" placeholder="22, off"></label>
+      <label>WAN host (Tailscale etc.)<input id="${kind}-wanhost"></label>
+      <label>WAN port and bandwidth limit<input id="${kind}-wanport" placeholder="22, 2M"></label>
+      ${kind==='deploy-rom'?`<label>Stop if more than this many deletes<input id="${kind}-maxdel" type="number" value="200"></label>`:''}
+      <label>Exclude templates<span>${Object.keys(st.templates||{}).map(t=>`<label class="inline"><input type="checkbox" data-hh-tpl="${kind}" value="${esc(t)}"> ${esc(t)}</label>`).join(' ')}</span></label>
+    </div>
+    <label>Per-system excludes (JSON, optional)<textarea id="${kind}-excl" rows="3" placeholder='{"psx":["*.sbi"]}'></textarea></label>
+    <div class="row"><button class="btn" data-hh-save="${kind}">Save preset</button></div></details>`;
+  const table=(kind,title,cols)=>`<div class="card"><h3>${title}</h3>
+    <table class="tbl"><thead><tr><th>Name</th><th>${cols[0]}</th><th>${cols[1]}</th><th></th></tr></thead><tbody>${presetRows(kind)}</tbody></table>
+    ${kind.startsWith('project')?projectForm(kind):deployForm(kind)}</div>`;
+  const s=st.settings||{};
+  const views={
+    overview:()=>`<div class="card"><h3>Handheld Sync</h3>${about}
+      <div class="grid2"><label>Projections folder (same disk as the library)<input id="hh-root" value="${esc(s.projections_root)}" placeholder="${esc(s.suggested_projections_root)}"></label>
+      <label>RomM address (optional; ROMarr's RomM is used when empty)<input id="hh-romm" value="${esc(s.romm_url)}"></label>
+      <label>RomM API token (optional, needs collections.write to create collections)<input id="hh-token" type="password" autocomplete="off" placeholder="${s.romm_token_set?'saved; type to replace':''}"></label></div>
+      <div class="row"><button class="btn" id="hh-save-settings">Save</button>
+      <button class="btn ghost" id="hh-health">Run health check</button><button class="btn ghost" id="hh-purge">Purge temp files and history</button>
+      <button class="btn ghost" id="hh-off">Turn off Handheld Sync</button></div>
+      <div id="hh-health-out"></div></div>`,
+    project:()=>table('project-rom','ROM projections',['Folder','Mapping'])+table('project-bios','BIOS projections',['Folder','Mapping']),
+    deploy:()=>(st.rclone?'':'<div class="panel-note">rclone is not installed, so pushing to a device is off.</div>')
+      +table('deploy-rom','ROM deploys',['Pushes','Host'])+table('deploy-bios','BIOS deploys',['Pushes','Host']),
+    mappings:()=>`<div class="card"><h3>OS folder mapping tables</h3>
+      <p class="help">One line per platform: RomM slug, a tab, the device folder. BIOS tables use <code>.</code> for the BIOS root and <code>-</code> to skip.</p>
+      <div class="row"><select id="hh-table">${opts(names)}</select><input id="hh-newtable" placeholder="roms-mydevice"></div>
+      <textarea id="hh-table-text" rows="16" spellcheck="false"></textarea>
+      <div class="row"><button class="btn" id="hh-table-save">Save table</button><button class="btn ghost" id="hh-table-restore">Restore default</button>
+      <button class="btn ghost" id="hh-table-del">Delete table</button></div></div>
+      <div class="card"><h3>Protected folders</h3><p class="help">Folders on the device that are never written to or deleted, grouped in <code>[packs]</code>.</p>
+      <textarea id="hh-prot" rows="10" spellcheck="false"></textarea>
+      <div class="row"><button class="btn" id="hh-prot-save">Save</button><button class="btn ghost" id="hh-prot-restore">Restore default</button></div></div>`,
+    tools:()=>`<div class="card"><h3>Lists and set maths</h3>
+      <p class="help">A selection is a JSON expression: <code>{"collection":"Favourites"}</code>, <code>{"platform":"gba"}</code>, or <code>{"op":"and|or|not","of":[...]}</code>. Empty means the whole catalogue.</p>
+      <div class="grid2"><label>Selection A<input id="hh-a" placeholder='{"collection":"Favourites"}'></label>
+      <label>Selection B<input id="hh-b" placeholder='{"platform":"gba"}'></label>
+      <label>Operation<select id="hh-op"><option value="a-b">A minus B</option><option value="b-a">B minus A</option><option value="and">In both</option><option value="or">In either</option></select></label>
+      <label>Match games<select id="hh-mode"><option value="strict">Strict (same RomM entry)</option><option value="editorial">Editorial (same game)</option></select></label>
+      <label>Format<select id="hh-fmt"><option value="txt">Text list</option><option value="tsv">TSV</option></select></label></div>
+      <div class="row"><button class="btn ghost" id="hh-export">Export selection A</button><button class="btn" id="hh-setops">Compare A and B</button></div></div>
+      <div class="card"><h3>Build a collection from sets</h3>
+      <div class="row">${Object.keys(st.templates_builder||{}).map(t=>`<span class="chip" data-hh-tplb="${esc(t)}">${esc(t)}</span>`).join('')}</div>
+      <textarea id="hh-expr" rows="5" spellcheck="false"></textarea>
+      <div class="grid2"><label>Only these platforms (optional)<input id="hh-bplat"></label><label>New collection name<input id="hh-bname"></label></div>
+      <div class="row"><button class="btn ghost" id="hh-bprev">Preview</button><button class="btn" id="hh-bmake">Create in RomM</button></div></div>
+      <div class="card"><h3>Import a list as a collection</h3>
+      <p class="help">One game per line as <code>[platform] file name | title</code>, or a TSV with a platform column. Lines starting with # are skipped.</p>
+      <textarea id="hh-list" rows="8" spellcheck="false"></textarea>
+      <div class="grid2"><label class="inline"><input type="checkbox" id="hh-strict"> Exact file names only</label><label>New collection name<input id="hh-iname"></label></div>
+      <div class="row"><button class="btn ghost" id="hh-iprev">Check the list</button><button class="btn" id="hh-imake">Create in RomM</button></div></div>`,
+    audits:()=>`<div class="card"><h3>Audits</h3><p class="help">Read-only checks of the RomM catalogue and library. Results appear under Current job.</p>
+      <div class="row"><button class="btn ghost" data-hh-audit="coverage">Coverage and orphans</button>
+      <button class="btn ghost" data-hh-audit="duplicates">Duplicates</button><button class="btn ghost" data-hh-audit="hygiene">Catalogue hygiene</button>
+      <button class="btn ghost" data-hh-audit="arcade-sources">Arcade sources and clashes</button></div>
+      <div class="grid2"><label>Arcade source A<input id="hh-arc-a" placeholder="fbneo"></label><label>Arcade source B<input id="hh-arc-b" placeholder="mame"></label></div>
+      <div class="row"><button class="btn" data-hh-audit="arcade">Compare arcade sources</button></div></div>`,
+  };
+  const paint=()=>{
+    $('#page').innerHTML=`<div class="card"><div class="cat-bar" style="border-bottom:0;margin-bottom:0;padding-bottom:0">${tabs.map(([id,label])=>
+      `<span class="chip${HH_TAB===id?' on':''}" data-hh-tab="${id}">${esc(label)}</span>`).join('')}</div></div>${views[HH_TAB]()}${jobBox}`;
+    wire();
+  };
+  const showJob=d=>{
+    const el=$('#hh-job'); if(!el) return;
+    const job=d.job;
+    if(!job){el.textContent='No job yet.';return;}
+    const prog=Array.isArray(job.progress)?` ${job.progress[0]}/${job.progress[1]??'?'}`:(job.progress&&job.progress.bytes!=null?` ${Math.round(job.progress.bytes/1048576)} MB of ${Math.round((job.progress.totalBytes||0)/1048576)} MB`:'');
+    let out=`<b>${esc(job.name)}</b>: ${esc(job.state)}${esc(prog)} ${esc(job.message||'')}`;
+    const r=job.result;
+    if(r&&typeof r==='object'){
+      if(r.warning) out+=`<div class="panel-note">${esc(r.warning)}</div>`;
+      if(r.text!=null){out+=`<p>${esc(r.count)} entries</p><textarea rows="10" readonly>${esc(r.text)}</textarea>`;}
+      else out+=`<pre style="max-height:420px;overflow:auto;white-space:pre-wrap">${esc(JSON.stringify(r,null,1))}</pre>`;
+    }
+    el.innerHTML=out;
+  };
+  const poll=async()=>{
+    if(!hhCur(version)){clearInterval(HH_TIMER);HH_TIMER=null;return;}
+    const d=await j('/api/v1/handheld/job').catch(()=>null); if(!d||!hhCur(version)) return;
+    showJob(d);
+    if(!d.job||d.job.state!=='running'){clearInterval(HH_TIMER);HH_TIMER=null;}
+  };
+  const startPoll=()=>{if(HH_TIMER) clearInterval(HH_TIMER); HH_TIMER=setInterval(poll,2000); poll();};
+  const go2=async(url,body,msg)=>{try{const d=await hhPost(url,body); if(msg) toast(msg); startPoll(); return d;}catch(e){toast(e.message);}};
+  const reload=async()=>{presets=await j('/api/v1/handheld/presets'); tables=await j('/api/v1/handheld/mappings'); if(hhCur(version)) paint();};
+  const fill=(kind,p)=>{
+    const set=(id,v)=>{const el=$('#'+kind+'-'+id); if(el) el.value=v==null?'':v;};
+    set('name',p.name);
+    if(kind.startsWith('project')){
+      set('target',p.target); set('mapping',p.mapping); set('pmode',(p.platforms||{}).mode||'all');
+      set('pslugs',((p.platforms||{}).slugs||[]).join(', '));
+      if(kind==='project-rom'){set('multi',p.multidisc||'folder'); set('packs',(p.disabled_packs||[]).join(', '));
+        set('adv',JSON.stringify({collections:p.collections||{},arcade:p.arcade||{}},null,1));}
+    }else{
+      const e=p.endpoints||{}, lan=e.lan||{}, wan=e.wan||{};
+      set('source',p.source); set('user',p.user); set('path',p.remote_path); set('use',p.use||'lan');
+      set('lanhost',lan.host); set('lanport',[lan.port||22,lan.bwlimit||''].filter(Boolean).join(', '));
+      set('wanhost',wan.host); set('wanport',[wan.port||22,wan.bwlimit||''].filter(Boolean).join(', '));
+      set('maxdel',p.max_delete??200); set('excl',p.excludes?JSON.stringify(p.excludes):'');
+      document.querySelectorAll(`[data-hh-tpl="${kind}"]`).forEach(c=>c.checked=(p.templates||[]).includes(c.value));
+    }
+    const det=$('#'+kind+'-name').closest('details'); if(det) det.open=true;
+    $('#'+kind+'-name').dataset.previous=p.name;
+  };
+  const collect=kind=>{
+    const v=id=>{const el=$('#'+kind+'-'+id); return el?el.value.trim():'';};
+    const p={name:v('name')};
+    if(kind.startsWith('project')){
+      Object.assign(p,{target:v('target')||v('name'),mapping:v('mapping'),platforms:{mode:v('pmode'),slugs:hhList(v('pslugs'))}});
+      if(kind==='project-rom'){Object.assign(p,{multidisc:v('multi'),disabled_packs:hhList(v('packs'))},hhJson(v('adv'),{}));}
+      return p;
+    }
+    const ep=(host,portbw)=>{const [port,bw]=String(portbw||'').split(',').map(x=>x.trim()); return host?{host,port:Number(port||22),bwlimit:bw||''}:{};};
+    Object.assign(p,{source:v('source'),user:v('user'),remote_path:v('path'),use:v('use'),
+      endpoints:{lan:ep(v('lanhost'),v('lanport')),wan:ep(v('wanhost'),v('wanport'))},
+      templates:[...document.querySelectorAll(`[data-hh-tpl="${kind}"]:checked`)].map(c=>c.value),
+      excludes:hhJson(v('excl'),{})});
+    if(kind==='deploy-rom') p.max_delete=Number(v('maxdel')||200);
+    if(v('pass')) p.password=v('pass');
+    return p;
+  };
+  const tool=body=>go2('/api/v1/handheld/tools',body,'Started');
+  const wire=()=>{
+    document.querySelectorAll('[data-hh-tab]').forEach(el=>el.onclick=()=>{HH_TAB=el.dataset.hhTab;paint();});
+    $('#hh-cancel').onclick=()=>hhPost('/api/v1/handheld/job/cancel').then(()=>toast('Asked the job to stop')).catch(e=>toast(e.message));
+    $('#hh-reset').onclick=()=>hhPost('/api/v1/handheld/job/reset').then(()=>{toast('Job reset');poll();}).catch(e=>toast(e.message));
+    document.querySelectorAll('[data-hh-save]').forEach(el=>el.onclick=async()=>{
+      const kind=el.dataset.hhSave; let preset;
+      try{preset=collect(kind);}catch(e){toast('The JSON box is not valid JSON');return;}
+      try{await hhPost('/api/v1/handheld/presets/save',{kind,preset,previous_name:$('#'+kind+'-name').dataset.previous||''});toast('Saved');reload();}catch(e){toast(e.message);}
+    });
+    document.querySelectorAll('[data-hh-edit]').forEach(el=>el.onclick=()=>{
+      const kind=el.dataset.hhEdit; const p=(presets[kind]||[]).find(x=>x.name===el.dataset.name); if(p) fill(kind,p);});
+    document.querySelectorAll('[data-hh-del]').forEach(el=>el.onclick=async()=>{
+      if(!confirm(`Delete preset ${el.dataset.name}? Files already on disk or on the device stay.`)) return;
+      try{await hhPost('/api/v1/handheld/presets/delete',{kind:el.dataset.hhDel,name:el.dataset.name});reload();}catch(e){toast(e.message);}});
+    document.querySelectorAll('[data-hh-copy]').forEach(el=>el.onclick=async()=>{
+      const kind=el.dataset.hhCopy, to=kind.endsWith('rom')?kind.replace('rom','bios'):kind.replace('bios','rom');
+      const nn=prompt('Name for the copy',el.dataset.name+(to.endsWith('bios')?' BIOS':' ROMs')); if(!nn) return;
+      try{await hhPost('/api/v1/handheld/presets/copy',{kind,name:el.dataset.name,to_kind:to,new_name:nn});toast('Copied; check its folders before using it');reload();}catch(e){toast(e.message);}});
+    const projKind=k=>k==='project-bios'?'bios':'rom';
+    document.querySelectorAll('[data-hh-plan]').forEach(el=>el.onclick=()=>go2('/api/v1/handheld/project',{kind:projKind(el.dataset.hhPlan),name:el.dataset.name,apply:false},'Dry run started'));
+    document.querySelectorAll('[data-hh-apply]').forEach(el=>el.onclick=()=>{
+      if(!confirm(`Apply ${el.dataset.name}? Files this preset made before and no longer selects are removed from the projection folder.`)) return;
+      go2('/api/v1/handheld/project',{kind:projKind(el.dataset.hhApply),name:el.dataset.name,apply:true},'Apply started');});
+    document.querySelectorAll('[data-hh-test]').forEach(el=>el.onclick=()=>go2('/api/v1/handheld/deploy/test',{kind:el.dataset.hhTest,name:el.dataset.name},'Testing'));
+    document.querySelectorAll('[data-hh-dry]').forEach(el=>el.onclick=()=>go2('/api/v1/handheld/deploy',{kind:el.dataset.hhDry,name:el.dataset.name,dry_run:true},'Dry run started'));
+    document.querySelectorAll('[data-hh-push]').forEach(el=>el.onclick=()=>{
+      const rom=el.dataset.hhPush==='deploy-rom';
+      if(!confirm(rom?`Push ${el.dataset.name}? Files on the device that are not in the projection are deleted (protected folders and excludes are left alone). Run a dry run first if unsure.`:`Copy the BIOS files of ${el.dataset.name} to the device?`)) return;
+      go2('/api/v1/handheld/deploy',{kind:el.dataset.hhPush,name:el.dataset.name,dry_run:false},'Push started');});
+    document.querySelectorAll('[data-hh-audit]').forEach(el=>el.onclick=()=>go2('/api/v1/handheld/audit',{audit:el.dataset.hhAudit,a:($('#hh-arc-a')||{}).value,b:($('#hh-arc-b')||{}).value},'Audit started'));
+    if(HH_TAB==='overview'){
+      $('#hh-save-settings').onclick=async()=>{const body={projections_root:$('#hh-root').value.trim(),romm_url:$('#hh-romm').value.trim()};
+        if($('#hh-token').value) body.romm_api_token=$('#hh-token').value;
+        try{await hhPost('/api/v1/handheld/settings',body);toast('Saved');}catch(e){toast(e.message);}};
+      $('#hh-health').onclick=async()=>{const d=await j('/api/v1/handheld/health').catch(e=>({checks:[],error:e.message}));
+        if(!hhCur(version)) return;
+        $('#hh-health-out').innerHTML=`<table class="tbl"><tbody>${(d.checks||[]).map(c=>`<tr><td>${esc(c.check)}</td><td>${esc(c.state)}</td><td>${esc(c.detail)}</td></tr>`).join('')}</tbody></table>`;};
+      $('#hh-purge').onclick=()=>hhPost('/api/v1/handheld/purge').then(d=>toast(`Removed ${d.temp_files_removed} temporary files`)).catch(e=>toast(e.message));
+      $('#hh-off').onclick=async()=>{try{await hhPost('/api/v1/plugins/builtin/toggle',{slug:'handheld-sync',enabled:false});RENDER.handheld();}catch(e){toast(e.message);}};
+    }
+    if(HH_TAB==='mappings'){
+      const load=async()=>{const n=$('#hh-table').value; if(!n) return; const d=await j('/api/v1/handheld/mapping?name='+encodeURIComponent(n)).catch(()=>({text:''})); if(hhCur(version)) $('#hh-table-text').value=d.text||'';};
+      $('#hh-table').onchange=load; load();
+      j('/api/v1/handheld/protected').then(d=>{if(hhCur(version)) $('#hh-prot').value=d.text||'';});
+      const tname=()=>$('#hh-newtable').value.trim()||$('#hh-table').value;
+      $('#hh-table-save').onclick=async()=>{try{const d=await hhPost('/api/v1/handheld/mappings/save',{name:tname(),text:$('#hh-table-text').value});
+        if(d.ok===false){toast((d.errors||[]).slice(0,3).join('; '));return;} toast('Saved');reload();}catch(e){toast(e.message);}};
+      $('#hh-table-restore').onclick=async()=>{try{const d=await hhPost('/api/v1/handheld/mappings/restore',{name:$('#hh-table').value});if(d.ok===false) toast(d.error); else load();}catch(e){toast(e.message);}};
+      $('#hh-table-del').onclick=async()=>{if(!confirm('Delete this table?')) return; try{await hhPost('/api/v1/handheld/mappings/delete',{name:$('#hh-table').value});reload();}catch(e){toast(e.message);}};
+      $('#hh-prot-save').onclick=()=>hhPost('/api/v1/handheld/protected/save',{text:$('#hh-prot').value}).then(()=>toast('Saved')).catch(e=>toast(e.message));
+      $('#hh-prot-restore').onclick=()=>hhPost('/api/v1/handheld/protected/restore').then(()=>{toast('Restored');paint();}).catch(e=>toast(e.message));
+    }
+    if(HH_TAB==='tools'){
+      const sel=id=>{try{return hhJson($('#'+id).value,null);}catch(e){toast('Selection '+id.slice(-1).toUpperCase()+' is not valid JSON');throw e;}};
+      $('#hh-export').onclick=()=>{try{tool({tool:'export',selection:sel('hh-a'),format:$('#hh-fmt').value});}catch(e){}};
+      $('#hh-setops').onclick=()=>{try{tool({tool:'setops',a:sel('hh-a'),b:sel('hh-b'),op:$('#hh-op').value,mode:$('#hh-mode').value,format:$('#hh-fmt').value});}catch(e){}};
+      document.querySelectorAll('[data-hh-tplb]').forEach(el=>el.onclick=()=>{$('#hh-expr').value=JSON.stringify((st.templates_builder||{})[el.dataset.hhTplb],null,1);});
+      const build=create=>{let expr; try{expr=JSON.parse($('#hh-expr').value);}catch(e){toast('The expression is not valid JSON');return;}
+        tool({tool:create?'build-create':'build-preview',expression:expr,platforms:hhList($('#hh-bplat').value),mode:$('#hh-mode').value,name:$('#hh-bname').value.trim()});};
+      $('#hh-bprev').onclick=()=>build(false); $('#hh-bmake').onclick=()=>build(true);
+      const imp=create=>tool({tool:create?'import-create':'import-preview',text:$('#hh-list').value,strict:$('#hh-strict').checked,name:$('#hh-iname').value.trim()});
+      $('#hh-iprev').onclick=()=>imp(false); $('#hh-imake').onclick=()=>imp(true);
+    }
+  };
+  paint(); startPoll();
+};
 RENDER.ecosystem=async()=>{
   const d=await j('/api/v1/ecosystem').catch(()=>({categories:{}}));
   const igir=await j('/api/v1/hub/igir').catch(()=>({}));
@@ -7115,10 +7708,12 @@ RENDER.queue=async()=>{
   const d=await j('/api/v1/queue');
   if((typeof activePage!=='undefined'&&activePage!=='queue')||(typeof pageVersion==='number'&&pageVersion!==ver)||(RENDER._qVer||0)!==qv) return;
   const failed=(d.items||[]).filter(i=>i.state==='failed').length;
+  const done=(d.items||[]).filter(i=>i.state==='imported').length;
   $('#page').innerHTML=`<div class="row" style="margin-bottom:12px">
       <button class="btn ghost" id="q-import">Import completed now</button>
       <button class="btn ghost" id="q-refresh">Refresh</button>
       ${failed?`<button class="btn ghost" id="q-clearfail">Clear ${failed} failed</button>`:''}
+      ${done?`<button class="btn ghost" id="q-cleardone">Clear ${done} imported</button>`:''}
       <span class="help" style="margin:0">${(d.items||[]).length}${d.max_queue?' / '+d.max_queue:(typeof SETTINGS!=='undefined'&&SETTINGS&&SETTINGS.max_queue?' / '+SETTINGS.max_queue:'')} in flight</span>
     </div>`+(d.items.length?`<table><thead><tr><th>Game</th>
     <th>Platform</th><th>Release</th><th>Seeders</th><th>State</th><th></th></tr></thead><tbody>
@@ -7157,6 +7752,15 @@ RENDER.queue=async()=>{
   };
   let rowActionPending=false;
   const ownsQueueView=()=>activePage==='queue'&&pageVersion===ver;
+  const cd=$('#q-cleardone');
+  if(cd) cd.onclick=async()=>{
+    clearInterval(RENDER._queueTimer); RENDER._queueTimer=null;
+    RENDER._qVer=(RENDER._qVer||0)+1;
+    await j('/api/v1/queue/clear',{method:'POST',
+      headers:{'content-type':'application/json'},
+      body:JSON.stringify({state:'imported'})});
+    go('queue'); refreshCounts();
+  };
   const act=async(index,action)=>{
     if(rowActionPending||!ownsQueueView())return;
     rowActionPending=true;
@@ -8171,6 +8775,49 @@ RENDER.clients=async()=>{
   });
 };
 
+/* Box art and metadata for a folder library (#542). The preview reads the
+   disk only, so opening it costs no provider quota; Apply starts the run. */
+async function scrapePost(body){
+  const r=await fetch('/api/v1/library/scrape',{method:'POST',
+    headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+  const d=await r.json().catch(()=>({}));
+  if(!r.ok) throw new Error(d.error||('HTTP '+r.status));
+  return d;
+}
+async function scrapePreview(id){
+  const box=$('#l-scrape'); if(!box) return;
+  box.innerHTML='<div class="card"><p class="help">Checking which games have no media&hellip;</p></div>';
+  let d;
+  try{ d=await scrapePost({library:id}); }
+  catch(e){ box.innerHTML=`<div class="card"><p class="panel-note panel-warn">${esc(e.message)}</p></div>`; return; }
+  const rows=(d.items||[]).slice(0,50).map(x=>`<tr><td>${esc(x.title)}</td>
+    <td style="color:var(--dim)">${esc(x.system)}</td><td>${(x.missing||[]).map(k=>`<span class="pill">${esc(k)}</span>`).join(' ')}</td></tr>`).join('');
+  box.innerHTML=`<div class="card"><h3>Scrape media: ${esc(d.library)}</h3>
+    <p class="help">${esc(d.style_label)}${d.media_root?` &mdash; ${esc(d.media_root)}`:''}.
+      ${d.missing} of ${d.games} games have no ${esc((d.kinds||[]).join(', '))}.
+      Existing media and gamelist fields are never replaced.</p>
+    ${d.can_identify?'':`<p class="panel-note panel-warn">No metadata provider can name games yet. Add one under Settings, Metadata.</p>`}
+    ${rows?`<table><thead><tr><th>Game</th><th>System</th><th>Missing</th></tr></thead><tbody>${rows}</tbody></table>`:''}
+    ${d.missing>50?`<p class="help">and ${d.missing-50} more.</p>`:''}
+    ${d.missing&&d.can_identify?`<div class="row"><button class="btn sp" id="l-scrape-go">Scrape ${Math.min(d.missing,d.limit)} games</button>
+      <span class="help" style="margin:0">One game at a time. A run stops when ScreenScraper says the daily quota is spent.</span></div>`:''}
+    <div id="l-scrape-state"></div></div>`;
+  const go=$('#l-scrape-go');
+  if(go) go.onclick=async()=>{
+    go.disabled=true;
+    try{ await scrapePost({library:id,apply:true}); scrapeWatch(); }
+    catch(e){ go.disabled=false; toast(e.message); }
+  };
+}
+async function scrapeWatch(){
+  const el=$('#l-scrape-state'); if(!el) return;
+  const s=await j('/api/v1/library/scrape/status').catch(()=>({state:'idle'}));
+  el.innerHTML=`<p class="help">${esc(s.state)}: ${s.done||0} of ${s.total||0} games asked,
+    ${s.found||0} found, ${s.saved||0} images saved, ${s.gamelist_fields||0} gamelist fields filled.
+    ${s.detail?esc(s.detail):''}</p>`;
+  if(s.state==='running') setTimeout(scrapeWatch,2000);
+}
+
 RENDER.libraries=async()=>{
   const version=pageVersion;
   const d=await j('/api/v1/library');
@@ -8225,11 +8872,12 @@ RENDER.libraries=async()=>{
         <td style="color:var(--dim)">${esc(l.path||'—')}</td>
         <td>${rules(l)}</td>
         <td>${state(l)}</td>
-        <td><div class="rowact"><button class="btn ghost" data-lshell="${esc(l.url||'')}" data-lname="${esc(l.name||'')}">Open in Shell</button> <button data-ledit="${i}">Edit</button></div></td>
+        <td><div class="rowact">${['folder','retrobat'].includes(String(l.type||'').toLowerCase())?`<button class="btn ghost" data-lscrape="${esc(l.id||'')}">Scrape media</button> `:''}<button class="btn ghost" data-lshell="${esc(l.url||'')}" data-lname="${esc(l.name||'')}">Open in Shell</button> <button data-ledit="${i}">Edit</button></div></td>
         </tr>`).join('')}</tbody></table>`
     :'<div class="empty">No library yet. Add one, or nothing can be imported.</div>'}
-  </div>`;
+  </div><div id="l-scrape"></div>`;
   $('#l-add').onclick=()=>addItem('library');
+  document.querySelectorAll('[data-lscrape]').forEach(b=>b.onclick=()=>scrapePreview(b.dataset.lscrape));
   document.querySelectorAll('[data-lshell]').forEach(b=>b.onclick=()=>{
     window._portalTargetUrl=b.dataset.lshell||'';
     window._portalTargetName=b.dataset.lname||'';
@@ -8397,8 +9045,8 @@ RENDER.indexers=async()=>{
 // Settings > General > LanCache prefill (romarr/lancache.py). Save the path
 // first; the button runs what is saved, never what is typed but unsaved.
 function lancacheRunText(st){
-  if(!st||!st.configured) return 'Set the path to SteamPrefill and save first.';
-  if(st.running) return 'Prefilling…';
+  if(!st||!st.configured) return 'Set the path to a prefill program and save first.';
+  if(st.running) return 'Prefilling…'+((st.queue||[]).length?' ('+st.queue.length+' more after this)':'');
   if(st.exit_code===0) return 'Last prefill finished.';
   if(st.exit_code!=null) return 'Last prefill stopped with exit code '+st.exit_code+'.';
   if((st.output||[]).length) return 'Last prefill could not finish.';
@@ -8428,6 +9076,16 @@ function wireLancachePrefill(){
       headers:{'content-type':'application/json'},body:JSON.stringify({provider:prov})}).catch(()=>({error:'Request failed'}));
     if(r.error){toast(r.error);return;}
     poll();
+  };
+  const check=$('#g-lccheck');
+  if(check) check.onclick=async()=>{
+    check.disabled=true;
+    const r=await j('/api/v1/lancache/check').catch(()=>({ok:false,message:'Request failed'}));
+    check.disabled=false;
+    if(activePage!=='general'||pageVersion!==ver) return;
+    const msg=$('#g-lccheckmsg');
+    msg.textContent=(r.ok?'✓ ':'⚠ ')+(r.message||'');
+    msg.style.color=r.ok?'':'var(--warn)';
   };
   poll();
 }
@@ -8504,6 +9162,8 @@ RENDER.general=async()=>{
        SETTINGS.max_queue??500,'number')
   +chk('auto_clear_failed_queue','Automatically remove retired failed downloads from Queue (logged to History & returned to Wanted)',
        SETTINGS.auto_clear_failed_queue!==false)
+  +fld('auto_clear_imported_queue_hours','Clear imported downloads from Queue after (hours, 0 = never)',
+       SETTINGS.auto_clear_imported_queue_hours??0,'number')
   +`</details>`
   +`<details class="adv"><summary>Advanced: Peering URL, FlareSolverr, custom plugin forges &amp; GitHub token</summary>
     <div class="field"><label>Your public URL (for Friends)</label>
@@ -8529,6 +9189,13 @@ RENDER.general=async()=>{
        Plugins install from GitHub, GitLab, Codeberg, sourcehut, Bitbucket,
        git.moveweight.com, git.romarr.app, git.blizzhackers.net and git.blizzhackers.com. Add the host of your own git forge here, comma separated.
        Only https sources are accepted.</div></div>`
+  +`<div class="field"><label>Nexus Mods API key (trending mods)</label>
+     <input type="password" data-k="nexus_mods_api_key" autocomplete="new-password" maxlength="512"
+       placeholder="${SETTINGS.nexus_mods_api_key_set?'Saved. Leave blank to keep it':'Not set'}">
+     <div style="color:var(--dim);font-size:11.5px;margin-top:4px">
+       Shows the mods trending on Nexus Mods on each PC game's page. Copy your personal
+       API key from nexusmods.com &rarr; Site preferences &rarr; API Keys. It is sent only
+       to api.nexusmods.com, only when you open a game page, and never shown again.</div></div>`
   +`<div class="field"><label>GitHub token for ROM Hub plugins</label>
      <input type="password" data-k="_github_token" autocomplete="new-password" maxlength="255"
        placeholder="${SETTINGS.github_token_set?'Saved. Leave blank to keep it':'Not set'}">
@@ -8586,9 +9253,11 @@ RENDER.general=async()=>{
        restriction to work — Authentik needs it in the scope mapping.</div></div></details>`
   +`<details class="card" style="margin-top:12px"><summary><b>LanCache prefill</b></summary>
     <p class="help">If you run <a href="https://lancache.net" target="_blank" rel="noopener noreferrer">LanCache</a>,
-      ROMarr can run SteamPrefill to download your Steam games through it ahead of time,
-      so the next real download comes from your network. Install SteamPrefill and sign it
-      in to Steam once yourself; ROMarr never sees that login. Leave the path blank to keep this off.</p>`
+      ROMarr can run SteamPrefill, EpicPrefill and BattleNetPrefill to download your games
+      through it ahead of time, so the next real download comes from your network. Install
+      each tool and sign it in once yourself; ROMarr never sees those logins. A scheduled
+      run goes through every tool with a path, one after another, and each only downloads
+      what is new or not cached yet. Leave a path blank to keep that tool off.</p>`
   +fld('lancache_steam_prefill','Path to SteamPrefill',SETTINGS.lancache_steam_prefill||'',
        'text','placeholder="/opt/SteamPrefill/SteamPrefill"')
   +fld('lancache_epic_prefill','Path to EpicPrefill (optional)',SETTINGS.lancache_epic_prefill||'',
@@ -8602,15 +9271,20 @@ RENDER.general=async()=>{
         ['recent','Those, plus games played or bought in the last two weeks (Steam)'],
         ['all','Every owned game']],
        SETTINGS.lancache_prefill_mode||'selected')
+  +fld('lancache_address','LanCache server address (for the check)',SETTINGS.lancache_address||'',
+       'text','placeholder="192.168.1.20"')
   +sel('lancache_prefill_os','Download for (Steam)',
        [['windows','Windows'],['linux','Linux'],['macos','macOS']],
        SETTINGS.lancache_prefill_os||'windows')
   +`<div class="row" style="gap:8px;align-items:center;flex-wrap:wrap">
       <select id="g-prefill-provider" aria-label="LanCache provider" style="width:auto">
-        <option value="steam">Steam</option><option value="epic">Epic</option><option value="battlenet">Battle.net</option>
+        <option value="all">Every configured tool</option><option value="steam">Steam</option><option value="epic">Epic</option><option value="battlenet">Battle.net</option>
       </select>
       <button class="btn ghost" type="button" id="g-prefill">Prefill now</button>
       <span id="g-prefillmsg" class="help" style="margin:0"></span></div>
+    <div class="row" style="gap:8px;align-items:center;flex-wrap:wrap;margin-top:8px">
+      <button class="btn ghost" type="button" id="g-lccheck">Check the cache is used</button>
+      <span id="g-lccheckmsg" class="help" style="margin:0"></span></div>
     <pre id="g-prefillout" style="display:none;max-height:260px;overflow:auto"></pre></details>`,
   ()=>{
     wireLancachePrefill();
@@ -10443,7 +11117,8 @@ RENDER.collections=async()=>{
          +'<td style="min-width:150px"><div style="background:var(--bg);'
          +'border:1px solid var(--line);border-radius:4px;height:16px;overflow:hidden">'
          +'<div style="height:100%;width:'+x.percent+'%;background:var(--accent)"></div>'
-         +'</div><span class="help" style="margin:0">'+x.percent+'% — '+esc(BATCH_STATE[x.status]||x.status)+'</span></td>'
+         +'</div><span class="help" style="margin:0">'+x.percent+'% — '+esc(BATCH_STATE[x.status]||x.status)+'</span>'
+         +(x.waiting?'<div class="help" style="margin:0;color:var(--warn,#d9a23d)">'+esc(x.waiting)+'</div>':'')+'</td>'
          +'<td>'+x.done+'</td><td>'+x.failed
          +((x.failures||[]).length
            ?'<details><summary class="help" style="margin:0;cursor:pointer">why</summary>'
@@ -13737,13 +14412,223 @@ RENDER.logs=async()=>{
   LOG_TIMER=setInterval(pull,2000);
 };
 
+// --- Themes ----------------------------------------------------------------
+/* The gallery, the importer and the editor. Every theme on this page came
+   through the server's checker (romarr/ui_themes.py), and the head script
+   checks each value again before painting it, so the page itself only has to
+   escape what it prints. */
+const THEMES_GUIDE='https://github.com/BlizzHacker/romarr/blob/main/docs/THEMES.md';
+const THEMES_SUBMIT='https://github.com/BlizzHacker/romarr/issues/new?template=theme_submission.yml';
+const THEME_ED={draft:null,meta:null,timer:null,seq:0};
+const themeHex=v=>/^#[0-9a-f]{6}$/i.test(String(v||''))?String(v).toLowerCase():'#888888';
+function themePreviewHtml(t){
+  const c=t.colors||{};
+  const vars=['bg','surface','surface-2','rail','rail-2','line','fg','fg-2','dim','accent','ok','bad']
+    .map(k=>'--tp-'+k+':'+themeHex(c[k])).join(';');
+  return '<div class="theme-prev" style="'+vars+'" aria-hidden="true">'
+    +'<div class="tp-rail"><i></i><i class="on"></i><i></i><i></i></div>'
+    +'<div class="tp-main"><div class="tp-card"><b></b><span></span><span class="short"></span>'
+    +'<div class="tp-row"><em></em><u class="ok"></u><u class="bad"></u></div></div></div></div>';
+}
+function themeFile(t){
+  const out={romarr_theme:1,id:t.id,name:t.name};
+  if(t.author) out.author=t.author;
+  if(t.description) out.description=t.description;
+  out.base=t.base; out.radius=t.radius||'default'; out.colors={};
+  (THEME_ED.meta?.tokens||[]).forEach(x=>{out.colors[x.id]=themeHex((t.colors||{})[x.id]);});
+  return out;
+}
+function themeDownload(t){
+  const blob=new Blob([JSON.stringify(themeFile(t),null,2)+'\n'],{type:'application/json'});
+  const a=document.createElement('a');
+  a.href=URL.createObjectURL(blob); a.download=(t.id||'theme')+'.json';
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(()=>URL.revokeObjectURL(a.href),2000);
+}
+async function themePost(body){
+  const r=await fetch('/api/v1/themes',{method:'POST',
+    headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+  const data=await r.json().catch(()=>({}));
+  return {ok:r.ok,data};
+}
+function themeProblems(data){
+  const list=Array.isArray(data.problems)&&data.problems.length?data.problems:[data.error||'That theme did not validate'];
+  return '<ul class="theme-problems">'+list.map(p=>'<li>'+esc(p)+'</li>').join('')+'</ul>';
+}
+function themeApply(t){
+  if(t.plain) ROMTHEME.set(t.base,t.colors.accent);
+  else if(!ROMTHEME.setPack(t)){ toast('That theme could not be applied'); return; }
+  toast('Theme: '+t.name);
+  RENDER.themes();
+}
+function themeSlug(name){
+  const s=String(name||'').toLowerCase().replace(/[^a-z0-9]+/g,'-').replace(/^-+|-+$/g,'').slice(0,40);
+  return s.length>=2?s:'my-theme';
+}
+RENDER.themes=async()=>{
+  const version=pageVersion;
+  if(typeof ROMTHEME!=='undefined'&&ROMTHEME.endPreview) ROMTHEME.endPreview();
+  const d=await j('/api/v1/themes').catch(()=>null);
+  if(activePage!=='themes'||pageVersion!==version) return;
+  if(!d||!Array.isArray(d.builtin)){
+    $('#page').innerHTML='<div class="card"><h3>Themes</h3><p class="help">Could not load the themes. Try again in a moment.</p></div>';
+    return;
+  }
+  THEME_ED.meta=d;
+  const active=ROMTHEME.pack();
+  const activeId=active?active.id:ROMTHEME.mode();
+  const all=[...d.builtin,...d.custom];
+  const card=(t,i)=>{
+    const on=t.id===activeId&&(!!active===!t.plain);
+    return '<div class="pcard theme-card'+(on?' on':'')+'">'
+      +themePreviewHtml(t)
+      +'<h4>'+esc(t.name)+(on?' <span class="pill imported">Active</span>':'')
+      +(t.source==='custom'?' <span class="pill">Yours</span>':'')+'</h4>'
+      +(t.author?'<div class="by">by '+esc(t.author)+'</div>':'')
+      +(t.description?'<div class="desc">'+esc(t.description)+'</div>':'')
+      +'<div class="meta">'
+      +'<button class="mini accent" data-tapply="'+i+'"'+(on?' disabled':'')+'>'+(on?'Applied':'Apply')+'</button>'
+      +'<button class="mini" data-tedit="'+i+'">'+(t.source==='custom'?'Edit':'Edit a copy')+'</button>'
+      +'<button class="mini" data-tdown="'+i+'">Download</button>'
+      +(t.source==='custom'?'<button class="mini" data-tdel="'+i+'">Delete</button>':'')
+      +'</div></div>';
+  };
+  $('#page').innerHTML='<div class="card"><h3>Themes</h3>'
+    +'<p class="help">Pick how ROMarr looks in this browser. A theme only changes colours and corner '
+    +'roundness, so it can never break a page or run code. Dark, Light and Warm in the sidebar are '
+    +'themes too, and an accent you pick there sits on top of any theme.</p>'
+    +'<div class="row" style="margin:0 0 12px"><button class="btn" id="t-new">New theme</button>'
+    +'<button class="btn ghost" id="t-import-open">Import a theme</button></div>'
+    +'<div class="pgrid theme-grid">'+all.map(card).join('')+'</div></div>'
+    +'<div class="card" id="t-import" hidden><h3>Import a theme</h3>'
+    +'<p class="help">Choose a theme file someone shared, or paste its text. ROMarr checks it before '
+    +'saving: colours only, and text that stays readable.</p>'
+    +'<div class="row"><input type="file" id="t-file" accept=".json,application/json" aria-label="Theme file"></div>'
+    +'<textarea id="t-paste" rows="6" placeholder="{ &quot;romarr_theme&quot;: 1, … }" aria-label="Theme text" style="width:100%;margin-top:8px;font-family:monospace"></textarea>'
+    +'<div id="t-import-msg"></div>'
+    +'<div class="row" style="margin-top:8px"><button class="btn" id="t-import-save">Add to my themes</button></div></div>'
+    +'<div class="card" id="t-editor" hidden></div>'
+    +'<div class="card"><h3>Share a theme</h3>'
+    +'<p class="help">Made something good? Download it and share it with everyone: '
+    +'<a href="'+THEMES_SUBMIT+'" target="_blank" rel="noopener noreferrer">submit it in a theme request</a> '
+    +'or add the file to <code>romarr/themes</code> in a pull request. The '
+    +'<a href="'+THEMES_GUIDE+'" target="_blank" rel="noopener noreferrer">theme guide</a> '
+    +'explains the format and the readability checks. Accepted themes ship to every ROMarr install.</p></div>';
+  const page=$('#page');
+  page.querySelectorAll('[data-tapply]').forEach(b=>b.onclick=()=>themeApply(all[+b.dataset.tapply]));
+  page.querySelectorAll('[data-tdown]').forEach(b=>b.onclick=()=>themeDownload(all[+b.dataset.tdown]));
+  page.querySelectorAll('[data-tedit]').forEach(b=>b.onclick=()=>{
+    const t=all[+b.dataset.tedit];
+    if(t.source==='custom') themeEditor(JSON.parse(JSON.stringify(t)),true);
+    else themeEditor(Object.assign(JSON.parse(JSON.stringify(t)),{
+      id:themeSlug('my-'+t.id),name:('My '+t.name).slice(0,40),author:'',description:''}),false);
+  });
+  page.querySelectorAll('[data-tdel]').forEach(b=>b.onclick=async()=>{
+    const t=all[+b.dataset.tdel];
+    if(!confirm('Delete the theme "'+t.name+'"?')) return;
+    const r=await themePost({id:t.id,delete:true});
+    if(!r.ok){toast(r.data.error||'Could not delete the theme');return;}
+    if(active&&active.id===t.id) ROMTHEME.setPack(null);
+    toast('Deleted '+t.name);
+    RENDER.themes();
+  });
+  $('#t-new').onclick=()=>{
+    const base=active||all.find(t=>t.id===ROMTHEME.mode())||d.builtin[0];
+    themeEditor({id:'my-theme',name:'My theme',author:'',description:'',
+      base:base.base,radius:base.radius||'default',
+      colors:Object.assign({},base.colors,{accent:ROMTHEME.accent()})},false);
+  };
+  $('#t-import-open').onclick=()=>{const box=$('#t-import');box.hidden=false;box.scrollIntoView({behavior:'smooth'});};
+  $('#t-file').onchange=async()=>{
+    const f=$('#t-file').files[0]; if(!f) return;
+    if(f.size>8192){$('#t-import-msg').innerHTML=themeProblems({error:'A theme file is at most 8 KB'});return;}
+    $('#t-paste').value=await f.text();
+  };
+  $('#t-import-save').onclick=async()=>{
+    let theme;
+    try{theme=JSON.parse($('#t-paste').value);}catch(e){
+      $('#t-import-msg').innerHTML=themeProblems({error:'That is not valid theme text (JSON)'});return;}
+    const r=await themePost({theme});
+    if(!r.ok){$('#t-import-msg').innerHTML=themeProblems(r.data);return;}
+    toast('Added '+r.data.saved.name);
+    RENDER.themes();
+  };
+};
+function themeEditor(draft,existing){
+  const meta=THEME_ED.meta; if(!meta) return;
+  THEME_ED.draft=draft;
+  const box=$('#t-editor'); if(!box) return;
+  box.hidden=false;
+  const opt=(list,sel,label)=>list.map(v=>'<option value="'+esc(v)+'"'+(v===sel?' selected':'')+'>'+esc(label?label(v):v)+'</option>').join('');
+  const baseLabel=v=>({dark:'Dark',light:'Light',sepia:'Warm'}[v]||v);
+  box.innerHTML='<h3>'+(existing?'Edit theme':'New theme')+'</h3>'
+    +'<p class="help">The whole page previews your changes as you make them. Nothing is kept until you save.</p>'
+    +'<div class="theme-ed-meta">'
+    +'<label>Name<input id="te-name" maxlength="40" value="'+esc(draft.name)+'"></label>'
+    +'<label>ID<input id="te-id" maxlength="40" value="'+esc(draft.id)+'"'+(existing?' readonly':'')+'></label>'
+    +'<label>Author<input id="te-author" maxlength="40" value="'+esc(draft.author||'')+'"></label>'
+    +'<label>Base<select id="te-base">'+opt(meta.bases,draft.base,baseLabel)+'</select></label>'
+    +'<label>Corners<select id="te-radius">'+opt(meta.radii,draft.radius||'default',v=>v[0].toUpperCase()+v.slice(1))+'</select></label>'
+    +'<label class="wide">Description<input id="te-desc" maxlength="160" value="'+esc(draft.description||'')+'"></label>'
+    +'</div><div class="theme-ed-colours">'
+    +meta.tokens.map(t=>'<label class="theme-ed-col"><input type="color" data-tok="'+esc(t.id)+'" value="'+themeHex(draft.colors[t.id])+'">'
+      +'<span>'+esc(t.label)+'<small>'+esc(t.id)+'</small></span></label>').join('')
+    +'</div><div id="te-msg"></div>'
+    +'<div class="row" style="margin-top:10px"><button class="btn" id="te-save">Save theme</button>'
+    +'<button class="btn ghost" id="te-down">Download</button>'
+    +'<button class="btn ghost" id="te-cancel">Cancel</button></div>';
+  const read=()=>{
+    const out={romarr_theme:1,id:$('#te-id').value.trim(),name:$('#te-name').value.trim(),
+      author:$('#te-author').value.trim(),description:$('#te-desc').value.trim(),
+      base:$('#te-base').value,radius:$('#te-radius').value,colors:{}};
+    box.querySelectorAll('[data-tok]').forEach(i=>{out.colors[i.dataset.tok]=i.value.toLowerCase();});
+    if(!out.author) delete out.author;
+    if(!out.description) delete out.description;
+    return out;
+  };
+  const check=()=>{
+    const t=read(); THEME_ED.draft=t;
+    ROMTHEME.preview(t);
+    clearTimeout(THEME_ED.timer);
+    const seq=++THEME_ED.seq;
+    THEME_ED.timer=setTimeout(async()=>{
+      const r=await themePost({theme:t,check:true}).catch(()=>null);
+      if(!r||seq!==THEME_ED.seq||activePage!=='themes') return;
+      const msg=$('#te-msg'); if(!msg) return;
+      msg.innerHTML=r.ok?'<p class="okt">Readable everywhere it needs to be.</p>':themeProblems(r.data);
+    },350);
+  };
+  if(!existing) $('#te-name').oninput=()=>{$('#te-id').value=themeSlug($('#te-name').value);check();};
+  box.querySelectorAll('input,select').forEach(el=>{
+    if(el.id==='te-name'&&!existing) return;
+    el.addEventListener(el.type==='color'?'input':'change',check);
+  });
+  $('#te-cancel').onclick=()=>{ROMTHEME.endPreview();box.hidden=true;box.innerHTML='';};
+  $('#te-down').onclick=()=>themeDownload(read());
+  $('#te-save').onclick=async()=>{
+    const t=read();
+    const r=await themePost({theme:t});
+    if(!r.ok){$('#te-msg').innerHTML=themeProblems(r.data);return;}
+    ROMTHEME.setPack(r.data.saved);
+    toast('Saved and applied '+r.data.saved.name);
+    RENDER.themes();
+  };
+  check();
+  box.scrollIntoView({behavior:'smooth'});
+}
+
 /* ---------------- theme control ---------------- */
 /* The mode and the accent are already applied by the head script -- all that
    is left here is wiring the buttons and keeping them showing the truth. */
 function paintTheme(){
   const mode=ROMTHEME.mode(), accent=ROMTHEME.accent().toLowerCase();
+  // With a theme on, the mode buttons show nothing pressed and the rail names
+  // the theme instead: pressing a mode is how you leave it.
+  const pack=typeof ROMTHEME.pack==='function'?ROMTHEME.pack():null;
+  const named=$('#theme-pack-name');
+  if(named){named.textContent=pack?pack.name:'';named.hidden=!pack;}
   document.querySelectorAll('[data-theme-set]').forEach(b=>{
-    const active=b.dataset.themeSet===mode;
+    const active=!pack&&b.dataset.themeSet===mode;
     b.classList.toggle('on',active);
     b.setAttribute('aria-pressed',String(active));
   });
