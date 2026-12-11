@@ -217,12 +217,16 @@ def test_stats_resumes_running_maintenance(page, origin):
     """Reopening Stats resumes audit and rename progress without another POST."""
     finish = False
     audit_error = False
+    audit_offline = False
     starts = []
     fail_once = set()
 
     def audit(route):
         if route.request.method == "POST":
             starts.append("audit")
+        if audit_offline:
+            route.fulfill(status=503, json={"error": "Temporarily unavailable"})
+            return
         if "audit" in fail_once:
             fail_once.remove("audit")
             route.fulfill(status=503, json={"error": "Temporarily unavailable"})
@@ -267,4 +271,13 @@ def test_stats_resumes_running_maintenance(page, origin):
     page.goto(origin + "/#logs")
     page.goto(origin + "/#stats")
     expect(page.locator("#au-out")).to_have_text("Library folder unavailable")
+    audit_error = False
+    audit_offline = True
+    page.goto(origin + "/#logs")
+    page.goto(origin + "/#stats")
+    retry = page.locator("#au-out").get_by_role("button", name="Try Again")
+    expect(retry).to_be_visible(timeout=11000)
+    audit_offline = False
+    retry.click()
+    expect(page.locator("#au-out")).to_contain_text("4 scanned")
     assert starts == []

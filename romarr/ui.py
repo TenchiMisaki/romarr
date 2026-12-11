@@ -7338,7 +7338,7 @@ RENDER.stats=async()=>{
       :`<span class="help">${esc(b.error||'Nothing to pick from yet.')}</span>`;};
 
   // Resume an in-flight task when Stats opens, without overlapping polls.
-  const watchMaintenance=(url,paint,isRunning)=>{
+  const watchMaintenance=(url,output,paint,isRunning)=>{
     let generation=0,timer;
     const stop=()=>{clearTimeout(timer);return ++generation;};
     const refresh=async(token=stop(),failures=0)=>{
@@ -7351,6 +7351,13 @@ RENDER.stats=async()=>{
         if(isRunning(data))timer=setTimeout(()=>refresh(token),2000);
       }else if(failures<3&&(!response||[500,502,503,504].includes(response.status))){
         timer=setTimeout(()=>refresh(token,failures+1),2000);
+      }else if(output){
+        output.innerHTML='<div class="row stats-controls"><span class="help" role="status">Task status unavailable</span> <button type="button" class="btn ghost">Try Again</button></div>';
+        const retry=output.querySelector('button');
+        retry.onclick=()=>{
+          retry.disabled=true;
+          refresh();
+        };
       }
     };
     return {stop,refresh};
@@ -7439,7 +7446,7 @@ RENDER.stats=async()=>{
     }
     refreshQuarantine();
   };
-  const auditWatch=watchMaintenance('/api/v1/audit',paintAudit,a=>a.status==='running');
+  const auditWatch=watchMaintenance('/api/v1/audit',$('#au-out'),paintAudit,a=>a.status==='running');
   auditWatch.refresh();
   $('#au-go').onclick=async()=>{
     const platform=$('#au-plat').value;
@@ -7563,7 +7570,7 @@ RENDER.stats=async()=>{
       paintRenameState(await j('/api/v1/audit/renames').catch(()=>data));
     });
   };
-  const renameWatch=watchMaintenance('/api/v1/audit/renames',paintRenameState,
+  const renameWatch=watchMaintenance('/api/v1/audit/renames',rnOut,paintRenameState,
     data=>data.preview?.status==='running');
   renameWatch.refresh();
   const startRenamePreview=async(offset=0,platform=$('#rn-plat').value,scope=$('#rn-scope').value)=>{
