@@ -10704,14 +10704,13 @@ class ROMarr:
         meta = self.store.all_game_meta()
         ratings = [int(m["rating"]) for m in meta if m.get("rating")]
         statuses = Counter(m["status"] for m in meta if m.get("status"))
-        games, _ = self._count_cache
         split = self.library_split()
         return {
             "version": VERSION,
             "update_available": self._update_check_view()["update_available"],
             "latest_version": self.store.settings.get("_latest_version", ""),
             "uptime_seconds": int(time.monotonic() - self._started),
-            "library_games": games,
+            "library_games": split["total"],
             # "Games in library" was this page's headline number and it was
             # the sum of two unlike things. It stays, because a stat page
             # that renumbered itself would be its own confusion, but it no

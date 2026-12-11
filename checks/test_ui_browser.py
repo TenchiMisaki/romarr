@@ -211,3 +211,41 @@ def test_stats_retries_and_loads_without_update_metadata(page, origin):
     expect(page.locator("#stats-version")).to_have_text("1.8")
     expect(page.locator("#stats-update-state")).to_contain_text("Update status unavailable")
     assert attempts == 2
+
+
+def test_stats_resumes_running_maintenance(page, origin):
+    """Reopening Stats resumes audit and rename progress without another POST."""
+    finish = False
+    starts = []
+
+    def audit(route):
+        if route.request.method == "POST":
+            starts.append("audit")
+        route.fulfill(json={"platform": "gba", "scanned": 4 if finish else 1,
+                            "status": "done" if finish else "running"})
+
+    def rename(route):
+        route.fulfill(json={"preview": {"platform": "gba",
+                            "status": "done" if finish else "running",
+                            "offset": 0, "scanned": 1 if finish else 0},
+                            "manifests": []})
+
+    def start_rename(route):
+        starts.append("rename")
+        route.fulfill(json={"error": "Unexpected restart"})
+
+    page.route(f"{origin}/api/v1/audit", audit)
+    page.route(f"{origin}/api/v1/audit/renames", rename)
+    page.route(f"{origin}/api/v1/audit/renames/preview", start_rename)
+    page.goto(origin + "/#stats")
+    page.locator("#stats-advanced-toggle").click()
+    expect(page.locator("#au-out")).to_contain_text("1 scanned")
+    expect(page.locator("#rn-out")).to_contain_text("Checking files")
+    page.goto(origin + "/#logs")
+    page.goto(origin + "/#stats")
+    expect(page.locator("#au-out")).to_contain_text("1 scanned")
+    expect(page.locator("#rn-out")).to_contain_text("Checking files")
+    finish = True
+    expect(page.locator("#au-out")).to_contain_text("4 scanned")
+    expect(page.locator("#rn-out")).to_contain_text("1 candidate file")
+    assert starts == []

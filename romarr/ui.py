@@ -7337,9 +7337,26 @@ RENDER.stats=async()=>{
       ?`<b>${esc(b.game)}</b> <span class="help">(${esc(b.platform)})</span>`
       :`<span class="help">${esc(b.error||'Nothing to pick from yet.')}</span>`;};
 
+  // Resume an in-flight task when Stats opens, without overlapping polls.
+  const watchMaintenance=(url,paint,isRunning)=>{
+    let generation=0,timer;
+    const stop=()=>{clearTimeout(timer);return ++generation;};
+    const refresh=async(token=stop(),keepTrying=false)=>{
+      if(!current()||token!==generation)return;
+      const data=await j(url,undefined,true).catch(()=>null);
+      if(!current()||token!==generation)return;
+      if(data&&!data.error)paint(data);
+      const running=data&&!data.error?isRunning(data):keepTrying;
+      if(running)timer=setTimeout(()=>refresh(token,true),2000);
+    };
+    return {stop,refresh};
+  };
+
   const refreshQuarantine=async()=>{
-    const node=$('#au-quarantine'); if(!node) return;
-    const q=await j('/api/v1/audit/quarantine').catch(()=>({manifests:[]}));
+    if(!current())return;
+    const node=$('#au-quarantine');
+    const q=await j('/api/v1/audit/quarantine',undefined,true).catch(()=>null);
+    if(!current()||!q)return;
     const pending=(q.manifests||[]).flatMap(m=>
       (m.entries||[]).filter(e=>e.status!=='restored').map(e=>({manifest:m,entry:e})));
     node.innerHTML=pending.length?'<h4>Quarantined files</h4>'+pending.map(x=>
@@ -7359,8 +7376,14 @@ RENDER.stats=async()=>{
   let auditDuplicateOffset=0;
   const selectedDuplicateFiles=new Set();
   const paintAudit=a=>{
-    const out=$('#au-out'); if(!out) return;
+    if(!current())return;
+    const out=$('#au-out');
     if(!a||!a.status||a.status==='never run'){out.innerHTML='';refreshQuarantine();return;}
+    if(a.status==='failed'){
+      out.innerHTML='<p class="help" role="status">'+esc(a.error||'Audit failed.')+'</p>';
+      refreshQuarantine();
+      return;
+    }
     const allDupes=a.duplicates||[];
     const pageSize=200;
     if(auditDuplicateOffset>=allDupes.length)auditDuplicateOffset=Math.max(0,allDupes.length-pageSize);
@@ -7411,28 +7434,30 @@ RENDER.stats=async()=>{
     }
     refreshQuarantine();
   };
-  j('/api/v1/audit').then(paintAudit).catch(()=>{});
-  let auditTimer=null;
+  const auditWatch=watchMaintenance('/api/v1/audit',paintAudit,a=>a.status==='running');
+  auditWatch.refresh();
   $('#au-go').onclick=async()=>{
     const platform=$('#au-plat').value;
     if(!platform){toast('Select a platform');return;}
-    selectedDuplicateFiles.clear(); auditDuplicateOffset=0;
+    const button=$('#au-go');
+    button.disabled=true;
+    auditWatch.stop();
     const a=await j('/api/v1/audit',{method:'POST',
       headers:{'content-type':'application/json'},
-      body:JSON.stringify({platform})});
-    if(a.error){toast(a.error);return;}
+      body:JSON.stringify({platform})}).catch(()=>null);
+    if(!current())return;
+    button.disabled=false;
+    if(!a||a.error){
+      toast(a?.error||'Couldn’t start the audit.');
+      auditWatch.refresh();
+      return;
+    }
+    selectedDuplicateFiles.clear(); auditDuplicateOffset=0;
     paintAudit(a);
-    clearInterval(auditTimer);
-    auditTimer=setInterval(async()=>{
-      if(!$('#au-out')){clearInterval(auditTimer);return;}
-      const s=await j('/api/v1/audit').catch(()=>null);
-      if(s) paintAudit(s);
-      if(s&&s.status!=='running') clearInterval(auditTimer);
-    },2000);
+    if(a.status==='running')auditWatch.refresh(undefined,true);
   };
 
   const rnOut=$('#rn-out'), rnJournals=$('#rn-journals');
-  let rnTimer=null;
   // Checkbox lists: Select all / Select none, and shift-click to tick a range (#314).
   function wireCheckList(box, selector, onChange){
     const boxes=()=>[...box.querySelectorAll(selector)];
@@ -7455,7 +7480,7 @@ RENDER.stats=async()=>{
   }
   // end wireCheckList
   const paintRenameState=data=>{
-    if(!rnOut||!rnJournals)return;
+    if(!current()||!rnOut||!rnJournals)return;
     const a=data.preview||{status:'never run'};
     if(a.status==='running'){
       rnOut.innerHTML='<p class="help">Checking files against the loaded DATs. This can take a while on a large platform.</p>';
@@ -7532,21 +7557,30 @@ RENDER.stats=async()=>{
       paintRenameState(await j('/api/v1/audit/renames').catch(()=>data));
     });
   };
-  j('/api/v1/audit/renames').then(paintRenameState).catch(()=>{});
+  const renameWatch=watchMaintenance('/api/v1/audit/renames',paintRenameState,
+    data=>data.preview?.status==='running');
+  renameWatch.refresh();
   const startRenamePreview=async(offset=0,platform=$('#rn-plat').value,scope=$('#rn-scope').value)=>{
-    if(!platform){ toast('Select a platform'); return; }
-    clearInterval(rnTimer);
+    if(!platform){toast('Select a platform');return;}
+    const button=$('#rn-preview');
+    if(button.disabled)return;
+    button.disabled=true;
+    renameWatch.stop();
     const started=await j('/api/v1/audit/renames/preview',{method:'POST',
       headers:{'Content-Type':'application/json'},
-      body:JSON.stringify({platform,scope,offset})});
-    if(started.error){toast(started.error);return;}
-    paintRenameState({preview:started,manifests:[]});
-    rnTimer=setInterval(async()=>{
-      if(!$('#rn-out')){clearInterval(rnTimer);return;}
-      const current=await j('/api/v1/audit/renames').catch(()=>null);
-      if(current)paintRenameState(current);
-      if(current&&current.preview&&current.preview.status!=='running')clearInterval(rnTimer);
-    },2000);
+      body:JSON.stringify({platform,scope,offset})}).catch(()=>null);
+    if(!current())return;
+    button.disabled=false;
+    if(!started||started.error){
+      toast(started?.error||'Couldn’t start the rename preview.');
+      renameWatch.refresh();
+      return;
+    }
+    if(started.status==='running'){
+      // Preserve the displayed journal while a new preview is running.
+      rnOut.textContent='Checking files against the loaded DATs…';
+    }
+    renameWatch.refresh(undefined,true);
   };
   $('#rn-preview').onclick=()=>startRenamePreview(0);
 };
