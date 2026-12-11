@@ -197,6 +197,7 @@ DESCRIPTIONS: dict[str, tuple[str, str]] = {
     "/api/v1/collection/source/start": ("POST", "Select only the planned qBittorrent files and start a persistent staged acquisition."),
     "/api/v1/collection/source/step": ("POST", "Stage, verify and import completed files from the current torrent batch."),
     "/api/v1/collection/source/control": ("POST", "Cancel or retry a selective torrent acquisition."),
+    "/api/v1/audit/platforms": ("GET", "List platforms with files eligible for Library Audit."),
     "/api/v1/audit/quarantine": ("GET", "Preview exact duplicates and list reversible quarantine manifests."),
     "/api/v1/audit/renames": ("GET", "Read the latest safe rename preview and durable rename journals."),
     "/api/v1/audit/renames/preview": ("POST", "Build a read-only DAT-verified single-file rename preview for one platform."),
