@@ -322,10 +322,11 @@ def test_saved_language_switch_applies_after_navigation(page, origin):
         page.get_by_role("button", name="Save", exact=True).click()
     assert len(held) == 1
     navigate(page, "reports")
-    title = page.get_by_role("textbox", name="Issue title")
-    expect(title).to_be_visible()
+    title = page.locator("#issue-title")
+    expect(title).to_have_accessible_name("Issue title")
     title.focus()
     held.pop().fallback()
     expect(page.locator("html")).to_have_attribute("lang", "es")
+    expect(title).to_have_accessible_name("Título del problema")
     expect(title).to_be_focused()
     expect(page.locator(".toast")).to_have_count(0)
