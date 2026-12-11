@@ -216,6 +216,7 @@ def test_stats_retries_and_loads_without_update_metadata(page, origin):
 def test_stats_resumes_running_maintenance(page, origin):
     """Reopening Stats resumes audit and rename progress without another POST."""
     finish = False
+    audit_error = False
     starts = []
     fail_once = set()
 
@@ -225,6 +226,9 @@ def test_stats_resumes_running_maintenance(page, origin):
         if "audit" in fail_once:
             fail_once.remove("audit")
             route.fulfill(status=503, json={"error": "Temporarily unavailable"})
+            return
+        if audit_error:
+            route.fulfill(json={"status": "failed", "error": "Library folder unavailable"})
             return
         route.fulfill(json={"platform": "gba", "scanned": 4 if finish else 1,
                             "status": "done" if finish else "running"})
@@ -259,4 +263,8 @@ def test_stats_resumes_running_maintenance(page, origin):
     finish = True
     expect(page.locator("#au-out")).to_contain_text("4 scanned")
     expect(page.locator("#rn-out")).to_contain_text("1 candidate file")
+    audit_error = True
+    page.goto(origin + "/#logs")
+    page.goto(origin + "/#stats")
+    expect(page.locator("#au-out")).to_have_text("Library folder unavailable")
     assert starts == []

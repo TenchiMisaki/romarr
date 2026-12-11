@@ -7346,7 +7346,7 @@ RENDER.stats=async()=>{
       const response=await fetch(url).catch(()=>null);
       const data=response?.ok?await response.json().catch(()=>null):null;
       if(!current()||token!==generation)return;
-      if(data&&!data.error){
+      if(data&&(!data.error||data.status==='failed')){
         paint(data);
         if(isRunning(data))timer=setTimeout(()=>refresh(token),2000);
       }else if(failures<3&&(!response||[500,502,503,504].includes(response.status))){
