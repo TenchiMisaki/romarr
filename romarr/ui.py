@@ -702,8 +702,8 @@ html:not(.sidebar-ready):has(#fallback-accent-5:checked){--accent:#7bd88f;}
 .update-overview{container-type:inline-size}
 :is(.update-head,.status-connections-head){display:grid;grid-template-columns:minmax(0,1fr) max-content max-content;align-items:center;column-gap:8px}
 :is(#up-advanced-toggle,#status-advanced-toggle){grid-area:1/3}
-:is(#up-advanced-toggle,#status-advanced-toggle){inline-size:8.5rem;white-space:nowrap;padding-inline:10px}
-:is(#up-advanced-toggle,#status-advanced-toggle)[aria-expanded=true]{background:var(--surface-2);border-color:var(--accent-line);color:var(--accent-text)}
+:is(#up-advanced-toggle,#status-advanced-toggle,#stats-advanced-toggle){inline-size:8.5rem;white-space:nowrap;padding-inline:10px}
+:is(#up-advanced-toggle,#status-advanced-toggle,#stats-advanced-toggle)[aria-expanded=true]{background:var(--surface-2);border-color:var(--accent-line);color:var(--accent-text)}
 #up-check-indicator{display:flex;align-items:center;justify-content:center;width:1em}
 #up-check-indicator .update-check-icon[data-state="warning"]{color:var(--bad)}
 #up-msg p{margin:0;overflow-wrap:anywhere}
@@ -742,7 +742,7 @@ html:not(.sidebar-ready):has(#fallback-accent-5:checked){--accent:#7bd88f;}
 .update-install-dialog [data-switch-note]{margin:8px 0 0;overflow-wrap:anywhere}
 .update-install-actions{display:flex;justify-content:flex-end;gap:8px}
 .update-install-actions .btn{margin-top:12px}
-:is(.update-head,.status-connections-head) h2{margin:0;font-size:24px;line-height:1.2;overflow-wrap:anywhere}
+:is(.update-head,.status-connections-head,.stats-head) h2{margin:0;font-size:24px;line-height:1.2;overflow-wrap:anywhere}
 .card .update-head p.help{margin:6px 0 0;line-height:1.45}
 #up-update-actions{grid-column:1/-1}
 #up-update-heading{display:flex;align-items:baseline;flex-wrap:wrap;gap:4px 12px}
@@ -817,6 +817,14 @@ html:not(.sidebar-ready):has(#fallback-accent-5:checked){--accent:#7bd88f;}
 
 /* System → Status */
 .status-overview h3,.status-connections h3{margin-bottom:8px}
+.stats-head{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.stats-head h2,.stats-update-state{margin:0}
+.stats-controls{flex-wrap:wrap;gap:8px}
+.stats-controls :is(select,input){min-width:0;max-width:100%}
+.stats-chart-row{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:3px 8px;margin-block:8px;align-items:center}
+.stats-chart-row>span{overflow-wrap:anywhere;color:var(--fg-2)}
+.stats-chart-track{grid-column:1/-1;height:6px;border-radius:3px;background:var(--line)}
+.stats-chart-track>div{height:100%;border-radius:inherit;background:var(--accent)}
 .status-overview .status-metrics{margin:8px 0}
 @media(min-width:621px){
   .status-overview .status-metrics{grid-template-columns:repeat(3,minmax(0,1fr))}
@@ -7171,12 +7179,6 @@ const installedBuildDate=(build,check)=>{
   return checked.label==='—'
     ?publicationBuildDate(hasUpdateBuildIdentity(build)?build.source_committed_at:''):checked;
 };
-const buildIdentityLine=(build,runningVersion)=>{
-  const {known,type,label}=installedBuildIdentity(build,runningVersion);
-  return '<p class="help">Build: <b>'+esc(label)+'</b>'
-    +(known?' &middot; <code>'+esc(build.source_ref)+'</code>':'')
-    +(type==='Release'?' &middot; <code>'+esc(build.source_revision.slice(0,8))+'</code>':'')+'</p>';
-};
 const statusVersionLabel=(build,runningVersion,installedChannel,check)=>{
   const channel=updateChannels.find(([id])=>id===installedChannel)?.[1];
   const {known,type,revision}=installedBuildIdentity(build,runningVersion);
@@ -7207,34 +7209,12 @@ const autoApplyDetail=(settings,install)=>{
   return 'configured but inactive: '+(reasons[st.auto_update_reason]||'not eligible');
 };
 const statsUpdateMessage=(stats,update)=>{
-  if(!update||update.running_version!==stats.version)
-    return '<div class="card"><h3>Update status unavailable</h3><p class="help">'
-      +'Could not verify update state for this running version. Open System → Update to retry.'
-      +'</p></div>';
-  const verdict=updateVerdict(update.check_status);
-  if(verdict.state==='current')return '';
-  if(verdict.state!=='available')
-    return '<div class="card"><h3>Update status: '+esc(verdict.label)
-      +'</h3><p class="help">'+esc(verdict.note)+'</p></div>';
-  const settings=update.settings||{},kind=(update.install||{}).kind;
-  let action='Use the supported update method for this installation.';
-  if(settings.auto_update_effective===true)
-    action='Automatic application is enabled for a future eligible scheduled check.';
-  else if(kind==='docker')
-    action='Docker cannot apply its own image updates. Update through the Docker host.';
-  else if(settings.update_check===false)
-    action='Scheduled update checks are disabled. Use Check now for a manual check.';
-  else if(settings.auto_update&&settings.auto_update_effective===false)
-    action='Auto-update is configured but currently unavailable for this installation.';
-  const check=update.check_status||{},nightly=check.channel==='nightly';
-  const latest=nightly?((check.latest_revision||'').slice(0,8)||'unknown')
-    :(update.latest_version||'unknown');
-  const running=nightly?((check.running_revision||'').slice(0,8)||'unknown')
-    :(stats.version||'unknown');
-  return '<div class="card" style="border-color:var(--warn)">'
-    +'<h3>Update available</h3><p class="help">ROMarr '
-    +esc(latest)+(nightly?' (Nightly revision)':'')+' is available; this install is running '
-    +esc(running)+'. '+esc(action)+'</p></div>';
+  const verdict=update?.running_version===stats.version?updateVerdict(update.check_status):null;
+  if(verdict?.state==='current')return '';
+  const available=verdict?.state==='available';
+  return '<p class="stats-update-state help" role="status">'
+    +(available?'Update available':'Update status unavailable')
+    +' · <a href="#update" data-go="update">Open Update</a></p>';
 };
 
 const advancedToggleMarkup=prefix=>'<button class="btn ghost" type="button" id="'+prefix
@@ -7249,27 +7229,36 @@ const bindAdvancedToggle=(prefix,isCurrent)=>{
 const displayStableVersion=version=>version.replace(/^v(?=\d)/i,'').replace(/^(\d+\.\d+)\.0$/,'$1');
 
 RENDER.stats=async()=>{
+  if(typeof activePage==='string'&&activePage!=='stats')return;
   const viewVersion=typeof pageVersion==='number'?pageVersion:null;
-  const [s,up]=await Promise.all([j('/api/v1/stats'),
-    j('/api/v1/update').catch(()=>null)]);
-  if((typeof activePage==='string'&&activePage!=='stats')
-      ||(viewVersion!==null&&pageVersion!==viewVersion))return;
+  const runId=RENDER._statsRunId=(RENDER._statsRunId||0)+1;
+  const current=()=>runId===RENDER._statsRunId
+    &&(typeof activePage!=='string'||activePage==='stats')
+    &&(viewVersion===null||pageVersion===viewVersion);
+  $('#page').innerHTML='<div class="empty" role="status">Reading stats…</div>';
+  let s;
+  try{s=await j('/api/v1/stats',undefined,true);}catch(_){}
+  if(!current())return;
+  if(!s||typeof s.version!=='string'||s.error){
+    $('#page').innerHTML='<section class="card update-heading-group"><div role="status"><h2>Couldn’t Load Stats</h2></div> <button class="btn ghost" id="stats-retry">Try Again</button></section>';
+    $('#stats-retry').onclick=()=>{if(current())RENDER.stats();};
+    return;
+  }
   const hours=Math.floor((s.uptime_seconds||0)/3600);
   const bar=(entries)=>{
     const rows=Object.entries(entries||{});
     if(!rows.length) return '<div class="empty">Nothing yet.</div>';
-    const max=Math.max(...rows.map(([,v])=>v));
-    return rows.map(([k,v])=>`<div style="display:flex;align-items:center;gap:8px;margin:4px 0">
-      <span style="width:180px;color:var(--dim);font-size:12.5px;text-align:right">${esc(k)}</span>
-      <div style="flex:1;background:var(--line);border-radius:3px;height:14px">
-        <div style="width:${Math.max(4,Math.round(v/max*100))}%;height:14px;
-          background:var(--accent);border-radius:3px"></div></div>
-      <b style="width:48px">${v}</b></div>`).join('');
+    const max=Math.max(1,...rows.map(([,count])=>count));
+    return rows.map(([label,count])=>`<div class="stats-chart-row">
+      <span>${esc(label)}</span><b>${num(count)}</b>
+      <div class="stats-chart-track" aria-hidden="true">
+        <div style="width:${Math.round(count/max*100)}%"></div></div></div>`).join('');
   };
   $('#page').innerHTML=`
-    ${statsUpdateMessage(s,up)}
-    <div class="card"><h3>This install</h3><div class="st">
-      <div><b>${esc(s.version||"unknown")}</b><span>Version</span></div>
+    <div class="card status-overview"><div class="stats-head"><h2>This install</h2>
+      ${advancedToggleMarkup('stats')}</div><div id="stats-update-state"></div>
+      <div class="status-metrics">
+      <div><b id="stats-version">${esc(statusVersionLabel(null,s.version))}</b><span>Version</span></div>
       <div><b>${num(s.library_on_disk)}</b><span>On disk here</span></div>
       <div><b>${num(s.library_catalogued)}</b><span>Catalogued, streams</span></div>
       <div><b>${num(s.library_games)}</b><span>Total known</span></div>
@@ -7280,57 +7269,61 @@ RENDER.stats=async()=>{
       <div><b>${(s.events||{}).failed||0}</b><span>Failures</span></div>
       <div><b>${s.average_rating??'—'}</b><span>Avg rating (${s.rated||0} rated)</span></div>
     </div>
-    ${buildIdentityLine(up&&up.running_version===s.version?up.build:null,s.version)}
-    <p class="help" style="margin:10px 0 0">“Total known” is the other two
-      added together — every row your library server holds. Only the first
-      number is bytes you have; the second is a catalogue of things that
-      would have to stream or be fetched first.</p></div>
+    <p class="help">Total known includes games on disk and catalogue entries.</p></div>
     ${Object.keys(s.library_sources||{}).length>1?`<div class="card">
-      <h3>Where the library comes from</h3>
+      <h3>Library sources</h3>
       ${bar(Object.fromEntries(Object.entries(s.library_sources)
         .sort((a,b)=>b[1]-a[1])
         .map(([k,v])=>[SOURCE_LABEL[k]||k,v])))}
-      <p class="help">Counted from the rows ROMarr has read. Each catalogue is
-        identified by the filename its indexer writes; anything that matches
-        neither is left as “source unknown” rather than assigned to whichever
-        catalogue is larger.</p></div>`:''}
+      <p class="help">ROMarr lists entries it can’t attribute under Source unknown.</p></div>`:''}
     <div class="card"><h3>Imports by platform</h3>${bar(s.imported_by_platform)}</div>
     <div class="card"><h3>Grabs by indexer</h3>${bar(s.grabbed_by_indexer)}</div>
-    <div class="card"><h3>Shelf</h3><div class="st">
+    <div class="card status-overview"><h3>Shelf</h3><div class="status-metrics">
       <div><b>${(s.statuses||{}).playing||0}</b><span>Playing</span></div>
       <div><b>${(s.statuses||{}).completed||0}</b><span>Completed</span></div>
       <div><b>${(s.statuses||{}).shelved||0}</b><span>Shelved</span></div>
     </div><p class="help">Set from any game tile in the Library.</p>
-      <div class="row"><select id="rl-st"><option value="shelved">From Shelved</option>
+      <div class="row stats-controls"><select id="rl-st" aria-label="Choose games from"><option value="shelved">From Shelved</option>
         <option value="playing">From Playing</option>
         <option value="shelved,playing">From both</option></select>
-        <button class="btn" id="rl-go">Pick my next game</button></div>
+        <button class="btn ghost" id="rl-go">Pick my next game</button></div>
       <div id="rl-out" style="margin-top:8px"></div></div>
-    <details class="adv"><summary>Advanced maintenance: Library audit &amp; Fix existing filenames</summary>
-    <div class="card"><h3>Library audit</h3>
+    <section class="card status-advanced" id="stats-advanced-card" aria-labelledby="stats-advanced-heading" hidden><h3 id="stats-advanced-heading">Advanced Maintenance</h3>
+    <div class="card status-section"><h3>Library audit</h3>
       <p class="help">Verify what is already on the shelf: every file hashed
         against your DATs — <b>bad dump</b> means the checksums conflict
         (bit rot or tampering) — and byte-identical duplicates found by
         hash. ZIP, ZIPX, 7z and RAR are read in place, including disc tracks
         and multi-file sets. 7z and RAR require libarchive bsdtar. One platform per run.</p>
-      <div class="row">
-        <select id="au-plat"><option value="" disabled selected hidden>Select a platform</option>${PLATFORMS.map(p=>
+      <div class="row stats-controls">
+        <select id="au-plat" aria-label="Audit platform"><option value="" disabled selected hidden>Select a platform</option>${PLATFORMS.map(p=>
           `<option value="${esc(p.slug)}">${esc(p.name)}</option>`).join('')}</select>
-        <button class="btn" id="au-go">Audit</button></div>
+        <button class="btn ghost" id="au-go">Audit</button></div>
       <div id="au-out" style="margin-top:10px"></div>
       <div id="au-quarantine" style="margin-top:10px"></div></div>
-    <div class="card"><h3>Fix existing filenames</h3>
+    <div class="card status-section"><h3>Fix existing filenames</h3>
       <p class="help">ROMarr suggests canonical names only for files it verifies
         against an exact, single-file DAT entry. ZIP, ZIPX and 7z archives keep their format.
         Review the old and new path,
         select what you want, then confirm. Disc sets and ambiguous matches stay put.
         In flat layouts, files in a subfolder move to the platform folder; empty folders are left alone. Nested layouts are left untouched with an explanation.</p>
-      <div class="row"><select id="rn-plat"><option value="" disabled selected hidden>Select a platform</option>${PLATFORMS.map(p=>
+      <div class="row stats-controls"><select id="rn-plat" aria-label="Rename platform"><option value="" disabled selected hidden>Select a platform</option>${PLATFORMS.map(p=>
         '<option value="'+esc(p.slug)+'">'+esc(p.name)+'</option>').join('')}</select>
         <input id="rn-scope" placeholder="Optional subfolder (leave blank for all)" aria-label="Optional folder inside the platform">
-        <button class="btn" id="rn-preview">Preview safe renames</button></div>
+        <button class="btn ghost" id="rn-preview">Preview safe renames</button></div>
       <div id="rn-out" style="margin-top:10px"></div>
-      <div id="rn-journals" style="margin-top:10px"></div></div></details>`;
+      <div id="rn-journals" style="margin-top:10px"></div></div></section>`;
+  bindAdvancedToggle('stats',current);
+  const version = $('#stats-version');
+  const updateState = $('#stats-update-state');
+  void j('/api/v1/update',undefined,true).catch(()=>null).then(up=>{
+    if(!current())return;
+    if(up?.running_version===s.version){
+      const channel=up.settings?.update_channel_managed?up.settings.update_channel:null;
+      version.textContent=statusVersionLabel(up.build,s.version,channel,up.check_status);
+    }
+    updateState.innerHTML=statsUpdateMessage(s,up);
+  });
   enhancePlatformSelect($('#au-plat'), 'Select a platform');
   enhancePlatformSelect($('#rn-plat'), 'Select a platform');
   const rl=document.getElementById('rl-go');
@@ -15328,7 +15321,7 @@ JS += r"""
       btn.title=adv?'Showing all advanced sections expanded — click for Simple view'
                    :'Clean Simple view (advanced sections folded) — click for Advanced view';
     }
-    for(const prefix of ['up','status']){
+    for(const prefix of ['up','status','stats']){
       const panel=document.getElementById(prefix+'-advanced-card');
       const toggle=document.getElementById(prefix+'-advanced-toggle');
       if(!panel||!toggle)continue;
