@@ -137,10 +137,10 @@ class SecretStore:
                             timeout=15)
                         # The account name may use the Windows console code page.
                         # The quoted SID is ASCII regardless of that encoding.
-                        match = re.search(rb',"(S-1-(?:[0-9]+-)*[0-9]+)"\s*$', identity)
-                        if match is None:
+                        raw_sid = identity.rsplit(b",", 1)[-1].strip().strip(b'"')
+                        if not re.fullmatch(rb"S-1-(?:[0-9]+-)*[0-9]+", raw_sid):
                             raise OSError("Could not determine the Windows secret-store owner")
-                        sid = match[1].decode("ascii")
+                        sid = raw_sid.decode("ascii")
                         subprocess.run(
                             [str(system / "icacls.exe"), tmp, "/grant:r",
                              f"*{sid}:F", "*S-1-5-18:F", "/inheritance:r"],
