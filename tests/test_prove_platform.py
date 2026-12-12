@@ -44,3 +44,15 @@ def test_plugin_probe_rejects_incomplete_registry(tmp_path, monkeypatch, install
     prove_platform.prove_plugins(SimpleNamespace(hub_home=tmp_path))
 
     assert prove_platform.FAILURES == ["the registry contains every starter plugin"]
+
+
+def test_proof_server_isolates_database_and_authentication(tmp_path, monkeypatch):
+    monkeypatch.setenv("ROMARR_DATABASE_URL", "postgresql://fixture.invalid/production")
+    monkeypatch.setenv("ROMARR_AUTH", "disabled")
+    monkeypatch.setenv("ROMARR_PASSWORD", "inherited-fixture")
+    server = prove_platform.Server(tmp_path)
+    env = server.env()
+    assert "ROMARR_DATABASE_URL" not in env
+    assert "ROMARR_PASSWORD" not in env
+    assert env["ROMARR_AUTH"] == "enabled"
+    assert env["ROMARR_DATA"] == str(tmp_path / "config" / "romarr.json")

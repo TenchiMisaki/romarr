@@ -78,13 +78,15 @@ class Server:
 
     def env(self) -> dict:
         env = dict(os.environ)
-        for name in ("LIBRARY_PATH", "ROMM_LIBRARY", "ROMARR_INSTALL_PROFILE"):
+        for name in ("LIBRARY_PATH", "ROMM_LIBRARY", "ROMARR_INSTALL_PROFILE",
+                     "ROMARR_DATABASE_URL", "ROMARR_PASSWORD"):
             env.pop(name, None)
         env.update({
             "ROMARR_HOST": "127.0.0.1",
             "ROMARR_PORT": str(self.port),
             "ROMARR_DATA": str(self.data / "romarr.json"),
             "ROMARR_API_KEY": KEY,
+            "ROMARR_AUTH": "enabled",
             "ROMARR_PUBLIC_URL": self.base,
             "LIBRARY_KIND": "folder",
             "LIBRARY_PATH": str(self.library),
