@@ -292,7 +292,7 @@ def run_node(body: str):
     pack = good(id="night", name="Night")
     script = (HARNESS.replace("__PACK__", json.dumps(pack))
               .replace("__BOOT__", json.dumps(ui.THEME_BOOT)) + body)
-    out = subprocess.run([NODE, "-e", script], capture_output=True, text=True, timeout=30)
+    out = subprocess.run([NODE, "-"], input=script, capture_output=True, encoding="utf-8", timeout=30)
     assert out.returncode == 0, out.stderr
 
 
@@ -412,7 +412,7 @@ def run_page(body: str):
     listing = th.listing({th.SETTING_KEY: [good(name='Mine & "x"')]})
     script = (PAGE_HARNESS.replace("__LISTING__", json.dumps(listing))
               .replace("__SLICE__", _themes_slice()) + body)
-    out = subprocess.run([NODE, "-e", script], capture_output=True, text=True, timeout=30)
+    out = subprocess.run([NODE, "-"], input=script, capture_output=True, encoding="utf-8", timeout=30)
     assert out.returncode == 0, out.stderr
 
 

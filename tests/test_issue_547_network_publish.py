@@ -6,7 +6,7 @@ share gets "Stale file handle". Those mounts publish by rename instead."""
 from __future__ import annotations
 
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 import pytest
 
@@ -67,17 +67,17 @@ def test_mountinfo_detects_nfs_and_fuse_user_shares(tmp_path, monkeypatch):
     real_read = Path.read_text
 
     def fake_read(self, *a, **kw):
-        if str(self) == "/proc/self/mountinfo":
+        if self.as_posix() == "/proc/self/mountinfo":
             return info
         return real_read(self, *a, **kw)
 
     monkeypatch.setattr(Path, "read_text", fake_read)
     monkeypatch.setattr(library.os.path, "realpath", lambda p: str(p))
-    assert library.network_filesystem(Path("/roms/gba"))
-    assert library.network_filesystem(Path("/mnt/user/share/gba"))
-    assert library.network_filesystem(Path("/mnt/my games/snes"))
-    assert not library.network_filesystem(Path("/romsets/gba"))
-    assert not library.network_filesystem(Path("/data/gba"))
+    assert library.network_filesystem(PurePosixPath("/roms/gba"))
+    assert library.network_filesystem(PurePosixPath("/mnt/user/share/gba"))
+    assert library.network_filesystem(PurePosixPath("/mnt/my games/snes"))
+    assert not library.network_filesystem(PurePosixPath("/romsets/gba"))
+    assert not library.network_filesystem(PurePosixPath("/data/gba"))
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX publish path")
