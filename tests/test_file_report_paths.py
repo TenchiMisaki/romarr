@@ -400,13 +400,17 @@ def test_android_private_anchor_never_opens_filesystem_root(tmp_path, monkeypatc
     monkeypatch.setattr(reports.sys, "platform", "android")
     monkeypatch.setenv("ROMARR_ANDROID_FILES_ROOT", str(anchor))
     monkeypatch.setenv("ROMARR_ANDROID_FILES_ID", json.dumps([anchor.stat().st_dev, anchor.stat().st_ino]))
+    from threading import get_ident
+
     original = os.open
+    test_thread = get_ident()
     opened = []
     def guarded(path, *args, **kwargs):
-        """Simulate Android app policy while preserving real dirfd-relative opens."""
-        opened.append(str(path))
-        if str(path) == "/":
-            raise PermissionError("SELinux filesystem root denied")
+        """Simulate Android policy only for the thread running this test."""
+        if get_ident() == test_thread:
+            opened.append(str(path))
+            if str(path) == "/":
+                raise PermissionError("SELinux filesystem root denied")
         return original(path, *args, **kwargs)
     monkeypatch.setattr(os, "open", guarded)
     monkeypatch.setattr(os, "supports_dir_fd", os.supports_dir_fd | {guarded})
