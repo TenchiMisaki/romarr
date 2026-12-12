@@ -23,9 +23,21 @@ jobs:
           sudo apt-get update -o APT::Update::Error-Mode=any
           sudo apt-get install --yes --no-install-recommends adb
           sudo modprobe binder_linux devices=binder,hwbinder,vndbinder
-          test -c /dev/binder
-          test -c /dev/hwbinder
-          test -c /dev/vndbinder
+          if grep -qw binder /proc/filesystems; then
+            echo 'Binderfs is available for the Android container'
+          else
+            if ! test -c /dev/binder; then
+              sudo modprobe -r binder_linux
+              sudo modprobe binder_linux devices=binder,hwbinder,vndbinder
+            fi
+            for device in binder hwbinder vndbinder; do
+              number=$(cat "/sys/class/misc/$device/dev")
+              if ! test -c "/dev/$device"; then
+                sudo mknod -m 0660 "/dev/$device" c "${number%:*}" "${number#*:}"
+              fi
+              stat -c '%n %t:%T' "/dev/$device"
+            done
+          fi
       - name: Start Android 15 on ARM64
         shell: bash
         run: |
