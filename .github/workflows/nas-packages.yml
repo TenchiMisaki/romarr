@@ -38,6 +38,9 @@ jobs:
     # Keep upstream image packages off contributor releases.
     if: github.event_name != 'release' || github.repository_id != '1486459831'
     name: published image
+    # Pre-releases (-alpha/-beta/-rc) never get a packaging PR, so there is
+    # nothing to wait for; they ship as Docker images only, as RomM's do.
+    if: ${{ !(github.event_name == 'release' && github.event.release.prerelease) }}
     # A hard bound over the 60-minute wait, whatever a single request does.
     timeout-minutes: 62
     runs-on: ubuntu-latest
@@ -154,6 +157,7 @@ jobs:
         with:
           name: synology-spk
           path: dist/*.spk
+          retention-days: 30
 
   qnap:
     name: QNAP QPKG (QDK)
@@ -189,6 +193,7 @@ jobs:
         with:
           name: qnap-qpkg
           path: dist/*.qpkg
+          retention-days: 30
 
   asustor:
     name: Asustor APK (apkg-tools)
@@ -216,6 +221,7 @@ jobs:
         with:
           name: asustor-apk
           path: dist/*.apk
+          retention-days: 30
 
   attach:
     name: Attach to the release
