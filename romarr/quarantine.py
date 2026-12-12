@@ -127,7 +127,25 @@ def manifests(library: Path) -> list[dict]:
                 continue
         except (OSError, ValueError):
             continue
-        data["manifest_id"] = path.stem.removeprefix("manifest-")
+        ident = path.stem.removeprefix("manifest-")
+        data["manifest_id"] = ident
+        # A pending journal entry is recoverable only if its object was moved
+        # before the journal update was interrupted.
+        entries = data.get("entries")
+        if isinstance(entries, list):
+            visible = []
+            for entry in entries:
+                if not isinstance(entry, dict):
+                    continue
+                if entry.get("status") == "pending":
+                    obj = Path(str(entry.get("object") or ""))
+                    if len(obj.parts) != 2 or obj.parts[0] != ident or not obj.name.isalnum():
+                        continue
+                    dest = folder / obj
+                    if dest.parent.is_symlink() or dest.is_symlink() or not dest.is_file():
+                        continue
+                visible.append(entry)
+            data["entries"] = visible
         results.append(data)
     return results
 
@@ -213,8 +231,12 @@ def quarantine(library: Path, platform_root: Path, candidates: list[dict],
         _atomic_json(manifest_path, data)
     except Exception as err:
         data["status"] = "interrupted"
-        _atomic_json(manifest_path, data)
         moved = [entry for entry in entries if entry["status"] == "quarantined"]
+        try:
+            _atomic_json(manifest_path, data)
+        except OSError:
+            if not moved:
+                raise
         if moved and isinstance(err, (OSError, ValueError)):
             raise PartialQuarantineError(err, moved) from err
         raise

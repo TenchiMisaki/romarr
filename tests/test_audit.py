@@ -2,6 +2,8 @@
 
 import time
 
+import pytest
+
 from romarr.app import ROMarr
 from romarr.dat import Dat, parse_dat
 
@@ -800,8 +802,12 @@ def test_bad_dump_quarantine_checks_audit_category_and_raw_hash(tmp_path):
     assert bad_file.read_bytes() == original
 
 
-def test_interrupted_quarantine_reconciles_only_the_files_already_moved(tmp_path, monkeypatch):
+@pytest.mark.parametrize("journal_fails", [False, True])
+def test_interrupted_quarantine_reconciles_only_the_files_already_moved(
+        tmp_path, monkeypatch, journal_fails):
     import os
+
+    from romarr import quarantine as quarantine_module
 
     from romarr.dat import DatIndex
 
@@ -823,13 +829,26 @@ def test_interrupted_quarantine_reconciles_only_the_files_already_moved(tmp_path
             raise OSError("Second move stopped")
         return replace(source, destination)
 
-    monkeypatch.setattr(os, "replace", fail_second_move)
+    if journal_fails:
+        persist = quarantine_module._atomic_json
+
+        def fail_journal_after_move(path, data):
+            if any(entry["status"] == "quarantined" for entry in data["entries"]):
+                raise OSError("Journal write stopped")
+            return persist(path, data)
+
+        monkeypatch.setattr(quarantine_module, "_atomic_json", fail_journal_after_move)
+    else:
+        monkeypatch.setattr(os, "replace", fail_second_move)
     result = svc.quarantine_duplicates("snes", [{"file": row["file"]} for row in (first, second)])
-    assert result["error"] == "Second move stopped"
+    assert result["error"] == ("Journal write stopped" if journal_fails else "Second move stopped")
     assert [entry["status"] for entry in result["entries"]] == ["quarantined"]
     assert not (library / first["file"]).exists()
     assert (library / second["file"]).exists()
     assert state["duplicates"] == [second]
     manifest, = svc.duplicate_quarantine_state()["manifests"]
-    assert manifest["status"] == "interrupted"
+    assert manifest["status"] == ("moving" if journal_fails else "interrupted")
+    assert len(manifest["entries"]) == 1
+    if journal_fails:
+        monkeypatch.setattr(quarantine_module, "_atomic_json", persist)
     assert svc.restore_duplicate(manifest["manifest_id"], result["entries"][0]["id"])["ok"]
