@@ -1,0 +1,80 @@
+name: Homebrew candidate rehearsal
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/homebrew-candidate-rehearsal.yml'
+  workflow_dispatch:
+    inputs:
+      candidate_sha:
+        description: Full commit SHA to package and test
+        required: true
+        type: string
+permissions:
+  contents: read
+jobs:
+  candidate:
+    runs-on: macos-26
+    timeout-minutes: 30
+    env:
+      CANDIDATE_SHA: ${{ inputs.candidate_sha || github.event.pull_request.head.sha }}
+      HOMEBREW_NO_AUTO_UPDATE: "1"
+      HOMEBREW_NO_INSTALL_CLEANUP: "1"
+      HOMEBREW_NO_ANALYTICS: "1"
+    steps:
+      - name: Require a full commit SHA
+        shell: bash
+        run: '[[ "$CANDIDATE_SHA" =~ ^[0-9a-f]{40}$ ]]'
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.CANDIDATE_SHA }}
+          persist-credentials: false
+      - name: Package the exact candidate source
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA"
+          git archive --format=tar.gz --prefix=romarr-candidate/ HEAD > "$RUNNER_TEMP/romarr-candidate.tar.gz"
+          shasum -a 256 "$RUNNER_TEMP/romarr-candidate.tar.gz"
+          brew tap-new --no-git local/romarr
+          python3 - "$RUNNER_TEMP/romarr-candidate.tar.gz" "$(brew --repository local/romarr)/Formula/romarr.rb" <<'PY'
+          import hashlib
+          import json
+          import re
+          import sys
+          from pathlib import Path
+
+          archive, destination = map(Path, sys.argv[1:])
+          source = Path("packaging/homebrew/Formula/romarr.rb").read_text()
+          with archive.open("rb") as stream:
+              checksum = hashlib.file_digest(stream, "sha256").hexdigest()
+          revision, count = re.subn(
+              r'^  url "[^"\n]+"\n  sha256 "[a-f0-9]{64}"$',
+              lambda _: f"  url {json.dumps(archive.resolve().as_uri())}\n"
+                        f'  sha256 "{checksum}"\n  version "0.0.0"',
+              source, flags=re.MULTILINE,
+          )
+          if count != 1:
+              raise SystemExit("Expected exactly one primary Homebrew source declaration")
+          destination.write_text(revision)
+          PY
+      - name: Install and test the candidate through Homebrew
+        run: |
+          brew install --build-from-source local/romarr/romarr
+          brew test local/romarr/romarr
+      - name: Verify the installed package came from the candidate
+        shell: bash
+        run: |
+          python3 - "$(brew --prefix local/romarr/romarr)/libexec" <<'PY'
+          import subprocess
+          import sys
+          from pathlib import Path
+
+          installed = Path(sys.argv[1])
+          tracked = subprocess.check_output(["git", "ls-files", "-z", "--", "romarr"])
+          paths = [Path(p) for p in tracked.decode().split("\0") if p and p != "romarr/_version.py"]
+          if not paths:
+              raise SystemExit("No installed source files to verify")
+          for path in paths:
+              if path.read_bytes() != (installed / path).read_bytes():
+                  raise SystemExit(f"Installed candidate source differs: {path}")
+          print(f"Verified {len(paths)} installed files against the pinned candidate.")
+          PY
