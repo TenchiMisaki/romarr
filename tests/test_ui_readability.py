@@ -73,7 +73,9 @@ def test_simple_advanced_ui_mode_and_progressive_disclosure():
     ):
         assert summary in html, summary
 
-    assert 'id="up-advanced-toggle" aria-expanded="false" aria-controls="up-advanced-card"' in html
+    assert "advancedToggleMarkup('up')" in html
+    assert "advancedToggleMarkup('status')" in html
+    assert 'aria-expanded="false" aria-controls="' in html
     assert "advancedToggleMarkup('stats')" in html
     assert 'id="stats-advanced-card" aria-labelledby="stats-advanced-heading" hidden' in html
     assert 'id="up-advanced-card" aria-labelledby="up-advanced-heading" hidden' in html
@@ -84,7 +86,7 @@ def test_update_check_row_centers_against_the_heading_and_status():
     """The button follows the vertical center as the status area grows."""
     declarations = ui.CSS.split(".update-check-row{", 1)[1].split("}", 1)[0].split(";")
     assert "align-self:center" in declarations
-    header = ui.CSS.split(".update-head{", 1)[1].split("}", 1)[0].split(";")
+    header = ui.CSS.split(":is(.update-head,.status-connections-head){", 1)[1].split("}", 1)[0].split(";")
     assert "align-items:center" in header
 
 
