@@ -6,7 +6,7 @@ permissions:
   contents: read
 jobs:
   candidate:
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 30
     env:
       CANDIDATE_SHA: d04db280155acd5f81a879eefe4c8fd873a5b9ab
