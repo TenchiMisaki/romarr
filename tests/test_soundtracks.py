@@ -254,7 +254,9 @@ def test_upload_is_multipart_named_after_the_file_with_the_filename_header(api, 
     assert romm.tracks[42][1001] == "01 Prologue.mp3"
 
 
-def test_a_401_is_retried_once_with_a_fresh_token(romm, tmp_path):
+def test_a_401_is_retried_once_with_a_fresh_token(romm, tmp_path, monkeypatch):
+    # The file bytes can also occur in the multipart boundary.
+    monkeypatch.setattr(st.uuid, "uuid4", lambda: st.uuid.UUID("abcdef00-0000-4000-8000-000000000000"))
     calls = []
 
     def token(refresh=False):
@@ -263,8 +265,13 @@ def test_a_401_is_retried_once_with_a_fresh_token(romm, tmp_path):
     f = tmp_path / "t.mp3"
     f.write_bytes(b"abc")
     st.RommApi(romm.url, token).upload("42", "a.mp3", str(f), 3)
-    assert [r[2]["authorization"] for r in romm.uploads()] == ["Bearer stale", "Bearer " + TOKEN]
-    assert romm.uploads()[1][3].count(b"abc") == 1          # the retry sent a whole body again
+    first, retry = romm.uploads()
+    assert calls == [False, True]
+    assert first[2]["authorization"] == "Bearer stale"
+    assert retry[2]["authorization"] == "Bearer " + TOKEN
+    assert first[3] == retry[3]
+    file_id, = (file_id for file_id, name in romm.tracks[42].items() if name == "a.mp3")
+    assert romm.content(42, file_id) == b"abc"
 
 
 def test_non_ascii_names_are_made_header_safe():
