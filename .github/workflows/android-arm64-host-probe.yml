@@ -38,12 +38,19 @@ jobs:
               stat -c '%n %t:%T' "/dev/$device"
             done
           fi
-      - name: Start Android 16 on ARM64
+      - name: Start Android 15 on ARM64
         shell: bash
         run: |
+          sudo modprobe loop
+          sudo modprobe dm_mod
+          sudo udevadm settle --timeout=15
+          test -c /dev/loop-control
+          test -c /dev/mapper/control
+          sudo dmsetup version
           docker run --detach --name romarr-android-arm64 --privileged \
+            --device /dev/loop-control --device /dev/mapper/control \
             --publish 127.0.0.1:5555:5555 \
-            redroid/redroid@sha256:0d774872e66ba99306c3e21172b251485bbb794cfb8f8e754add99d3e75f050e \
+            redroid/redroid@sha256:b21c57533662275928832602f7c09b83cb198aa9b271135ae49d978857d6795f \
             androidboot.use_memfd=true
           diagnose() {
             docker inspect --format '{{json .State}}' romarr-android-arm64
