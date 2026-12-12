@@ -365,6 +365,12 @@ def finalize(args):
             observed = live(target["pr"], target["ref"], repository=repository)
             if observed == {key: target[key] for key in ("head", "base")} and clean(args.root, target["head"]):
                 summary["source"] = "UNCHANGED"
+    except HTTPError as error:
+        if rate_limited(error):
+            print(
+                f"Test outcome: {summary['test']}. GitHub rate-limited source verification.",
+                file=sys.stderr,
+            )
     except (OSError, ValueError, KeyError):
         pass
     write(args.public / "summary.json", summary)
