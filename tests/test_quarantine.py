@@ -46,6 +46,7 @@ def test_quarantine_rehashes_both_files_moves_atomically_and_persists(
     assert keeper.exists()
     assert not duplicate.exists()
     entry = result["entries"][0]
+    assert entry["original"] == "copies/Game backup.zip"
     quarantined = library / ".romarr-quarantine" / entry["object"]
     assert quarantined.read_bytes() == keeper.read_bytes()
     recorded = manifests(library)

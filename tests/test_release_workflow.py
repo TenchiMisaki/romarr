@@ -6,6 +6,7 @@ import re
 import shutil
 import stat
 import subprocess
+import sys
 import textwrap
 from pathlib import Path
 
@@ -373,6 +374,7 @@ def test_homebrew_refuses_a_formula_for_another_version(tmp_path, tap):
 
 
 @needs_bash
+@pytest.mark.skipif(sys.platform == "darwin", reason="release packaging uses GNU realpath on Ubuntu")
 def test_the_packaging_pr_step_saves_a_patch_and_stops_when_it_must(tmp_path):
     work = tmp_path / "main"
     work.mkdir()
@@ -395,6 +397,7 @@ KEYTOOL = shutil.which("keytool") and shutil.which("jarsigner")
 
 @needs_bash
 @pytest.mark.skipif(not KEYTOOL, reason="a JDK (keytool, jarsigner) is required")
+@pytest.mark.skipif(sys.platform == "darwin", reason="Android signing is tested with the release runner tools on Ubuntu")
 def test_the_bundle_is_signed_and_the_wrong_upload_key_is_refused(tmp_path):
     keystore = tmp_path / "ks.p12"
     subprocess.run(["keytool", "-genkeypair", "-keystore", str(keystore), "-storetype", "PKCS12", "-storepass", "testpass",
@@ -589,6 +592,7 @@ def test_the_weekly_check_flags_a_waiting_draft(tmp_path, fake_msstore):
 
 
 @needs_bash
+@pytest.mark.skipif(sys.platform == "darwin", reason="store health uses GNU date on its release runner")
 def test_the_weekly_check_warns_before_the_key_expires(tmp_path, fake_msstore):
     import datetime
 

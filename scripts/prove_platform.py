@@ -271,11 +271,7 @@ def install_starter_pack(server: Server) -> list[str]:
               outcome in {"installed", "present", "offered", "repaired"}, outcome)
     check("the starter pack reports success", status == 200 and reply.get("ok") is True,
           f"HTTP {status} {reply.get('error') or ''}".strip())
-    try:
-        state = json.loads((server.hub_home / "state.json").read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        state = {}
-    return sorted(state)
+    return wanted
 
 
 IMPORT_PROBE = (
@@ -307,13 +303,15 @@ def prove_plugins(server: Server) -> None:
         return
     check("ROM Hub is installed", True)
     linux = sys.platform.startswith("linux")
-    installed = install_starter_pack(server)
-    if not installed:
-        print(server.tail(), flush=True)
-        return
+    expected = set(install_starter_pack(server))
     os.environ["ROM_HUB_HOME"] = str(server.hub_home)
     reg = hub_registry.Registry(server.hub_home)
-    for plugin in reg.installed():
+    installed = list(reg.installed())
+    missing = expected - {plugin.slug for plugin in installed}
+    if not check("the registry contains every starter plugin", bool(expected) and not missing,
+                 f"missing {sorted(missing)}" if missing else f"{len(installed)} installed"):
+        return
+    for plugin in installed:
         slug = plugin.slug
         try:
             with PluginProcess(plugin.path, plugin.manifest, dict(plugin.config or {}),

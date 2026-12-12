@@ -102,8 +102,14 @@ jobs:
         run: python scripts/validate_theme.py romarr/themes/*.json
 
       - name: Whole suite
+        if: runner.os == 'Linux'
         shell: bash
         run: python -m pytest -q -p no:cacheprovider -ra tests/
+
+      - name: Whole suite in bounded processes
+        if: runner.os != 'Linux'
+        shell: bash
+        run: python scripts/run_platform_suite.py
 
   plugins-boot:
     name: plugins on ${{ matrix.os }}

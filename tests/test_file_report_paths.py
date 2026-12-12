@@ -2,6 +2,7 @@
 import contextlib
 import hashlib
 import os
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -155,7 +156,11 @@ def test_content_mutation_during_snapshot_is_not_sent_to_scanners(fixture, monke
     assert service._read(row["id"])["status"] == ("review-failed" if changed else "no-detections")
 
 
-@pytest.mark.parametrize("action", ["quarantine", "restore"])
+@pytest.mark.parametrize("action", [
+    "quarantine",
+    pytest.param("restore", marks=pytest.mark.skipif(
+        sys.platform == "darwin", reason="Preparing a restore needs a secure no-replace move")),
+])
 def test_root_replacement_blocks_both_mutations(fixture, action):
     service, root, outside, seen, pending = fixture
     row = review(fixture)
@@ -171,6 +176,7 @@ def test_root_replacement_blocks_both_mutations(fixture, action):
 
 @pytest.mark.parametrize("action", ["quarantine", "restore"])
 @pytest.mark.parametrize("root_swap", [False, True])
+@pytest.mark.skipif(sys.platform == "darwin", reason="macOS has no secure no-replace move backend")
 def test_parent_swap_at_rename_never_moves_outside_known_hash_bytes(fixture, monkeypatch, action, root_swap):
     service, root, outside, seen, pending = fixture
     row = review(fixture)
@@ -203,6 +209,7 @@ def test_parent_swap_at_rename_never_moves_outside_known_hash_bytes(fixture, mon
 
 
 @pytest.mark.parametrize("action", ["quarantine", "restore"])
+@pytest.mark.skipif(sys.platform == "darwin", reason="macOS has no secure no-replace move backend")
 def test_final_symlink_race_moves_link_itself_and_preserves_unproven_bytes(fixture, monkeypatch, action):
     service, root, outside, seen, pending = fixture
     row = review(fixture)
@@ -227,6 +234,7 @@ def test_final_symlink_race_moves_link_itself_and_preserves_unproven_bytes(fixtu
         service.restore(row["id"])
 
 
+@pytest.mark.skipif(sys.platform == "darwin", reason="macOS has no secure no-replace move backend")
 def test_final_regular_file_race_does_not_inherit_reviewed_evidence(fixture, monkeypatch):
     service, root, outside, seen, pending = fixture
     row = review(fixture)
@@ -245,6 +253,7 @@ def test_final_regular_file_race_does_not_inherit_reviewed_evidence(fixture, mon
     assert service._read(row["id"])["action_conflict"]
 
 
+@pytest.mark.skipif(sys.platform == "darwin", reason="macOS has no secure no-replace move backend")
 def test_destination_race_never_overwrites_either_file(fixture, monkeypatch):
     service, root, outside, seen, pending = fixture
     row = review(fixture)
@@ -262,9 +271,11 @@ def test_destination_race_never_overwrites_either_file(fixture, monkeypatch):
 
 
 @pytest.mark.parametrize("replace_root", [False, True])
+@pytest.mark.skipif(sys.platform == "darwin", reason="macOS has no secure no-replace move backend")
 def test_interrupted_recovery_never_hashes_a_replaced_path(fixture, monkeypatch, replace_root):
     service, root, outside, seen, pending = fixture
     row = review(fixture)
+    assert row.get("sha256"), row
     service.quarantine(row["id"])
     row = service._read(row["id"])
     row["quarantine_state"] = "moving"
@@ -318,6 +329,7 @@ def test_scan_limits_do_not_erase_real_evidence_or_turn_eicar_into_malware(fixtu
 
 
 @pytest.mark.parametrize("filename", ["game.rom", "game-\U0001f3ae.rom"])
+@pytest.mark.skipif(sys.platform == "darwin", reason="macOS has no secure no-replace move backend")
 def test_quarantine_restore_round_trip_preserves_reviewed_bytes(fixture, filename):
     """Positive proof exercises both moves, including a supplementary UTF-16 name."""
     service, root, _outside, _seen, pending = fixture
