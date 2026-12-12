@@ -283,6 +283,64 @@ def test_stats_resumes_running_maintenance(page, origin):
     assert starts == []
 
 
+def test_stats_leaderboard_retries_and_keeps_columns_aligned(page, origin):
+    """Keep the retry beside the action and the metrics under their headings."""
+    calls = []
+
+    def leaderboard(route):
+        calls.append(route.request.url)
+        if len(calls) == 1:
+            route.fulfill(status=503, json={})
+        else:
+            route.fulfill(json={"items": [
+                {"rank": 1, "name": "My Library", "me": True, "shared": True,
+                 "completed": 48, "hours": 112, "games": 2486, "platforms": 12},
+                {"rank": 2, "name": "Sample Friend", "shared": True,
+                 "completed": 31, "hours": 87, "games": 1200, "platforms": 8},
+            ]})
+
+    page.route(f"{origin}/api/v1/leaderboard?*", leaderboard)
+    page.goto(origin + "/#stats")
+    show = page.get_by_role("button", name="Show Leaderboard")
+    error = page.locator("#lb-error")
+    show.click()
+    expect(error).to_have_text("Unable to load the leaderboard.")
+    expect(page.locator("#lb-out")).to_be_empty()
+    assert error.bounding_box()["x"] >= show.bounding_box()["x"] + show.bounding_box()["width"]
+    show.click()
+    table = page.locator("#lb-out table")
+    expect(table.get_by_text("Sample Friend")).to_be_visible()
+    expect(error).to_be_empty()
+    assert len(calls) == 2
+    for width in (2048, 390, 320):
+        page.set_viewport_size({"width": width, "height": 971})
+        assert_shell_fits(page, "stats")
+        assert table.evaluate("""table => {
+            const mid = cell => {
+                const text = document.createRange();
+                text.selectNodeContents(cell);
+                const rect = text.getBoundingClientRect();
+                return (rect.left + rect.right) / 2;
+            };
+            const headers = table.rows[0].cells;
+            return table.getBoundingClientRect().right <= table.parentElement.getBoundingClientRect().right + 1
+                && getComputedStyle(headers[0]).textAlign === 'left'
+                && getComputedStyle(headers[1]).textAlign === 'left'
+                && Array.from(table.rows).slice(1).every(row =>
+                    Array.from(row.cells).slice(2).every((cell, index) =>
+                        Math.abs(mid(cell) - mid(headers[index + 2])) <= 1));
+        }""")
+    page.set_viewport_size({"width": 2048, "height": 971})
+    gaps = table.evaluate("""table => {
+        const centers = Array.from(table.rows[0].cells).slice(2).map(cell => {
+            const rect = cell.getBoundingClientRect();
+            return (rect.left + rect.right) / 2;
+        });
+        return centers.slice(1).map((center, index) => center - centers[index]);
+    }""")
+    assert max(gaps) - min(gaps) <= 1
+
+
 def test_stats_audit_picker_and_approved_results(page, origin):
     """Exercise the scannable-platform picker and compact maintenance results."""
     audit_platforms = [
@@ -344,10 +402,18 @@ def test_stats_audit_picker_and_approved_results(page, origin):
     expect(page.get_by_role("button", name="Quarantine Selected (1)")).to_be_enabled()
     page.locator("#rn-list input").check()
     expect(page.get_by_role("button", name="Rename Selected (1)")).to_be_enabled()
+    page.locator(".stats-rename-skipped summary").click()
+    skipped = page.get_by_text("Skipped.gba", exact=True)
+    current_path = page.get_by_text("Current path", exact=True)
+    expect(skipped).to_be_visible()
+    expect(page.get_by_text("Unable to read one archive. It’s counted under Unknown.")).to_be_visible()
+    expect(page.get_by_role("textbox", name="Folder to check (optional)")).to_have_attribute("placeholder", "All folders")
+    assert abs(skipped.bounding_box()["x"] - current_path.bounding_box()["x"]) <= 1
     if page.context.browser.browser_type.name == "webkit":
         for width, height in ((320, 568), (390, 844), (844, 390)):
             page.set_viewport_size({"width": width, "height": height})
             assert_shell_fits(page, "stats")
+            assert abs(skipped.bounding_box()["x"] - current_path.bounding_box()["x"]) <= 1
             for selector in ("#stats-bad-dumps", "#stats-exact-duplicates", "#rn-list"):
                 assert page.locator(selector).evaluate("el => el.scrollWidth <= el.clientWidth + 1")
     audit_platforms.clear()

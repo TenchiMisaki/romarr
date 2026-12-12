@@ -698,6 +698,41 @@ html:not(.sidebar-ready):has(#fallback-accent-2:checked){--accent:#c084fc;}
 html:not(.sidebar-ready):has(#fallback-accent-3:checked){--accent:#5aa2f0;}
 html:not(.sidebar-ready):has(#fallback-accent-4:checked){--accent:#2dd4bf;}
 html:not(.sidebar-ready):has(#fallback-accent-5:checked){--accent:#7bd88f;}
+#page :is(.stats-full-help p.help,p.stats-full-help){max-width:none;overflow-wrap:anywhere}
+#lb-actions{flex-wrap:nowrap;width:100%}
+#lb-go{flex:none}
+#lb-error{min-width:0}
+#lb-out th:nth-child(n+3),#lb-out .stats-leaderboard-number{text-align:center}
+#lb-out .stats-leaderboard-number{font-variant-numeric:tabular-nums}
+@media(min-width:821px){
+  #lb-out table{table-layout:fixed}
+  #lb-out th:first-child{width:6.6%}
+  #lb-out th:nth-child(2){width:17%}
+  #lb-out td:nth-child(2){overflow-wrap:anywhere}
+}
+@media(max-width:820px){
+  #lb-out table{display:table;table-layout:fixed}
+  #lb-out :is(th,td){min-width:0;padding:9px 5px}
+  #lb-out th:nth-child(1){width:8%}
+  #lb-out th:nth-child(2){width:25%}
+  #lb-out th:nth-child(3){width:20%}
+  #lb-out th:nth-child(4),#lb-out th:nth-child(5){width:13.5%}
+  #lb-out th:nth-child(6){width:20%}
+}
+@media(max-width:520px){
+  #lb-out :is(th,td){padding-inline:2px}
+  #lb-out th{font-size:10px;text-transform:none;letter-spacing:0}
+  #lb-out td{font-size:12px}
+}
+#page .stats-select{position:relative;width:100%}
+#page .stats-select select{appearance:none;min-height:38px;padding-inline:16px 36px}
+#stats-advanced-card .rp-selector input.rp-input{padding-inline-end:36px}
+#stats-advanced-card .rp-selector .rp-arrow-icon{display:none}
+#page .stats-select::after,#stats-advanced-card .rp-selector::after{
+  content:'▾';position:absolute;inset-inline-end:16px;top:50%;transform:translateY(-50%);
+  color:var(--fg);pointer-events:none;font-size:13px;line-height:1.35
+}
+#stats-advanced-card .rp-selector.open::after{transform:translateY(-50%) rotate(180deg)}
 .stats-head{display:grid;grid-template-columns:minmax(0,1fr) max-content;align-items:center;gap:8px}
 .stats-head h2,.stats-update-state{margin:0}
 .stats-controls{flex-wrap:wrap;gap:8px}
@@ -732,7 +767,10 @@ html:not(.sidebar-ready):has(#fallback-accent-5:checked){--accent:#7bd88f;}
 .stats-file-group ul{list-style:none;padding:0;margin:6px 0}
 .stats-file-group li{padding-block:6px;min-width:0;overflow-wrap:anywhere}
 .stats-file-group small{display:block;margin-top:3px}
-.stats-rename-paths{display:grid;grid-template-columns:auto minmax(0,1fr);align-items:start;gap:8px}
+#rn-out{--stats-rename-checkbox:20px;--stats-rename-gap:8px}
+.stats-rename-paths{display:grid;grid-template-columns:var(--stats-rename-checkbox) minmax(0,1fr);
+  align-items:start;gap:var(--stats-rename-gap)}
+.stats-rename-skipped li{padding-inline-start:calc(var(--stats-rename-checkbox) + var(--stats-rename-gap))}
 .stats-rename-paths dl,.stats-rename-paths dd{margin:0}
 .stats-rename-paths dt{font-size:12px;color:var(--fg-2)}
 .stats-rename-paths dd+dt{margin-top:4px}
@@ -7356,26 +7394,28 @@ RENDER.stats=async()=>{
       <div><b>${(s.statuses||{}).playing||0}</b><span>Playing</span></div>
       <div><b>${(s.statuses||{}).completed||0}</b><span>Completed</span></div>
       <div><b>${(s.statuses||{}).shelved||0}</b><span>Shelved</span></div>
-    </div><p class="help">Set a game’s status from its Library tile.</p>
-      <div class="row stats-controls"><select id="rl-st" aria-label="Choose games from"><option value="shelved">From Shelved</option>
+    </div><p class="help">Change a game’s status from its Library tile.</p>
+      <div class="row stats-controls"><div class="stats-select"><select id="rl-st" aria-label="Choose games from"><option value="shelved">From Shelved</option>
         <option value="playing">From Playing</option>
-        <option value="shelved,playing">From both</option></select>
+        <option value="shelved,playing">From both</option></select></div>
         <button class="btn ghost" id="rl-go">Pick My Next Game</button></div>
       <div id="rl-out" style="margin-top:8px"></div></div>
-    <div class="card"><h3>Stats card and friends</h3>
-      <p class="help">Download a card of your library to share wherever you like. Nothing is posted for you.
-        Friends you have linked on the Peers page see a leaderboard only if they turn on
-        <b>Share my stats with friends</b> under Settings, General.</p>
-      <div class="row"><button class="btn" id="sc-dark">Download card (dark)</button>
-        <button class="btn ghost" id="sc-light">Download card (light)</button></div>
-      <div class="row" style="margin-top:8px"><select id="lb-sort" aria-label="Rank friends by">
+    <div class="card stats-full-help"><h3>Stats card and friends</h3>
+      <p class="help">Save a picture of your stats to share. Linked friends show up on the leaderboard if they turn on
+        <b>Share my stats with friends</b> in Settings → General.</p>
+      <div class="row"><button class="btn ghost accent-label" id="sc-dark">Download Card (Dark)</button>
+        <button class="btn ghost" id="sc-light">Download Card (Light)</button></div>
+      <div class="row" style="margin-top:8px"><div class="stats-select"><select id="lb-sort" aria-label="Rank friends by">
         <option value="completed">Rank by completed</option><option value="hours">Rank by hours</option>
-        <option value="games">Rank by games</option><option value="platforms">Rank by platforms</option></select>
-        <button class="btn ghost" id="lb-go">Show leaderboard</button></div>
-      <div id="lb-out" style="margin-top:8px"></div></div>
+        <option value="games">Rank by games</option><option value="platforms">Rank by platforms</option></select></div>
+        <div class="row" id="lb-actions">
+          <button class="btn ghost" id="lb-go">Show Leaderboard</button>
+          <span class="help warn" id="lb-error" role="status"></span>
+        </div></div>
+      <div id="lb-out" style="margin-top:8px" aria-live="polite"></div></div>
     <section class="card stats-advanced" id="stats-advanced-card" aria-labelledby="stats-advanced-heading" hidden><h3 id="stats-advanced-heading">Advanced Maintenance</h3>
     <div class="card stats-section"><h3>Library Audit</h3>
-      <p class="help">Check one platform against your loaded DATs and find exact duplicates. Reading 7z and RAR contents requires libarchive bsdtar.</p>
+      <p class="help stats-full-help">Find bad dumps and exact duplicates. To check files inside 7z or RAR archives, you need bsdtar.</p>
       <div class="row stats-controls">
         <select id="au-plat" aria-label="Audit platform" disabled><option value="" disabled selected hidden>Loading platforms…</option></select>
         <button class="btn ghost" id="au-go" disabled>Audit</button></div>
@@ -7383,12 +7423,11 @@ RENDER.stats=async()=>{
       <div id="au-out" class="stats-maintenance-results"></div>
       <div id="au-quarantine"></div></div>
     <div class="card stats-section"><h3>Fix Existing Filenames</h3>
-      <p class="help">Preview new names for files that match one single-file DAT entry. Disc images and sets stay in place. Only flat library layouts are supported. Selected files in subfolders move to the platform folder.</p>
+      <p class="help stats-full-help">See which files ROMarr can rename. This works for single-file games in flat libraries. Disc images and sets stay as they are. If you apply a rename, files in subfolders move to the platform folder.</p>
       <div class="stats-rename-setup">
         <label>Platform <select id="rn-plat" aria-label="Rename platform"><option value="" disabled selected hidden>Select a Platform</option>${PLATFORMS.map(p=>
           '<option value="'+esc(p.slug)+'">'+esc(p.name)+'</option>').join('')}</select></label>
-        <label>Subfolder <input id="rn-scope" placeholder="Optional" aria-describedby="rn-folder-help"></label>
-        <p id="rn-folder-help" class="help">Leave blank to check the whole platform.</p>
+        <label>Folder to check (optional) <input id="rn-scope" placeholder="All folders"></label>
         <button class="btn ghost" id="rn-preview">Preview Safe Renames</button></div>
       <div id="rn-out" class="stats-maintenance-results"></div>
       <div id="rn-journals"></div></div></section>`;
@@ -7439,14 +7478,24 @@ RENDER.stats=async()=>{
   const scl=document.getElementById('sc-light'); if(scl)scl.onclick=()=>statsCard('light');
   const lb=document.getElementById('lb-go');
   if(lb)lb.onclick=async()=>{
-    const out=document.getElementById('lb-out'); if(!out)return;
+    if(!current()||lb.disabled)return;
+    const out=$('#lb-out'), error=$('#lb-error');
+    lb.disabled=true;
+    error.textContent='';
     out.innerHTML='<span class="help">Asking your friends…</span>';
-    const b=await j('/api/v1/leaderboard?sort='+encodeURIComponent($('#lb-sort').value)).catch(()=>({items:[]}));
-    const rows=b.items||[];
+    const result=await j('/api/v1/leaderboard?sort='+encodeURIComponent($('#lb-sort').value),undefined,true).catch(()=>null);
+    if(!current())return;
+    lb.disabled=false;
+    if(!Array.isArray(result?.items)){
+      out.textContent='';
+      error.textContent='Unable to load the leaderboard.';
+      return;
+    }
+    const rows=result.items;
     out.innerHTML=rows.length<2&&!rows.some(r=>!r.me)?'<span class="help">Link a friend on the Peers page to compare.</span>':
       '<table class="tbl"><tr><th>#</th><th>Server</th><th>Completed</th><th>Hours</th><th>Games</th><th>Platforms</th></tr>'
-      +rows.map(r=>'<tr><td>'+(r.rank??'—')+'</td><td>'+esc(r.name||'')+(r.me?' <span class="help">(you)</span>':'')
-        +'</td>'+(r.shared?['completed','hours','games','platforms'].map(k=>'<td>'+esc(String(r[k]??0))+'</td>').join('')
+      +rows.map(r=>'<tr><td>'+esc(r.rank??'—')+'</td><td>'+esc(r.name||'')+(r.me?' <span class="help">(you)</span>':'')
+        +'</td>'+(r.shared?['completed','hours','games','platforms'].map(k=>'<td class="stats-leaderboard-number">'+esc(String(r[k]??0))+'</td>').join('')
         :'<td colspan="4" class="help">'+esc(r.note||'Not shared')+'</td>')+'</tr>').join('')+'</table>';};
   const rl=document.getElementById('rl-go');
   if(rl)rl.onclick=async()=>{
@@ -7541,9 +7590,9 @@ RENDER.stats=async()=>{
       <dl class="stats-maintenance-metrics">${maintenanceMetric('Scanned',a.scanned)}
       ${maintenanceMetric('Verified',a.verified)}${maintenanceMetric('Bad Dumps',a.bad,Boolean(a.bad))}
       ${maintenanceMetric('Unknown',a.unknown)}</dl>
-      ${a.archive_skipped?'<p class="help warn">'+num(a.archive_skipped)
-        +(a.archive_skipped===1?' archive could not be read.':' archives could not be read.')
-        +' Included in Unknown.</p>':''}
+      ${a.archive_skipped?'<p class="help warn">Unable to read '
+        +(a.archive_skipped===1?'one archive. It’s':(a.archive_skipped===2?'two':num(a.archive_skipped))+' archives. They’re')
+        +' counted under Unknown.</p>':''}
       ${(a.bad_files||[]).length?`<details id="stats-bad-dumps" class="stats-file-group" ${badOpen?'open':''}>
         ${fileGroupHeading('Bad Dumps',a.bad)}<ul>${a.bad_files.map(f=>
           '<li><strong>'+esc(f.file)+'</strong><small>'+esc(f.detail||'Checksum does not match the DAT.')+'</small></li>').join('')}</ul>
@@ -7660,7 +7709,7 @@ RENDER.stats=async()=>{
             +esc(row.file)+'" aria-label="Select '+esc(row.file)+'"><dl><dt>Current path</dt><dd>'+esc(row.file)
             +'</dd><dt>New path</dt><dd>'+esc(row.target)+'</dd></dl></li>').join('')+'</ul>'
           +'<button class="btn ghost" id="rn-apply" disabled>Rename Selected <span>(0)</span></button></details>':'')
-        +(blocked.length?'<details class="stats-file-group">'+fileGroupHeading('Skipped Files',blocked.length)
+        +(blocked.length?'<details class="stats-file-group stats-rename-skipped">'+fileGroupHeading('Skipped Files',blocked.length)
           +'<ul>'+blocked.map(row=>'<li><strong>'+esc(row.file)+'</strong><small>'+esc(row.reason||'Not safe to rename')
             +'</small></li>').join('')+'</ul></details>':'');
       const prevPage=$('#rn-prev-page'), nextPage=$('#rn-next-page');
@@ -15675,7 +15724,7 @@ JS += r"""
     // lines say what a thing is, the rest is there when somebody wants it.
     document.querySelectorAll('#page p.help:not([data-fold])').forEach(p=>{
       p.dataset.fold='1';
-      if((p.textContent||'').trim().length<220||p.closest('.modal'))return;
+      if((p.textContent||'').trim().length<220||p.closest('.modal,.stats-full-help'))return;
       p.classList.add('clamp');
       const b=document.createElement('button');b.type='button';b.className='help-more';b.textContent='More';
       b.onclick=()=>{const open=p.classList.toggle('clamp');b.textContent=open?'More':'Less';};
