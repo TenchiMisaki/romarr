@@ -155,6 +155,16 @@ def test_stats_layout_and_advanced_controls(page, origin):
     page.route(f"{origin}/api/v1/update", lambda route: route.fulfill(json=update))
     page.route(f"{origin}/api/v1/game/roulette?*", lambda route: route.fulfill(
         json={"game": "Sample Game", "platform": "Sample Platform"}))
+    audit_posts = []
+
+    def audit(route):
+        if route.request.method == "POST":
+            audit_posts.append(route.request.post_data_json)
+        route.fulfill(json={"status": "done", "platform": "gba", "scanned": 1, "verified": 1})
+
+    page.route(f"{origin}/api/v1/audit", audit)
+    page.route(f"{origin}/api/v1/audit/platforms", lambda route: route.fulfill(
+        json=[{"slug": "gba", "name": "Game Boy Advance"}]))
     page.goto(origin + "/#stats")
     toggle = page.locator("#stats-advanced-toggle")
     panel = page.locator("#stats-advanced-card")
@@ -192,18 +202,6 @@ def test_stats_layout_and_advanced_controls(page, origin):
     expect(pick_game).to_be_enabled()
     pick_game.click()
     expect(page.locator("#rl-out")).to_contain_text("Sample Game")
-    audit_posts = []
-
-    def audit(route):
-        if route.request.method == "POST":
-            audit_posts.append(route.request.post_data_json)
-        route.fulfill(json={"status": "done", "platform": "gba", "scanned": 1, "verified": 1})
-
-    page.route(f"{origin}/api/v1/audit", audit)
-    page.route(f"{origin}/api/v1/audit/platforms", lambda route: route.fulfill(
-        json=[{"slug": "gba", "name": "Game Boy Advance"}]))
-    toggle.click()
-    toggle.click()
     audit_picker = page.get_by_role("textbox", name="Audit platform")
     expect(audit_picker).to_be_enabled()
     expect(page.locator("#au-out")).to_be_empty()

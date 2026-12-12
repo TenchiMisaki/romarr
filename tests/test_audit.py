@@ -767,7 +767,7 @@ def test_bad_dump_quarantine_checks_audit_category_and_raw_hash(tmp_path):
 
     from romarr.dat import DatIndex
 
-    rom_name = "Bad Copy.smc"
+    rom_name = "Nested/Bad Copy.smc"
     original = b"BADBYTES"
     index = DatIndex()
     index.add(parse_dat(DAT_XML.format(
@@ -779,6 +779,7 @@ def test_bad_dump_quarantine_checks_audit_category_and_raw_hash(tmp_path):
     shelf = tmp_path / "lib" / "snes"
     shelf.mkdir(parents=True)
     bad_file = shelf / rom_name
+    bad_file.parent.mkdir()
     bad_file.write_bytes(original)
 
     assert "error" not in svc.audit_library("snes")
@@ -787,6 +788,8 @@ def test_bad_dump_quarantine_checks_audit_category_and_raw_hash(tmp_path):
     assert row["sha1"] == hashlib.sha1(original).hexdigest()
     selection = [{"file": row["file"]}]
     assert "error" in svc.quarantine_duplicates("snes", selection)
+    assert "displayed audit" in svc.quarantine_audit_files(
+        "snes", [{"file": row["file"], "sha1": "0" * 40}], "bad-dump")["error"]
 
     bad_file.write_bytes(b"NEWDUMPS")
     assert "error" in svc.quarantine_audit_files("snes", selection, "bad-dump")

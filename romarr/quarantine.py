@@ -142,7 +142,10 @@ def manifests(library: Path) -> list[dict]:
                     if len(obj.parts) != 2 or obj.parts[0] != ident or not obj.name.isalnum():
                         continue
                     dest = folder / obj
-                    if dest.parent.is_symlink() or dest.is_symlink() or not dest.is_file():
+                    try:
+                        if dest.parent.is_symlink() or dest.is_symlink() or not dest.is_file():
+                            continue
+                    except OSError:
                         continue
                 visible.append(entry)
             data["entries"] = visible
@@ -178,6 +181,8 @@ def quarantine(library: Path, platform_root: Path, candidates: list[dict],
         match = approved.get(relative)
         if match is None:
             raise ValueError(f"file is not in the latest audit: {relative}")
+        if "sha1" in item and item["sha1"] != match.get("sha1"):
+            raise ValueError(f"file changed since the displayed audit: {relative}")
         keeper_rel = str(match.get("same_as") or "") if require_keeper else ""
         expected = str(match.get("sha1") or "").lower()
         if relative in seen or relative == keeper_rel:
@@ -190,14 +195,14 @@ def quarantine(library: Path, platform_root: Path, candidates: list[dict],
         fingerprints[relative] = _verify_unchanged(src, expected)
         entry = {
             "id": uuid.uuid4().hex,
-            "original": str(Path(relative).relative_to(platform_root.name)),
+            "original": Path(relative).relative_to(platform_root.name).as_posix(),
             "sha1": expected,
             "size": src.stat().st_size, "status": "pending",
             "object": f"{ident}/{uuid.uuid4().hex}",
         }
         if require_keeper:
             _verify_unchanged(_safe_file(library, keeper_rel), expected)
-            entry["keeper"] = str(Path(keeper_rel).relative_to(platform_root.name))
+            entry["keeper"] = Path(keeper_rel).relative_to(platform_root.name).as_posix()
         entries.append(entry)
     data = {"version": 1, "platform": platform_root.name,
             "status": "moving", "entries": entries}
@@ -224,6 +229,22 @@ def quarantine(library: Path, platform_root: Path, candidates: list[dict],
                 raise ValueError(f"file changed since audit: {entry['original']}")
             os.replace(src, dest)
             entry["status"] = "quarantined"
+            original_key = platform_root.name + "/" + entry["original"]
+            if _fingerprint(dest)[:4] != fingerprints[original_key][:4]:
+                staged = _safe_file(folder, entry["object"])
+                try:
+                    original = _safe_parent(platform_root, Path(entry["original"]))
+                    os.link(staged, original)
+                except OSError:
+                    # Preserve recoverability if another writer occupies the path.
+                    entry["sha1"] = raw_sha1(staged)
+                    entry["size"] = staged.stat().st_size
+                else:
+                    staged.unlink()
+                    entry["status"] = "pending"
+                    _fsync_dir(original.parent)
+                    _fsync_dir(staged.parent)
+                raise ValueError(f"file changed during quarantine: {entry['original']}")
             _fsync_dir(dest.parent)
             _fsync_dir(src.parent)
             _atomic_json(manifest_path, data)
@@ -306,6 +327,9 @@ def restore(library: Path, manifest_id: str, entry_id: str) -> dict:
     if _fingerprint(source) != before:
         raise ValueError("quarantined file changed during restore")
     destination.parent.mkdir(parents=True, exist_ok=True)
+    if entry.get("status") == "pending":
+        entry["status"] = "restoring"
+        _atomic_json(manifest_path, data)
     # Creating the restored name must fail if another file appears after our
     # collision check. Link then unlink keeps one durable copy throughout.
     try:

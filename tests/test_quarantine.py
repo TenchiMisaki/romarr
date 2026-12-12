@@ -258,3 +258,21 @@ def test_quarantine_hashes_the_complete_file_including_copier_headers(tmp_path):
     entry = result["entries"][0]
     assert restore(library, result["manifest_id"], entry["id"])["ok"]
     assert duplicate.read_bytes() == body
+
+
+def test_quarantine_rejects_a_file_replaced_at_the_move(tmp_path, monkeypatch):
+    library, platform, keeper, duplicate, rows, _ = _fixture(tmp_path)
+    replacement = tmp_path / "replacement.zip"
+    replacement.write_bytes(b"A different file")
+    real_replace = os.replace
+
+    def swap_at_move(src, dest):
+        if src == duplicate:
+            real_replace(replacement, src)
+        real_replace(src, dest)
+
+    monkeypatch.setattr(quarantine_module.os, "replace", swap_at_move)
+    with pytest.raises(ValueError, match="changed during quarantine"):
+        quarantine(library, platform, [{"file": rows[0]["file"]}], rows)
+    assert duplicate.read_bytes() == b"A different file"
+    assert manifests(library)[0]["entries"] == []

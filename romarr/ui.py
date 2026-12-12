@@ -1840,7 +1840,10 @@ function enhancePlatformSelect(sel,placeholderText){
     const opt=getSelectedOption();
     if(!opt||(opt.disabled&&opt.value==='')){
       input.value='';
-      if(opt&&opt.text) input.placeholder=opt.text;
+      if(opt&&opt.text){
+        input.dataset.i18nPlaceholder=opt.firstChild?.__i18nEn||opt.text;
+        input.placeholder=t(input.dataset.i18nPlaceholder);
+      }
     }else{
       input.value=opt.text;
     }
@@ -7369,7 +7372,7 @@ const statsUpdateMessage=(stats,update)=>{
   if(verdict?.state==='current')return '';
   const available=verdict?.state==='available';
   return '<p class="stats-update-state help" role="status">'
-    +(available?'Update available':'Update status unavailable')
+    +(available?'Update available':verdict?.state==='never_checked'?'Not checked yet':'Update status unavailable')
     +' · <a href="#update" data-go="update">Open Update</a></p>';
 };
 
@@ -7709,7 +7712,7 @@ RENDER.stats=async()=>{
       const data=response?.ok?await response.json().catch(()=>null):null;
       clearTimeout(deadline);
       if(!current()||token!==generation)return;
-      if(data&&(!data.error||data.status==='failed')){
+      if(data&&(!data.error||['failed','stale'].includes(data.status))){
         paint(data);
         if(isRunning(data))timer=setTimeout(()=>refresh(token),2000);
       }else if(failures<3&&(controller.signal.aborted||!response||[500,502,503,504].includes(response.status))){
@@ -7780,13 +7783,14 @@ RENDER.stats=async()=>{
         const result=await j('/api/v1/audit/restore',{method:'POST',
           headers:{'Content-Type':'application/json'},
           body:JSON.stringify({manifest_id:check.dataset.manifest,entry_id:check.dataset.entry})},true).catch(()=>null);
-        if(!current())return;
         if(result&&!result.error){
           restored++;
+          if(!current())continue;
           check.closest('li')?.remove();
           check.checked=false;
         }
       }
+      if(!current())return;
       if(restored)toast('Restored '+num(restored)+(restored===1?' file.':' files.'));
       if(restored<selected.length)toast('Unable to restore all selected files.');
       if(!await refreshQuarantine()&&current()&&restore.isConnected){
@@ -7802,7 +7806,7 @@ RENDER.stats=async()=>{
   const fileGroupHeading=(label,count,detail='')=>'<summary><b><span data-i18n>'+label+'</span> <span class="stats-file-count">'
     +num(count)+'</span>'+detail+'</b></summary>';
   const maintenanceTitle=slug=>PLATFORMS.find(p=>p.slug===slug)?.name||slug||'';
-  let auditDuplicateOffset=0;
+  let auditDuplicateOffset=0, auditRevision=0;
   const selectedDuplicateFiles=new Set();
   const selectedBadFiles=new Set();
   const auditFileRow=(file,note,checked)=>'<li><label class="stats-audit-file">'
@@ -7816,7 +7820,7 @@ RENDER.stats=async()=>{
     auditRunning=a?.status==='running';
     syncAuditButton();
     if(!a||!a.status||a.status==='never run'){out.replaceChildren();return;}
-    if(a.status==='failed'){
+    if(a.status==='failed'||a.status==='stale'){
       out.innerHTML='<p class="help" role="status">'+esc(a.error||'Audit failed.')+'</p>';
       return;
     }
@@ -7847,6 +7851,7 @@ RENDER.stats=async()=>{
         +' counted under Unknown.</p>':''}
       ${badFiles.length?`<details id="stats-bad-dumps" class="stats-file-group" ${badOpen?'open':''}>
         ${fileGroupHeading('Bad Dumps',a.bad)}
+        ${a.bad_files_truncated?'<p class="help">Only the first 200 bad dumps are listed.</p>':''}
         <ul>${badFiles.map(f=>auditFileRow(f.file,f.detail||'Checksum mismatch',selectedBadFiles.has(f.file))).join('')}</ul>
         <button class="btn ghost stats-audit-action" id="au-bad-quarantine-go" disabled>Quarantine Selected <span>(0)</span></button>
         </details>`:''}
@@ -7872,7 +7877,9 @@ RENDER.stats=async()=>{
       update();
       go.onclick=async()=>{
         if(go.disabled||auditStarting||auditRunning)return;
-        const files=[...selected].map(file=>({file}));
+        const rows=kind==='bad-dump'?badFiles:allDupes;
+        const files=rows.filter(row=>selected.has(row.file)).map(({file,sha1})=>({file,sha1}));
+        const revision=auditRevision;
         const noun=kind==='bad-dump'?(files.length===1?'bad dump':'bad dumps')
           :(files.length===1?'exact duplicate':'exact duplicates');
         const description='Move '+num(files.length)+' '+noun+' to quarantine. You can restore '+(files.length===1?'it':'them')+' later.';
@@ -7886,7 +7893,7 @@ RENDER.stats=async()=>{
         if(!result||result.error){
           await refreshQuarantine();
           const updated=await j('/api/v1/audit',undefined,true).catch(()=>null);
-          if(!current()||!go.isConnected)return;
+          if(!current()||!go.isConnected||revision!==auditRevision)return;
           if(updated)paintAudit(updated);
           else update();
           toast(result?.error||'Unable to quarantine selected files.');
@@ -7897,7 +7904,7 @@ RENDER.stats=async()=>{
         selected.clear();
         await refreshQuarantine();
         const updated=await j('/api/v1/audit',undefined,true).catch(()=>null);
-        if(current()&&updated)paintAudit(updated);
+        if(current()&&updated&&revision===auditRevision)paintAudit(updated);
       };
     };
     wireQuarantine(out.querySelector('#stats-bad-dumps'),selectedBadFiles,'bad-dump');
@@ -7913,6 +7920,7 @@ RENDER.stats=async()=>{
     const platform=auditPlatform.value;
     if(!platform||auditButton.disabled)return;
     auditStarting=true;
+    ++auditRevision;
     syncAuditButton();
     $('#au-out').querySelectorAll('.stats-audit-action').forEach(button=>{button.disabled=true;});
     auditWatch.stop();

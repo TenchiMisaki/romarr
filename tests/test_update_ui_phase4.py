@@ -518,6 +518,7 @@ def test_stats_banner_handles_failed_and_mismatched_status():
     assert "Update status unavailable" in _stats_banner(
         stats, _payload(running_version="1.8.2"))
     assert "Update status unavailable" in _stats_banner(stats, None)
+    assert "Not checked yet" in _stats_banner(stats, _payload())
 
 
 def test_update_ignores_late_api_response_after_navigation():

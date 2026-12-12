@@ -921,6 +921,7 @@ class ROMarr:
         # carrying Prowlarr's API key.
         self._candidates: dict[str, dict] = {}
         self._lock = threading.Lock()
+        self._audit_quarantine_lock = threading.Lock()
         # A manual check and the daily sweep must never overlap or auto-apply twice.
         self._update_check_lock = threading.Lock()
         self._update_worker_status_unverified = False
@@ -11010,9 +11011,12 @@ class ROMarr:
                 if after != archive_file_stamp(final):
                     continue
                 relative = path.relative_to(library_root).as_posix()
-                if verdict.status == BAD_DUMP and len(state["bad_files"]) < 200:
-                    state["bad_files"].append({
-                        "file": relative, "detail": verdict.detail or "", "sha1": raw_sha})
+                if verdict.status == BAD_DUMP:
+                    if len(state["bad_files"]) < 200:
+                        state["bad_files"].append({
+                            "file": relative, "detail": verdict.detail or "", "sha1": raw_sha})
+                    else:
+                        state["bad_files_truncated"] = True
                 if archive_hashes and verdict.status == VERIFIED:
                     verified_archives[path] = (after, archive_hashes)
                 if sha:
@@ -11060,39 +11064,41 @@ class ROMarr:
     def quarantine_audit_files(self, platform_slug: str, candidates: list[dict],
                                kind: str = "duplicate") -> dict:
         """Quarantine only files in the chosen category of the completed audit."""
-        from .quarantine import PartialQuarantineError, quarantine
-        categories = {"duplicate": "duplicates", "bad-dump": "bad_files"}
-        if kind not in categories:
-            return {"error": "unknown audit quarantine category"}
-        state = self._audit_state or {}
-        if state.get("status") != "done" or state.get("platform") != platform_slug:
-            return {"error": "run a completed audit for this platform first"}
-        root = platform_dir(self.library, platform_slug,
-                            platform_folders=self.platform_folders())
-        if not root.is_dir():
-            return {"error": "audited platform directory is unavailable"}
-        try:
-            result = quarantine(self.library, root, candidates,
-                                state.get(categories[kind]) or [],
-                                require_keeper=kind == "duplicate")
-        except PartialQuarantineError as err:
-            result = {"error": str(err), "entries": err.entries}
-        except (OSError, ValueError) as err:
-            return {"error": str(err)}
-        moved = {f"{root.name}/{Path(entry['original']).as_posix()}"
-                 for entry in result["entries"]}
-        state["bad_files"] = [row for row in state.get("bad_files", [])
-                              if row["file"] not in moved]
-        state["duplicates"] = [row for row in state.get("duplicates", [])
-                               if row["file"] not in moved and row["same_as"] not in moved]
-        return result
+        with self._audit_quarantine_lock:
+            from .quarantine import PartialQuarantineError, quarantine
+            categories = {"duplicate": "duplicates", "bad-dump": "bad_files"}
+            if kind not in categories:
+                return {"error": "unknown audit quarantine category"}
+            state = self._audit_state or {}
+            if state.get("status") != "done" or state.get("platform") != platform_slug:
+                return {"error": "run a completed audit for this platform first"}
+            root = platform_dir(self.library, platform_slug,
+                                platform_folders=self.platform_folders())
+            if not root.is_dir():
+                return {"error": "audited platform directory is unavailable"}
+            try:
+                result = quarantine(self.library, root, candidates,
+                                    state.get(categories[kind]) or [],
+                                    require_keeper=kind == "duplicate")
+            except PartialQuarantineError as err:
+                result = {"error": str(err), "entries": err.entries}
+            except (OSError, ValueError) as err:
+                return {"error": str(err)}
+            moved = {f"{root.name}/{Path(entry['original']).as_posix()}"
+                     for entry in result["entries"]}
+            state["bad_files"] = [row for row in state.get("bad_files", [])
+                                  if row["file"] not in moved]
+            state["duplicates"] = [row for row in state.get("duplicates", [])
+                                   if row["file"] not in moved and row["same_as"] not in moved]
+            return result
 
     def restore_duplicate(self, manifest_id: str, entry_id: str) -> dict:
-        from .quarantine import restore
-        try:
-            return restore(self.library, manifest_id, entry_id)
-        except (OSError, ValueError) as err:
-            return {"error": str(err)}
+        with self._audit_quarantine_lock:
+            from .quarantine import restore
+            try:
+                return restore(self.library, manifest_id, entry_id)
+            except (OSError, ValueError) as err:
+                return {"error": str(err)}
 
     def _library_rename_target(self, platform_slug: str):
         """Resolve the same routed library and layout for every rename step."""
