@@ -422,6 +422,8 @@ def test_stats_audit_picker_and_approved_results(page, origin):
     long_name = "VeryLongFilenameWithoutSpaces" * 6 + ".gba"
     page.route(f"{origin}/api/v1/audit/platforms", lambda route: route.fulfill(json=audit_platforms))
 
+    move_posts = []
+
     def audit(route):
         if route.request.method == "POST":
             posts.append(route.request.post_data_json)
@@ -430,12 +432,22 @@ def test_stats_audit_picker_and_approved_results(page, origin):
             "scanned": 48 if finished else 24, "verified": 41, "bad": 3, "unknown": 4,
             "archive_skipped": 1,
             "bad_files": [{"file": name, "detail": "Checksum mismatch"}
-                          for name in (long_name, "Kirby.gba", "Wario Land 4.gba")],
-            "duplicates": [{"file": long_name, "same_as": "Existing.gba", "size": 12 * 1024 * 1024}],
+                          for name in (long_name, "Kirby.gba", "Wario Land 4.gba")
+                          if not move_posts or name != long_name],
+            "duplicates": [
+                {"file": name, "same_as": "Existing.gba", "size": size * 1024 * 1024}
+                for name, size in ((long_name, 12), ("Second Copy.gba", 4))
+                if not move_posts or name != long_name
+            ],
         }
         route.fulfill(json=data)
 
+    def move(route):
+        move_posts.append(route.request.post_data_json)
+        route.fulfill(json={"entries": [{"original": long_name}]})
+
     page.route(f"{origin}/api/v1/audit", audit)
+    page.route(f"{origin}/api/v1/audit/quarantine/move", move)
     restore_posts = []
 
     def restore_quarantined(route):
@@ -495,7 +507,7 @@ def test_stats_audit_picker_and_approved_results(page, origin):
     finished = True
     expect(page.locator("#au-out .stats-audit-heading [role=status]")).to_have_text("Complete")
     expect(audit_button).to_be_enabled()
-    expect(page.locator("#stats-exact-duplicates")).to_contain_text("12 MiB total")
+    expect(page.locator("#stats-exact-duplicates")).to_contain_text("16 MiB total")
     for selector in ("#stats-bad-dumps", "#stats-exact-duplicates", "#au-quarantine details"):
         group = page.locator(selector)
         summary = group.locator("summary")
@@ -542,7 +554,7 @@ def test_stats_audit_picker_and_approved_results(page, origin):
     heading = page.locator("#au-out .stats-audit-heading h4").bounding_box()
     status = page.locator("#au-out .stats-audit-heading [role=status]").bounding_box()
     assert 8 <= status["x"] - heading["x"] - heading["width"] <= 12
-    page.locator("#stats-exact-duplicates input").check()
+    page.locator("#stats-exact-duplicates input").first.check()
     expect(page.get_by_role("button", name="Quarantine Selected (1)")).to_be_enabled()
     rename_picker.press("ArrowDown")
     page.locator('#rn-plat + .rp-selector .rp-opt[data-value="gba"]').click()
@@ -584,6 +596,15 @@ def test_stats_audit_picker_and_approved_results(page, origin):
     confirmation.get_by_role("button", name="Restore", exact=True).click()
     expect(quarantine.get_by_text("Old Copy.gba")).to_have_count(0)
     assert restore_posts == [{"manifest_id": "fixture", "entry_id": "old"}]
+    duplicates = page.locator("#stats-exact-duplicates")
+    duplicates.get_by_role("checkbox", name="Second Copy.gba", exact=False).check()
+    expect(duplicates.get_by_role("button", name="Quarantine Selected (2)")).to_be_enabled()
+    bad_dumps.get_by_role("checkbox").first.check()
+    bad_dumps.get_by_role("button", name="Quarantine Selected (1)").click()
+    page.get_by_role("dialog", name="Quarantine Selected Files?").get_by_role("button", name="Quarantine").click()
+    expect(duplicates.get_by_role("checkbox")).to_have_count(1)
+    expect(duplicates.get_by_role("button", name="Quarantine Selected (1)")).to_be_enabled()
+    assert move_posts == [{"platform": "gba", "kind": "bad-dump", "files": [{"file": long_name}]}]
     audit_platforms.clear()
     toggle.click()
     toggle.click()

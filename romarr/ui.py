@@ -7826,7 +7826,11 @@ RENDER.stats=async()=>{
         +'<span class="update-check-icon" data-state="checking" aria-hidden="true"></span>Auditing… · '+num(a.scanned??0)+' scanned</span></div>';
       return;
     }
-    const allDupes=a.duplicates||[];
+    const badFiles=a.bad_files||[], allDupes=a.duplicates||[];
+    for(const [selected,rows] of [[selectedBadFiles,badFiles],[selectedDuplicateFiles,allDupes]]){
+      const available=new Set(rows.map(row=>row.file));
+      for(const file of selected){if(!available.has(file))selected.delete(file);}
+    }
     const pageSize=200;
     const badOpen=out.querySelector('#stats-bad-dumps')?.open??false;
     const duplicatesOpen=out.querySelector('#stats-exact-duplicates')?.open??true;
@@ -7841,9 +7845,9 @@ RENDER.stats=async()=>{
       ${a.archive_skipped?'<p class="help warn">Unable to read '
         +(a.archive_skipped===1?'one archive. It’s':(a.archive_skipped===2?'two':num(a.archive_skipped))+' archives. They’re')
         +' counted under Unknown.</p>':''}
-      ${(a.bad_files||[]).length?`<details id="stats-bad-dumps" class="stats-file-group" ${badOpen?'open':''}>
+      ${badFiles.length?`<details id="stats-bad-dumps" class="stats-file-group" ${badOpen?'open':''}>
         ${fileGroupHeading('Bad Dumps',a.bad)}
-        <ul>${a.bad_files.map(f=>auditFileRow(f.file,f.detail||'Checksum mismatch',selectedBadFiles.has(f.file))).join('')}</ul>
+        <ul>${badFiles.map(f=>auditFileRow(f.file,f.detail||'Checksum mismatch',selectedBadFiles.has(f.file))).join('')}</ul>
         <button class="btn ghost stats-audit-action" id="au-bad-quarantine-go" disabled>Quarantine Selected <span>(0)</span></button>
         </details>`:''}
       ${dupes.length?`<details id="stats-exact-duplicates" class="stats-file-group" ${duplicatesOpen?'open':''}>
@@ -7883,11 +7887,8 @@ RENDER.stats=async()=>{
           await refreshQuarantine();
           const updated=await j('/api/v1/audit',undefined,true).catch(()=>null);
           if(!current()||!go.isConnected)return;
-          if(updated){
-            const remaining=new Set((kind==='bad-dump'?updated.bad_files||[]:updated.duplicates||[]).map(row=>row.file));
-            for(const file of selected){if(!remaining.has(file))selected.delete(file);}
-            paintAudit(updated);
-          }else update();
+          if(updated)paintAudit(updated);
+          else update();
           toast(result?.error||'Unable to quarantine selected files.');
           return;
         }
