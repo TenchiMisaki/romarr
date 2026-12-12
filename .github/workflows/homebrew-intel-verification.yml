@@ -1,0 +1,27 @@
+name: Homebrew Intel verification
+on:
+  push:
+    branches: [ci/homebrew-intel-verification-d04db28]
+permissions:
+  contents: read
+jobs:
+  homebrew:
+    runs-on: macos-15-intel
+    timeout-minutes: 30
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: "1"
+      HOMEBREW_NO_INSTALL_CLEANUP: "1"
+      HOMEBREW_NO_ANALYTICS: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: d04db280155acd5f81a879eefe4c8fd873a5b9ab
+          persist-credentials: false
+      - name: Install and test the exact formula
+        run: |
+          test "$(git rev-parse HEAD)" = d04db280155acd5f81a879eefe4c8fd873a5b9ab
+          test "$(uname -m)" = x86_64
+          brew tap-new --no-git local/romarr
+          cp packaging/homebrew/Formula/romarr.rb "$(brew --repository local/romarr)/Formula/romarr.rb"
+          brew install --build-from-source local/romarr/romarr
+          brew test local/romarr/romarr
