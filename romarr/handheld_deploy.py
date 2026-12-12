@@ -30,7 +30,6 @@ ROMarr's own rclone config and the operator's are both left alone.
 
 from __future__ import annotations
 
-import csv
 import json
 import os
 import re
@@ -135,10 +134,13 @@ class SecretStore:
                         system = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32"
                         identity = subprocess.check_output(
                             [str(system / "whoami.exe"), "/user", "/fo", "csv", "/nh"],
-                            text=True, timeout=15)
-                        _, sid = next(csv.reader(identity.splitlines()))
-                        if not re.fullmatch(r"S-1-(?:[0-9]+-)*[0-9]+", sid):
+                            timeout=15)
+                        # The account name may use the Windows console code page.
+                        # The quoted SID is ASCII regardless of that encoding.
+                        match = re.search(rb',"(S-1-(?:[0-9]+-)*[0-9]+)"\s*$', identity)
+                        if match is None:
                             raise OSError("Could not determine the Windows secret-store owner")
+                        sid = match[1].decode("ascii")
                         subprocess.run(
                             [str(system / "icacls.exe"), tmp, "/grant:r",
                              f"*{sid}:F", "*S-1-5-18:F", "/inheritance:r"],
