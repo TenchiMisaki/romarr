@@ -276,8 +276,11 @@ def install_starter_pack(server: Server) -> list[str]:
 
 IMPORT_PROBE = (
     "import importlib, sys\n"
-    "sys.path.insert(0, sys.argv[1])\n"
     "module, _, name = sys.argv[2].partition(':')\n"
+    "if sys.platform.startswith('linux'):\n"
+    "    from rom_hub.sandbox import install\n"
+    "    install()\n"
+    "sys.path.insert(0, sys.argv[1])\n"
     "obj = importlib.import_module(module)\n"
     "obj = getattr(obj, name) if name else obj\n"
     "print(getattr(obj, '__name__', type(obj).__name__))\n"
@@ -297,7 +300,7 @@ def prove_plugins(server: Server) -> None:
     print("ROM Hub plugins", flush=True)
     try:
         from rom_hub import registry as hub_registry  # noqa: PLC0415
-        from rom_hub.broker.host import PluginProcess  # noqa: PLC0415
+        from rom_hub.broker.host import PluginProcess, plugin_environment  # noqa: PLC0415
     except Exception as err:  # noqa: BLE001
         check("ROM Hub is installed", False, f"{err.__class__.__name__}: {err}")
         return
@@ -329,9 +332,9 @@ def prove_plugins(server: Server) -> None:
             check(f"{slug}: starts (unconfined on this OS, as documented)", True, reason)
         for capability, entrypoint in sorted(plugin.manifest.capabilities.items()):
             done = subprocess.run(  # noqa: S603
-                [sys.executable, "-c", IMPORT_PROBE, str(plugin.path), entrypoint],
+                [sys.executable, "-I", "-c", IMPORT_PROBE, str(plugin.path), entrypoint],
                 cwd=plugin.path, capture_output=True, text=True, timeout=120,
-                env={**os.environ, "PYTHONUTF8": "1"})
+                env={**plugin_environment(), "PYTHONUTF8": "1"})
             last = (done.stderr.strip().splitlines() or [""])[-1]
             check(f"{slug}: {capability} loads ({entrypoint})", done.returncode == 0, last)
 

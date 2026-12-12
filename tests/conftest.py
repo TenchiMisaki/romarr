@@ -39,3 +39,26 @@ def isolate_github_metadata_state(monkeypatch):
             stream=True, allow_redirects=False)
 
     monkeypatch.setattr(github_metadata, "_fetch_response", fetch)
+
+
+@pytest.fixture
+def symlink_capability(tmp_path):
+    """Run link fixtures wherever the test account can create both link types."""
+    folder = tmp_path / "symlink-probe"
+    folder.mkdir()
+    file = folder / "file"
+    file.touch()
+    try:
+        (folder / "file-link").symlink_to(file)
+        (folder / "directory-link").symlink_to(folder, target_is_directory=True)
+    except (NotImplementedError, OSError) as exc:
+        if isinstance(exc, OSError) and getattr(exc, "winerror", None) != 1314:
+            raise
+        pytest.skip(f"Test account cannot create symbolic links: {exc}")
+    finally:
+        (folder / "file-link").unlink(missing_ok=True)
+        directory_link = folder / "directory-link"
+        if directory_link.is_symlink():
+            directory_link.unlink()
+        file.unlink()
+        folder.rmdir()

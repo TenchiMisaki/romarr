@@ -268,8 +268,8 @@ def test_feedback_uses_server_token_and_only_reviewed_fields(tmp_path, monkeypat
     assert not captured["allow_redirects"]
 
 
-@pytest.mark.skipif(sys.platform != "darwin", reason="macOS unsupported-move behavior")
-def test_macos_fails_closed_when_a_secure_move_is_unavailable(tmp_path):
+def test_macos_fails_closed_when_a_secure_move_is_unavailable(tmp_path, monkeypatch):
+    monkeypatch.setattr(reports, "sys", SimpleNamespace(platform="darwin"))
     source = tmp_path / "source"
     target = tmp_path / "target"
     source.write_bytes(b"source")

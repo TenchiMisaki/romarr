@@ -13005,10 +13005,17 @@ class ROMarr:
                     for entry in entries:
                         est = entry.stat(follow_symlinks=False)
                         rel = os.path.relpath(entry.path, path)
-                        marks.append((rel, est.st_size, est.st_mtime_ns))
+                        directory = entry.is_dir(follow_symlinks=False)
+                        # Windows directory listings can report stale metadata for
+                        # nested directories. Their names and children still track
+                        # tree changes, including additions and removals.
+                        if directory and os.name == "nt":
+                            marks.append((rel, -1, 0))
+                        else:
+                            marks.append((rel, est.st_size, est.st_mtime_ns))
                         if len(marks) > ROMarr._DOWNLOAD_STAMP_MAX:
                             return None
-                        if entry.is_dir(follow_symlinks=False):
+                        if directory:
                             pending.append(Path(entry.path))
         except OSError:
             return None

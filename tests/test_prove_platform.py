@@ -33,6 +33,7 @@ def test_plugin_probe_rejects_incomplete_registry(tmp_path, monkeypatch, install
         pytest.fail("a partial registry must fail before starting handshakes")
 
     host.PluginProcess = unexpected_handshake
+    host.plugin_environment = lambda: {}
     monkeypatch.setitem(sys.modules, "rom_hub", hub)
     monkeypatch.setitem(sys.modules, "rom_hub.broker", ModuleType("rom_hub.broker"))
     monkeypatch.setitem(sys.modules, "rom_hub.broker.host", host)
