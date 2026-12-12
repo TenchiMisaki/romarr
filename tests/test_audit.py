@@ -758,3 +758,43 @@ def test_audit_platforms_only_lists_supported_files_in_audit_folders(tmp_path):
     assert [item["slug"] for item in svc.audit_platforms()] == ["gba", "snes"]
     (svc.library / "gba" / "Cart.gba").unlink()
     assert [item["slug"] for item in svc.audit_platforms()] == ["snes"]
+
+
+def test_bad_dump_quarantine_checks_audit_category_and_raw_hash(tmp_path):
+    import hashlib
+
+    from romarr.dat import DatIndex
+
+    rom_name = "Bad Copy.smc"
+    original = b"BADBYTES"
+    index = DatIndex()
+    index.add(parse_dat(DAT_XML.format(
+        sha_good=hashlib.sha1(b"GOODGAME").hexdigest(),
+        md5_good=hashlib.md5(original).hexdigest(),
+    )))
+    svc = _svc(tmp_path)
+    svc.dats = index
+    shelf = tmp_path / "lib" / "snes"
+    shelf.mkdir(parents=True)
+    bad_file = shelf / rom_name
+    bad_file.write_bytes(original)
+
+    assert "error" not in svc.audit_library("snes")
+    state = _wait_done(svc)
+    row, = state["bad_files"]
+    assert row["sha1"] == hashlib.sha1(original).hexdigest()
+    selection = [{"file": row["file"]}]
+    assert "error" in svc.quarantine_duplicates("snes", selection)
+
+    bad_file.write_bytes(b"NEWDUMPS")
+    assert "error" in svc.quarantine_audit_files("snes", selection, "bad-dump")
+    assert bad_file.read_bytes() == b"NEWDUMPS"
+    bad_file.write_bytes(original)
+
+    moved = svc.quarantine_audit_files("snes", selection, "bad-dump")
+    entry, = moved["entries"]
+    assert not bad_file.exists()
+    assert not state["bad_files"]
+    restored = svc.restore_duplicate(moved["manifest_id"], entry["id"])
+    assert restored == {"ok": True, "file": rom_name}
+    assert bad_file.read_bytes() == original

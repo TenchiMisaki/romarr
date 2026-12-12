@@ -10993,10 +10993,6 @@ class ROMarr:
                     state["verified"] += 1
                 elif verdict.status == BAD_DUMP:
                     state["bad"] += 1
-                    if len(state["bad_files"]) < 200:
-                        state["bad_files"].append({
-                            "file": path.relative_to(library_root).as_posix(),
-                            "detail": verdict.detail or ""})
                 else:
                     state["unknown"] += 1
                 sha = (digest or {}).get("sha1", "")
@@ -11013,13 +11009,17 @@ class ROMarr:
                     continue
                 if after != archive_file_stamp(final):
                     continue
+                relative = path.relative_to(library_root).as_posix()
+                if verdict.status == BAD_DUMP and len(state["bad_files"]) < 200:
+                    state["bad_files"].append({
+                        "file": relative, "detail": verdict.detail or "", "sha1": raw_sha})
                 if archive_hashes and verdict.status == VERIFIED:
                     verified_archives[path] = (after, archive_hashes)
                 if sha:
                     self.hashes.add(
                         sha, verdict.game or path.stem, platform.slug,
                         verdict.status == VERIFIED,
-                        path.relative_to(library_root).as_posix(), physical_sha1=raw_sha)
+                        relative, physical_sha1=raw_sha)
                 key = (raw_sha, raw_size)
                 if key in seen:
                     state["duplicates"].append({
@@ -11054,7 +11054,16 @@ class ROMarr:
 
     def quarantine_duplicates(self, platform_slug: str,
                               candidates: list[dict]) -> dict:
+        """Keep the original duplicate-only entry point for existing callers."""
+        return self.quarantine_audit_files(platform_slug, candidates)
+
+    def quarantine_audit_files(self, platform_slug: str, candidates: list[dict],
+                               kind: str = "duplicate") -> dict:
+        """Quarantine only files in the chosen category of the completed audit."""
         from .quarantine import quarantine
+        categories = {"duplicate": "duplicates", "bad-dump": "bad_files"}
+        if kind not in categories:
+            return {"error": "unknown audit quarantine category"}
         state = self._audit_state or {}
         if state.get("status") != "done" or state.get("platform") != platform_slug:
             return {"error": "run a completed audit for this platform first"}
@@ -11063,10 +11072,18 @@ class ROMarr:
         if not root.is_dir():
             return {"error": "audited platform directory is unavailable"}
         try:
-            return quarantine(self.library, root, candidates,
-                              state.get("duplicates") or [])
+            result = quarantine(self.library, root, candidates,
+                                state.get(categories[kind]) or [],
+                                require_keeper=kind == "duplicate")
         except (OSError, ValueError) as err:
             return {"error": str(err)}
+        moved = {f"{root.name}/{Path(entry['original']).as_posix()}"
+                 for entry in result["entries"]}
+        state["bad_files"] = [row for row in state.get("bad_files", [])
+                              if row["file"] not in moved]
+        state["duplicates"] = [row for row in state.get("duplicates", [])
+                               if row["file"] not in moved and row["same_as"] not in moved]
+        return result
 
     def restore_duplicate(self, manifest_id: str, entry_id: str) -> dict:
         from .quarantine import restore
@@ -16576,9 +16593,9 @@ def make_handler(service: ROMarr):
                     str(body.get("id") or ""),
                     cancel_all=bool(body.get("all", False))))
             if route.path == "/api/v1/audit/quarantine/move":
-                return self._json(200, service.quarantine_duplicates(
+                return self._json(200, service.quarantine_audit_files(
                     str(body.get("platform") or ""),
-                    list(body.get("files") or [])))
+                    list(body.get("files") or []), str(body.get("kind") or "duplicate")))
             if route.path == "/api/v1/audit/renames/preview":
                 return self._json(200, service.preview_library_renames(
                     str(body.get("platform") or ""),

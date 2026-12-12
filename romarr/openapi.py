@@ -206,7 +206,7 @@ DESCRIPTIONS: dict[str, tuple[str, str]] = {
     "/api/v1/audit/renames/preview": ("POST", "Build a read-only DAT-verified single-file rename preview for one platform."),
     "/api/v1/audit/renames/apply": ("POST", "Apply explicitly selected safe renames after rechecking hashes and collisions."),
     "/api/v1/audit/renames/rollback": ("POST", "Restore a verified rename journal without overwriting existing files."),
-    "/api/v1/audit/quarantine/move": ("POST", "Re-hash and move selected byte-identical duplicates into same-volume quarantine."),
+    "/api/v1/audit/quarantine/move": ("POST", "Re-hash and quarantine selected audit files by category: exact duplicates or bad dumps."),
     "/api/v1/audit/restore": ("POST", "Restore one quarantined duplicate with collision and hash checks."),
     "/api/v1/manualimport": ("GET", "Scan a directory for files ROMarr could adopt. Use offset and limit (1–2000), then pass next_offset to continue."),
     "/api/v1/backup": ("GET", "A restorable snapshot. Credentials are stripped "

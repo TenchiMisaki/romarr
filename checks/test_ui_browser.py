@@ -306,7 +306,15 @@ def test_stats_leaderboard_retries_and_keeps_columns_aligned(page, origin):
     show.click()
     expect(error).to_have_text("Unable to load the leaderboard.")
     expect(page.locator("#lb-out")).to_be_empty()
-    assert error.bounding_box()["x"] >= show.bounding_box()["x"] + show.bounding_box()["width"]
+    for width in (2048, 390, 320):
+        page.set_viewport_size({"width": width, "height": 971})
+        action = show.bounding_box()
+        message = error.bounding_box()
+        if width == 2048:
+            assert message["x"] >= action["x"] + action["width"]
+        else:
+            assert message["y"] >= action["y"] + action["height"]
+        assert_shell_fits(page, "stats")
     show.click()
     table = page.locator("#lb-out table")
     expect(table.get_by_text("Sample Friend")).to_be_visible()
@@ -392,12 +400,25 @@ def test_stats_audit_picker_and_approved_results(page, origin):
     expect(audit_button).to_be_disabled()
     assert posts == [{"platform": "gba"}]
     finished = True
-    expect(page.locator("#au-out")).to_contain_text("Audit complete")
+    expect(page.locator("#au-out .stats-audit-heading [role=status]")).to_have_text("Complete")
     expect(audit_button).to_be_enabled()
-    expect(page.locator("#stats-exact-duplicates")).to_contain_text("12 MiB in duplicates")
-    expect(page.get_by_role("heading", name="Quarantined Files")).to_be_visible()
+    expect(page.locator("#stats-exact-duplicates")).to_contain_text("12 MiB total")
+    quarantined = page.locator("#au-quarantine summary")
+    expect(quarantined).to_contain_text("Quarantined Files")
+    quarantined.click()
     page.locator("#stats-bad-dumps summary").click()
     expect(page.get_by_text("Checksum mismatch")).to_be_visible()
+    for selector in ("#stats-bad-dumps", "#stats-exact-duplicates", "#au-quarantine"):
+        section = page.locator(selector)
+        box = section.locator("input[type=checkbox]").bounding_box()
+        name = section.locator("strong").bounding_box()
+        assert 6 <= name["x"] - box["x"] - box["width"] <= 10
+        row = section.locator("li").bounding_box()
+        action = section.locator(".stats-audit-action").bounding_box()
+        assert action["y"] - row["y"] - row["height"] >= 7
+    heading = page.locator("#au-out .stats-audit-heading h4").bounding_box()
+    status = page.locator("#au-out .stats-audit-heading [role=status]").bounding_box()
+    assert 8 <= status["x"] - heading["x"] - heading["width"] <= 12
     page.locator("#stats-exact-duplicates input").check()
     expect(page.get_by_role("button", name="Quarantine Selected (1)")).to_be_enabled()
     page.locator("#rn-list input").check()

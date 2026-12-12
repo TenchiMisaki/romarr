@@ -1,4 +1,4 @@
-"""Reversible quarantine for byte-identical library duplicates.
+"""Reversible quarantine for verified audit results.
 
 Quarantine data and its manifest live under the library root, keeping every
 move on the same filesystem. A durable manifest precedes each quarantine move;
@@ -133,11 +133,11 @@ def manifests(library: Path) -> list[dict]:
 
 
 def quarantine(library: Path, platform_root: Path, candidates: list[dict],
-               allowed: list[dict]) -> dict:
+               allowed: list[dict], *, require_keeper: bool = True) -> dict:
+    """Move audited files, rechecking the retained copy for exact duplicates."""
     if not candidates:
-        raise ValueError("select at least one duplicate")
-    approved = {(str(r.get("file")), str(r.get("same_as")),
-                 str(r.get("sha1") or "").lower()): r for r in allowed}
+        raise ValueError("select at least one file")
+    approved = {str(row.get("file")): row for row in allowed}
     ident = uuid.uuid4().hex
     folder = _quarantine_root(library)
     object_dir = folder / ident
@@ -146,30 +146,33 @@ def quarantine(library: Path, platform_root: Path, candidates: list[dict],
     fingerprints = {}
     seen = set()
     for item in candidates:
+        if not isinstance(item, dict):
+            raise ValueError("invalid audited file selection")
         relative = str(item.get("file") or "")
-        match = next((r for (f, _, _), r in approved.items() if f == relative), None)
+        match = approved.get(relative)
         if match is None:
-            raise ValueError(f"duplicate is not in the latest audit: {relative}")
-        keeper_rel = str(match.get("same_as") or "")
+            raise ValueError(f"file is not in the latest audit: {relative}")
+        keeper_rel = str(match.get("same_as") or "") if require_keeper else ""
         expected = str(match.get("sha1") or "").lower()
         if relative in seen or relative == keeper_rel:
-            raise ValueError(f"invalid or repeated duplicate: {relative}")
+            raise ValueError(f"invalid or repeated file: {relative}")
         seen.add(relative)
         prefix = platform_root.name + "/"
-        if not relative.startswith(prefix) or not keeper_rel.startswith(prefix):
-            raise ValueError("duplicate path is outside the audited platform")
+        if not relative.startswith(prefix) or (require_keeper and not keeper_rel.startswith(prefix)):
+            raise ValueError("file path is outside the audited platform")
         src = _safe_file(library, relative)
-        keeper = _safe_file(library, keeper_rel)
         fingerprints[relative] = _verify_unchanged(src, expected)
-        _verify_unchanged(keeper, expected)
-        entries.append({
+        entry = {
             "id": uuid.uuid4().hex,
             "original": str(Path(relative).relative_to(platform_root.name)),
-            "keeper": str(Path(keeper_rel).relative_to(platform_root.name)),
             "sha1": expected,
             "size": src.stat().st_size, "status": "pending",
             "object": f"{ident}/{uuid.uuid4().hex}",
-        })
+        }
+        if require_keeper:
+            _verify_unchanged(_safe_file(library, keeper_rel), expected)
+            entry["keeper"] = str(Path(keeper_rel).relative_to(platform_root.name))
+        entries.append(entry)
     data = {"version": 1, "platform": platform_root.name,
             "status": "moving", "entries": entries}
     object_dir.mkdir()
@@ -187,8 +190,9 @@ def quarantine(library: Path, platform_root: Path, candidates: list[dict],
             if _verify_unchanged(src, entry["sha1"]) != fingerprints[
                     platform_root.name + "/" + entry["original"]]:
                 raise ValueError(f"file changed since audit: {entry['original']}")
-            keeper = _safe_file(platform_root, entry["keeper"])
-            _verify_unchanged(keeper, entry["sha1"])
+            if require_keeper:
+                keeper = _safe_file(platform_root, entry["keeper"])
+                _verify_unchanged(keeper, entry["sha1"])
             if _fingerprint(src) != fingerprints[
                     platform_root.name + "/" + entry["original"]]:
                 raise ValueError(f"file changed since audit: {entry['original']}")

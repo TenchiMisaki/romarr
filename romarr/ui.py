@@ -699,10 +699,21 @@ html:not(.sidebar-ready):has(#fallback-accent-3:checked){--accent:#5aa2f0;}
 html:not(.sidebar-ready):has(#fallback-accent-4:checked){--accent:#2dd4bf;}
 html:not(.sidebar-ready):has(#fallback-accent-5:checked){--accent:#7bd88f;}
 #page :is(.stats-full-help p.help,p.stats-full-help){max-width:none;overflow-wrap:anywhere}
-#lb-actions{flex-wrap:nowrap;width:100%}
-#lb-go{flex:none}
-#lb-error{min-width:0}
 #lb-out th:nth-child(n+3),#lb-out .stats-leaderboard-number{text-align:center}
+#page .stats-action-row{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:8px}
+#page .stats-action-row > :is(.stats-select,.rp-selector){min-width:0}
+#page .stats-action-row > .btn{justify-self:end;white-space:nowrap}
+#page .stats-action-row:has(#lb-error:not(:empty)){grid-template-columns:minmax(0,1fr) auto auto}
+#lb-error{min-width:0}
+#lb-error:empty{position:absolute}
+@media(max-width:620px){
+  #page .stats-action-row:has(#lb-error:not(:empty)){grid-template-columns:minmax(0,1fr) auto}
+  #lb-error:not(:empty){grid-column:2;justify-self:end;max-width:14rem}
+}
+@media(max-width:360px){
+  #page .stats-action-row,#page .stats-action-row:has(#lb-error:not(:empty)){grid-template-columns:minmax(0,1fr)}
+  #page .stats-action-row > .btn,#lb-error:not(:empty){grid-column:1;justify-self:start}
+}
 #lb-out .stats-leaderboard-number{font-variant-numeric:tabular-nums}
 @media(min-width:821px){
   #lb-out table{table-layout:fixed}
@@ -758,19 +769,25 @@ html:not(.sidebar-ready):has(#fallback-accent-5:checked){--accent:#7bd88f;}
 .stats-maintenance-metrics dt,.stats-file-group small,.stats-file-group summary :is(.stats-file-count,.stats-duplicate-size){color:var(--fg-2);font-size:12px;line-height:1.25;overflow-wrap:anywhere}
 .stats-maintenance-metrics .warn,.stats-maintenance-results .warn{color:var(--warn)}
 .stats-file-group{padding-block:8px}
-.stats-file-group>summary{display:grid;grid-template-columns:10px minmax(0,1fr) auto;align-items:center;gap:4px 8px;cursor:pointer;font-weight:650}
+.stats-file-group>summary{display:grid;grid-template-columns:10px minmax(0,1fr);align-items:center;gap:4px 8px;cursor:pointer;font-weight:650}
 .stats-file-group>summary::before{content:"▸";color:var(--fg-2)}
 .stats-file-group[open]>summary::before{content:"▾"}
 .stats-file-group[open]>summary{border-bottom:1px solid var(--line);padding-bottom:6px;margin-bottom:4px}
-.stats-file-group>summary>b{display:inline-flex;align-items:center;justify-self:start;gap:6px;min-width:0;overflow-wrap:anywhere}
+.stats-file-group>summary>b{display:flex;align-items:center;flex-wrap:wrap;gap:4px 6px;min-width:0;overflow-wrap:anywhere}
 .stats-file-group summary .stats-file-count{flex:none;padding:0 6px;border:1px solid var(--line);border-radius:999px}
 .stats-file-group ul{list-style:none;padding:0;margin:6px 0}
 .stats-file-group li{padding-block:6px;min-width:0;overflow-wrap:anywhere}
 .stats-file-group small{display:block;margin-top:3px}
-#rn-out{--stats-rename-checkbox:20px;--stats-rename-gap:8px}
-.stats-rename-paths{display:grid;grid-template-columns:var(--stats-rename-checkbox) minmax(0,1fr);
-  align-items:start;gap:var(--stats-rename-gap)}
-.stats-rename-skipped li{padding-inline-start:calc(var(--stats-rename-checkbox) + var(--stats-rename-gap))}
+#rn-out,#au-out,#au-quarantine{--stats-file-checkbox:20px;--stats-file-gap:5px;--stats-file-line:20px}
+.stats-rename-paths,.stats-audit-file{display:grid;grid-template-columns:var(--stats-file-checkbox) minmax(0,1fr);
+  align-items:start;gap:var(--stats-file-gap)}
+.stats-audit-file{margin:0;color:inherit;font:inherit;cursor:pointer}
+.stats-audit-file strong,.stats-rename-paths dt{line-height:var(--stats-file-line)}
+.stats-audit-action{inline-size:min(100%,14rem);margin-block-start:8px}
+.stats-file-check{display:block;position:relative;inline-size:var(--stats-file-checkbox);min-block-size:24px;margin:0;cursor:pointer}
+.stats-file-check input[type=checkbox]{position:absolute;inset-block-start:3px;inset-inline-start:3px;
+  inline-size:14px;block-size:14px;min-block-size:0;margin:0;cursor:pointer}
+.stats-rename-skipped li{padding-inline-start:calc(var(--stats-file-checkbox) + var(--stats-file-gap))}
 .stats-rename-paths dl,.stats-rename-paths dd{margin:0}
 .stats-rename-paths dt{font-size:12px;color:var(--fg-2)}
 .stats-rename-paths dd+dt{margin-top:4px}
@@ -789,10 +806,15 @@ html:not(.sidebar-ready):has(#fallback-accent-5:checked){--accent:#7bd88f;}
   .stats-file-group{padding-block:6px}
   .stats-rename-setup{row-gap:5px}
 }
-@media(max-width:380px){
-  .stats-file-group>summary:has(.stats-duplicate-size){grid-template-columns:10px minmax(0,1fr)}
-  .stats-file-group>summary .stats-duplicate-size{grid-column:2}
-}
+.stats-duplicate-size{font-weight:400}
+.stats-duplicate-size::before{content:'·';margin-inline-end:6px}
+#au-out .stats-file-group,#au-quarantine .stats-file-group{padding-block:5px}
+#au-out .stats-file-group ul,#au-quarantine .stats-file-group ul{margin:4px 0}
+#au-out .stats-file-group li,#au-quarantine .stats-file-group li{padding-block:4px}
+#au-out .stats-audit-file small{margin-top:1px}
+.stats-audit-footer{gap:6px 10px;margin-block-start:8px}
+.stats-audit-footer .stats-audit-action{margin-block-start:0}
+.stats-audit-heading{justify-content:flex-start;gap:10px}
 
 .stats-head h2{font-size:24px;line-height:1.2;overflow-wrap:anywhere}
 #stats-advanced-toggle{inline-size:8.5rem;white-space:nowrap;padding-inline:10px}
@@ -7395,7 +7417,7 @@ RENDER.stats=async()=>{
       <div><b>${(s.statuses||{}).completed||0}</b><span>Completed</span></div>
       <div><b>${(s.statuses||{}).shelved||0}</b><span>Shelved</span></div>
     </div><p class="help">Change a game’s status from its Library tile.</p>
-      <div class="row stats-controls"><div class="stats-select"><select id="rl-st" aria-label="Choose games from"><option value="shelved">From Shelved</option>
+      <div class="row stats-controls stats-action-row"><div class="stats-select"><select id="rl-st" aria-label="Choose games from"><option value="shelved">From Shelved</option>
         <option value="playing">From Playing</option>
         <option value="shelved,playing">From both</option></select></div>
         <button class="btn ghost" id="rl-go">Pick My Next Game</button></div>
@@ -7405,23 +7427,31 @@ RENDER.stats=async()=>{
         <b>Share my stats with friends</b> in Settings → General.</p>
       <div class="row"><button class="btn ghost accent-label" id="sc-dark">Download Card (Dark)</button>
         <button class="btn ghost" id="sc-light">Download Card (Light)</button></div>
-      <div class="row" style="margin-top:8px"><div class="stats-select"><select id="lb-sort" aria-label="Rank friends by">
-        <option value="completed">Rank by completed</option><option value="hours">Rank by hours</option>
-        <option value="games">Rank by games</option><option value="platforms">Rank by platforms</option></select></div>
-        <div class="row" id="lb-actions">
-          <button class="btn ghost" id="lb-go">Show Leaderboard</button>
-          <span class="help warn" id="lb-error" role="status"></span>
-        </div></div>
+      <div class="row stats-action-row" style="margin-top:8px"><div class="stats-select"><select id="lb-sort" aria-label="Rank friends by">
+        <option value="completed">Rank by Completed</option><option value="hours">Rank by Hours</option>
+        <option value="games">Rank by Games</option><option value="platforms">Rank by Platforms</option></select></div>
+        <button class="btn ghost" id="lb-go">Show Leaderboard</button>
+        <span class="help warn" id="lb-error" role="status"></span>
+      </div>
       <div id="lb-out" style="margin-top:8px" aria-live="polite"></div></div>
     <section class="card stats-advanced" id="stats-advanced-card" aria-labelledby="stats-advanced-heading" hidden><h3 id="stats-advanced-heading">Advanced Maintenance</h3>
     <div class="card stats-section"><h3>Library Audit</h3>
       <p class="help stats-full-help">Find bad dumps and exact duplicates. To check files inside 7z or RAR archives, you need bsdtar.</p>
-      <div class="row stats-controls">
+      <div class="row stats-controls stats-action-row">
         <select id="au-plat" aria-label="Audit platform" disabled><option value="" disabled selected hidden>Loading platforms…</option></select>
         <button class="btn ghost" id="au-go" disabled>Audit</button></div>
       <p class="help" id="au-platform-note" role="status" hidden></p>
       <div id="au-out" class="stats-maintenance-results"></div>
-      <div id="au-quarantine"></div></div>
+      <div id="au-quarantine"></div>
+      <dialog id="stats-maintenance-confirm" class="update-install-dialog" aria-labelledby="stats-maintenance-title"
+        aria-describedby="stats-maintenance-description">
+        <h2 id="stats-maintenance-title"></h2>
+        <p class="help" id="stats-maintenance-description" data-switch-note></p>
+        <form method="dialog" class="update-install-actions">
+          <button class="btn ghost" value="cancel" autofocus>Cancel</button>
+          <button class="btn ghost" value="accept"></button>
+        </form>
+      </dialog></div>
     <div class="card stats-section"><h3>Fix Existing Filenames</h3>
       <p class="help stats-full-help">See which files ROMarr can rename. This works for single-file games in flat libraries. Disc images and sets stay as they are. If you apply a rename, files in subfolders move to the platform folder.</p>
       <div class="stats-rename-setup">
@@ -7476,27 +7506,29 @@ RENDER.stats=async()=>{
     document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);};
   const scd=document.getElementById('sc-dark'); if(scd)scd.onclick=()=>statsCard('dark');
   const scl=document.getElementById('sc-light'); if(scl)scl.onclick=()=>statsCard('light');
-  const lb=document.getElementById('lb-go');
-  if(lb)lb.onclick=async()=>{
-    if(!current()||lb.disabled)return;
-    const out=$('#lb-out'), error=$('#lb-error');
+  const lb=document.getElementById('lb-go'), lbError=document.getElementById('lb-error');
+  const loadLeaderboard=async()=>{
+    const out=document.getElementById('lb-out');
+    if(!out||lb.disabled)return;
     lb.disabled=true;
-    error.textContent='';
+    lbError.textContent='';
     out.innerHTML='<span class="help">Asking your friends…</span>';
-    const result=await j('/api/v1/leaderboard?sort='+encodeURIComponent($('#lb-sort').value),undefined,true).catch(()=>null);
+    const b=await j('/api/v1/leaderboard?sort='+encodeURIComponent($('#lb-sort').value),undefined,true).catch(()=>null);
     if(!current())return;
     lb.disabled=false;
-    if(!Array.isArray(result?.items)){
+    if(!Array.isArray(b?.items)){
       out.textContent='';
-      error.textContent='Unable to load the leaderboard.';
+      lbError.textContent='Unable to load the leaderboard.';
       return;
     }
-    const rows=result.items;
+    const rows=b.items;
     out.innerHTML=rows.length<2&&!rows.some(r=>!r.me)?'<span class="help">Link a friend on the Peers page to compare.</span>':
       '<table class="tbl"><tr><th>#</th><th>Server</th><th>Completed</th><th>Hours</th><th>Games</th><th>Platforms</th></tr>'
-      +rows.map(r=>'<tr><td>'+esc(r.rank??'—')+'</td><td>'+esc(r.name||'')+(r.me?' <span class="help">(you)</span>':'')
+      +rows.map(r=>'<tr><td>'+(r.rank??'—')+'</td><td>'+esc(r.name||'')+(r.me?' <span class="help">(you)</span>':'')
         +'</td>'+(r.shared?['completed','hours','games','platforms'].map(k=>'<td class="stats-leaderboard-number">'+esc(String(r[k]??0))+'</td>').join('')
-        :'<td colspan="4" class="help">'+esc(r.note||'Not shared')+'</td>')+'</tr>').join('')+'</table>';};
+        :'<td colspan="4" class="help">'+esc(r.note||'Not shared')+'</td>')+'</tr>').join('')+'</table>';
+  };
+  lb.onclick=loadLeaderboard;
   const rl=document.getElementById('rl-go');
   if(rl)rl.onclick=async()=>{
     const out=document.getElementById('rl-out');
@@ -7534,6 +7566,18 @@ RENDER.stats=async()=>{
     return {stop,refresh};
   };
 
+  const confirmMaintenance=(title,description,action)=>{
+    const dialog=$('#stats-maintenance-confirm');
+    $('#stats-maintenance-title').textContent=title;
+    $('#stats-maintenance-description').textContent=description;
+    dialog.querySelector('[value="accept"]').textContent=action;
+    dialog.returnValue='';
+    return new Promise(resolve=>{
+      dialog.addEventListener('close',()=>resolve(dialog.returnValue==='accept'),{once:true});
+      dialog.showModal();
+    });
+  };
+
   const refreshQuarantine=async()=>{
     if(!current())return;
     const node=$('#au-quarantine');
@@ -7542,26 +7586,52 @@ RENDER.stats=async()=>{
     if(!current()||!q)return;
     const pending=(q.manifests||[]).flatMap(m=>
       (m.entries||[]).filter(e=>e.status!=='restored').map(e=>({manifest:m,entry:e})));
-    node.innerHTML=pending.length?'<section class="stats-file-group"><h4>Quarantined Files</h4><ul>'+pending.map(x=>
-      '<li class="stats-maintenance-actions"><strong>'+esc(x.entry.original)+'</strong><button class="btn ghost au-restore" '
-      +'data-manifest="'+esc(x.manifest.manifest_id)+'" data-entry="'+esc(x.entry.id)+'">Restore</button></li>'
-    ).join('')+'</ul></section>':'';
-    node.querySelectorAll('.au-restore').forEach(btn=>btn.onclick=async()=>{
-      btn.disabled=true;
-      const result=await j('/api/v1/audit/restore',{method:'POST',
-        headers:{'Content-Type':'application/json'},
-        body:JSON.stringify({manifest_id:btn.dataset.manifest,entry_id:btn.dataset.entry})});
-      if(result.error){toast(result.error);btn.disabled=false;return;}
-      toast('Restored '+result.file); refreshQuarantine();
-    });
+    const quarantineOpen=node.querySelector('details')?.open??false;
+    node.innerHTML=pending.length?'<details class="stats-file-group"'+(quarantineOpen?' open':'')+'>'
+      +fileGroupHeading('Quarantined Files',pending.length)+'<ul>'+pending.map(x=>
+      '<li><label class="stats-audit-file"><span class="stats-file-check"><input type="checkbox" class="au-restore" '
+      +'data-manifest="'+esc(x.manifest.manifest_id)+'" data-entry="'+esc(x.entry.id)+'"></span>'
+      +'<strong>'+esc(x.entry.original)+'</strong></label></li>'
+    ).join('')+'</ul><button class="btn ghost stats-audit-action" type="button" disabled>'
+      +'Restore Selected <span>(0)</span></button></details>':'';
+    if(!pending.length)return;
+    const checks=[...node.querySelectorAll('.au-restore')];
+    const restore=node.querySelector('.stats-audit-action');
+    const updateRestore=()=>{
+      const count=checks.filter(check=>check.checked).length;
+      restore.disabled=count===0;
+      restore.querySelector('span').textContent='('+num(count)+')';
+    };
+    checks.forEach(check=>check.onchange=updateRestore);
+    restore.onclick=async()=>{
+      const selected=checks.filter(check=>check.checked);
+      if(!selected.length||restore.disabled)return;
+      restore.disabled=true;
+      checks.forEach(check=>check.disabled=true);
+      let restored=0;
+      for(const check of selected){
+        const result=await j('/api/v1/audit/restore',{method:'POST',
+          headers:{'Content-Type':'application/json'},
+          body:JSON.stringify({manifest_id:check.dataset.manifest,entry_id:check.dataset.entry})},true).catch(()=>null);
+        if(!current())return;
+        if(result&&!result.error)restored++;
+      }
+      if(restored)toast('Restored '+num(restored)+(restored===1?' file.':' files.'));
+      if(restored<selected.length)toast('Unable to restore all selected files.');
+      await refreshQuarantine();
+    };
   };
   const maintenanceMetric=(label,count,warning=false)=>'<div'+(warning?' class="warn"':'')+'>'
     +'<dt data-i18n>'+label+'</dt><dd>'+num(count??0)+'</dd></div>';
   const fileGroupHeading=(label,count,detail='')=>'<summary><b><span data-i18n>'+label+'</span> <span class="stats-file-count">'
-    +num(count)+'</span></b>'+detail+'</summary>';
+    +num(count)+'</span>'+detail+'</b></summary>';
   const maintenanceTitle=slug=>PLATFORMS.find(p=>p.slug===slug)?.name||slug||'';
   let auditDuplicateOffset=0;
   const selectedDuplicateFiles=new Set();
+  const selectedBadFiles=new Set();
+  const auditFileRow=(file,note,checked)=>'<li><label class="stats-audit-file">'
+    +'<span class="stats-file-check"><input type="checkbox" data-file="'+esc(file)+'" '+(checked?'checked':'')+'></span>'
+    +'<span><strong>'+esc(file)+'</strong><small>'+esc(note)+'</small></span></label></li>';
   const paintAudit=a=>{
     if(!current())return;
     const out=$('#au-out');
@@ -7574,7 +7644,7 @@ RENDER.stats=async()=>{
     }
     const platform=esc(maintenanceTitle(a.platform));
     if(auditRunning){
-      out.innerHTML='<div class="stats-maintenance-head"><h4>'+platform+'</h4><span class="stats-maintenance-status" role="status">'
+      out.innerHTML='<div class="stats-maintenance-head stats-audit-heading"><h4>'+platform+'</h4><span class="stats-maintenance-status" role="status">'
         +'<span class="update-check-icon" data-state="checking" aria-hidden="true"></span>Auditing… · '+num(a.scanned??0)+' scanned</span></div>';
       return;
     }
@@ -7585,8 +7655,8 @@ RENDER.stats=async()=>{
     if(auditDuplicateOffset>=allDupes.length)auditDuplicateOffset=Math.max(0,allDupes.length-pageSize);
     const dupes=allDupes.slice(auditDuplicateOffset,auditDuplicateOffset+pageSize);
     const showPages=allDupes.length>pageSize;
-    out.innerHTML=`<div class="stats-maintenance-head"><h4>${platform}</h4>
-      <span class="stats-maintenance-status done" role="status">Audit complete</span></div>
+    out.innerHTML=`<div class="stats-maintenance-head stats-audit-heading"><h4>${platform}</h4>
+      <span class="stats-maintenance-status done" role="status">Complete</span></div>
       <dl class="stats-maintenance-metrics">${maintenanceMetric('Scanned',a.scanned)}
       ${maintenanceMetric('Verified',a.verified)}${maintenanceMetric('Bad Dumps',a.bad,Boolean(a.bad))}
       ${maintenanceMetric('Unknown',a.unknown)}</dl>
@@ -7594,43 +7664,57 @@ RENDER.stats=async()=>{
         +(a.archive_skipped===1?'one archive. It’s':(a.archive_skipped===2?'two':num(a.archive_skipped))+' archives. They’re')
         +' counted under Unknown.</p>':''}
       ${(a.bad_files||[]).length?`<details id="stats-bad-dumps" class="stats-file-group" ${badOpen?'open':''}>
-        ${fileGroupHeading('Bad Dumps',a.bad)}<ul>${a.bad_files.map(f=>
-          '<li><strong>'+esc(f.file)+'</strong><small>'+esc(f.detail||'Checksum does not match the DAT.')+'</small></li>').join('')}</ul>
-        ${a.bad>a.bad_files.length?'<p class="help">Showing the first '+num(a.bad_files.length)+' bad dumps.</p>':''}</details>`:''}
+        ${fileGroupHeading('Bad Dumps',a.bad)}
+        <ul>${a.bad_files.map(f=>auditFileRow(f.file,f.detail||'Checksum mismatch',selectedBadFiles.has(f.file))).join('')}</ul>
+        <div class="row stats-audit-footer"><button class="btn ghost stats-audit-action" id="au-bad-quarantine-go" disabled>Quarantine Selected <span>(0)</span></button>
+          ${a.bad>a.bad_files.length?'<span class="help">Showing '+num(a.bad_files.length)+' of '+num(a.bad)+'</span>':''}</div>
+        </details>`:''}
       ${dupes.length?`<details id="stats-exact-duplicates" class="stats-file-group" ${duplicatesOpen?'open':''}>
-        ${fileGroupHeading('Exact Duplicates',allDupes.length,'<span class="stats-duplicate-size">'+fmtBytes(allDupes.reduce((n,d)=>n+(d.size||0),0))+' in duplicates</span>')}
-        <ul>${dupes.map(d=>'<li><label><input type="checkbox" class="au-dup" data-file="'+esc(d.file)+'" '
-          +(selectedDuplicateFiles.has(d.file)?'checked':'')+'> <strong>'+esc(d.file)
-          +'</strong></label><small>Matches '+esc(d.same_as)+' · '+fmtBytes(d.size||0)+'</small></li>').join('')}</ul>
+        ${fileGroupHeading('Exact Duplicates',allDupes.length,'<span class="stats-duplicate-size">'+fmtBytes(allDupes.reduce((n,d)=>n+(d.size||0),0))+' total</span>')}
+        <ul>${dupes.map(d=>auditFileRow(d.file,'Matches '+d.same_as+' · '+fmtBytes(d.size||0),selectedDuplicateFiles.has(d.file))).join('')}</ul>
         ${showPages?`<div class="row stats-controls"><button class="btn ghost" id="au-prev" ${auditDuplicateOffset===0?'disabled':''}>Previous</button>
         <button class="btn ghost" id="au-next" ${auditDuplicateOffset+pageSize>=allDupes.length?'disabled':''}>Next</button>
         <span class="help">${auditDuplicateOffset+1}–${auditDuplicateOffset+dupes.length} of ${allDupes.length}</span></div>`:''}
-        <button class="btn ghost" id="au-quarantine-go" disabled>Quarantine Selected <span>(0)</span></button></details>`:''}`;
-    if(dupes.length){
-      const checks=[...out.querySelectorAll('.au-dup')], go=$('#au-quarantine-go');
-      const update=()=>{const selected=selectedDuplicateFiles.size;
-        if(go){go.disabled=a.status!=='done'||!selected;
-          go.querySelector('span').textContent='('+selected+')';}};
-      checks.forEach(c=>c.onchange=()=>{if(c.checked)selectedDuplicateFiles.add(c.dataset.file);
-        else selectedDuplicateFiles.delete(c.dataset.file);update();});
+        <button class="btn ghost stats-audit-action" id="au-quarantine-go" disabled>Quarantine Selected <span>(0)</span></button></details>`:''}`;
+    const wireQuarantine=(section,selected,kind)=>{
+      if(!section)return;
+      const checks=[...section.querySelectorAll('input[type=checkbox]')], go=section.querySelector('.stats-audit-action');
+      const update=()=>{
+        go.disabled=a.status!=='done'||selected.size===0;
+        go.querySelector('span').textContent='('+num(selected.size)+')';
+      };
+      checks.forEach(check=>check.onchange=()=>{
+        if(check.checked)selected.add(check.dataset.file);
+        else selected.delete(check.dataset.file);
+        update();
+      });
       update();
-      const prev=$('#au-prev'), next=$('#au-next');
-      if(prev)prev.onclick=()=>{auditDuplicateOffset=Math.max(0,auditDuplicateOffset-pageSize);paintAudit(a);};
-      if(next)next.onclick=()=>{auditDuplicateOffset=Math.min(allDupes.length-1,auditDuplicateOffset+pageSize);paintAudit(a);};
-      if(go)go.onclick=async()=>{
-        const chosen=[...selectedDuplicateFiles].map(file=>({file}));
-        if(!confirm('Move '+chosen.length+' exact duplicate file(s) into quarantine? They can be restored later.'))return;
+      go.onclick=async()=>{
+        const files=[...selected].map(file=>({file}));
+        const noun=kind==='bad-dump'?(files.length===1?'bad dump':'bad dumps')
+          :(files.length===1?'exact duplicate':'exact duplicates');
+        const description='Move '+num(files.length)+' '+noun+' to quarantine. You can restore '+(files.length===1?'it':'them')+' later.';
+        const accepted=await confirmMaintenance('Quarantine Selected Files?',description,'Quarantine');
+        if(!accepted||!current())return;
         go.disabled=true;
         const result=await j('/api/v1/audit/quarantine/move',{method:'POST',
-          headers:{'Content-Type':'application/json'},
-          body:JSON.stringify({platform:a.platform,files:chosen})});
-        if(result.error){toast(result.error);update();return;}
-        toast('Quarantined '+result.entries.length+' duplicate file(s)');
-        selectedDuplicateFiles.clear();
+          headers:{'Content-Type':'application/json'},body:JSON.stringify({platform:a.platform,files,kind})},true)
+          .catch(()=>null);
+        if(!current())return;
+        if(!result||result.error){toast(result?.error||'Unable to quarantine selected files.');update();return;}
+        const count=result.entries.length;
+        toast('Quarantined '+num(count)+(count===1?' file.':' files.'));
+        selected.clear();
         await refreshQuarantine();
-        out.innerHTML='<p class="help">Quarantine complete. Run Audit again to refresh the duplicate preview.</p>';
+        const updated=await j('/api/v1/audit',undefined,true).catch(()=>null);
+        if(current()&&updated)paintAudit(updated);
       };
-    }
+    };
+    wireQuarantine(out.querySelector('#stats-bad-dumps'),selectedBadFiles,'bad-dump');
+    wireQuarantine(out.querySelector('#stats-exact-duplicates'),selectedDuplicateFiles,'duplicate');
+    const prev=$('#au-prev'), next=$('#au-next');
+    if(prev)prev.onclick=()=>{auditDuplicateOffset=Math.max(0,auditDuplicateOffset-pageSize);paintAudit(a);};
+    if(next)next.onclick=()=>{auditDuplicateOffset=Math.min(allDupes.length-1,auditDuplicateOffset+pageSize);paintAudit(a);};
   };
   refreshQuarantine();
   const auditWatch=watchMaintenance('/api/v1/audit',$('#au-out'),paintAudit,a=>a.status==='running');
@@ -7652,7 +7736,7 @@ RENDER.stats=async()=>{
       auditWatch.refresh();
       return;
     }
-    selectedDuplicateFiles.clear(); auditDuplicateOffset=0;
+    selectedDuplicateFiles.clear(); selectedBadFiles.clear(); auditDuplicateOffset=0;
     paintAudit(a);
     if(a.status==='running')auditWatch.refresh();
   };
@@ -7705,8 +7789,8 @@ RENDER.stats=async()=>{
         +(eligible.length?'<details class="stats-file-group" open>'+fileGroupHeading('Suggested Renames',eligible.length)
           +'<div class="row stats-controls"><button class="btn ghost" id="rn-all">Select All</button>'
           +'<button class="btn ghost" id="rn-none">Select None</button><span class="help" id="rn-count">0 selected</span></div>'
-          +'<ul id="rn-list">'+eligible.map(row=>'<li class="stats-rename-paths"><input type="checkbox" class="rn-file" value="'
-            +esc(row.file)+'" aria-label="Select '+esc(row.file)+'"><dl><dt>Current path</dt><dd>'+esc(row.file)
+          +'<ul id="rn-list">'+eligible.map(row=>'<li class="stats-rename-paths"><label class="stats-file-check"><input type="checkbox" class="rn-file" value="'
+            +esc(row.file)+'" aria-label="Select '+esc(row.file)+'"></label><dl><dt>Current path</dt><dd>'+esc(row.file)
             +'</dd><dt>New path</dt><dd>'+esc(row.target)+'</dd></dl></li>').join('')+'</ul>'
           +'<button class="btn ghost" id="rn-apply" disabled>Rename Selected <span>(0)</span></button></details>':'')
         +(blocked.length?'<details class="stats-file-group stats-rename-skipped">'+fileGroupHeading('Skipped Files',blocked.length)
@@ -7729,7 +7813,9 @@ RENDER.stats=async()=>{
       if(applyButton)applyButton.onclick=async()=>{
         const files=[...rnOut.querySelectorAll('.rn-file:checked')].map(x=>x.value);
         if(!files.length){toast('Select at least one file to rename.');return;}
-        if(!confirm('Rename '+files.length+' verified file(s) to the paths shown? ROMarr will keep a journal so you can roll this back.'))return;
+        const accepted=await confirmMaintenance('Rename Selected Files?',
+          'You can restore the original names from Rename History.','Rename');
+        if(!accepted||!current())return;
         applyButton.disabled=true;
         const result=await j('/api/v1/audit/renames/apply',{method:'POST',
           headers:{'Content-Type':'application/json'},
