@@ -398,6 +398,9 @@ def _candidates(name: str, fragment: str, sonames: tuple[str, ...]) -> list[str]
     paths.extend(sonames)
     seen: list[str] = []
     for path in paths:
+        # The macOS unversioned system libcrypto aborts in dlopen.
+        if sys.platform == "darwin" and path in ("libcrypto.dylib", "/usr/lib/libcrypto.dylib"):
+            continue
         if path and path not in seen:
             seen.append(path)
     return seen

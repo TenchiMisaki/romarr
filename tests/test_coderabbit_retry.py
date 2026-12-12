@@ -1,5 +1,6 @@
 """Test retry eligibility and durable write receipts without GitHub writes."""
 import importlib.util
+import os
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -18,6 +19,7 @@ def test_stale_review_sends_nothing(tmp_path, monkeypatch):
     assert not list(tmp_path.iterdir())
 
 
+@pytest.mark.skipif(not hasattr(os, "O_DIRECTORY"), reason="Linux runner receipt uses directory fsync")
 @pytest.mark.parametrize("ambiguous", [False, True])
 def test_restart_does_not_repeat_attempt(tmp_path, monkeypatch, ambiguous):
     """Preserve the pre-write intent for successful and ambiguous comments."""

@@ -219,6 +219,8 @@ def linked(tmp_path, monkeypatch):
     from romarr.libraries import Game
 
     monkeypatch.delenv("ROMARR_DESKTOP", raising=False)
+    # This fixture owns the two catalog snapshots used by the real HTTP peers.
+    monkeypatch.setattr(ROMarr, "_refresh_counts", lambda self: None)
     borb_lib = tmp_path / "server_roms"
     disc = borb_lib / "psx" / "Final Fantasy VII (USA)"
     disc.mkdir(parents=True)

@@ -139,8 +139,12 @@ def test_extension_filter_matches_what_the_jukebox_accepts(tmp_path, ext, ok):
 
 
 def test_names_are_made_safe_for_romm(tmp_path):
-    put(str(tmp_path / "lib" / "A" / "Sub:Dir" / "Café?.mp3"))
-    name = st.collect_album(st.resolve_album(str(tmp_path / "lib"), "A"))[0][0]
+    if os.name == "nt":
+        # Windows cannot create these source names, so exercise the sanitizer directly.
+        name = st.header_safe(st.safe_name("Sub:Dir - Café?.mp3"))
+    else:
+        put(str(tmp_path / "lib" / "A" / "Sub:Dir" / "Café?.mp3"))
+        name = st.collect_album(st.resolve_album(str(tmp_path / "lib"), "A"))[0][0]
     assert "/" not in name and ":" not in name and "?" not in name
 
 
