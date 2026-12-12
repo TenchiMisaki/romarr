@@ -1,0 +1,69 @@
+name: Android starter plugins
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/android-starter-plugins.yml'
+      - 'desktop/android/**'
+      - 'romarr/**'
+      - 'scripts/android_wheel.py'
+      - 'scripts/build-android*.sh'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-starter-plugins-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  starter-plugins:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        id: python
+        with:
+          python-version: '3.13'
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4
+        with:
+          cmdline-tools-version: '12266719'
+          packages: 'platform-tools platforms;android-36 build-tools;36.0.0'
+      - name: Build the native Python wheels
+        env:
+          ROMARR_BUILD_PYTHON: ${{ steps.python.outputs.python-path }}
+        run: bash scripts/build-android-wheels.sh
+      - name: Assemble the debug app and its instrumentation APK
+        env:
+          ROMARR_BUILD_PYTHON: ${{ steps.python.outputs.python-path }}
+          ORG_GRADLE_PROJECT_romarrStarterPluginTest: 'true'
+        run: bash scripts/build-android.sh assembleDebug assembleDebugAndroidTest
+      - name: Enable emulator acceleration
+        run: |
+          sudo chgrp "$(id -gn)" /dev/kvm
+          sudo chmod g+rw /dev/kvm
+      - name: Install and run the starter plugins in the emulator
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2
+        env:
+          ROMARR_BUILD_PYTHON: ${{ steps.python.outputs.python-path }}
+          ORG_GRADLE_PROJECT_romarrStarterPluginTest: 'true'
+        with:
+          api-level: 36
+          target: google_apis
+          arch: x86_64
+          disable-animations: true
+          script: bash scripts/build-android.sh connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=org.romarr.android.PluginsTest
+      - name: Retain instrumentation results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: android-starter-plugin-results
+          path: desktop/android/app/build/outputs/androidTest-results/
