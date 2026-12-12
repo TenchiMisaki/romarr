@@ -7,7 +7,7 @@ permissions:
 jobs:
   homebrew:
     name: Homebrew formula on the pinned fork revision
-    runs-on: macos-15
+    runs-on: macos-15-intel
     timeout-minutes: 30
     env:
       HOMEBREW_NO_AUTO_UPDATE: "1"
@@ -22,6 +22,7 @@ jobs:
         run: |
           test "$(git rev-parse HEAD)" = 'd04db280155acd5f81a879eefe4c8fd873a5b9ab'
           git rev-parse HEAD
+          uname -m
           brew tap-new --no-git local/romarr
           cp packaging/homebrew/Formula/romarr.rb "$(brew --repository local/romarr)/Formula/romarr.rb"
           brew install --build-from-source local/romarr/romarr
