@@ -77,10 +77,15 @@ class Server:
         self.proc: subprocess.Popen | None = None
 
     def env(self) -> dict:
-        env = dict(os.environ)
-        for name in ("LIBRARY_PATH", "ROMM_LIBRARY", "ROMARR_INSTALL_PROFILE",
-                     "ROMARR_DATABASE_URL", "ROMARR_PASSWORD"):
-            env.pop(name, None)
+        # Keep OS runtime settings while isolating the proof from live integrations.
+        runtime_keys = {
+            "PATH", "SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT",
+            "HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA",
+            "TEMP", "TMP", "TMPDIR", "LANG", "LC_ALL",
+            "SSL_CERT_FILE", "SSL_CERT_DIR",
+        }
+        env = {key: value for key, value in os.environ.items()
+               if key.upper() in runtime_keys}
         env.update({
             "ROMARR_HOST": "127.0.0.1",
             "ROMARR_PORT": str(self.port),

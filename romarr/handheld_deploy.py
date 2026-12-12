@@ -145,6 +145,8 @@ class SecretStore:
                             [str(system / "icacls.exe"), tmp, "/grant:r",
                              f"*{sid}:F", "*S-1-5-18:F", "/inheritance:r"],
                             check=True, capture_output=True, timeout=15)
+                    else:
+                        os.fchmod(handle.fileno(), 0o600)
                     json.dump(data, handle)
                 os.replace(tmp, self.path)
             finally:

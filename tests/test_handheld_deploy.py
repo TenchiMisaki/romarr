@@ -100,7 +100,14 @@ def test_run_reports_what_a_dry_run_would_delete(tmp_path, monkeypatch):
 
 def test_secret_store_is_private(tmp_path):
     store = hd.SecretStore(tmp_path / "secrets.json")
-    store.set("deploy-rom:rg", "abc")
+    if os.name == "nt":
+        store.set("deploy-rom:rg", "abc")
+    else:
+        previous_umask = os.umask(0o477)
+        try:
+            store.set("deploy-rom:rg", "abc")
+        finally:
+            os.umask(previous_umask)
     assert store.get("deploy-rom:rg") == "abc"
     # Windows stat does not expose POSIX mode bits or NTFS ACLs.
     if os.name != "nt":

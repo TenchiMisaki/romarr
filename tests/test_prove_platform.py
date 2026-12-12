@@ -50,9 +50,13 @@ def test_proof_server_isolates_database_and_authentication(tmp_path, monkeypatch
     monkeypatch.setenv("ROMARR_DATABASE_URL", "postgresql://fixture.invalid/production")
     monkeypatch.setenv("ROMARR_AUTH", "disabled")
     monkeypatch.setenv("ROMARR_PASSWORD", "inherited-fixture")
+    monkeypatch.setenv("QBITTORRENT_URL", "https://fixture.invalid")
+    monkeypatch.setenv("PATH", "fixture-path")
     server = prove_platform.Server(tmp_path)
     env = server.env()
     assert "ROMARR_DATABASE_URL" not in env
     assert "ROMARR_PASSWORD" not in env
+    assert "QBITTORRENT_URL" not in env
+    assert env["PATH"] == "fixture-path"
     assert env["ROMARR_AUTH"] == "enabled"
     assert env["ROMARR_DATA"] == str(tmp_path / "config" / "romarr.json")
