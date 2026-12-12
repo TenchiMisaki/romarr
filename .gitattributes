@@ -4,3 +4,5 @@
 *.sh text eol=lf
 Dockerfile text eol=lf
 *.yml text eol=lf
+# Theme canonicalization compares exact bytes on all platforms.
+romarr/themes/*.json text eol=lf
