@@ -701,7 +701,7 @@ html:not(.sidebar-ready):has(#fallback-accent-5:checked){--accent:#7bd88f;}
 #page :is(.stats-full-help p.help,p.stats-full-help){max-width:none;overflow-wrap:anywhere}
 #lb-out th:nth-child(n+3),#lb-out .stats-leaderboard-number{text-align:center}
 #page .stats-action-row{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:8px}
-#page .stats-action-row > :is(.stats-select,.rp-selector){min-width:0}
+#page .stats-action-row > :is(.update-channel-picker,.rp-selector){min-width:0}
 #page .stats-action-row > .btn{justify-self:end;white-space:nowrap}
 #page .stats-action-row:has(#lb-error:not(:empty)){grid-template-columns:minmax(0,1fr) auto auto}
 #lb-error{min-width:0}
@@ -735,15 +735,23 @@ html:not(.sidebar-ready):has(#fallback-accent-5:checked){--accent:#7bd88f;}
   #lb-out th{font-size:10px;text-transform:none;letter-spacing:0}
   #lb-out td{font-size:12px}
 }
-#page .stats-select{position:relative;width:100%}
-#page .stats-select select{appearance:none;min-height:38px;padding-inline:16px 36px}
-#stats-advanced-card .rp-selector input.rp-input{padding-inline-end:36px}
+#stats-advanced-card .rp-selector input.rp-input{padding-inline-end:36px;background:var(--surface);box-shadow:var(--edge)}
+#stats-advanced-card .rp-selector input.rp-input:hover:not(:disabled){background:var(--surface-2);border-color:var(--accent-line)}
+#stats-advanced-card .rp-selector input.rp-input:focus{box-shadow:var(--ring)}
 #stats-advanced-card .rp-selector .rp-arrow-icon{display:none}
-#page .stats-select::after,#stats-advanced-card .rp-selector::after{
+#stats-advanced-card .rp-selector::after{
   content:'▾';position:absolute;inset-inline-end:16px;top:50%;transform:translateY(-50%);
   color:var(--fg);pointer-events:none;font-size:13px;line-height:1.35
 }
 #stats-advanced-card .rp-selector.open::after{transform:translateY(-50%) rotate(180deg)}
+#page .stats-action-row .update-channel-trigger{font-weight:400}
+#page .stats-action-row .update-channel-trigger[data-placeholder]{color:var(--dim)}
+#page .stats-action-row .update-channel-trigger[aria-expanded=true]::after{transform:rotate(180deg)}
+#stats-advanced-card .rp-selector.open .rp-dropdown{display:grid;gap:2px;padding:4px;min-width:0;
+  max-height:min(18rem,50vh);background:var(--surface-2);box-shadow:none}
+#stats-advanced-card .rp-opt{padding:8px 12px;border-radius:var(--r-sm);font:inherit}
+#stats-advanced-card .rp-opt:is(:hover,.focused):not(.disabled){background:var(--surface)}
+#stats-advanced-card .rp-opt.selected{font-weight:700;color:var(--fg)}
 .stats-head{display:grid;grid-template-columns:minmax(0,1fr) max-content;align-items:center;gap:8px}
 .stats-head h2,.stats-update-state{margin:0}
 .stats-controls{flex-wrap:wrap;gap:8px}
@@ -778,11 +786,15 @@ html:not(.sidebar-ready):has(#fallback-accent-5:checked){--accent:#7bd88f;}
 .stats-file-group ul{list-style:none;padding:0;margin:6px 0}
 .stats-file-group li{padding-block:6px;min-width:0;overflow-wrap:anywhere}
 .stats-file-group small{display:block;margin-top:3px}
-#rn-out,#au-out,#au-quarantine{--stats-file-checkbox:20px;--stats-file-gap:5px;--stats-file-line:20px}
-.stats-rename-paths,.stats-audit-file{display:grid;grid-template-columns:var(--stats-file-checkbox) minmax(0,1fr);
+#rn-out{--stats-file-checkbox:20px;--stats-file-gap:5px;--stats-file-line:20px}
+.stats-rename-paths{display:grid;grid-template-columns:var(--stats-file-checkbox) minmax(0,1fr);
   align-items:start;gap:var(--stats-file-gap)}
-.stats-audit-file{margin:0;color:inherit;font:inherit;cursor:pointer}
-.stats-audit-file strong,.stats-rename-paths dt{line-height:var(--stats-file-line)}
+.stats-audit-file{display:grid;grid-template-columns:14px minmax(0,1fr);align-items:start;column-gap:4px;
+  min-block-size:24px;margin:0;color:inherit;font:inherit;cursor:pointer}
+.stats-audit-file > input[type=checkbox]{inline-size:14px;block-size:14px;min-block-size:0;
+  margin:5px 0 0;cursor:pointer}
+.stats-audit-file strong{display:block;line-height:20px}
+.stats-rename-paths dt{line-height:var(--stats-file-line)}
 .stats-audit-action{inline-size:min(100%,14rem);margin-block-start:8px}
 .stats-file-check{display:block;position:relative;inline-size:var(--stats-file-checkbox);min-block-size:24px;margin:0;cursor:pointer}
 .stats-file-check input[type=checkbox]{position:absolute;inset-block-start:3px;inset-inline-start:3px;
@@ -794,7 +806,11 @@ html:not(.sidebar-ready):has(#fallback-accent-5:checked){--accent:#7bd88f;}
 .stats-rename-setup{display:grid;justify-items:start;gap:8px}
 .stats-rename-setup label{display:grid;gap:4px;color:var(--fg-2);font-size:12px;width:min(100%,24rem)}
 .stats-rename-setup input{min-width:0;width:100%}
-#page .stats-rename-setup p.help{margin:0}
+.stats-rename-preview-action{display:flex;align-items:center;justify-self:stretch;gap:8px 12px;min-width:0}
+.stats-rename-preview-action .btn{flex:none}
+#rn-error{min-width:0;overflow-wrap:anywhere}
+#rn-error:empty{position:absolute}
+@media(max-width:360px){.stats-rename-preview-action{flex-wrap:wrap}}
 @media(max-width:620px){
   #page #stats-advanced-card>.stats-section{padding:12px 14px}
   .stats-maintenance-metrics:not(.renames){grid-template-columns:repeat(2,minmax(0,1fr))}
@@ -809,12 +825,13 @@ html:not(.sidebar-ready):has(#fallback-accent-5:checked){--accent:#7bd88f;}
 .stats-duplicate-size{font-weight:400}
 .stats-duplicate-size::before{content:'·';margin-inline-end:6px}
 #au-out .stats-file-group,#au-quarantine .stats-file-group{padding-block:5px}
+:is(#au-out,#au-quarantine) .stats-file-group>summary{pointer-events:none}
+:is(#au-out,#au-quarantine) .stats-file-group>summary::before,
+:is(#au-out,#au-quarantine) .stats-file-group>summary>b>[data-i18n]{pointer-events:auto;cursor:pointer}
 #au-out .stats-file-group ul,#au-quarantine .stats-file-group ul{margin:4px 0}
 #au-out .stats-file-group li,#au-quarantine .stats-file-group li{padding-block:4px}
 #au-out .stats-audit-file small{margin-top:1px}
-.stats-audit-footer{gap:6px 10px;margin-block-start:8px}
-.stats-audit-footer .stats-audit-action{margin-block-start:0}
-.stats-audit-heading{justify-content:flex-start;gap:10px}
+.stats-audit-heading,#rn-out .stats-maintenance-head{justify-content:flex-start;gap:10px}
 
 .stats-head h2{font-size:24px;line-height:1.2;overflow-wrap:anywhere}
 #stats-advanced-toggle{inline-size:8.5rem;white-space:nowrap;padding-inline:10px}
@@ -1789,6 +1806,94 @@ const fmtDateTime=(s,sec=false,utc=false)=>{
 let PLATFORMS=[], SETTINGS={};
 const platformsAZ=()=>[...PLATFORMS].sort((a,b)=>
   a.name.localeCompare(b.name,undefined,{sensitivity:'base',numeric:true}));
+
+const channelPickerMarkup=(id,label)=>'<div class="update-channel-picker" id="'+id+'-picker" hidden>'
+    +'<button class="btn ghost update-channel-trigger" type="button" id="'+id+'-trigger" aria-expanded="false"'
+    +' aria-controls="'+id+'-options"></button><div class="update-channel-options" id="'+id+'-options"'
+    +' role="group" aria-label="'+label+'" hidden></div></div>';
+
+const enhanceChannelPicker=(channel,id,beforeOpen,isCurrent)=>{
+  if(typeof HTMLElement==='undefined'||!(channel instanceof HTMLElement)){
+    if(beforeOpen)channel.addEventListener?.('pointerdown',beforeOpen);
+    return ()=>{};
+  }
+  const picker=$('#'+id+'-picker'), trigger=$('#'+id+'-trigger'), options=$('#'+id+'-options');
+  const labelElement=$('#page').querySelector('label[for="'+channel.id+'"]');
+  if(labelElement)labelElement.htmlFor=trigger.id;
+  let opening=null;
+  const close=()=>{
+    opening=null;
+    options.hidden=true;
+    trigger.removeAttribute('aria-busy');
+    trigger.setAttribute('aria-expanded','false');
+    document.removeEventListener('pointerdown',dismissOutside);
+    window.removeEventListener('hashchange',close);
+  };
+  const dismissOutside=event=>{if(!picker.contains(event.target))close();};
+  let markup='';
+  const syncPicker=()=>{
+    const label=channel.selectedOptions[0]?.textContent||'Choose a channel';
+    trigger.textContent=label;
+    trigger.toggleAttribute('data-placeholder',channel.selectedOptions[0]?.disabled===true&&channel.value==='');
+    trigger.setAttribute('aria-label',channel.getAttribute('aria-label')+': '+label);
+    trigger.disabled=channel.disabled;
+    if(trigger.disabled)close();
+    if(options.hidden)return;
+    const next=Array.from(channel.options).filter(option=>!option.hidden).map(option=>
+      '<button class="update-channel-option" type="button" data-channel="'+esc(option.value)
+      +'" aria-pressed="'+option.selected+'"'+(option.disabled?' disabled':'')+'>'
+      +esc(option.textContent)+'</button>').join('');
+    if(next!==markup){
+      const focused=options.contains(document.activeElement)?document.activeElement.dataset.channel:'';
+      options.innerHTML=next;
+      markup=next;
+      if(focused){
+        const replacement=Array.from(options.children).find(choice=>choice.dataset.channel===focused&&!choice.disabled);
+        (replacement||trigger).focus({preventScroll:true});
+      }
+    }
+  };
+  trigger.onclick=async()=>{
+    if(opening||!options.hidden){close();return;}
+    const request={};
+    opening=request;
+    document.addEventListener('pointerdown',dismissOutside);
+    window.addEventListener('hashchange',close,{once:true});
+    if(beforeOpen){
+      trigger.setAttribute('aria-busy','true');
+      await beforeOpen();
+    }
+    if(opening!==request)return;
+    if(!isCurrent()||trigger.disabled||picker.closest('[hidden]')){close();return;}
+    opening=null;
+    trigger.removeAttribute('aria-busy');
+    options.hidden=false;
+    trigger.setAttribute('aria-expanded','true');
+    syncPicker();
+  };
+  options.onclick=event=>{
+    const button=event.target.closest('button[data-channel]');
+    const option=button&&Array.from(channel.options).find(item=>item.value===button.dataset.channel);
+    if(channel.disabled||!option||option.disabled||option.hidden)return;
+    channel.value=option.value;
+    if(channel.onchange)channel.onchange();
+    else channel.dispatchEvent(new Event("change",{bubbles:true}));
+    close();
+    syncPicker();
+    trigger.focus();
+  };
+  picker.onkeydown=event=>{
+    if(event.key==='Escape'&&(opening||!options.hidden)){
+      event.preventDefault();
+      close();
+      trigger.focus();
+    }
+  };
+  picker.onfocusout=event=>{if(event.relatedTarget&&!picker.contains(event.relatedTarget))close();};
+  channel.hidden=true;
+  picker.hidden=false;
+  return syncPicker;
+};
 
 function enhancePlatformSelect(sel,placeholderText){
   if(!sel||sel._rpSelector) return;
@@ -7362,6 +7467,8 @@ const bindAdvancedToggle=(prefix,isCurrent)=>{
 
 const displayStableVersion=version=>version.replace(/^v(?=\d)/i,'').replace(/^(\d+\.\d+)\.0$/,'$1');
 
+const statsInputs=new Map();
+const statsResults={audit:false,rename:false,leaderboard:'',shelf:''};
 RENDER.stats=async()=>{
   if(typeof activePage==='string'&&activePage!=='stats')return;
   const viewVersion=typeof pageVersion==='number'?pageVersion:null;
@@ -7417,20 +7524,21 @@ RENDER.stats=async()=>{
       <div><b>${(s.statuses||{}).completed||0}</b><span>Completed</span></div>
       <div><b>${(s.statuses||{}).shelved||0}</b><span>Shelved</span></div>
     </div><p class="help">Change a game’s status from its Library tile.</p>
-      <div class="row stats-controls stats-action-row"><div class="stats-select"><select id="rl-st" aria-label="Choose games from"><option value="shelved">From Shelved</option>
+      <div class="row stats-controls stats-action-row"><select id="rl-st" aria-label="Choose games from"><option value="" disabled selected hidden>Select a Game Status</option><option value="shelved">From Shelved</option>
         <option value="playing">From Playing</option>
-        <option value="shelved,playing">From both</option></select></div>
-        <button class="btn ghost" id="rl-go">Pick My Next Game</button></div>
+        <option value="shelved,playing">From Both</option></select>${channelPickerMarkup('rl-st','Choose games from')}
+        <button class="btn ghost" id="rl-go" disabled>Pick My Next Game</button></div>
       <div id="rl-out" style="margin-top:8px"></div></div>
-    <div class="card stats-full-help"><h3>Stats card and friends</h3>
+    <div class="card stats-full-help"><h3>Stats Card and Friends</h3>
       <p class="help">Save a picture of your stats to share. Linked friends show up on the leaderboard if they turn on
         <b>Share my stats with friends</b> in Settings → General.</p>
       <div class="row"><button class="btn ghost accent-label" id="sc-dark">Download Card (Dark)</button>
         <button class="btn ghost" id="sc-light">Download Card (Light)</button></div>
-      <div class="row stats-action-row" style="margin-top:8px"><div class="stats-select"><select id="lb-sort" aria-label="Rank friends by">
+      <div class="row stats-action-row" style="margin-top:8px"><select id="lb-sort" aria-label="Rank friends by">
+        <option value="" disabled selected hidden>Select a Rank</option>
         <option value="completed">Rank by Completed</option><option value="hours">Rank by Hours</option>
-        <option value="games">Rank by Games</option><option value="platforms">Rank by Platforms</option></select></div>
-        <button class="btn ghost" id="lb-go">Show Leaderboard</button>
+        <option value="games">Rank by Games</option><option value="platforms">Rank by Platforms</option></select>${channelPickerMarkup('lb-sort','Rank friends by')}
+        <button class="btn ghost" id="lb-go" disabled>Show Leaderboard</button>
         <span class="help warn" id="lb-error" role="status"></span>
       </div>
       <div id="lb-out" style="margin-top:8px" aria-live="polite"></div></div>
@@ -7457,11 +7565,23 @@ RENDER.stats=async()=>{
       <div class="stats-rename-setup">
         <label>Platform <select id="rn-plat" aria-label="Rename platform"><option value="" disabled selected hidden>Select a Platform</option>${PLATFORMS.map(p=>
           '<option value="'+esc(p.slug)+'">'+esc(p.name)+'</option>').join('')}</select></label>
-        <label>Folder to check (optional) <input id="rn-scope" placeholder="All folders"></label>
-        <button class="btn ghost" id="rn-preview">Preview Safe Renames</button></div>
+        <label>Folder to check (optional) <input id="rn-scope" placeholder="All Folders"></label>
+        <div class="stats-rename-preview-action">
+          <button class="btn ghost" id="rn-preview" aria-describedby="rn-error">Preview Safe Renames</button>
+          <span class="help warn" id="rn-error" role="status"></span>
+        </div></div>
       <div id="rn-out" class="stats-maintenance-results"></div>
       <div id="rn-journals"></div></div></section>`;
   bindAdvancedToggle('stats',current);
+  for(const id of ['rl-st','lb-sort','rn-plat','rn-scope']){
+    const input=$('#'+id), saved=statsInputs.get(id);
+    if(saved!==undefined&&(input.type==='text'||Array.from(input.options).some(option=>!option.disabled&&option.value===saved))){
+      input.value=saved;
+    }
+    input.addEventListener(input.type==='text'?'input':'change',()=>statsInputs.set(id,input.value));
+  }
+  enhanceChannelPicker($('#rl-st'),'rl-st',null,current)();
+  enhanceChannelPicker($('#lb-sort'),'lb-sort',null,current)();
   const version = $('#stats-version');
   const updateState = $('#stats-update-state');
   void j('/api/v1/update',undefined,true).catch(()=>null).then(up=>{
@@ -7475,7 +7595,10 @@ RENDER.stats=async()=>{
   const auditPlatform=$('#au-plat'), auditButton=$('#au-go'), platformNote=$('#au-platform-note');
   let auditRunning=false,auditStarting=false,loadingAuditPlatforms=false;
   const syncAuditButton=()=>{auditButton.disabled=!auditPlatform.value||auditRunning||auditStarting;};
-  auditPlatform.addEventListener('change',syncAuditButton);
+  auditPlatform.addEventListener('change',()=>{
+    if(auditPlatform.value)statsInputs.set('au-plat',auditPlatform.value);
+    syncAuditButton();
+  });
   enhancePlatformSelect(auditPlatform,'Loading platforms…');
   const loadAuditPlatforms=async()=>{
     if(!current()||loadingAuditPlatforms)return;
@@ -7483,7 +7606,7 @@ RENDER.stats=async()=>{
     const platforms=await j('/api/v1/audit/platforms',undefined,true).catch(()=>null);
     if(!current())return;
     loadingAuditPlatforms=false;
-    const selected=auditPlatform.value;
+    const selected=statsInputs.get('au-plat');
     const loaded=Array.isArray(platforms);
     const choices=loaded?platforms:[];
     const placeholder=choices.length?'Select a Platform':loaded?'No Platforms to Audit':'Platforms Unavailable';
@@ -7507,6 +7630,11 @@ RENDER.stats=async()=>{
   const scd=document.getElementById('sc-dark'); if(scd)scd.onclick=()=>statsCard('dark');
   const scl=document.getElementById('sc-light'); if(scl)scl.onclick=()=>statsCard('light');
   const lb=document.getElementById('lb-go'), lbError=document.getElementById('lb-error');
+  $('#lb-out').innerHTML=statsResults.leaderboard;
+  $('#rl-out').innerHTML=statsResults.shelf;
+  const syncLeaderboardButton=()=>{lb.disabled=!$('#lb-sort').value;};
+  $('#lb-sort').addEventListener('change',syncLeaderboardButton);
+  syncLeaderboardButton();
   const loadLeaderboard=async()=>{
     const out=document.getElementById('lb-out');
     if(!out||lb.disabled)return;
@@ -7514,9 +7642,9 @@ RENDER.stats=async()=>{
     lbError.textContent='';
     out.innerHTML='<span class="help">Asking your friends…</span>';
     const b=await j('/api/v1/leaderboard?sort='+encodeURIComponent($('#lb-sort').value),undefined,true).catch(()=>null);
-    if(!current())return;
-    lb.disabled=false;
+    if(current())lb.disabled=false;
     if(!Array.isArray(b?.items)){
+      statsResults.leaderboard='';
       out.textContent='';
       lbError.textContent='Unable to load the leaderboard.';
       return;
@@ -7527,18 +7655,24 @@ RENDER.stats=async()=>{
       +rows.map(r=>'<tr><td>'+(r.rank??'—')+'</td><td>'+esc(r.name||'')+(r.me?' <span class="help">(you)</span>':'')
         +'</td>'+(r.shared?['completed','hours','games','platforms'].map(k=>'<td class="stats-leaderboard-number">'+esc(String(r[k]??0))+'</td>').join('')
         :'<td colspan="4" class="help">'+esc(r.note||'Not shared')+'</td>')+'</tr>').join('')+'</table>';
+    statsResults.leaderboard=out.innerHTML;
   };
   lb.onclick=loadLeaderboard;
   const rl=document.getElementById('rl-go');
+  const syncShelfButton=()=>{rl.disabled=!$('#rl-st').value;};
+  $('#rl-st').addEventListener('change',syncShelfButton);
+  syncShelfButton();
   if(rl)rl.onclick=async()=>{
     const out=document.getElementById('rl-out');
     const st=document.getElementById('rl-st').value;
     const r=await fetch('/api/v1/game/roulette?status='+encodeURIComponent(st),
       {headers:typeof authHeaders==='function'?authHeaders():{}});
     const b=await r.json().catch(()=>({}));
-    if(out)out.innerHTML=r.ok
+    statsResults.shelf=r.ok
       ?`<b>${esc(b.game)}</b> <span class="help">(${esc(b.platform)})</span>`
-      :`<span class="help">${esc(b.error||'Nothing to pick from yet.')}</span>`;};
+      :`<span class="help">${esc(b.error||'Nothing to pick from yet.')}</span>`;
+    if(current()&&out)out.innerHTML=statsResults.shelf;
+  };
 
   // Resume an in-flight task when Stats opens, without overlapping polls.
   const watchMaintenance=(url,output,paint,isRunning)=>{
@@ -7589,8 +7723,8 @@ RENDER.stats=async()=>{
     const quarantineOpen=node.querySelector('details')?.open??false;
     node.innerHTML=pending.length?'<details class="stats-file-group"'+(quarantineOpen?' open':'')+'>'
       +fileGroupHeading('Quarantined Files',pending.length)+'<ul>'+pending.map(x=>
-      '<li><label class="stats-audit-file"><span class="stats-file-check"><input type="checkbox" class="au-restore" '
-      +'data-manifest="'+esc(x.manifest.manifest_id)+'" data-entry="'+esc(x.entry.id)+'"></span>'
+      '<li><label class="stats-audit-file"><input type="checkbox" class="au-restore" '
+      +'data-manifest="'+esc(x.manifest.manifest_id)+'" data-entry="'+esc(x.entry.id)+'">'
       +'<strong>'+esc(x.entry.original)+'</strong></label></li>'
     ).join('')+'</ul><button class="btn ghost stats-audit-action" type="button" disabled>'
       +'Restore Selected <span>(0)</span></button></details>':'';
@@ -7606,6 +7740,10 @@ RENDER.stats=async()=>{
     restore.onclick=async()=>{
       const selected=checks.filter(check=>check.checked);
       if(!selected.length||restore.disabled)return;
+      const description=selected.length===1?'This file will return to its original location.'
+        :'These files will return to their original locations.';
+      const accepted=await confirmMaintenance('Restore Selected Files?',description,'Restore');
+      if(!accepted||!current()||!restore.isConnected)return;
       restore.disabled=true;
       checks.forEach(check=>check.disabled=true);
       let restored=0;
@@ -7630,11 +7768,13 @@ RENDER.stats=async()=>{
   const selectedDuplicateFiles=new Set();
   const selectedBadFiles=new Set();
   const auditFileRow=(file,note,checked)=>'<li><label class="stats-audit-file">'
-    +'<span class="stats-file-check"><input type="checkbox" data-file="'+esc(file)+'" '+(checked?'checked':'')+'></span>'
+    +'<input type="checkbox" data-file="'+esc(file)+'" '+(checked?'checked':'')+'>'
     +'<span><strong>'+esc(file)+'</strong><small>'+esc(note)+'</small></span></label></li>';
   const paintAudit=a=>{
     if(!current())return;
     const out=$('#au-out');
+    if(a?.status==='running')statsResults.audit=true;
+    if(!statsResults.audit)return;
     auditRunning=a?.status==='running';
     syncAuditButton();
     if(!a||!a.status||a.status==='never run'){out.replaceChildren();return;}
@@ -7666,8 +7806,7 @@ RENDER.stats=async()=>{
       ${(a.bad_files||[]).length?`<details id="stats-bad-dumps" class="stats-file-group" ${badOpen?'open':''}>
         ${fileGroupHeading('Bad Dumps',a.bad)}
         <ul>${a.bad_files.map(f=>auditFileRow(f.file,f.detail||'Checksum mismatch',selectedBadFiles.has(f.file))).join('')}</ul>
-        <div class="row stats-audit-footer"><button class="btn ghost stats-audit-action" id="au-bad-quarantine-go" disabled>Quarantine Selected <span>(0)</span></button>
-          ${a.bad>a.bad_files.length?'<span class="help">Showing '+num(a.bad_files.length)+' of '+num(a.bad)+'</span>':''}</div>
+        <button class="btn ghost stats-audit-action" id="au-bad-quarantine-go" disabled>Quarantine Selected <span>(0)</span></button>
         </details>`:''}
       ${dupes.length?`<details id="stats-exact-duplicates" class="stats-file-group" ${duplicatesOpen?'open':''}>
         ${fileGroupHeading('Exact Duplicates',allDupes.length,'<span class="stats-duplicate-size">'+fmtBytes(allDupes.reduce((n,d)=>n+(d.size||0),0))+' total</span>')}
@@ -7728,6 +7867,7 @@ RENDER.stats=async()=>{
     const a=await j('/api/v1/audit',{method:'POST',
       headers:{'content-type':'application/json'},
       body:JSON.stringify({platform})}).catch(()=>null);
+    if(a&&!a.error)statsResults.audit=true;
     if(!current())return;
     auditStarting=false;
     if(!a||a.error){
@@ -7763,13 +7903,21 @@ RENDER.stats=async()=>{
     };
   }
   // end wireCheckList
+  const renameError=$('#rn-error');
+  const showRenameError=message=>{
+    renameError.textContent=message==='load DATs under Settings -> Media Management first'
+      ?'Load DAT files in Settings → Media Management before previewing.'
+      :message||'Unable to preview safe renames.';
+  };
   const paintRenameState=data=>{
     if(!current()||!rnOut||!rnJournals)return;
-    const a=data.preview||{status:'never run'};
+    if(data.preview?.status==='running')statsResults.rename=true;
+    const a=statsResults.rename?data.preview||{}:{status:'never run'};
     if(a.status==='running'){
       rnOut.innerHTML='<p class="help">Checking files against the loaded DATs. This can take a while on a large platform.</p>';
     }else if(a.status==='failed'||a.error){
-      rnOut.innerHTML='<p class="help">'+esc(a.error||'Preview failed')+'</p>';
+      rnOut.textContent='';
+      showRenameError(a.error);
     }else if(a.status==='applied'){
       rnOut.innerHTML='<p class="help">Selected names updated. Check the rename history below to restore the originals if needed. Run another preview to continue.</p>';
     }else if(a.status==='rolled_back'){
@@ -7778,7 +7926,7 @@ RENDER.stats=async()=>{
       const rows=a.entries||[], eligible=rows.filter(x=>x.eligible);
       const blocked=rows.filter(x=>!x.eligible);
       rnOut.innerHTML='<div class="stats-maintenance-head"><h4>'+esc(maintenanceTitle(a.platform))
-        +'</h4><span class="stats-maintenance-status done" role="status">Preview complete</span></div>'
+        +'</h4><span class="stats-maintenance-status done" role="status">Complete</span></div>'
         +'<dl class="stats-maintenance-metrics renames">'+maintenanceMetric('Files Checked',a.scanned)
         +maintenanceMetric('Suggested Renames',a.eligible)+maintenanceMetric('Skipped',a.blocked)+'</dl>'
         +(a.offset>0||a.has_more?'<div class="row stats-controls">'
@@ -7825,22 +7973,24 @@ RENDER.stats=async()=>{
         paintRenameState(await j('/api/v1/audit/renames').catch(()=>data));
       };
     }else{
-      rnOut.innerHTML='<p class="help">No preview yet. Choose a platform with DATs loaded under Settings, then preview.</p>';
+      rnOut.textContent='';
     }
     const journals=(data.manifests||[]).filter(m=>m.status!=='rolled_back').slice(0,10);
-    rnJournals.innerHTML=journals.length?'<h4>Rename History</h4>'+journals.map(m=>
-      '<div class="row" style="justify-content:space-between"><span class="help">'+
-      esc(m.status)+' - '+(m.entries||[]).length+' file(s) - <code>'+esc(m.manifest_id||'')+
-      '</code></span><button class="btn ghost rn-rollback" data-id="'+esc(m.manifest_id||'')+'">Restore Original Names</button></div>'
-    ).join(''):'';
+    rnJournals.innerHTML=journals.length?'<div class="stats-file-group"><h4>Rename History</h4><ul>'+journals.map(m=>
+      '<li><span class="help">'+esc(m.status)+' - '+(m.entries||[]).length+' file(s) - <code>'+esc(m.manifest_id||'')+
+      '</code></span><div><button class="btn ghost stats-audit-action rn-rollback" data-id="'+esc(m.manifest_id||'')+'">Restore Original Names</button></div></li>'
+    ).join('')+'</ul></div>':'';
     rnJournals.querySelectorAll('.rn-rollback').forEach(button=>button.onclick=async()=>{
-      if(!confirm('Restore the original names? ROMarr will refuse to overwrite a file that appeared in the meantime.'))return;
+      const accepted=await confirmMaintenance('Restore Original Names?',
+        'Restore the original filenames and locations. Existing files won’t be overwritten.','Restore');
+      if(!accepted||!current()||!button.isConnected)return;
       button.disabled=true;
       const result=await j('/api/v1/audit/renames/rollback',{method:'POST',
         headers:{'Content-Type':'application/json'},
         body:JSON.stringify({manifest_id:button.dataset.id})});
       if(result.error){toast(result.error);button.disabled=false;return;}
       toast('Original names restored.');
+      statsResults.rename=true;
       paintRenameState(await j('/api/v1/audit/renames').catch(()=>data));
     });
   };
@@ -7848,18 +7998,20 @@ RENDER.stats=async()=>{
     data=>data.preview?.status==='running');
   renameWatch.refresh();
   const startRenamePreview=async(offset=0,platform=$('#rn-plat').value,scope=$('#rn-scope').value)=>{
-    if(!platform){toast('Select a platform');return;}
+    if(!platform){showRenameError('Select a platform first.');return;}
     const button=$('#rn-preview');
     if(button.disabled)return;
+    renameError.textContent='';
     button.disabled=true;
     renameWatch.stop();
     const started=await j('/api/v1/audit/renames/preview',{method:'POST',
       headers:{'Content-Type':'application/json'},
       body:JSON.stringify({platform,scope,offset})}).catch(()=>null);
+    if(started&&!started.error)statsResults.rename=true;
     if(!current())return;
     button.disabled=false;
     if(!started||started.error){
-      toast(started?.error||'Couldn’t start the rename preview.');
+      showRenameError(started?.error);
       renameWatch.refresh();
       return;
     }
@@ -7869,6 +8021,8 @@ RENDER.stats=async()=>{
     }
     renameWatch.refresh();
   };
+  $('#rn-plat').addEventListener('change',()=>{renameError.textContent='';});
+  $('#rn-scope').addEventListener('input',()=>{renameError.textContent='';});
   $('#rn-preview').onclick=()=>startRenamePreview(0);
 };
 
@@ -12961,10 +13115,6 @@ RENDER.update=async()=>{
        +esc(data.update_log)+'</pre></div>'
       :'';
   };
-  const channelPickerMarkup=(id,label)=>'<div class="update-channel-picker" id="'+id+'-picker" hidden>'
-    +'<button class="btn ghost update-channel-trigger" type="button" id="'+id+'-trigger" aria-expanded="false"'
-    +' aria-controls="'+id+'-options"></button><div class="update-channel-options" id="'+id+'-options"'
-    +' role="group" aria-label="'+label+'" hidden></div></div>';
   const releaseModeControls=browsing=>({
     heading:browsing?'Browse Releases by Channel':'Choose a Release Channel',
     help:browsing?'Choose a channel to see its published releases.'
@@ -14130,85 +14280,6 @@ RENDER.update=async()=>{
         return catalogue.items;
       }).catch(error=>{releaseCatalogue=null;releaseCatalogueExpires=0;throw error;});
   };
-  const enhanceChannelPicker=(channel,id,beforeOpen)=>{
-    if(typeof HTMLElement==='undefined'||!(channel instanceof HTMLElement)){
-      if(beforeOpen)channel.addEventListener?.('pointerdown',beforeOpen);
-      return ()=>{};
-    }
-    const picker=$('#'+id+'-picker'), trigger=$('#'+id+'-trigger'), options=$('#'+id+'-options');
-    const labelElement=$('#page').querySelector('label[for="'+channel.id+'"]');
-    if(labelElement)labelElement.htmlFor=trigger.id;
-    let opening=null;
-    const close=()=>{
-      opening=null;
-      options.hidden=true;
-      trigger.removeAttribute('aria-busy');
-      trigger.setAttribute('aria-expanded','false');
-      document.removeEventListener('pointerdown',dismissOutside);
-      window.removeEventListener('hashchange',close);
-    };
-    const dismissOutside=event=>{if(!picker.contains(event.target))close();};
-    let markup='';
-    const syncPicker=()=>{
-      const label=channel.selectedOptions[0]?.textContent||'Choose a channel';
-      trigger.textContent=label;
-      trigger.setAttribute('aria-label',channel.getAttribute('aria-label')+': '+label);
-      trigger.disabled=channel.disabled;
-      if(trigger.disabled)close();
-      if(options.hidden)return;
-      const next=Array.from(channel.options).filter(option=>!option.hidden).map(option=>
-        '<button class="update-channel-option" type="button" data-channel="'+esc(option.value)
-        +'" aria-pressed="'+option.selected+'"'+(option.disabled?' disabled':'')+'>'
-        +esc(option.textContent)+'</button>').join('');
-      if(next!==markup){
-        const focused=options.contains(document.activeElement)?document.activeElement.dataset.channel:'';
-        options.innerHTML=next;
-        markup=next;
-        if(focused){
-          const replacement=Array.from(options.children).find(choice=>choice.dataset.channel===focused&&!choice.disabled);
-          (replacement||trigger).focus({preventScroll:true});
-        }
-      }
-    };
-    trigger.onclick=async()=>{
-      if(opening||!options.hidden){close();return;}
-      const request={};
-      opening=request;
-      document.addEventListener('pointerdown',dismissOutside);
-      window.addEventListener('hashchange',close,{once:true});
-      if(beforeOpen){
-        trigger.setAttribute('aria-busy','true');
-        await beforeOpen();
-      }
-      if(opening!==request)return;
-      if(!currentUpdate()||trigger.disabled||picker.closest('[hidden]')){close();return;}
-      opening=null;
-      trigger.removeAttribute('aria-busy');
-      options.hidden=false;
-      trigger.setAttribute('aria-expanded','true');
-      syncPicker();
-    };
-    options.onclick=event=>{
-      const button=event.target.closest('button[data-channel]');
-      const option=button&&Array.from(channel.options).find(item=>item.value===button.dataset.channel);
-      if(channel.disabled||!option||option.disabled||option.hidden)return;
-      channel.value=option.value;
-      channel.onchange();
-      close();
-      trigger.focus();
-    };
-    picker.onkeydown=event=>{
-      if(event.key==='Escape'&&(opening||!options.hidden)){
-        event.preventDefault();
-        close();
-        trigger.focus();
-      }
-    };
-    picker.onfocusout=event=>{if(event.relatedTarget&&!picker.contains(event.relatedTarget))close();};
-    channel.hidden=true;
-    picker.hidden=false;
-    return syncPicker;
-  };
   if(d.lxc_channel_switch){
     const channel=$('#up-lxc-channel'), check=$('#up-lxc-check');
     const topApply=$('#up-lxc-update');
@@ -14245,7 +14316,7 @@ RENDER.update=async()=>{
       syncLxcSwitch();
     };
     let availableLxcStages=null, renderedInstalledChannel=installedChannel();
-    const syncPicker=enhanceChannelPicker(channel,'up-lxc',loadLxcChannels);
+    const syncPicker=enhanceChannelPicker(channel,'up-lxc',loadLxcChannels,currentUpdate);
     syncLxcSwitch=()=>{
       if(topOffer&&!matchesDisplayedLxcTarget(topOffer.checkedTarget))clearLxcUpdate();
       if(renderedInstalledChannel!==installedChannel())renderChannelAvailability(true);
@@ -14553,7 +14624,7 @@ RENDER.update=async()=>{
     syncAdvancedActions();
   };
   let availableReleaseChannels=null;
-  const syncReleasePicker=enhanceChannelPicker(channelSelect,'up-release',loadReleaseChannels);
+  const syncReleasePicker=enhanceChannelPicker(channelSelect,'up-release',loadReleaseChannels,currentUpdate);
   const syncReleaseControl=()=>{
     syncReleasePicker();
     const nightly=channelSelect.value==='nightly';

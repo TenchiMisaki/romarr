@@ -182,10 +182,64 @@ def test_stats_layout_and_advanced_controls(page, origin):
             assert chart.evaluate("el => el.scrollWidth <= el.clientWidth + 1")
         page.set_viewport_size(initial_viewport)
     expect(page.locator("#rl-out")).to_be_empty()
-    page.get_by_role("button", name="Pick My Next Game").click()
+    status_picker = page.locator("#rl-st-trigger")
+    expect(status_picker).to_have_text("Select a Game Status")
+    expect(status_picker).to_have_attribute("data-placeholder", "")
+    pick_game = page.get_by_role("button", name="Pick My Next Game")
+    expect(pick_game).to_be_disabled()
+    status_picker.click()
+    page.locator("#rl-st-options").get_by_role("button", name="From Shelved").click()
+    expect(pick_game).to_be_enabled()
+    pick_game.click()
     expect(page.locator("#rl-out")).to_contain_text("Sample Game")
+    audit_posts = []
+
+    def audit(route):
+        if route.request.method == "POST":
+            audit_posts.append(route.request.post_data_json)
+        route.fulfill(json={"status": "done", "platform": "gba", "scanned": 1, "verified": 1})
+
+    page.route(f"{origin}/api/v1/audit", audit)
+    page.route(f"{origin}/api/v1/audit/platforms", lambda route: route.fulfill(
+        json=[{"slug": "gba", "name": "Game Boy Advance"}]))
+    toggle.click()
+    toggle.click()
+    audit_picker = page.get_by_role("textbox", name="Audit platform")
+    expect(audit_picker).to_be_enabled()
+    expect(page.locator("#au-out")).to_be_empty()
+    audit_picker.press("ArrowDown")
+    page.locator("#au-plat + .rp-selector .rp-opt").click()
+    page.get_by_role("button", name="Audit", exact=True).click()
+    expect(page.locator("#au-out")).to_contain_text("Complete")
+    scope = page.get_by_role("textbox", name="Folder to check (optional)")
+    scope.fill("Incoming")
+    rename_picker = page.get_by_role("textbox", name="Rename platform")
+    rename_picker.press("ArrowDown")
+    page.locator('#rn-plat + .rp-selector .rp-opt[data-value="gba"]').click()
+    rank = page.locator("#lb-sort-trigger")
+    rank.click()
+    page.locator("#lb-sort-options").get_by_role("button", name="Rank by Hours").click()
+    page.goto(origin + "/#logs")
+    page.goto(origin + "/#stats")
+    expect(status_picker).to_have_text("From Shelved")
+    expect(pick_game).to_be_enabled()
+    expect(page.locator("#rl-out")).to_contain_text("Sample Game")
+    expect(audit_picker).to_have_value("Game Boy Advance")
+    expect(page.locator("#au-out")).to_contain_text("Complete")
+    expect(rename_picker).to_have_value("Game Boy Advance")
+    expect(scope).to_have_value("Incoming")
+    expect(rank).to_have_text("Rank by Hours")
+    expect(page.get_by_role("button", name="Show Leaderboard")).to_be_enabled()
+    assert audit_posts == [{"platform": "gba"}]
     page.reload()
     expect(panel).to_be_visible()
+    expect(audit_picker).to_have_value("")
+    expect(page.locator("#au-out")).to_be_empty()
+    expect(rename_picker).to_have_value("")
+    expect(scope).to_have_value("")
+    expect(rank).to_have_text("Select a Rank")
+    expect(status_picker).to_have_text("Select a Game Status")
+    expect(page.locator("#rl-out")).to_be_empty()
     toggle.click()
     expect(panel).to_be_hidden()
 
@@ -302,6 +356,14 @@ def test_stats_leaderboard_retries_and_keeps_columns_aligned(page, origin):
     page.route(f"{origin}/api/v1/leaderboard?*", leaderboard)
     page.goto(origin + "/#stats")
     show = page.get_by_role("button", name="Show Leaderboard")
+    rank = page.locator("#lb-sort-trigger")
+    expect(rank).to_have_text("Select a Rank")
+    expect(rank).to_have_attribute("data-placeholder", "")
+    expect(show).to_be_disabled()
+    rank.click()
+    page.locator("#lb-sort-options").get_by_role("button", name="Rank by Completed").click()
+    expect(rank).to_have_text("Rank by Completed")
+    expect(show).to_be_enabled()
     error = page.locator("#lb-error")
     show.click()
     expect(error).to_have_text("Unable to load the leaderboard.")
@@ -365,25 +427,56 @@ def test_stats_audit_picker_and_approved_results(page, origin):
             posts.append(route.request.post_data_json)
         data = {"status": "never run"} if not posts else {
             "status": "done" if finished else "running", "platform": "gba",
-            "scanned": 48 if finished else 24, "verified": 42, "bad": 2, "unknown": 4,
-            "archive_skipped": 1, "bad_files": [{"file": long_name, "detail": "Checksum mismatch"}],
+            "scanned": 48 if finished else 24, "verified": 41, "bad": 3, "unknown": 4,
+            "archive_skipped": 1,
+            "bad_files": [{"file": name, "detail": "Checksum mismatch"}
+                          for name in (long_name, "Kirby.gba", "Wario Land 4.gba")],
             "duplicates": [{"file": long_name, "same_as": "Existing.gba", "size": 12 * 1024 * 1024}],
         }
         route.fulfill(json=data)
 
     page.route(f"{origin}/api/v1/audit", audit)
+    restore_posts = []
+
+    def restore_quarantined(route):
+        restore_posts.append(route.request.post_data_json)
+        route.fulfill(json={"ok": True, "file": "Old Copy.gba"})
+
     page.route(f"{origin}/api/v1/audit/quarantine", lambda route: route.fulfill(json={
-        "manifests": [{"manifest_id": "fixture", "entries": [
+        "manifests": [] if restore_posts else [{"manifest_id": "fixture", "entries": [
             {"id": "old", "original": "Old Copy.gba", "status": "quarantined"}]}]}))
+    page.route(f"{origin}/api/v1/audit/restore", restore_quarantined)
+    rename_posts = []
+    rename_preview = {"platform": "gba", "status": "done", "offset": 0, "scanned": 2,
+                      "eligible": 1, "blocked": 1,
+                      "entries": [{"file": "subfolder/" + long_name, "target": long_name, "eligible": True},
+                                  {"file": "Skipped.gba", "reason": "No exact DAT match", "eligible": False}]}
+
+    def start_rename(route):
+        rename_posts.append(route.request.post_data_json)
+        route.fulfill(json=({"error": "load DATs under Settings -> Media Management first"}
+                            if len(rename_posts) == 1 else {"status": "running"}))
+
+    page.route(f"{origin}/api/v1/audit/renames/preview", start_rename)
     page.route(f"{origin}/api/v1/audit/renames", lambda route: route.fulfill(json={
-        "preview": {"platform": "gba", "status": "done", "offset": 0, "scanned": 2,
-                    "eligible": 1, "blocked": 1,
-                    "entries": [{"file": "subfolder/" + long_name, "target": long_name, "eligible": True},
-                                {"file": "Skipped.gba", "reason": "No exact DAT match", "eligible": False}]},
+        "preview": rename_preview if len(rename_posts) > 1 else {"status": "never run"},
         "manifests": []}))
     page.goto(origin + "/#stats")
     toggle = page.locator("#stats-advanced-toggle")
     toggle.click()
+    rename_picker = page.get_by_role("textbox", name="Rename platform")
+    expect(rename_picker).to_have_attribute("placeholder", "Select a Platform")
+    expect(rename_picker).to_have_value("")
+    expect(page.locator("#rn-out")).to_be_empty()
+    rename_button = page.get_by_role("button", name="Preview Safe Renames")
+    rename_error = page.locator("#rn-error")
+    expect(rename_error).to_be_empty()
+    rename_button.click()
+    expect(rename_error).to_have_text("Select a platform first.")
+    button_box, error_box = rename_button.bounding_box(), rename_error.bounding_box()
+    assert error_box["x"] >= button_box["x"] + button_box["width"]
+    assert not rename_posts
+
     picker = page.get_by_role("textbox", name="Audit platform")
     expect(picker).to_have_attribute("placeholder", "Select a Platform")
     audit_button = page.get_by_role("button", name="Audit", exact=True)
@@ -403,17 +496,47 @@ def test_stats_audit_picker_and_approved_results(page, origin):
     expect(page.locator("#au-out .stats-audit-heading [role=status]")).to_have_text("Complete")
     expect(audit_button).to_be_enabled()
     expect(page.locator("#stats-exact-duplicates")).to_contain_text("12 MiB total")
-    quarantined = page.locator("#au-quarantine summary")
-    expect(quarantined).to_contain_text("Quarantined Files")
-    quarantined.click()
-    page.locator("#stats-bad-dumps summary").click()
-    expect(page.get_by_text("Checksum mismatch")).to_be_visible()
+    for selector in ("#stats-bad-dumps", "#stats-exact-duplicates", "#au-quarantine details"):
+        group = page.locator(selector)
+        summary = group.locator("summary")
+        title = summary.locator("[data-i18n]")
+        title.scroll_into_view_if_needed()
+        was_open = group.evaluate("element => element.open")
+        metadata = summary.locator(".stats-file-count, .stats-duplicate-size")
+        for piece in metadata.all():
+            box = piece.bounding_box()
+            page.mouse.click(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
+            assert group.evaluate("element => element.open") == was_open
+        box, label = summary.bounding_box(), title.bounding_box()
+        y = label["y"] + label["height"] / 2
+        page.mouse.click(box["x"] + box["width"] - 4, y)
+        assert group.evaluate("element => element.open") == was_open
+        page.mouse.click(box["x"] + 4, y)
+        assert group.evaluate("element => element.open") != was_open
+        title.click()
+        assert group.evaluate("element => element.open") == was_open
+        summary.press("Enter")
+        assert group.evaluate("element => element.open") != was_open
+        if was_open:
+            summary.press("Enter")
+        assert group.evaluate("element => element.open")
+    bad_dumps = page.locator("#stats-bad-dumps")
+    expect(bad_dumps.locator("li")).to_have_count(3)
+    expect(bad_dumps.get_by_text("Checksum mismatch")).to_have_count(3)
+    expect(bad_dumps.get_by_text("Showing 1 of 3", exact=True)).to_have_count(0)
     for selector in ("#stats-bad-dumps", "#stats-exact-duplicates", "#au-quarantine"):
         section = page.locator(selector)
-        box = section.locator("input[type=checkbox]").bounding_box()
-        name = section.locator("strong").bounding_box()
-        assert 6 <= name["x"] - box["x"] - box["width"] <= 10
-        row = section.locator("li").bounding_box()
+        checkbox = section.locator("input[type=checkbox]").first
+        filename = section.locator("strong").first
+        box = checkbox.bounding_box()
+        name = filename.bounding_box()
+        assert abs(name["x"] - box["x"] - box["width"] - 4) <= 1
+        assert abs(box["y"] + box["height"] / 2 - name["y"] - 12) <= 1
+        filename.click()
+        expect(checkbox).to_be_checked()
+        filename.click()
+        expect(checkbox).not_to_be_checked()
+        row = section.locator("li").last.bounding_box()
         action = section.locator(".stats-audit-action").bounding_box()
         assert action["y"] - row["y"] - row["height"] >= 7
     heading = page.locator("#au-out .stats-audit-heading h4").bounding_box()
@@ -421,14 +544,23 @@ def test_stats_audit_picker_and_approved_results(page, origin):
     assert 8 <= status["x"] - heading["x"] - heading["width"] <= 12
     page.locator("#stats-exact-duplicates input").check()
     expect(page.get_by_role("button", name="Quarantine Selected (1)")).to_be_enabled()
+    rename_picker.press("ArrowDown")
+    page.locator('#rn-plat + .rp-selector .rp-opt[data-value="gba"]').click()
+    expect(rename_error).to_be_empty()
+    rename_button.click()
+    expect(rename_error).to_have_text("Load DAT files in Settings → Media Management before previewing.")
+    expect(page.locator("#rn-out")).to_be_empty()
+    rename_button.click()
     page.locator("#rn-list input").check()
+    expect(rename_error).to_be_empty()
+    assert rename_posts == [{"platform": "gba", "scope": "", "offset": 0}] * 2
     expect(page.get_by_role("button", name="Rename Selected (1)")).to_be_enabled()
     page.locator(".stats-rename-skipped summary").click()
     skipped = page.get_by_text("Skipped.gba", exact=True)
     current_path = page.get_by_text("Current path", exact=True)
     expect(skipped).to_be_visible()
     expect(page.get_by_text("Unable to read one archive. It’s counted under Unknown.")).to_be_visible()
-    expect(page.get_by_role("textbox", name="Folder to check (optional)")).to_have_attribute("placeholder", "All folders")
+    expect(page.get_by_role("textbox", name="Folder to check (optional)")).to_have_attribute("placeholder", "All Folders")
     assert abs(skipped.bounding_box()["x"] - current_path.bounding_box()["x"]) <= 1
     if page.context.browser.browser_type.name == "webkit":
         for width, height in ((320, 568), (390, 844), (844, 390)):
@@ -437,6 +569,21 @@ def test_stats_audit_picker_and_approved_results(page, origin):
             assert abs(skipped.bounding_box()["x"] - current_path.bounding_box()["x"]) <= 1
             for selector in ("#stats-bad-dumps", "#stats-exact-duplicates", "#rn-list"):
                 assert page.locator(selector).evaluate("el => el.scrollWidth <= el.clientWidth + 1")
+    quarantine = page.locator("#au-quarantine")
+    quarantine.get_by_role("checkbox").check()
+    restore = quarantine.get_by_role("button", name="Restore Selected (1)")
+    restore.click()
+    confirmation = page.get_by_role("dialog", name="Restore Selected Files?")
+    expect(confirmation).to_contain_text("This file will return to its original location.")
+    assert not restore_posts
+    confirmation.get_by_role("button", name="Cancel").click()
+    expect(confirmation).not_to_be_visible()
+    expect(quarantine.get_by_role("checkbox")).to_be_checked()
+    assert not restore_posts
+    restore.click()
+    confirmation.get_by_role("button", name="Restore", exact=True).click()
+    expect(quarantine.get_by_text("Old Copy.gba")).to_have_count(0)
+    assert restore_posts == [{"manifest_id": "fixture", "entry_id": "old"}]
     audit_platforms.clear()
     toggle.click()
     toggle.click()
