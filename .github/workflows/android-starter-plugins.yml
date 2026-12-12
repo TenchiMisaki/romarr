@@ -45,7 +45,19 @@ jobs:
         env:
           ROMARR_BUILD_PYTHON: ${{ steps.python.outputs.python-path }}
           ORG_GRADLE_PROJECT_romarrStarterPluginTest: 'true'
-        run: bash scripts/build-android.sh assembleDebug assembleDebugAndroidTest
+        run: |
+          bash scripts/build-android.sh assembleDebug assembleDebugAndroidTest
+          test -s desktop/android/app/build/outputs/apk/debug/app-debug.apk
+          test -s desktop/android/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+      - name: Retain debug APKs for ARM64 device testing
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: android-starter-plugin-apks
+          path: |
+            desktop/android/app/build/outputs/apk/debug/app-debug.apk
+            desktop/android/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+          if-no-files-found: error
+          retention-days: 7
       - name: Enable emulator acceleration
         run: |
           sudo chgrp "$(id -gn)" /dev/kvm
