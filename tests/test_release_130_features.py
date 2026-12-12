@@ -325,6 +325,8 @@ def test_new_routes_answer_and_stay_behind_auth(tmp_path, monkeypatch):
     monkeypatch.setattr(dbi, "server", lambda: Recorder())
     real = ROMarr({"ROMARR_DATA": str(tmp_path / "state.json"), "ROMARR_API_KEY": "k130",
                    "LIBRARY_PATH": str(library)})
+    # This route test checks authorization and response shape independently of library scanning.
+    monkeypatch.setattr(real, "stats", lambda: {})
     server = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(real))
     worker = threading.Thread(target=server.serve_forever, daemon=True)
     worker.start()

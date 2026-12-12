@@ -6,6 +6,7 @@ import re
 import shutil
 import stat
 import subprocess
+import sys
 import textwrap
 from pathlib import Path
 
@@ -104,7 +105,14 @@ def test_shell_helpers_are_strict_executable_and_lf(script):
     assert b"\r" not in data
     if script not in ("lib.sh", "msstore_lib.sh"):  # sourced libraries, not entry points
         assert b"set -euo pipefail" in data
-        assert path.stat().st_mode & stat.S_IXUSR, f"{script} must be executable"
+        if os.name == "nt":
+            mode = subprocess.check_output(
+                ["git", "ls-files", "--stage", "--", path.relative_to(ROOT).as_posix()],
+                cwd=ROOT, text=True,
+            ).split()[0]
+            assert mode == "100755", f"{script} must be tracked as executable"
+        else:
+            assert path.stat().st_mode & stat.S_IXUSR, f"{script} must be executable"
 
 
 def env_for(tmp_path, **extra):
@@ -343,7 +351,7 @@ def test_homebrew_publishes_a_newer_version_once(tmp_path, tap):
     new = formula_file(tmp_path, "1.1.0")
     run("homebrew_publish.sh", str(new), tmp_path=tmp_path, TAP_TOKEN="t", TAP_URL=str(tap), VERSION="1.1.0", DRY_RUN="false")
     assert "v1.1.0" in git(tap, "show", "main:Formula/romarr.rb").stdout
-    shutil.rmtree(tmp_path / "tap")
+    (tmp_path / "tap").rename(tmp_path / "first-tap")
     again = run("homebrew_publish.sh", str(new), tmp_path=tmp_path, TAP_TOKEN="t", TAP_URL=str(tap), VERSION="1.1.0",
                 DRY_RUN="false")
     assert "already at 1.1.0" in again.stdout and git(tap, "rev-list", "--count", "main").stdout.strip() == "2"
@@ -366,6 +374,7 @@ def test_homebrew_refuses_a_formula_for_another_version(tmp_path, tap):
 
 
 @needs_bash
+@pytest.mark.skipif(sys.platform == "darwin", reason="release packaging uses GNU realpath on Ubuntu")
 def test_the_packaging_pr_step_saves_a_patch_and_stops_when_it_must(tmp_path):
     work = tmp_path / "main"
     work.mkdir()
@@ -388,6 +397,7 @@ KEYTOOL = shutil.which("keytool") and shutil.which("jarsigner")
 
 @needs_bash
 @pytest.mark.skipif(not KEYTOOL, reason="a JDK (keytool, jarsigner) is required")
+@pytest.mark.skipif(sys.platform == "darwin", reason="Android signing is tested with the release runner tools on Ubuntu")
 def test_the_bundle_is_signed_and_the_wrong_upload_key_is_refused(tmp_path):
     keystore = tmp_path / "ks.p12"
     subprocess.run(["keytool", "-genkeypair", "-keystore", str(keystore), "-storetype", "PKCS12", "-storepass", "testpass",
@@ -452,6 +462,7 @@ def fake_msstore(tmp_path):
         "curl": "#!/usr/bin/env bash\nwhile [ $# -gt 1 ]; do [ \"$1\" = -o ] && : > \"$2\"; shift; done\n",
         "sha256sum": "#!/usr/bin/env bash\ncat > /dev/null\n",
         "tar": "#!/usr/bin/env bash\nexit 0\n",
+        "unzip": "#!/usr/bin/env bash\nexit 0\n",
     }
     for name, body in tools.items():
         tool = bin_dir / name
@@ -461,7 +472,8 @@ def fake_msstore(tmp_path):
     (tmp_path / "runner-temp").mkdir()
     return {"PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}", "MSSTORE_LOG": str(tmp_path / "msstore.log"),
             "RUNNER_TEMP": str(tmp_path / "runner-temp"), "PRODUCT_ID": "9PN1VX549NSW", "VERSION": "1.2.3",
-            "MSSTORE_VERSION": "0.4.4", "MSSTORE_SHA256": "0" * 64, "AZURE_AD_TENANT_ID": "t",
+            "MSSTORE_VERSION": "0.4.4", "MSSTORE_SHA256": "0" * 64, "MSSTORE_WIN_SHA256": "0" * 64,
+            "AZURE_AD_TENANT_ID": "t",
             "AZURE_AD_APPLICATION_CLIENT_ID": "c", "AZURE_AD_APPLICATION_SECRET": "s", "SELLER_ID": "1"}
 
 
@@ -580,6 +592,7 @@ def test_the_weekly_check_flags_a_waiting_draft(tmp_path, fake_msstore):
 
 
 @needs_bash
+@pytest.mark.skipif(sys.platform == "darwin", reason="store health uses GNU date on its release runner")
 def test_the_weekly_check_warns_before_the_key_expires(tmp_path, fake_msstore):
     import datetime
 

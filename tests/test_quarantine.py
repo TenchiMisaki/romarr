@@ -46,6 +46,7 @@ def test_quarantine_rehashes_both_files_moves_atomically_and_persists(
     assert keeper.exists()
     assert not duplicate.exists()
     entry = result["entries"][0]
+    assert entry["original"] == "copies/Game backup.zip"
     quarantined = library / ".romarr-quarantine" / entry["object"]
     assert quarantined.read_bytes() == keeper.read_bytes()
     recorded = manifests(library)
@@ -251,7 +252,7 @@ def test_quarantine_hashes_the_complete_file_including_copier_headers(tmp_path):
     body = b"header" + b"\0" * 506 + b"R" * 32768
     keeper.write_bytes(body)
     duplicate.write_bytes(body)
-    rows = [{"file": "snes/" + str(duplicate.relative_to(platform)),
+    rows = [{"file": "snes/" + duplicate.relative_to(platform).as_posix(),
              "same_as": "snes/" + keeper.name,
              "sha1": hashlib.sha1(body).hexdigest(), "size": len(body)}]
     result = quarantine(library, platform, [{"file": rows[0]["file"]}], rows)

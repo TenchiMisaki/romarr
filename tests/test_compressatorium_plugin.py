@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import stat
 import subprocess
 
 import pytest
@@ -98,12 +99,22 @@ def test_a_disabled_plugin_stays_disabled(home, bundled):
     assert not _registry.Registry(home).get(cp.SLUG).enabled
 
 
+def remove_plugin_tree(path):
+    """Remove a test checkout, including read-only Git files on Windows."""
+    def retry_readonly(function, name, exc_info):
+        if os.name != "nt" or not isinstance(exc_info[1], PermissionError):
+            raise exc_info[1]
+        os.chmod(name, stat.S_IWRITE)
+        function(name)
+
+    shutil.rmtree(path, onerror=retry_readonly)
+
+
 def test_a_plugin_removed_by_hand_stays_removed(home, bundled):
     """ROM Hub has no uninstall; removing means its folder and state entry."""
     env = {"ROMARR_BUNDLED_PLUGINS": str(bundled)}
     cp.preinstall(home=home, env=env)
-    import shutil
-    shutil.rmtree(home / "plugins" / cp.SLUG)
+    remove_plugin_tree(home / "plugins" / cp.SLUG)
     state = json.loads((home / "state.json").read_text())
     state.pop(cp.SLUG)
     (home / "state.json").write_text(json.dumps(state))
@@ -329,19 +340,17 @@ def test_a_failed_address_save_restores_the_previous_key(home, bundled, monkeypa
 
 
 def test_a_missing_registered_bundled_plugin_repairs_without_losing_settings(home, bundled):
-    import shutil
-
     env = {"ROMARR_BUNDLED_PLUGINS": str(bundled)}
     assert cp.preinstall(home=home, env=env) == "installed"
     reg = _registry.Registry(home)
     reg.set_config(cp.SLUG, {"sentinel": "saved"})
-    shutil.rmtree(reg.plugins_dir / cp.SLUG)
+    remove_plugin_tree(reg.plugins_dir / cp.SLUG)
 
     assert cp.preinstall(home=home, env=env) == "repaired"
     # Repair retains operator values and fills in any missing manifest defaults.
     assert reg.get(cp.SLUG).config == {"sentinel": "saved", "url": ""}
 
     reg.set_enabled(cp.SLUG, False)
-    shutil.rmtree(reg.plugins_dir / cp.SLUG)
+    remove_plugin_tree(reg.plugins_dir / cp.SLUG)
     assert cp.preinstall(home=home, env=env) == "offered"
     assert not (reg.plugins_dir / cp.SLUG).exists()

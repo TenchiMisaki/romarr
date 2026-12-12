@@ -113,10 +113,11 @@ def test_490_ui_exposes_revision_and_retail_controls():
     assert "igir-retail" in html
 
 
-def test_igir_timeout_defaults_and_can_be_set_by_operator(monkeypatch):
+def test_igir_timeout_defaults_and_can_be_set_by_operator(monkeypatch, tmp_path):
     """The production subprocess uses seconds from the environment or an explicit override."""
     import subprocess
 
+    monkeypatch.setattr(hub, "HOME", tmp_path)
     timeouts = []
 
     def expire(*args, timeout, **kwargs):

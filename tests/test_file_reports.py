@@ -1,5 +1,6 @@
 """Report evidence, scope, publication consent and reversible file actions."""
 import hashlib
+import sys
 import threading
 import time
 from pathlib import Path
@@ -110,6 +111,7 @@ def test_snapshot_budget_is_checked_before_background_work(tmp_path, monkeypatch
     assert not service.active
 
 
+@pytest.mark.skipif(sys.platform == "darwin", reason="macOS has no secure no-replace move backend")
 def test_quarantine_restore_preserves_bytes_and_refuses_overwrite(tmp_path):
     service = manager(tmp_path)
     r = finished(service, service.submit("snes/game.sfc", "unwanted-file")["id"])
@@ -163,6 +165,7 @@ def test_direct_github_requires_operator_token_and_explicit_confirmation(tmp_pat
         service.github("Example", "duplicate", confirm=True)
 
 
+@pytest.mark.skipif(sys.platform == "darwin", reason="macOS has no secure no-replace move backend")
 def test_move_no_replace_preserves_a_raced_destination(tmp_path):
     source = tmp_path / "source"; dest = tmp_path / "dest"
     source.write_bytes(b"source"); dest.write_bytes(b"keep me")
@@ -263,3 +266,15 @@ def test_feedback_uses_server_token_and_only_reviewed_fields(tmp_path, monkeypat
     with pytest.raises(ValueError, match="category"):
         service.github("Improve filters", "Save presets", kind="unknown")
     assert not captured["allow_redirects"]
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS unsupported-move behavior")
+def test_macos_fails_closed_when_a_secure_move_is_unavailable(tmp_path):
+    source = tmp_path / "source"
+    target = tmp_path / "target"
+    source.write_bytes(b"source")
+    target.write_bytes(b"target")
+    with pytest.raises(ValueError, match="Secure non-overwriting moves are unavailable"):
+        reports._move_no_replace(source, target)
+    assert source.read_bytes() == b"source"
+    assert target.read_bytes() == b"target"

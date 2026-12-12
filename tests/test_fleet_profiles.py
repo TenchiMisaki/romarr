@@ -1,5 +1,7 @@
 """Tests for multi-device fleet and standalone gaming launcher profiles."""
 
+import os
+
 from romarr import hub
 
 
@@ -168,9 +170,10 @@ def test_home_relative_device_folders_still_expand_in_the_shell():
     local = hub.build_fleet_sync_plan({"device_id": "es-de", "source_path": "/roms"})
     output_arg = local["igir_command"].split("--output ")[1].split(" ")[0]
     assert output_arg == "~/'ROMs/{es}'"
-    expanded = subprocess.run(["bash", "-c", "printf %s " + output_arg],
-                              capture_output=True, text=True, check=True).stdout
-    assert expanded.startswith("/") and expanded.endswith("/ROMs/{es}")
+    if os.name != "nt":
+        expanded = subprocess.run(["bash", "-c", "printf %s " + output_arg],
+                                  capture_output=True, text=True, check=True).stdout
+        assert expanded.startswith("/") and expanded.endswith("/ROMs/{es}")
 
     remote = hub.build_fleet_sync_plan({"device_id": "steamos-deck", "transport": "ssh"})
     assert "deck@steamdeck.local:Emulation/roms/" in remote["network_sync_command"]
@@ -312,5 +315,5 @@ const fetch = (url, opts) => new Promise((resolve) => {
   assert.equal(els['#fl-out'].innerHTML, '');
 })().catch((err) => { console.error(err); process.exit(1); });
 '''
-    result = subprocess.run([node, "-e", script], capture_output=True, text=True, timeout=30)
+    result = subprocess.run([node, "-"], input=script, encoding="utf-8", capture_output=True, text=True, timeout=30)
     assert result.returncode == 0, result.stderr + result.stdout
