@@ -1,4 +1,4 @@
-"""Check that the hosted plugin probe rejects missing starter plugins."""
+"""Regression tests for the cross-platform runtime probe."""
 
 import sys
 from types import ModuleType, SimpleNamespace
@@ -6,6 +6,18 @@ from types import ModuleType, SimpleNamespace
 import pytest
 
 from scripts import prove_platform
+
+
+def test_handheld_projection_probe_uses_real_projection_code(tmp_path, monkeypatch):
+    monkeypatch.setattr(prove_platform, "FAILURES", [])
+    monkeypatch.setattr(sys, "path", sys.path.copy())
+
+    prove_platform.prove_handheld_projection(tmp_path)
+
+    assert not prove_platform.FAILURES
+    source = tmp_path / "projection-library" / "gba" / "Proof (World).gba"
+    projected = tmp_path / "projection-device" / "gba" / source.name
+    assert projected.samefile(source)
 
 
 @pytest.mark.parametrize("installed_slugs", [[], ["first"]])
