@@ -130,6 +130,31 @@ jobs:
         shell: bash
         run: python -m pytest -q -p no:cacheprovider -ra tests/
 
+      - name: Verify native filesystem coverage
+        if: runner.os == 'Windows' || runner.os == 'macOS'
+        shell: bash
+        run: |
+          case "$RUNNER_OS" in
+            Windows)
+              tests=(
+                tests/test_file_report_paths.py::test_windows_native_rename_survives_both_parent_replacements
+                tests/test_sidecars.py::test_windows_parent_handle_blocks_replacement
+              )
+              ;;
+            macOS)
+              tests=(tests/test_file_reports.py::test_macos_fails_closed_when_a_secure_move_is_unavailable)
+              ;;
+          esac
+          python -m pytest -q -rA --junitxml=native-results.xml "${tests[@]}"
+          python - "${#tests[@]}" <<'PY'
+          import sys
+          import xml.etree.ElementTree as ET
+
+          cases = ET.parse("native-results.xml").findall(".//testcase")
+          if len(cases) != int(sys.argv[1]) or any(len(case) for case in cases):
+              raise SystemExit("Every selected native filesystem test must pass")
+          PY
+
       - name: Whole suite in bounded processes
         if: runner.os != 'Linux'
         shell: bash
