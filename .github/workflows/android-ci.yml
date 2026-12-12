@@ -53,3 +53,22 @@ jobs:
           arch: x86_64
           disable-animations: true
           script: bash scripts/build-android.sh connectedDebugAndroidTest
+      - name: Report failed instrumentation cases
+        if: failure()
+        shell: bash
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          from xml.etree import ElementTree
+
+          reports = Path("desktop/android/app/build/outputs/androidTest-results")
+          found = False
+          for report in sorted(reports.rglob("TEST-*.xml")):
+              for case in ElementTree.parse(report).iter("testcase"):
+                  for result in case:
+                      if result.tag in ("failure", "error"):
+                          print(f"{case.get('classname')}.{case.get('name')}: {result.get('type', result.tag)}")
+                          found = True
+          if not found:
+              print("No failing instrumentation case was recorded in the XML reports.")
+          PY
