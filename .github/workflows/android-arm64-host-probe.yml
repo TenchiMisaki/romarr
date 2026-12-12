@@ -1,0 +1,26 @@
+name: Android ARM64 host probe
+on:
+  push:
+    branches: [ci/android-arm64-host-probe]
+permissions: {}
+jobs:
+  host:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 5
+    steps:
+      - name: Check ARM64 virtualization and Android binder support
+        shell: bash
+        run: |
+          uname -m
+          test "$(uname -m)" = aarch64
+          if test -c /dev/kvm; then
+            stat -c 'KVM device: %A %U %G' /dev/kvm
+          else
+            echo 'KVM device unavailable'
+          fi
+          if modinfo binder_linux >/dev/null 2>&1; then
+            modinfo -F filename binder_linux
+          else
+            echo 'Android binder module unavailable'
+          fi
+          grep -E '^CONFIG_ANDROID_BINDER_(IPC|DEVICES|FS)=' "/boot/config-$(uname -r)" || true
