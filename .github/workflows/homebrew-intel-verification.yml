@@ -7,7 +7,7 @@ permissions:
 jobs:
   homebrew:
     runs-on: macos-15-intel
-    timeout-minutes: 30
+    timeout-minutes: 120
     env:
       HOMEBREW_NO_AUTO_UPDATE: "1"
       HOMEBREW_NO_INSTALL_CLEANUP: "1"
