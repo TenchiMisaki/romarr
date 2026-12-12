@@ -2,7 +2,7 @@
 # carry published advisories (.netrc credential leak CVE-2024-47081, Session
 # verify=False CVE-2024-35195, extract_zipped_paths CVE-2026-25645), and a source
 # scan resolves a bare range to its lowest version.
-requests>=2.34.2
+requests==2.34.2
 urllib3>=2.8.0
 
 # Lets ROM Hub confine plugin subprocesses with a seccomp filter. Without it
