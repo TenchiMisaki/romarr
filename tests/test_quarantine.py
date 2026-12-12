@@ -276,3 +276,56 @@ def test_quarantine_rejects_a_file_replaced_at_the_move(tmp_path, monkeypatch):
         quarantine(library, platform, [{"file": rows[0]["file"]}], rows)
     assert duplicate.read_bytes() == b"A different file"
     assert manifests(library)[0]["entries"] == []
+
+
+def test_quarantine_recovers_replacement_when_original_becomes_symlink(tmp_path, monkeypatch):
+    library, platform, keeper, duplicate, rows, _ = _fixture(tmp_path)
+    replacement = tmp_path / "replacement.zip"
+    replacement.write_bytes(b"replacement data")
+    real_replace = os.replace
+
+    def swap_at_move(src, dest):
+        if src != duplicate:
+            return real_replace(src, dest)
+        real_replace(replacement, src)
+        real_replace(src, dest)
+        duplicate.symlink_to(keeper)
+
+    monkeypatch.setattr(quarantine_module.os, "replace", swap_at_move)
+    with pytest.raises(quarantine_module.PartialQuarantineError, match="changed during quarantine"):
+        quarantine(library, platform, [{"file": rows[0]["file"]}], rows)
+    assert duplicate.is_symlink()
+    assert keeper.read_bytes() == b"identical verified rom"
+    manifest = manifests(library)[0]
+    duplicate.unlink()
+    assert restore(library, manifest["manifest_id"], manifest["entries"][0]["id"])["ok"]
+    assert duplicate.read_bytes() == b"replacement data"
+
+
+def test_restore_keeps_legacy_pending_retry_visible_if_journal_fails(tmp_path, monkeypatch):
+    library, platform, keeper, duplicate, rows, _ = _fixture(tmp_path)
+    result = quarantine(library, platform, [{"file": rows[0]["file"]}], rows)
+    manifest_id = result["manifest_id"]
+    entry = result["entries"][0]
+    folder = library / ".romarr-quarantine"
+    source = folder / entry["object"]
+    os.link(source, duplicate)
+    manifest_path = folder / f"manifest-{manifest_id}.json"
+    data = json.loads(manifest_path.read_text())
+    data["entries"][0]["status"] = "pending"
+    real_write = quarantine_module._atomic_json
+    real_write(manifest_path, data)
+
+    def fail_final_write(path, data):
+        if data["entries"][0]["status"] == "restored":
+            raise OSError("final journal write failed")
+        real_write(path, data)
+
+    monkeypatch.setattr(quarantine_module, "_atomic_json", fail_final_write)
+    with pytest.raises(OSError, match="final journal write failed"):
+        restore(library, manifest_id, entry["id"])
+    assert not source.exists()
+    assert duplicate.read_bytes() == keeper.read_bytes()
+    assert manifests(library)[0]["entries"][0]["status"] == "restoring"
+    monkeypatch.setattr(quarantine_module, "_atomic_json", real_write)
+    assert restore(library, manifest_id, entry["id"])["already_restored"]

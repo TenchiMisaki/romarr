@@ -235,7 +235,7 @@ def quarantine(library: Path, platform_root: Path, candidates: list[dict],
                 try:
                     original = _safe_parent(platform_root, Path(entry["original"]))
                     os.link(staged, original)
-                except OSError:
+                except (OSError, ValueError):
                     # Preserve recoverability if another writer occupies the path.
                     entry["sha1"] = raw_sha1(staged)
                     entry["size"] = staged.stat().st_size
@@ -311,6 +311,9 @@ def restore(library: Path, manifest_id: str, entry_id: str) -> dict:
         if source.exists() and source.samefile(destination):
             if raw_sha1(destination) != entry.get("sha1"):
                 raise ValueError("quarantined file hash changed; refusing restore")
+            if entry.get("status") == "pending":
+                entry["status"] = "restoring"
+                _atomic_json(manifest_path, data)
             source.unlink()
             _fsync_dir(source.parent)
         elif not source.exists() and raw_sha1(destination) == entry.get("sha1"):
