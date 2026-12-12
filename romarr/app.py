@@ -11060,7 +11060,7 @@ class ROMarr:
     def quarantine_audit_files(self, platform_slug: str, candidates: list[dict],
                                kind: str = "duplicate") -> dict:
         """Quarantine only files in the chosen category of the completed audit."""
-        from .quarantine import quarantine
+        from .quarantine import PartialQuarantineError, quarantine
         categories = {"duplicate": "duplicates", "bad-dump": "bad_files"}
         if kind not in categories:
             return {"error": "unknown audit quarantine category"}
@@ -11075,6 +11075,8 @@ class ROMarr:
             result = quarantine(self.library, root, candidates,
                                 state.get(categories[kind]) or [],
                                 require_keeper=kind == "duplicate")
+        except PartialQuarantineError as err:
+            result = {"error": str(err), "entries": err.entries}
         except (OSError, ValueError) as err:
             return {"error": str(err)}
         moved = {f"{root.name}/{Path(entry['original']).as_posix()}"

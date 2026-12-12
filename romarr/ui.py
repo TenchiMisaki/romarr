@@ -745,7 +745,7 @@ html:not(.sidebar-ready):has(#fallback-accent-5:checked){--accent:#7bd88f;}
 }
 #stats-advanced-card .rp-selector.open::after{transform:translateY(-50%) rotate(180deg)}
 #page .stats-action-row .update-channel-trigger{font-weight:400}
-#page .stats-action-row .update-channel-trigger[data-placeholder]{color:var(--dim)}
+#page .stats-action-row .update-channel-trigger[data-placeholder=true]{color:var(--dim)}
 #page .stats-action-row .update-channel-trigger[aria-expanded=true]::after{transform:rotate(180deg)}
 #stats-advanced-card .rp-selector.open .rp-dropdown{display:grid;gap:2px;padding:4px;min-width:0;
   max-height:min(18rem,50vh);background:var(--surface-2);box-shadow:none}
@@ -1807,94 +1807,6 @@ let PLATFORMS=[], SETTINGS={};
 const platformsAZ=()=>[...PLATFORMS].sort((a,b)=>
   a.name.localeCompare(b.name,undefined,{sensitivity:'base',numeric:true}));
 
-const channelPickerMarkup=(id,label)=>'<div class="update-channel-picker" id="'+id+'-picker" hidden>'
-    +'<button class="btn ghost update-channel-trigger" type="button" id="'+id+'-trigger" aria-expanded="false"'
-    +' aria-controls="'+id+'-options"></button><div class="update-channel-options" id="'+id+'-options"'
-    +' role="group" aria-label="'+label+'" hidden></div></div>';
-
-const enhanceChannelPicker=(channel,id,beforeOpen,isCurrent)=>{
-  if(typeof HTMLElement==='undefined'||!(channel instanceof HTMLElement)){
-    if(beforeOpen)channel.addEventListener?.('pointerdown',beforeOpen);
-    return ()=>{};
-  }
-  const picker=$('#'+id+'-picker'), trigger=$('#'+id+'-trigger'), options=$('#'+id+'-options');
-  const labelElement=$('#page').querySelector('label[for="'+channel.id+'"]');
-  if(labelElement)labelElement.htmlFor=trigger.id;
-  let opening=null;
-  const close=()=>{
-    opening=null;
-    options.hidden=true;
-    trigger.removeAttribute('aria-busy');
-    trigger.setAttribute('aria-expanded','false');
-    document.removeEventListener('pointerdown',dismissOutside);
-    window.removeEventListener('hashchange',close);
-  };
-  const dismissOutside=event=>{if(!picker.contains(event.target))close();};
-  let markup='';
-  const syncPicker=()=>{
-    const label=channel.selectedOptions[0]?.textContent||'Choose a channel';
-    trigger.textContent=label;
-    trigger.toggleAttribute('data-placeholder',channel.selectedOptions[0]?.disabled===true&&channel.value==='');
-    trigger.setAttribute('aria-label',channel.getAttribute('aria-label')+': '+label);
-    trigger.disabled=channel.disabled;
-    if(trigger.disabled)close();
-    if(options.hidden)return;
-    const next=Array.from(channel.options).filter(option=>!option.hidden).map(option=>
-      '<button class="update-channel-option" type="button" data-channel="'+esc(option.value)
-      +'" aria-pressed="'+option.selected+'"'+(option.disabled?' disabled':'')+'>'
-      +esc(option.textContent)+'</button>').join('');
-    if(next!==markup){
-      const focused=options.contains(document.activeElement)?document.activeElement.dataset.channel:'';
-      options.innerHTML=next;
-      markup=next;
-      if(focused){
-        const replacement=Array.from(options.children).find(choice=>choice.dataset.channel===focused&&!choice.disabled);
-        (replacement||trigger).focus({preventScroll:true});
-      }
-    }
-  };
-  trigger.onclick=async()=>{
-    if(opening||!options.hidden){close();return;}
-    const request={};
-    opening=request;
-    document.addEventListener('pointerdown',dismissOutside);
-    window.addEventListener('hashchange',close,{once:true});
-    if(beforeOpen){
-      trigger.setAttribute('aria-busy','true');
-      await beforeOpen();
-    }
-    if(opening!==request)return;
-    if(!isCurrent()||trigger.disabled||picker.closest('[hidden]')){close();return;}
-    opening=null;
-    trigger.removeAttribute('aria-busy');
-    options.hidden=false;
-    trigger.setAttribute('aria-expanded','true');
-    syncPicker();
-  };
-  options.onclick=event=>{
-    const button=event.target.closest('button[data-channel]');
-    const option=button&&Array.from(channel.options).find(item=>item.value===button.dataset.channel);
-    if(channel.disabled||!option||option.disabled||option.hidden)return;
-    channel.value=option.value;
-    if(channel.onchange)channel.onchange();
-    else channel.dispatchEvent(new Event("change",{bubbles:true}));
-    close();
-    syncPicker();
-    trigger.focus();
-  };
-  picker.onkeydown=event=>{
-    if(event.key==='Escape'&&(opening||!options.hidden)){
-      event.preventDefault();
-      close();
-      trigger.focus();
-    }
-  };
-  picker.onfocusout=event=>{if(event.relatedTarget&&!picker.contains(event.relatedTarget))close();};
-  channel.hidden=true;
-  picker.hidden=false;
-  return syncPicker;
-};
-
 function enhancePlatformSelect(sel,placeholderText){
   if(!sel||sel._rpSelector) return;
   const wrap=document.createElement('div');
@@ -1983,10 +1895,15 @@ function enhancePlatformSelect(sel,placeholderText){
     updateInputDisplay();
     close();
   }
-  function open(){
-    if(sel.disabled) return;
+  function startOpen(){
     isOpen=true;
     wrap.classList.add('open');
+    document.addEventListener('pointerdown',dismissOutside);
+    window.addEventListener('hashchange',close,{once:true});
+  }
+  function open(){
+    if(sel.disabled) return;
+    startOpen();
     render('');
     input.select();
   }
@@ -1994,11 +1911,13 @@ function enhancePlatformSelect(sel,placeholderText){
     if(!isOpen) return;
     isOpen=false;
     wrap.classList.remove('open');
+    document.removeEventListener('pointerdown',dismissOutside);
+    window.removeEventListener('hashchange',close);
     updateInputDisplay();
   }
   input.onclick=()=>{ if(isOpen) close(); else open(); };
   input.oninput=()=>{
-    if(!isOpen){ isOpen=true; wrap.classList.add('open'); }
+    if(!isOpen)startOpen();
     render(input.value);
   };
   input.onkeydown=e=>{
@@ -2030,9 +1949,7 @@ function enhancePlatformSelect(sel,placeholderText){
       if(idx===highlightedIndex) item.el.scrollIntoView({block:'nearest'});
     });
   }
-  document.addEventListener('pointerdown',e=>{
-    if(!wrap.contains(e.target)) close();
-  });
+  const dismissOutside=e=>{if(!wrap.contains(e.target))close();};
   sel.addEventListener('change',updateInputDisplay);
   if(typeof window !== 'undefined' && window.MutationObserver){
     new MutationObserver(()=>{
@@ -7467,6 +7384,94 @@ const bindAdvancedToggle=(prefix,isCurrent)=>{
 
 const displayStableVersion=version=>version.replace(/^v(?=\d)/i,'').replace(/^(\d+\.\d+)\.0$/,'$1');
 
+const channelPickerMarkup=(id,label)=>'<div class="update-channel-picker" id="'+id+'-picker" hidden>'
+    +'<button class="btn ghost update-channel-trigger" type="button" id="'+id+'-trigger" aria-expanded="false"'
+    +' aria-controls="'+id+'-options"></button><div class="update-channel-options" id="'+id+'-options"'
+    +' role="group" aria-label="'+label+'" hidden></div></div>';
+
+const enhanceChannelPicker=(channel,id,beforeOpen,isCurrent)=>{
+  if(typeof HTMLElement==='undefined'||!(channel instanceof HTMLElement)){
+    if(beforeOpen)channel.addEventListener?.('pointerdown',beforeOpen);
+    return ()=>{};
+  }
+  const picker=$('#'+id+'-picker'), trigger=$('#'+id+'-trigger'), options=$('#'+id+'-options');
+  const labelElement=$('#page').querySelector('label[for="'+channel.id+'"]');
+  if(labelElement)labelElement.htmlFor=trigger.id;
+  let opening=null;
+  const close=()=>{
+    opening=null;
+    options.hidden=true;
+    trigger.removeAttribute('aria-busy');
+    trigger.setAttribute('aria-expanded','false');
+    document.removeEventListener('pointerdown',dismissOutside);
+    window.removeEventListener('hashchange',close);
+  };
+  const dismissOutside=event=>{if(!picker.contains(event.target))close();};
+  let markup='';
+  const syncPicker=()=>{
+    const label=channel.selectedOptions[0]?.textContent||'Choose a channel';
+    trigger.textContent=label;
+    trigger.setAttribute('data-placeholder',String(channel.selectedOptions[0]?.disabled===true&&channel.value===''));
+    trigger.setAttribute('aria-label',channel.getAttribute('aria-label')+': '+label);
+    trigger.disabled=channel.disabled;
+    if(trigger.disabled)close();
+    if(options.hidden)return;
+    const next=Array.from(channel.options).filter(option=>!option.hidden).map(option=>
+      '<button class="update-channel-option" type="button" data-channel="'+esc(option.value)
+      +'" aria-pressed="'+option.selected+'"'+(option.disabled?' disabled':'')+'>'
+      +esc(option.textContent)+'</button>').join('');
+    if(next!==markup){
+      const focused=options.contains(document.activeElement)?document.activeElement.dataset.channel:'';
+      options.innerHTML=next;
+      markup=next;
+      if(focused){
+        const replacement=Array.from(options.children).find(choice=>choice.dataset.channel===focused&&!choice.disabled);
+        (replacement||trigger).focus({preventScroll:true});
+      }
+    }
+  };
+  trigger.onclick=async()=>{
+    if(opening||!options.hidden){close();return;}
+    const request={};
+    opening=request;
+    document.addEventListener('pointerdown',dismissOutside);
+    window.addEventListener('hashchange',close,{once:true});
+    if(beforeOpen){
+      trigger.setAttribute('aria-busy','true');
+      await beforeOpen();
+    }
+    if(opening!==request)return;
+    if(!isCurrent()||trigger.disabled||picker.closest('[hidden]')){close();return;}
+    opening=null;
+    trigger.removeAttribute('aria-busy');
+    options.hidden=false;
+    trigger.setAttribute('aria-expanded','true');
+    syncPicker();
+  };
+  options.onclick=event=>{
+    const button=event.target.closest('button[data-channel]');
+    const option=button&&Array.from(channel.options).find(item=>item.value===button.dataset.channel);
+    if(channel.disabled||!option||option.disabled||option.hidden)return;
+    channel.value=option.value;
+    if(channel.onchange)channel.onchange();
+    else channel.dispatchEvent(new Event("change",{bubbles:true}));
+    close();
+    syncPicker();
+    trigger.focus();
+  };
+  picker.onkeydown=event=>{
+    if(event.key==='Escape'&&(opening||!options.hidden)){
+      event.preventDefault();
+      close();
+      trigger.focus();
+    }
+  };
+  picker.onfocusout=event=>{if(event.relatedTarget&&!picker.contains(event.relatedTarget))close();};
+  channel.hidden=true;
+  picker.hidden=false;
+  return syncPicker;
+};
+
 const statsInputs=new Map();
 const statsResults={audit:false,rename:false,leaderboard:'',shelf:''};
 RENDER.stats=async()=>{
@@ -7632,8 +7637,15 @@ RENDER.stats=async()=>{
   const lb=document.getElementById('lb-go'), lbError=document.getElementById('lb-error');
   $('#lb-out').innerHTML=statsResults.leaderboard;
   $('#rl-out').innerHTML=statsResults.shelf;
+  let leaderboardRequest=0;
   const syncLeaderboardButton=()=>{lb.disabled=!$('#lb-sort').value;};
-  $('#lb-sort').addEventListener('change',syncLeaderboardButton);
+  $('#lb-sort').addEventListener('change',()=>{
+    ++leaderboardRequest;
+    statsResults.leaderboard='';
+    $('#lb-out').textContent='';
+    lbError.textContent='';
+    syncLeaderboardButton();
+  });
   syncLeaderboardButton();
   const loadLeaderboard=async()=>{
     const out=document.getElementById('lb-out');
@@ -7641,8 +7653,11 @@ RENDER.stats=async()=>{
     lb.disabled=true;
     lbError.textContent='';
     out.innerHTML='<span class="help">Asking your friends…</span>';
-    const b=await j('/api/v1/leaderboard?sort='+encodeURIComponent($('#lb-sort').value),undefined,true).catch(()=>null);
-    if(current())lb.disabled=false;
+    const request=++leaderboardRequest;
+    const sort=$('#lb-sort').value;
+    const b=await j('/api/v1/leaderboard?sort='+encodeURIComponent(sort),undefined,true).catch(()=>null);
+    if(!current()||request!==leaderboardRequest)return;
+    syncLeaderboardButton();
     if(!Array.isArray(b?.items)){
       statsResults.leaderboard='';
       out.textContent='';
@@ -7659,16 +7674,24 @@ RENDER.stats=async()=>{
   };
   lb.onclick=loadLeaderboard;
   const rl=document.getElementById('rl-go');
+  let shelfRequest=0;
   const syncShelfButton=()=>{rl.disabled=!$('#rl-st').value;};
-  $('#rl-st').addEventListener('change',syncShelfButton);
+  $('#rl-st').addEventListener('change',()=>{
+    ++shelfRequest;
+    statsResults.shelf='';
+    $('#rl-out').textContent='';
+    syncShelfButton();
+  });
   syncShelfButton();
   if(rl)rl.onclick=async()=>{
     const out=document.getElementById('rl-out');
     const st=document.getElementById('rl-st').value;
+    const request=++shelfRequest;
     const r=await fetch('/api/v1/game/roulette?status='+encodeURIComponent(st),
-      {headers:typeof authHeaders==='function'?authHeaders():{}});
-    const b=await r.json().catch(()=>({}));
-    statsResults.shelf=r.ok
+      {headers:typeof authHeaders==='function'?authHeaders():{}}).catch(()=>null);
+    const b=await r?.json().catch(()=>({}))||{};
+    if(!current()||request!==shelfRequest)return;
+    statsResults.shelf=r?.ok
       ?`<b>${esc(b.game)}</b> <span class="help">(${esc(b.platform)})</span>`
       :`<span class="help">${esc(b.error||'Nothing to pick from yet.')}</span>`;
     if(current()&&out)out.innerHTML=statsResults.shelf;
@@ -7680,13 +7703,16 @@ RENDER.stats=async()=>{
     const stop=()=>{clearTimeout(timer);return ++generation;};
     const refresh=async(token=stop(),failures=0)=>{
       if(!current()||token!==generation)return;
-      const response=await fetch(url).catch(()=>null);
+      const controller=new AbortController();
+      const deadline=setTimeout(()=>controller.abort(),10000);
+      const response=await fetch(url,{signal:controller.signal}).catch(()=>null);
       const data=response?.ok?await response.json().catch(()=>null):null;
+      clearTimeout(deadline);
       if(!current()||token!==generation)return;
       if(data&&(!data.error||data.status==='failed')){
         paint(data);
         if(isRunning(data))timer=setTimeout(()=>refresh(token),2000);
-      }else if(failures<3&&(!response||[500,502,503,504].includes(response.status))){
+      }else if(failures<3&&(controller.signal.aborted||!response||[500,502,503,504].includes(response.status))){
         timer=setTimeout(()=>refresh(token,failures+1),2000);
       }else if(output){
         output.innerHTML='<div class="row stats-controls"><span class="help" role="status">Task status unavailable</span> <button type="button" class="btn ghost">Try Again</button></div>';
@@ -7712,12 +7738,14 @@ RENDER.stats=async()=>{
     });
   };
 
+  let quarantineRequest=0;
   const refreshQuarantine=async()=>{
     if(!current())return;
     const node=$('#au-quarantine');
     if(!node)return;
+    const request=++quarantineRequest;
     const q=await j('/api/v1/audit/quarantine',undefined,true).catch(()=>null);
-    if(!current()||!q)return;
+    if(!current()||request!==quarantineRequest||!Array.isArray(q?.manifests))return;
     const pending=(q.manifests||[]).flatMap(m=>
       (m.entries||[]).filter(e=>e.status!=='restored').map(e=>({manifest:m,entry:e})));
     const quarantineOpen=node.querySelector('details')?.open??false;
@@ -7725,10 +7753,11 @@ RENDER.stats=async()=>{
       +fileGroupHeading('Quarantined Files',pending.length)+'<ul>'+pending.map(x=>
       '<li><label class="stats-audit-file"><input type="checkbox" class="au-restore" '
       +'data-manifest="'+esc(x.manifest.manifest_id)+'" data-entry="'+esc(x.entry.id)+'">'
-      +'<strong>'+esc(x.entry.original)+'</strong></label></li>'
+      +'<span><strong>'+esc(x.entry.original)+'</strong>'
+      +(x.manifest.platform?'<small>'+esc(x.manifest.platform)+'</small>':'')+'</span></label></li>'
     ).join('')+'</ul><button class="btn ghost stats-audit-action" type="button" disabled>'
       +'Restore Selected <span>(0)</span></button></details>':'';
-    if(!pending.length)return;
+    if(!pending.length)return pending;
     const checks=[...node.querySelectorAll('.au-restore')];
     const restore=node.querySelector('.stats-audit-action');
     const updateRestore=()=>{
@@ -7752,12 +7781,21 @@ RENDER.stats=async()=>{
           headers:{'Content-Type':'application/json'},
           body:JSON.stringify({manifest_id:check.dataset.manifest,entry_id:check.dataset.entry})},true).catch(()=>null);
         if(!current())return;
-        if(result&&!result.error)restored++;
+        if(result&&!result.error){
+          restored++;
+          check.closest('li')?.remove();
+          check.checked=false;
+        }
       }
       if(restored)toast('Restored '+num(restored)+(restored===1?' file.':' files.'));
       if(restored<selected.length)toast('Unable to restore all selected files.');
-      await refreshQuarantine();
+      if(!await refreshQuarantine()&&current()&&restore.isConnected){
+        checks.forEach(check=>{if(check.isConnected)check.disabled=false;});
+        if(restored===checks.length){node.textContent='';return;}
+        updateRestore();
+      }
     };
+    return pending;
   };
   const maintenanceMetric=(label,count,warning=false)=>'<div'+(warning?' class="warn"':'')+'>'
     +'<dt data-i18n>'+label+'</dt><dd>'+num(count??0)+'</dd></div>';
@@ -7819,7 +7857,7 @@ RENDER.stats=async()=>{
       if(!section)return;
       const checks=[...section.querySelectorAll('input[type=checkbox]')], go=section.querySelector('.stats-audit-action');
       const update=()=>{
-        go.disabled=a.status!=='done'||selected.size===0;
+        go.disabled=a.status!=='done'||auditStarting||auditRunning||selected.size===0;
         go.querySelector('span').textContent='('+num(selected.size)+')';
       };
       checks.forEach(check=>check.onchange=()=>{
@@ -7829,18 +7867,30 @@ RENDER.stats=async()=>{
       });
       update();
       go.onclick=async()=>{
+        if(go.disabled||auditStarting||auditRunning)return;
         const files=[...selected].map(file=>({file}));
         const noun=kind==='bad-dump'?(files.length===1?'bad dump':'bad dumps')
           :(files.length===1?'exact duplicate':'exact duplicates');
         const description='Move '+num(files.length)+' '+noun+' to quarantine. You can restore '+(files.length===1?'it':'them')+' later.';
         const accepted=await confirmMaintenance('Quarantine Selected Files?',description,'Quarantine');
-        if(!accepted||!current())return;
+        if(!accepted||!current()||!go.isConnected||go.disabled||auditStarting||auditRunning)return;
         go.disabled=true;
         const result=await j('/api/v1/audit/quarantine/move',{method:'POST',
-          headers:{'Content-Type':'application/json'},body:JSON.stringify({platform:a.platform,files,kind})},true)
+          headers:{'Content-Type':'application/json'},body:JSON.stringify({platform:a.platform,files,kind})})
           .catch(()=>null);
         if(!current())return;
-        if(!result||result.error){toast(result?.error||'Unable to quarantine selected files.');update();return;}
+        if(!result||result.error){
+          await refreshQuarantine();
+          const updated=await j('/api/v1/audit',undefined,true).catch(()=>null);
+          if(!current()||!go.isConnected)return;
+          if(updated){
+            const remaining=new Set((kind==='bad-dump'?updated.bad_files||[]:updated.duplicates||[]).map(row=>row.file));
+            for(const file of selected){if(!remaining.has(file))selected.delete(file);}
+            paintAudit(updated);
+          }else update();
+          toast(result?.error||'Unable to quarantine selected files.');
+          return;
+        }
         const count=result.entries.length;
         toast('Quarantined '+num(count)+(count===1?' file.':' files.'));
         selected.clear();
@@ -7863,6 +7913,7 @@ RENDER.stats=async()=>{
     if(!platform||auditButton.disabled)return;
     auditStarting=true;
     syncAuditButton();
+    $('#au-out').querySelectorAll('.stats-audit-action').forEach(button=>{button.disabled=true;});
     auditWatch.stop();
     const a=await j('/api/v1/audit',{method:'POST',
       headers:{'content-type':'application/json'},
@@ -7963,7 +8014,7 @@ RENDER.stats=async()=>{
         if(!files.length){toast('Select at least one file to rename.');return;}
         const accepted=await confirmMaintenance('Rename Selected Files?',
           'You can restore the original names from Rename History.','Rename');
-        if(!accepted||!current())return;
+        if(!accepted||!current()||!applyButton.isConnected||applyButton.disabled||$('#rn-preview').disabled)return;
         applyButton.disabled=true;
         const result=await j('/api/v1/audit/renames/apply',{method:'POST',
           headers:{'Content-Type':'application/json'},
@@ -8003,6 +8054,8 @@ RENDER.stats=async()=>{
     if(button.disabled)return;
     renameError.textContent='';
     button.disabled=true;
+    const applyButton=$('#rn-apply');
+    if(applyButton)applyButton.disabled=true;
     renameWatch.stop();
     const started=await j('/api/v1/audit/renames/preview',{method:'POST',
       headers:{'Content-Type':'application/json'},
@@ -8011,6 +8064,7 @@ RENDER.stats=async()=>{
     if(!current())return;
     button.disabled=false;
     if(!started||started.error){
+      if(applyButton?.isConnected)applyButton.disabled=!$('#rn-list')?.querySelector('.rn-file:checked');
       showRenameError(started?.error);
       renameWatch.refresh();
       return;

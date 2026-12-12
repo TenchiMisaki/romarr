@@ -132,6 +132,14 @@ def manifests(library: Path) -> list[dict]:
     return results
 
 
+class PartialQuarantineError(ValueError):
+    """Report a failed move alongside the entries already quarantined."""
+
+    def __init__(self, reason: Exception, entries: list[dict]):
+        super().__init__(str(reason))
+        self.entries = entries
+
+
 def quarantine(library: Path, platform_root: Path, candidates: list[dict],
                allowed: list[dict], *, require_keeper: bool = True) -> dict:
     """Move audited files, rechecking the retained copy for exact duplicates."""
@@ -197,15 +205,18 @@ def quarantine(library: Path, platform_root: Path, candidates: list[dict],
                     platform_root.name + "/" + entry["original"]]:
                 raise ValueError(f"file changed since audit: {entry['original']}")
             os.replace(src, dest)
+            entry["status"] = "quarantined"
             _fsync_dir(dest.parent)
             _fsync_dir(src.parent)
-            entry["status"] = "quarantined"
             _atomic_json(manifest_path, data)
         data["status"] = "quarantined"
         _atomic_json(manifest_path, data)
-    except Exception:
+    except Exception as err:
         data["status"] = "interrupted"
         _atomic_json(manifest_path, data)
+        moved = [entry for entry in entries if entry["status"] == "quarantined"]
+        if moved and isinstance(err, (OSError, ValueError)):
+            raise PartialQuarantineError(err, moved) from err
         raise
     return {"ok": True, "manifest_id": ident, "entries": entries}
 

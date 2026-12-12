@@ -798,3 +798,38 @@ def test_bad_dump_quarantine_checks_audit_category_and_raw_hash(tmp_path):
     restored = svc.restore_duplicate(moved["manifest_id"], entry["id"])
     assert restored == {"ok": True, "file": rom_name}
     assert bad_file.read_bytes() == original
+
+
+def test_interrupted_quarantine_reconciles_only_the_files_already_moved(tmp_path, monkeypatch):
+    import os
+
+    from romarr.dat import DatIndex
+
+    svc = _svc(tmp_path)
+    svc.dats = DatIndex()
+    shelf = tmp_path / "lib" / "snes"
+    shelf.mkdir(parents=True)
+    for filename in ("Game.smc", "Copy One.smc", "Copy Two.smc"):
+        (shelf / filename).write_bytes(b"identical bytes")
+
+    assert "error" not in svc.audit_library("snes")
+    state = _wait_done(svc)
+    first, second = state["duplicates"]
+    library = tmp_path / "lib"
+    replace = os.replace
+
+    def fail_second_move(source, destination):
+        if source == library / second["file"]:
+            raise OSError("Second move stopped")
+        return replace(source, destination)
+
+    monkeypatch.setattr(os, "replace", fail_second_move)
+    result = svc.quarantine_duplicates("snes", [{"file": row["file"]} for row in (first, second)])
+    assert result["error"] == "Second move stopped"
+    assert [entry["status"] for entry in result["entries"]] == ["quarantined"]
+    assert not (library / first["file"]).exists()
+    assert (library / second["file"]).exists()
+    assert state["duplicates"] == [second]
+    manifest, = svc.duplicate_quarantine_state()["manifests"]
+    assert manifest["status"] == "interrupted"
+    assert svc.restore_duplicate(manifest["manifest_id"], result["entries"][0]["id"])["ok"]
