@@ -2,6 +2,8 @@
 
 import time
 
+import pytest
+
 from romarr.app import ROMarr
 from romarr.dat import Dat, parse_dat
 
@@ -742,3 +744,114 @@ def test_disc_audit_prefers_the_complete_revision_when_tracks_are_shared(tmp_pat
             archive.writestr(name, data)
     result = audit_zip(path, resolve("psx"), dats)
     assert (result.status, result.game) == ("verified", match)
+
+
+def test_audit_platforms_only_lists_supported_files_in_audit_folders(tmp_path):
+    svc = _svc(tmp_path)
+    svc.store.update_settings({"platform_folders": {"snes": "Custom Nintendo"}})
+    for folder, filename in [
+        ("Custom Nintendo/subfolder", "Cart.SMC"),
+        ("gba", "Cart.gba"),
+        ("psx", "README.txt"),
+    ]:
+        path = svc.library / folder / filename
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"sample")
+    assert [item["slug"] for item in svc.audit_platforms()] == ["gba", "snes"]
+    (svc.library / "gba" / "Cart.gba").unlink()
+    assert [item["slug"] for item in svc.audit_platforms()] == ["snes"]
+
+
+def test_bad_dump_quarantine_checks_audit_category_and_raw_hash(tmp_path):
+    import hashlib
+
+    from romarr.dat import DatIndex
+
+    rom_name = "Nested/Bad Copy.smc"
+    original = b"BADBYTES"
+    index = DatIndex()
+    index.add(parse_dat(DAT_XML.format(
+        sha_good=hashlib.sha1(b"GOODGAME").hexdigest(),
+        md5_good=hashlib.md5(original).hexdigest(),
+    )))
+    svc = _svc(tmp_path)
+    svc.dats = index
+    shelf = tmp_path / "lib" / "snes"
+    shelf.mkdir(parents=True)
+    bad_file = shelf / rom_name
+    bad_file.parent.mkdir()
+    bad_file.write_bytes(original)
+
+    assert "error" not in svc.audit_library("snes")
+    state = _wait_done(svc)
+    row, = state["bad_files"]
+    assert row["sha1"] == hashlib.sha1(original).hexdigest()
+    selection = [{"file": row["file"]}]
+    assert "error" in svc.quarantine_duplicates("snes", selection)
+    assert "displayed audit" in svc.quarantine_audit_files(
+        "snes", [{"file": row["file"], "sha1": "0" * 40}], "bad-dump")["error"]
+
+    bad_file.write_bytes(b"NEWDUMPS")
+    assert "error" in svc.quarantine_audit_files("snes", selection, "bad-dump")
+    assert bad_file.read_bytes() == b"NEWDUMPS"
+    bad_file.write_bytes(original)
+
+    moved = svc.quarantine_audit_files("snes", selection, "bad-dump")
+    entry, = moved["entries"]
+    assert not bad_file.exists()
+    assert not state["bad_files"]
+    restored = svc.restore_duplicate(moved["manifest_id"], entry["id"])
+    assert restored == {"ok": True, "file": rom_name}
+    assert bad_file.read_bytes() == original
+
+
+@pytest.mark.parametrize("journal_fails", [False, True])
+def test_interrupted_quarantine_reconciles_only_the_files_already_moved(
+        tmp_path, monkeypatch, journal_fails):
+    import os
+
+    from romarr import quarantine as quarantine_module
+
+    from romarr.dat import DatIndex
+
+    svc = _svc(tmp_path)
+    svc.dats = DatIndex()
+    shelf = tmp_path / "lib" / "snes"
+    shelf.mkdir(parents=True)
+    for filename in ("Game.smc", "Copy One.smc", "Copy Two.smc"):
+        (shelf / filename).write_bytes(b"identical bytes")
+
+    assert "error" not in svc.audit_library("snes")
+    state = _wait_done(svc)
+    first, second = state["duplicates"]
+    library = tmp_path / "lib"
+    replace = os.replace
+
+    def fail_second_move(source, destination):
+        if source == library / second["file"]:
+            raise OSError("Second move stopped")
+        return replace(source, destination)
+
+    if journal_fails:
+        persist = quarantine_module._atomic_json
+
+        def fail_journal_after_move(path, data):
+            if any(entry["status"] == "quarantined" for entry in data["entries"]):
+                raise OSError("Journal write stopped")
+            return persist(path, data)
+
+        monkeypatch.setattr(quarantine_module, "_atomic_json", fail_journal_after_move)
+    else:
+        monkeypatch.setattr(os, "replace", fail_second_move)
+    result = svc.quarantine_duplicates("snes", [{"file": row["file"]} for row in (first, second)])
+    assert result["error"] == ("Journal write stopped" if journal_fails else "Second move stopped")
+    assert [entry["status"] for entry in result["entries"]] == ["quarantined"]
+    assert not (library / first["file"]).exists()
+    assert (library / second["file"]).exists()
+    assert state["duplicates"] == [second]
+    manifest, = svc.duplicate_quarantine_state()["manifests"]
+    assert manifest["status"] == ("moving" if journal_fails else "interrupted")
+    assert len(manifest["entries"]) == 1
+    if journal_fails:
+        monkeypatch.setattr(quarantine_module, "_atomic_json", persist)
+    assert svc.restore_duplicate(manifest["manifest_id"], result["entries"][0]["id"])["ok"]

@@ -70,13 +70,14 @@ def test_simple_advanced_ui_mode_and_progressive_disclosure():
         "Advanced: Size limits, Usenet retention, video standard &amp; custom scoring rules",
         "Advanced: Hydra Launcher community JSON sources",
         "Advanced library actions",
-        "Advanced maintenance: Library audit &amp; Fix existing filenames",
     ):
         assert summary in html, summary
 
     assert "advancedToggleMarkup('up')" in html
     assert "advancedToggleMarkup('status')" in html
     assert 'aria-expanded="false" aria-controls="' in html
+    assert "advancedToggleMarkup('stats')" in html
+    assert 'id="stats-advanced-card" aria-labelledby="stats-advanced-heading" hidden' in html
     assert 'id="up-advanced-card" aria-labelledby="up-advanced-heading" hidden' in html
     assert '<h3 id="up-advanced-heading">Release Channels &amp; PR Previews</h3>' in html
 
