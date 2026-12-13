@@ -161,7 +161,16 @@ def test_service_preview_apply_rollback_and_hash_index_paths(tmp_path):
     service._library_rename_thread.join(timeout=5)
     current = service.library_rename_state()["preview"]
     assert current["status"] == "done" and current["eligible"] == 1
-    result = service.apply_library_renames("nes", ["nes/archive.nes"])
+    service.preview_library_renames("nes")
+    service._library_rename_thread.join(timeout=5)
+    latest = service.library_rename_state()["preview"]
+    assert latest["preview_id"] != current["preview_id"]
+    stale = service.apply_library_renames(
+        "nes", ["nes/archive.nes"], preview_id=current["preview_id"])
+    assert stale == {"error": "the rename preview changed; run a new preview"}
+    assert source.is_file()
+    result = service.apply_library_renames(
+        "nes", ["nes/archive.nes"], preview_id=latest["preview_id"])
     assert result["ok"]
     assert service.hashes.by_sha1(index.sha1).path == "nes/Canonical Game (USA).nes"
     ROMarr._audit_state = {"status": "done", "platform": "nes"}
