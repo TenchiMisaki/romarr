@@ -1,0 +1,30 @@
+name: Queue first OpenRabbit review
+
+on:
+  pull_request_target:
+    types: [opened, ready_for_review]
+    branches: [main]
+
+permissions: {}
+
+jobs:
+  queue:
+    if: >-
+      github.repository_id == '1486459831' &&
+      github.event.pull_request.draft == false &&
+      github.event.pull_request.head.repo.id == github.repository_id
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    permissions:
+      actions: write
+    steps:
+      # The dispatcher reads event metadata only. The review job runs separately on main.
+      - name: Dispatch first review
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PULL_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          [[ "$PULL_NUMBER" =~ ^[1-9][0-9]*$ && "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]] || exit 1
+          gh workflow run pr_agent.yml --repo TenchiMisaki/romarr --ref main \
+            -f "pull_number=$PULL_NUMBER" -f "head_sha=$HEAD_SHA" -f first_review=true

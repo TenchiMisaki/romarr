@@ -125,13 +125,16 @@ export async function run({ mode, env, fetch, review }) {
   const reason = holdReason(status?.description, recovered);
   if (reason) return `OpenRouter hold active: ${reason}.`;
 
+  const firstReview = env.OPENRABBIT_FIRST_REVIEW === 'true';
+
   function existingReview() {
     return findInPages(reviewsUrl, entry =>
-      entry.commit_id === head && entry.state === 'COMMENTED' &&
+      (firstReview || entry.commit_id === head) && entry.state === 'COMMENTED' &&
       entry.user?.login === 'github-actions[bot]' && entry.body?.startsWith(reviewMarker));
   }
 
-  if (await existingReview()) return `OpenRabbit already reviewed ${head}.`;
+  const existing = await existingReview();
+  if (existing) return `OpenRabbit already reviewed ${existing.commit_id}.`;
   const plan = reviewPlan(pull);
   const utcDay = () => new Date(Date.now()).toISOString().slice(0, 10);
   let budget;
