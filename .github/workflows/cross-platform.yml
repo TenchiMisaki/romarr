@@ -51,12 +51,13 @@ jobs:
       - id: scope
         env:
           GH_TOKEN: ${{ github.token }}
+          PR_REPOSITORY: ${{ github.repository }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
           PR_HEAD: ${{ github.event.pull_request.head.sha }}
         run: |
           # A missing, stale, or incomplete file list keeps the full matrix.
           [[ "$PR_NUMBER" =~ ^[1-9][0-9]*$ && "$PR_HEAD" =~ ^[0-9a-f]{40}$ ]] || exit 0
-          pr_url="repos/TenchiMisaki/romarr/pulls/$PR_NUMBER"
+          pr_url="repos/$PR_REPOSITORY/pulls/$PR_NUMBER"
           pr=$(gh api "$pr_url") || exit 0
           files=$(gh api --paginate --slurp "$pr_url/files?per_page=100") || exit 0
           current_head=$(gh api "$pr_url" --jq .head.sha) || exit 0
