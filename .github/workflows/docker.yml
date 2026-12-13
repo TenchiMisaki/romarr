@@ -40,6 +40,8 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           fetch-depth: ${{ github.repository_id == '1486459831' && github.event_name == 'pull_request' && '0' || '1' }}
           persist-credentials: false
+          # Resolve failed case names against the verified public base.
+          fetch-depth: 0
 
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:

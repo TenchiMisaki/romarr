@@ -110,3 +110,11 @@ def secure_report_move():
 
         if not hasattr(ctypes.CDLL(None), "renameatx_np"):
             pytest.skip("Native macOS renameatx_np is unavailable")
+
+
+@pytest.fixture
+def unmanaged_update_channel(monkeypatch):
+    """Exercise saved update settings independently of the CI checkout channel."""
+    from romarr.app import ROMarr
+
+    monkeypatch.setattr(ROMarr, "_installed_update_channel", lambda self: None)

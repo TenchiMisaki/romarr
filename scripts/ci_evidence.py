@@ -2,9 +2,9 @@
 """Record exact-source pytest evidence without publishing test inputs or logs.
 
 Independent implementation inspired by TenchiMisaki/romarr-ci-controller.
-Raw output stays in the private directory; only allowlisted aggregate facts
-and anonymous case outcomes enter the public artifact. The contributor fork
-adds source-verified names for failed, errored, and skipped cases. This is an evidence
+Raw output stays private. Public output contains aggregate facts and anonymous
+case outcomes. Named diagnostics are verified against repository-specific
+source before publication. This is an evidence
 quality guard, not a sandbox against malicious code on the same runner.
 """
 from __future__ import annotations
@@ -205,6 +205,39 @@ def test_env():
             and not k.startswith(("GIT_", "ACTIONS_"))}
 
 
+def public_test_name(case, root, base):
+    """Resolve a JUnit case to a test definition already present on the public base."""
+    parts = case.get("classname", "").split(".")
+    name = case.get("name", "").split("[", 1)[0]
+    if (root is None or len(parts) < 2 or parts[0] != "tests"
+            or not all(re.fullmatch(r"[A-Za-z_][A-Za-z_0-9]{0,127}", part) for part in parts)
+            or not re.fullmatch(r"test_[A-Za-z_0-9]{1,123}", name)):
+        return None
+
+    class_name = parts[-1] if not parts[-1].startswith("test_") else None
+    module = parts[:-1] if class_name else parts
+    if len(module) < 2 or not module[-1].startswith("test_"):
+        return None
+    path = "/".join(module) + ".py"
+    try:
+        data = subprocess.check_output(
+            ["git", "-C", str(root), "show", f"{sha(base)}:{path}"],
+            stderr=subprocess.DEVNULL, timeout=5)
+        declarations = ast.parse(data).body
+    except (OSError, SyntaxError, ValueError, subprocess.SubprocessError):
+        return None
+    if class_name:
+        declarations = [item for item in declarations
+                        if isinstance(item, ast.ClassDef) and item.name == class_name]
+        if len(declarations) != 1:
+            return None
+        declarations = declarations[0].body
+    if not any(isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)) and item.name == name
+               for item in declarations):
+        return None
+    return "::".join(part for part in (path, class_name, name) if part)
+
+
 def source_test_name(root, case, cache):
     """Match a JUnit case to a declared test without exposing its parameters."""
     module, _, class_name = case.get("classname", "").rpartition(".")
@@ -256,7 +289,7 @@ def write_diagnostics(diagnostics, head):
             output.write("\nSee verified-source-evidence for the full list.\n")
 
 
-def collect(path, source_root=None):
+def collect(path, source_root=None, *, public_root=None, public_base=None):
     """Reconcile declared JUnit totals with every serialized anonymous case."""
     if path.stat().st_size > 32 * 1024 * 1024:
         raise ValueError("oversized JUnit")
@@ -284,6 +317,9 @@ def collect(path, source_root=None):
             if source_root is not None and state != "passed":
                 test, line = source_test_name(source_root, case.attrib, declarations) or (None, None)
                 diagnostics.append({**record, "test": test, "line": line})
+            if public_root is not None and state in ("failed", "error") and len(diagnostics) < 25:
+                name = public_test_name(case.attrib, public_root, public_base)
+                diagnostics.append({"id": record["id"], "test": name})
         expected = {key: int(suite.attrib[key]) for key in ("tests", "failures", "errors", "skipped")}
         if (min(expected.values()) < 0 or expected["tests"] != sum(actual.values())
                 or expected["failures"] != actual["failed"] or expected["errors"] != actual["error"]
@@ -341,6 +377,8 @@ def finalize(args):
                "tested_base": sha(target["base"]), "scope": args.scope,
                "environment": "FAIL", "test": "NOT_RUN", "collection": "FAIL",
                "source": "STALE_OR_UNVERIFIED", "exit": None, "counts": None}
+    diagnostics = []
+    source_root = None
     try:
         result = read(args.private / "run.json")
         if (result["environment"] not in ("PASS", "FAIL")
@@ -350,9 +388,9 @@ def finalize(args):
         summary.update({key: result[key] for key in ("environment", "test", "exit")})
         source_root = (args.root.resolve() if target["repository"] == FORK
                        and clean(args.root, target["head"]) else None)
-        counts, cases, diagnostics = collect(args.private / "junit.xml", source_root)
-        if source_root is not None:
-            summary["diagnostics"] = diagnostics
+        public_root = args.root if target["repository"] == REPOSITORY else None
+        counts, cases, diagnostics = collect(args.private / "junit.xml", source_root,
+                                             public_root=public_root, public_base=target["base"])
         summary.update(counts=counts, collection="PASS")
         if summary["exit"] == 0 and (counts["failed"] or counts["error"]):
             summary["test"] = "FAIL"
@@ -365,6 +403,10 @@ def finalize(args):
             observed = live(target["pr"], target["ref"], repository=repository)
             if observed == {key: target[key] for key in ("head", "base")} and clean(args.root, target["head"]):
                 summary["source"] = "UNCHANGED"
+                if repository == FORK and source_root is not None:
+                    summary["diagnostics"] = diagnostics
+                if repository == REPOSITORY and diagnostics:
+                    summary["failed_cases"] = diagnostics
     except HTTPError as error:
         if rate_limited(error):
             print(
