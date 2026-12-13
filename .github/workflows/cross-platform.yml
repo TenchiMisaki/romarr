@@ -32,7 +32,7 @@ permissions:
 env:
   PIP_DISABLE_PIP_VERSION_CHECK: "1"
   PYTHONUTF8: "1"
-  ROMARR_CONSOLIDATE_MACOS: ${{ (github.repository_id == '1486459831' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.id == '1486459831' && github.head_ref == 'ci/cross-platform-pytest-coverage-clean') || (github.repository_id == '1486459831' && github.event_name == 'workflow_dispatch' && github.ref_name == 'ci/macos-4gib-upload-full-suite') }}
+  ROMARR_CONSOLIDATE_MACOS: ${{ (github.repository_id == '1486459831' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.id == '1486459831' && github.head_ref == 'ci/cross-platform-pytest-coverage-clean') || (github.repository_id == '1486459831' && github.event_name == 'workflow_dispatch' && github.ref_name == 'ci/macos-rar-rclone-coverage') }}
 
 jobs:
   scope:
@@ -284,10 +284,42 @@ jobs:
           print("Both rclone transfer tests passed with zero skips.")
           PY
 
+      - name: Install macOS RAR and rclone test tools
+        if: runner.os == 'macOS' && env.ROMARR_CONSOLIDATE_MACOS == 'true'
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+        run: |
+          brew install unar rclone
+          command -v unar
+          command -v lsar
+          command -v rclone
+          rclone version
+
+      - name: Install and verify RAR-capable 7-Zip
+        if: runner.os == 'macOS' && env.ROMARR_CONSOLIDATE_MACOS == 'true'
+        run: |
+          # The Homebrew sevenzip formula omits the RAR decoders.
+          tool_dir="$RUNNER_TEMP/romarr-sevenzip"
+          mkdir "$tool_dir"
+          archive="$tool_dir/7z2605-mac.tar.xz"
+          curl --proto '=https' --proto-redir '=https' --fail --silent --show-error --location --output "$archive" \
+            https://github.com/ip7z/7zip/releases/download/26.05/7z2605-mac.tar.xz
+          printf '%s  %s\n' 12ef6830317743cfd3f0ab1724bde43fcc270d8b6d8564f8c12c2a2b7f993570 "$archive" \
+            | shasum -a 256 -c -
+          tar -xJf "$archive" -C "$tool_dir" 7zz License.txt
+          PYTHONPATH="$GITHUB_WORKSPACE" python - "$tool_dir/7zz" <<'PYCODE'
+          import sys
+          from romarr.library import _reads_rar
+
+          if not _reads_rar(sys.argv[1]):
+              raise SystemExit("The pinned 7-Zip binary does not provide the required RAR decoders.")
+          PYCODE
+          echo "$tool_dir" >> "$GITHUB_PATH"
+
       - name: Whole suite
         if: ${{ success() || (!cancelled() && runner.os == 'Linux' && env.ROMARR_CONSOLIDATE_MACOS == 'true' && steps.platform_setup.outcome == 'success') }}
         env:
-          ROMARR_TEST_LARGE_UPLOAD: ${{ runner.os == 'macOS' && (github.repository_id == '1486459831' && github.event_name == 'workflow_dispatch' && github.ref_name == 'ci/macos-4gib-upload-full-suite') && '1' || '' }}
+          ROMARR_TEST_LARGE_UPLOAD: ${{ runner.os == 'macOS' && (github.repository_id == '1486459831' && github.event_name == 'workflow_dispatch' && github.ref_name == 'ci/macos-rar-rclone-coverage') && '1' || '' }}
         shell: bash
         run: |
           # Deselect cases that require another OS. Tests that lack an
@@ -372,7 +404,7 @@ jobs:
 
   homebrew:
     needs: scope
-    if: ${{ !cancelled() && !failure() && needs.scope.outputs.skip != 'true' && !((github.repository_id == '1486459831' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.id == '1486459831' && github.head_ref == 'ci/cross-platform-pytest-coverage-clean') || (github.repository_id == '1486459831' && github.event_name == 'workflow_dispatch' && github.ref_name == 'ci/macos-4gib-upload-full-suite')) }}
+    if: ${{ !cancelled() && !failure() && needs.scope.outputs.skip != 'true' && !((github.repository_id == '1486459831' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.id == '1486459831' && github.head_ref == 'ci/cross-platform-pytest-coverage-clean') || (github.repository_id == '1486459831' && github.event_name == 'workflow_dispatch' && github.ref_name == 'ci/macos-rar-rclone-coverage')) }}
     # The Homebrew formula is how most Mac users install ROMarr, and nothing
     # built it in CI: a broken resource or wrapper reached users with the
     # release. This installs the formula exactly as the tap publishes it and
