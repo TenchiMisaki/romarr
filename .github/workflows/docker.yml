@@ -8,6 +8,7 @@ on:
     branches: [main]
     tags: ["v*"]
   pull_request:
+    types: [opened, synchronize, reopened, labeled]
   workflow_dispatch:
 
 # A new push to a pull request cancels that pull request's older run, so a
@@ -25,9 +26,12 @@ permissions:
 
 jobs:
   test:
+    # Fork PRs use local Docker by default. Add this label for exact-head hosted proof.
+    if: >-
+      github.repository_id != '1486459831' ||
+      github.event_name != 'pull_request' ||
+      contains(github.event.pull_request.labels.*.name, 'run-docker')
     name: ${{ github.event_name == 'workflow_dispatch' && 'ROMarr test suite (manual)' || 'ROMarr test suite' }}
-    outputs:
-      skip_images: ${{ steps.image_scope.outputs.skip_images }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -168,35 +172,8 @@ jobs:
             sed '/^Diff: /d; s/^/    /' "$RUNNER_TEMP/romarr-coverage.txt"
           } >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Skip fork PR image builds for documentation and tests only
-        id: image_scope
-        if: github.repository_id == '1486459831' && github.event_name == 'pull_request'
-        shell: bash
-        env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        run: |
-          # Deletions and renames must count when a build input moves.
-          paths="$RUNNER_TEMP/docker-image-scope"
-          if ! git diff --name-only --no-renames -z "$BASE_SHA...$HEAD_SHA" -- > "$paths"; then
-            echo "Could not determine changed paths. Image builds will run."
-            exit 0
-          fi
-          if [[ ! -s "$paths" ]]; then
-            exit 0
-          fi
-          while IFS= read -r -d '' path; do
-            case "$path" in
-              README.md|CHANGELOG.md|docs/*.md|tests/*) ;;
-              *) exit 0 ;;
-            esac
-          done < "$paths"
-          echo "skip_images=true" >> "$GITHUB_OUTPUT"
-          echo "Fork PR changes only documentation or tests. Image builds are available via workflow dispatch."
-
   image:
     needs: test
-    if: needs.test.outputs.skip_images != 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -464,7 +441,6 @@ jobs:
   # than a flag. No Chromium inside: it talks to a `playwright run-server`.
   image-browser:
     needs: test
-    if: needs.test.outputs.skip_images != 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: read
