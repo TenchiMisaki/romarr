@@ -34,6 +34,9 @@ def test_restart_does_not_repeat_attempt(tmp_path, monkeypatch, ambiguous):
 
     monkeypatch.setattr(retry, "current", lambda _: True)
     monkeypatch.setattr(retry, "post_comment", post)
+    # This test exercises the receipt protocol, not Linux directory fsync.
+    synced = []
+    monkeypatch.setattr(retry, "sync_receipt_directory", synced.append)
     if ambiguous:
         with pytest.raises(OSError):
             retry.send(args, tmp_path)
@@ -41,6 +44,7 @@ def test_restart_does_not_repeat_attempt(tmp_path, monkeypatch, ambiguous):
         retry.send(args, tmp_path)
     retry.send(args, tmp_path)
     assert len(attempts) == 1
+    assert synced == [tmp_path] * (1 if ambiguous else 2)
     assert (tmp_path / "sent").exists() != ambiguous
 
 
