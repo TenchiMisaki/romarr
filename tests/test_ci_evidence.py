@@ -105,6 +105,36 @@ def test_moving_head_or_base_cannot_claim_current_pass(args, monkeypatch, change
     assert not ci.gate(args)
 
 
+@pytest.mark.parametrize("repository", [ci.REPOSITORY, ci.FORK])
+@pytest.mark.parametrize("changed", [None, "head", "base", "repository", "number"])
+def test_pr_closed_after_pin_does_not_pass_docker_gate(args, monkeypatch, changed, repository):
+    """Report closure only for the pinned PR and keep the Docker gate closed."""
+    live = ci.live
+    prepared(args, monkeypatch)
+    data = dict(number=188, state="open", head=dict(sha=HEAD),
+                base=dict(sha=BASE, repo=dict(full_name=repository, id=ci.REPOSITORY_IDS[repository])))
+    monkeypatch.setattr(ci, "live", lambda pr, ref, **kw: live(pr, ref, fetch=lambda _: data, **kw))
+    monkeypatch.setenv("GITHUB_REPOSITORY", repository)
+    monkeypatch.setenv("GITHUB_REPOSITORY_ID", str(ci.REPOSITORY_IDS[repository]))
+    ci.pin(args)
+
+    data["state"] = "closed"
+    if changed in ("head", "base"):
+        data[changed]["sha"] = "c" * 40
+    elif changed == "repository":
+        data["base"]["repo"]["full_name"] = "fork/romarr"
+    elif changed == "number":
+        data["number"] += 1
+    with pytest.raises(ValueError):
+        ci.pin(args)
+
+    ci.finalize(args)
+    summary = ci.read(args.public / "summary.json")
+    assert summary["test"] == summary["collection"] == "PASS"
+    assert summary["source"] == ("STALE_OR_UNVERIFIED" if changed else "PR_CLOSED_DURING_RUN")
+    assert not ci.gate(args)
+
+
 def test_metadata_unavailable_is_unverified(args, monkeypatch):
     prepared(args, monkeypatch)
     def unavailable(*a, **kw):
