@@ -39,6 +39,7 @@ work="$(mktemp -d)"
 trap 'rm -rf -- "$work"' EXIT
 
 fetch() {  # url sha256 dest
+  printf "Downloading %s\n" "$1"
   curl --fail --silent --show-error --location --retry 4 --output "$3" "$1"
   echo "$2  $3" | sha256sum --check --quiet || { echo "Hash mismatch for $1" >&2; exit 1; }
 }
@@ -54,7 +55,7 @@ for abi in arm64-v8a x86_64; do
   if ls "$out"/pydantic_core-"$pydantic_core"-cp313-cp313-android_"$api"_"${abi//-/_}".whl >/dev/null 2>&1; then
     echo "pydantic-core $pydantic_core for $abi is already built"; continue
   fi
-  fetch "https://repo1.maven.org/maven2/com/chaquo/python/target/$chaquopy_target/target-$chaquopy_target-$abi.zip" \
+  fetch "https://repo.maven.apache.org/maven2/com/chaquo/python/target/$chaquopy_target/target-$chaquopy_target-$abi.zip" \
     "${target_sha256[$abi]}" "$work/target-$abi.zip"
   mkdir -p "$work/python-$abi"
   unzip -q -j "$work/target-$abi.zip" "jniLibs/$abi/libpython3.13.so" -d "$work/python-$abi"
