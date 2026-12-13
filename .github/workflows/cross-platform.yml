@@ -32,7 +32,7 @@ permissions:
 env:
   PIP_DISABLE_PIP_VERSION_CHECK: "1"
   PYTHONUTF8: "1"
-  ROMARR_CONSOLIDATE_MACOS: ${{ (github.repository_id == '1486459831' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.id == '1486459831' && github.head_ref == 'ci/cross-platform-pytest-coverage-clean') || (github.repository_id == '1486459831' && github.event_name == 'workflow_dispatch' && github.ref_name == 'ci/macos-parallel-rar-rclone') }}
+  ROMARR_CONSOLIDATE_MACOS: ${{ (github.repository_id == '1486459831' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.id == '1486459831' && github.head_ref == 'ci/cross-platform-pytest-coverage-clean') || (github.repository_id == '1486459831' && github.event_name == 'workflow_dispatch' && github.ref_name == 'ci/macos-parallel-integration-igir') }}
 
 jobs:
   scope:
@@ -287,7 +287,7 @@ jobs:
       - name: Whole suite
         if: ${{ success() || (!cancelled() && runner.os == 'Linux' && env.ROMARR_CONSOLIDATE_MACOS == 'true' && steps.platform_setup.outcome == 'success') }}
         env:
-          ROMARR_TEST_LARGE_UPLOAD: ${{ runner.os == 'macOS' && (github.repository_id == '1486459831' && github.event_name == 'workflow_dispatch' && github.ref_name == 'ci/macos-parallel-rar-rclone') && '1' || '' }}
+          ROMARR_TEST_LARGE_UPLOAD: ${{ runner.os == 'macOS' && (github.repository_id == '1486459831' && github.event_name == 'workflow_dispatch' && github.ref_name == 'ci/macos-parallel-integration-igir') && '1' || '' }}
         shell: bash
         run: |
           # Deselect cases that require another OS. Tests that lack an
@@ -334,6 +334,7 @@ jobs:
               --deselect=tests/test_split_rar_sets.py::test_a_one_part_numbered_file_opens_directly_with_either_tool
               --deselect=tests/test_handheld_deploy.py::test_rclone_preserves_device_saves_in_nested_folders_without_templates
               --deselect=tests/test_save_deploy_integration.py::test_deploy_preserves_the_save_selected_and_backed_up_by_save_sync
+              --deselect=tests/test_arcade_rebuild.py::test_real_igir_split_to_nonmerged_and_back
             )
           fi
           python scripts/run_platform_suite.py "${os_deselections[@]}"
@@ -358,9 +359,9 @@ jobs:
         run: brew test local/romarr/romarr
 
   macos-archive-transfer-proofs:
-    name: RAR and rclone on macOS
+    name: macOS integration tests
     needs: scope
-    if: ${{ !cancelled() && !failure() && needs.scope.outputs.skip != 'true' && github.repository_id == '1486459831' && github.event_name == 'workflow_dispatch' && github.ref_name == 'ci/macos-parallel-rar-rclone' }}
+    if: ${{ !cancelled() && !failure() && needs.scope.outputs.skip != 'true' && github.repository_id == '1486459831' && github.event_name == 'workflow_dispatch' && github.ref_name == 'ci/macos-parallel-integration-igir' }}
     runs-on: macos-latest
     timeout-minutes: 20
     steps:
@@ -468,6 +469,40 @@ jobs:
           print("Both rclone transfer tests passed with zero skips.")
           PY
 
+      - name: Install pinned Igir 5.8.1 for ARM64
+        shell: bash
+        run: |
+          test "$RUNNER_ARCH" = ARM64
+          tool_dir="$RUNNER_TEMP/romarr-igir"
+          mkdir "$tool_dir"
+          archive="$tool_dir/igir-5.8.1-macOS-arm64.tar.gz"
+          curl --proto '=https' --proto-redir '=https' --fail --silent --show-error --location --output "$archive" \
+            https://github.com/emmercm/igir/releases/download/v5.8.1/igir-5.8.1-macOS-arm64.tar.gz
+          printf '%s  %s\n' c2dec933f24f280ea864d19efe7ad969822098704b9a7c15c22cd07fb6aa0b62 "$archive" \
+            | shasum -a 256 -c -
+          tar -xzf "$archive" -C "$tool_dir" igir
+          test -x "$tool_dir/igir"
+          echo "$tool_dir" >> "$GITHUB_PATH"
+
+      - name: Require the real Igir round-trip test to pass
+        shell: bash
+        env:
+          ROMARR_REQUIRE_REAL_IGIR_FIXTURE: "1"
+        run: |
+          report="$RUNNER_TEMP/macos-igir.xml"
+          python -m pytest -q --junitxml="$report" \
+            tests/test_arcade_rebuild.py::test_real_igir_split_to_nonmerged_and_back
+          python -I - "$report" <<'PY'
+          import sys
+          from xml.etree import ElementTree
+
+          cases = ElementTree.parse(sys.argv[1]).findall(".//testcase")
+          if (len(cases) != 1 or cases[0].get("name") != "test_real_igir_split_to_nonmerged_and_back"
+                  or any(cases[0].find(result) is not None for result in ("failure", "error", "skipped"))):
+              raise SystemExit("Expected one passing real Igir round-trip test.")
+          print("Real Igir round-trip passed with zero skips.")
+          PY
+
   plugins-boot:
     needs: scope
     if: ${{ !cancelled() && !failure() && needs.scope.outputs.skip != 'true' }}
@@ -496,7 +531,7 @@ jobs:
 
   homebrew:
     needs: scope
-    if: ${{ !cancelled() && !failure() && needs.scope.outputs.skip != 'true' && !((github.repository_id == '1486459831' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.id == '1486459831' && github.head_ref == 'ci/cross-platform-pytest-coverage-clean') || (github.repository_id == '1486459831' && github.event_name == 'workflow_dispatch' && github.ref_name == 'ci/macos-parallel-rar-rclone')) }}
+    if: ${{ !cancelled() && !failure() && needs.scope.outputs.skip != 'true' && !((github.repository_id == '1486459831' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.id == '1486459831' && github.head_ref == 'ci/cross-platform-pytest-coverage-clean') || (github.repository_id == '1486459831' && github.event_name == 'workflow_dispatch' && github.ref_name == 'ci/macos-parallel-integration-igir')) }}
     # The Homebrew formula is how most Mac users install ROMarr, and nothing
     # built it in CI: a broken resource or wrapper reached users with the
     # release. This installs the formula exactly as the tap publishes it and
