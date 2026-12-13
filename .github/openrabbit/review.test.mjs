@@ -240,6 +240,38 @@ test('an expired hold allows one exact-head review and its receipt prevents dupl
   assert.equal(state.published.length, 1);
 });
 
+test('a trusted final dispatch permits one additional review of the same head', async () => {
+  const { state, env, invoke } = fixture();
+  assert.match(await invoke(), /OpenRabbit reviewed/);
+  env.GITHUB_EVENT_NAME = 'workflow_dispatch';
+  env.GITHUB_REF = 'refs/heads/main';
+  env.OPENRABBIT_FINAL_REVIEW = 'true';
+  assert.equal(await invoke('check'), null);
+  assert.match(await invoke(), /OpenRabbit reviewed/);
+  assert.equal(state.published[1].body, marker + '<!-- romarr-openrabbit-phase:final -->\nReview');
+  assert.equal(state.published[1].commit_id, head);
+  assert.match(await invoke(), /already reviewed/);
+  assert.equal(state.providerCalls, 2);
+  assert.equal(state.published.length, 2);
+});
+
+test('a final dispatch needs an initial exact-head review and trusted ref', async () => {
+  const { state, env, invoke } = fixture();
+  env.GITHUB_EVENT_NAME = 'workflow_dispatch';
+  env.GITHUB_REF = 'refs/heads/main';
+  env.OPENRABBIT_FINAL_REVIEW = 'true';
+  state.published.push({
+    body: marker + 'Review',
+    commit_id: 'a'.repeat(40),
+    state: 'COMMENTED',
+    user: { login: 'github-actions[bot]' },
+  });
+  assert.match(await invoke('check'), /requires an initial review/);
+  env.GITHUB_REF = 'refs/heads/topic';
+  await assert.rejects(invoke('check'), /manual dispatch on main/);
+  assert.equal(state.providerCalls, 0);
+});
+
 test('a ready event with no previous review can start the first pass', async () => {
   const { env, invoke } = fixture();
   env.OPENRABBIT_FIRST_REVIEW = 'true';
