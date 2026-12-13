@@ -70,7 +70,9 @@ def _move_no_replace(source, destination, *, source_dir_fd=None, destination_dir
         # Its AT_FDCWD is -2, not Linux's -100.
         import ctypes
         libc = ctypes.CDLL(None, use_errno=True)
-        fn = libc.renameatx_np
+        fn = getattr(libc, "renameatx_np", None)
+        if fn is None:
+            raise ValueError("Secure non-overwriting moves are unavailable on this platform")
         fn.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
         fn.restype = ctypes.c_int
         result = fn(source_dir_fd if source_dir_fd is not None else -2, os.fsencode(source),
