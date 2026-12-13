@@ -32,7 +32,8 @@ permissions:
 env:
   PIP_DISABLE_PIP_VERSION_CHECK: "1"
   PYTHONUTF8: "1"
-  ROMARR_CONSOLIDATE_MACOS: ${{ (github.repository_id == '1486459831' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.id == '1486459831' && github.head_ref == 'ci/cross-platform-pytest-coverage-clean') || (github.repository_id == '1486459831' && github.event_name == 'workflow_dispatch' && github.ref_name == 'ci/macos-parallel-integration-igir') }}
+  ROMARR_PARALLEL_PLATFORM_INTEGRATION: ${{ github.repository_id == '1486459831' && github.event_name == 'workflow_dispatch' && github.ref_name == 'ci/parallel-platform-integration-all' }}
+  ROMARR_CONSOLIDATE_MACOS: ${{ (github.repository_id == '1486459831' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.id == '1486459831' && github.head_ref == 'ci/cross-platform-pytest-coverage-clean') || (github.repository_id == '1486459831' && github.event_name == 'workflow_dispatch' && github.ref_name == 'ci/parallel-platform-integration-all') }}
 
 jobs:
   scope:
@@ -255,7 +256,7 @@ jobs:
           PY
 
       - name: Require both real rclone transfers to pass
-        if: ${{ !cancelled() && runner.os == 'Linux' && env.ROMARR_CONSOLIDATE_MACOS == 'true' }}
+        if: ${{ !cancelled() && runner.os == 'Linux' && env.ROMARR_CONSOLIDATE_MACOS == 'true' && env.ROMARR_PARALLEL_PLATFORM_INTEGRATION != 'true' }}
         run: |
           report="$RUNNER_TEMP/macos-rclone.xml"
           status=0
@@ -287,7 +288,7 @@ jobs:
       - name: Whole suite
         if: ${{ success() || (!cancelled() && runner.os == 'Linux' && env.ROMARR_CONSOLIDATE_MACOS == 'true' && steps.platform_setup.outcome == 'success') }}
         env:
-          ROMARR_TEST_LARGE_UPLOAD: ${{ runner.os == 'macOS' && (github.repository_id == '1486459831' && github.event_name == 'workflow_dispatch' && github.ref_name == 'ci/macos-parallel-integration-igir') && '1' || '' }}
+          ROMARR_TEST_LARGE_UPLOAD: ${{ runner.os == 'macOS' && (github.repository_id == '1486459831' && github.event_name == 'workflow_dispatch' && github.ref_name == 'ci/parallel-platform-integration-all') && '1' || '' }}
         shell: bash
         run: |
           # Deselect cases that require another OS. Tests that lack an
@@ -340,6 +341,14 @@ jobs:
               --deselect=tests/test_manual_upload.py::test_browser_resumes_after_committed_response_is_lost
             )
           fi
+          if [[ "$RUNNER_OS" != macOS && "$ROMARR_PARALLEL_PLATFORM_INTEGRATION" == true ]]; then
+            os_deselections+=(
+              --deselect=tests/test_handheld_deploy.py::test_rclone_preserves_device_saves_in_nested_folders_without_templates
+              --deselect=tests/test_save_deploy_integration.py::test_deploy_preserves_the_save_selected_and_backed_up_by_save_sync
+              --deselect=tests/test_manual_upload.py::test_browser_resumes_after_committed_response_is_lost
+              --deselect=tests/test_conversion_page.py::test_ps1_conversion_preview_run_history_and_confirmed_cleanup
+            )
+          fi
           python scripts/run_platform_suite.py "${os_deselections[@]}"
 
       - name: Install the formula from a local tap
@@ -364,7 +373,7 @@ jobs:
   macos-archive-transfer-proofs:
     name: macOS integration tests
     needs: scope
-    if: ${{ !cancelled() && !failure() && needs.scope.outputs.skip != 'true' && github.repository_id == '1486459831' && github.event_name == 'workflow_dispatch' && github.ref_name == 'ci/macos-parallel-integration-igir' }}
+    if: ${{ !cancelled() && !failure() && needs.scope.outputs.skip != 'true' && github.repository_id == '1486459831' && github.event_name == 'workflow_dispatch' && github.ref_name == 'ci/parallel-platform-integration-all' }}
     runs-on: macos-latest
     timeout-minutes: 20
     steps:
@@ -532,7 +541,7 @@ jobs:
   plugins-boot:
     needs: scope
     if: ${{ !cancelled() && !failure() && needs.scope.outputs.skip != 'true' }}
-    name: plugins on ${{ matrix.os }}
+    name: ${{ (github.repository_id == '1486459831' && github.event_name == 'workflow_dispatch' && github.ref_name == 'ci/parallel-platform-integration-all') && (matrix.os == 'windows-latest' && 'Windows integration tests' || 'Ubuntu integration tests') || format('plugins on {0}', matrix.os) }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     strategy:
@@ -555,9 +564,80 @@ jobs:
         shell: bash
         run: python scripts/prove_platform.py --plugins
 
+      - name: Install pinned Windows rclone
+        if: ${{ runner.os == 'Windows' && github.repository_id == '1486459831' && github.event_name == 'workflow_dispatch' && github.ref_name == 'ci/parallel-platform-integration-all' }}
+        shell: pwsh
+        run: |
+          $archive = Join-Path $env:RUNNER_TEMP 'rclone-v1.76.1-windows-amd64.zip'
+          $toolDir = Join-Path $env:RUNNER_TEMP 'romarr-rclone'
+          Invoke-WebRequest -Uri 'https://github.com/rclone/rclone/releases/download/v1.76.1/rclone-v1.76.1-windows-amd64.zip' -OutFile $archive
+          $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $archive).Hash
+          if ($hash -ne 'dd427474e0cdb8bf1461c742340c893f153ec7bede92e5c1c80659248ec1dfa8') {
+            throw 'rclone archive checksum mismatch'
+          }
+          Expand-Archive -LiteralPath $archive -DestinationPath $toolDir
+          $bin = Join-Path $toolDir 'rclone-v1.76.1-windows-amd64'
+          & (Join-Path $bin 'rclone.exe') version
+          if ($LASTEXITCODE -ne 0) { throw 'rclone version check failed' }
+          Add-Content -LiteralPath $env:GITHUB_PATH -Value $bin -Encoding utf8
+
+      - name: Install pinned Linux rclone
+        if: ${{ runner.os == 'Linux' && github.repository_id == '1486459831' && github.event_name == 'workflow_dispatch' && github.ref_name == 'ci/parallel-platform-integration-all' }}
+        shell: bash
+        run: |
+          archive="$RUNNER_TEMP/rclone-v1.76.1-linux-amd64.zip"
+          tool_dir="$RUNNER_TEMP/romarr-rclone"
+          mkdir "$tool_dir"
+          curl --proto '=https' --proto-redir '=https' --fail --silent --show-error --location --output "$archive" \
+            https://github.com/rclone/rclone/releases/download/v1.76.1/rclone-v1.76.1-linux-amd64.zip
+          printf '%s  %s\n' 76e009a1d5d9325eeec3f9e0f6140c48f7b06a8cc66cec4d8ce8f1024ffa6c31 "$archive" | sha256sum -c -
+          unzip -q "$archive" 'rclone-v1.76.1-linux-amd64/rclone' -d "$tool_dir"
+          bin="$tool_dir/rclone-v1.76.1-linux-amd64"
+          "$bin/rclone" version
+          echo "$bin" >> "$GITHUB_PATH"
+
+      - name: Install locked Playwright and Chromium
+        if: ${{ github.repository_id == '1486459831' && github.event_name == 'workflow_dispatch' && github.ref_name == 'ci/parallel-platform-integration-all' }}
+        shell: bash
+        run: |
+          python -m pip install --require-hashes --only-binary=:all: -r locks/browser-ci.txt
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            python -m playwright install --with-deps chromium
+          else
+            python -m playwright install chromium
+          fi
+
+      - name: Require rclone and browser cases to pass without skips
+        if: ${{ github.repository_id == '1486459831' && github.event_name == 'workflow_dispatch' && github.ref_name == 'ci/parallel-platform-integration-all' }}
+        shell: bash
+        run: |
+          report="$RUNNER_TEMP/platform-integration.xml"
+          python -m pytest -v --junitxml="$report" \
+            tests/test_handheld_deploy.py::test_rclone_preserves_device_saves_in_nested_folders_without_templates \
+            tests/test_save_deploy_integration.py::test_deploy_preserves_the_save_selected_and_backed_up_by_save_sync \
+            tests/test_manual_upload.py::test_browser_resumes_after_committed_response_is_lost \
+            tests/test_conversion_page.py::test_ps1_conversion_preview_run_history_and_confirmed_cleanup
+          python - "$report" <<'PY'
+          import sys
+          from xml.etree import ElementTree
+
+          expected = {
+              "test_rclone_preserves_device_saves_in_nested_folders_without_templates",
+              "test_deploy_preserves_the_save_selected_and_backed_up_by_save_sync",
+              "test_browser_resumes_after_committed_response_is_lost",
+              "test_ps1_conversion_preview_run_history_and_confirmed_cleanup",
+          }
+          cases = ElementTree.parse(sys.argv[1]).findall(".//testcase")
+          if (len(cases) != len(expected) or {case.get("name") for case in cases} != expected
+                  or any(case.find(result) is not None for case in cases
+                         for result in ("failure", "error", "skipped"))):
+              raise SystemExit("Expected all four platform integration tests to pass without skips.")
+          print("All four platform integration tests passed with zero skips.")
+          PY
+
   homebrew:
     needs: scope
-    if: ${{ !cancelled() && !failure() && needs.scope.outputs.skip != 'true' && !((github.repository_id == '1486459831' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.id == '1486459831' && github.head_ref == 'ci/cross-platform-pytest-coverage-clean') || (github.repository_id == '1486459831' && github.event_name == 'workflow_dispatch' && github.ref_name == 'ci/macos-parallel-integration-igir')) }}
+    if: ${{ !cancelled() && !failure() && needs.scope.outputs.skip != 'true' && !((github.repository_id == '1486459831' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.id == '1486459831' && github.head_ref == 'ci/cross-platform-pytest-coverage-clean') || (github.repository_id == '1486459831' && github.event_name == 'workflow_dispatch' && github.ref_name == 'ci/parallel-platform-integration-all')) }}
     # The Homebrew formula is how most Mac users install ROMarr, and nothing
     # built it in CI: a broken resource or wrapper reached users with the
     # release. This installs the formula exactly as the tap publishes it and
