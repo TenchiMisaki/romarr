@@ -1,0 +1,42 @@
+name: macOS 4 GiB upload proof
+on:
+  push:
+    branches: [ci/macos-4gib-upload-proof]
+permissions:
+  contents: read
+jobs:
+  proof:
+    if: github.repository_id == '1486459831'
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 6f93bd4bf608fa2f8a045163e0a3b058d83dac29
+          persist-credentials: false
+      - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
+        with:
+          python-version: "3.13"
+      - name: Install locked CI dependencies
+        run: 'python -m pip install --require-hashes --only-binary=:all: --no-binary=rom-hub -r locks/ci.txt'
+      - name: Require the isolated 4 GiB upload test to pass
+        env:
+          ROMARR_TEST_LARGE_UPLOAD: "1"
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD)" = 6f93bd4bf608fa2f8a045163e0a3b058d83dac29
+          python -c 'import os, shutil; free = shutil.disk_usage(os.environ["RUNNER_TEMP"]).free; print(f"Free bytes: {free}"); assert free >= 6 * 1024**3, "Need 6 GiB free for the isolated upload proof"'
+          report="$RUNNER_TEMP/romarr-4gib-proof.xml"
+          python -m pytest -v --durations=1 --junitxml="$report" \
+            --basetemp="$RUNNER_TEMP/romarr-4gib-fixture" \
+            tests/test_manual_upload.py::test_four_gib_upload_resumes_and_preserves_exact_bytes
+          python -I - "$report" <<'PY'
+          import sys
+          from xml.etree import ElementTree
+
+          cases = ElementTree.parse(sys.argv[1]).findall(".//testcase")
+          if (len(cases) != 1 or cases[0].get("name") != "test_four_gib_upload_resumes_and_preserves_exact_bytes"
+                  or any(cases[0].find(result) is not None for result in ("failure", "error", "skipped"))):
+              raise SystemExit("Expected the 4 GiB upload test to pass without skips.")
+          print(f"4 GiB upload proof passed with zero skips in {cases[0].get('time')} seconds.")
+          PY
