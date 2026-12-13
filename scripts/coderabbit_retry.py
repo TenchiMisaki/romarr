@@ -111,7 +111,12 @@ def receipt(path, message):
         output.write(message + "\n")
         output.flush()
         os.fsync(output.fileno())
-    directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+    sync_receipt_directory(path.parent)
+
+
+def sync_receipt_directory(path):
+    """Durably persist the directory entry on the Linux retry host."""
+    directory = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
     try:
         os.fsync(directory)
     finally:
