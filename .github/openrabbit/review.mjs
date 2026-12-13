@@ -128,6 +128,7 @@ export async function run({ mode, env, fetch, review }) {
 
   const firstReview = env.OPENRABBIT_FIRST_REVIEW === 'true';
   const finalReview = env.OPENRABBIT_FINAL_REVIEW === 'true';
+  // GITHUB_REF binds the dispatch to the trusted workflow on main; getCurrentPull checks the PR base.
   if (finalReview && (firstReview || env.GITHUB_EVENT_NAME !== 'workflow_dispatch' ||
       env.GITHUB_REF !== 'refs/heads/main')) {
     throw new Error('Final OpenRabbit reviews require a manual dispatch on main.');

@@ -1,6 +1,7 @@
 name: Queue OpenRabbit review
 
 on:
+  # Run from the default branch and use PR CI metadata without checking out PR code.
   workflow_run:
     workflows: [Every platform]
     types: [requested]
@@ -23,6 +24,8 @@ jobs:
       - name: Dispatch review for the current pull request head
         env:
           GH_TOKEN: ${{ github.token }}
+          REVIEW_REPOSITORY: ${{ github.repository }}
+          REVIEW_REPOSITORY_ID: ${{ github.repository_id }}
           REVIEW_SHA: ${{ github.event.workflow_run.head_sha }}
         run: |
           [[ "$REVIEW_SHA" =~ ^[0-9a-f]{40}$ ]] || exit 1
@@ -31,20 +34,20 @@ jobs:
             | if length == 1 then .[0].number else empty end
           ' "$GITHUB_EVENT_PATH")
           if [[ -z "$pull_number" ]]; then
-            echo "No unambiguous pull request association. Skipping review dispatch."
+            echo "::warning::No unambiguous pull request association. Skipping review dispatch."
             exit 0
           fi
           [[ "$pull_number" =~ ^[1-9][0-9]*$ ]] || exit 1
 
-          pr=$(gh api "repos/TenchiMisaki/romarr/pulls/$pull_number")
-          if ! jq -e --arg head "$REVIEW_SHA" '
+          pr=$(gh api "repos/$REVIEW_REPOSITORY/pulls/$pull_number")
+          if ! jq -e --arg head "$REVIEW_SHA" --argjson repo "$REVIEW_REPOSITORY_ID" '
             .state == "open" and .draft == false and .head.sha == $head
-            and .head.repo.id == 1486459831 and .base.repo.id == 1486459831
+            and .head.repo.id == $repo and .base.repo.id == $repo
             and .base.ref == "main"
           ' <<< "$pr" > /dev/null; then
             echo "Pull request is no longer eligible for this review."
             exit 0
           fi
 
-          gh workflow run pr_agent.yml --repo TenchiMisaki/romarr --ref main \
+          gh workflow run pr_agent.yml --repo "$REVIEW_REPOSITORY" --ref main \
             -f "pull_number=$pull_number" -f "head_sha=$REVIEW_SHA"
