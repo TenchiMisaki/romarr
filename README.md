@@ -16,6 +16,11 @@ Find games, verify ROMs, and import them into your library.
 [![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/BlizzHacker/romarr/badge)](https://scorecard.dev/viewer/?uri=github.com/BlizzHacker/romarr)
 [![Discord](https://img.shields.io/badge/Discord-Join_ROMarr-5865F2?logo=discord&logoColor=white)](https://discord.gg/ywNFceuAd)
 
+[![iOS & macOS TestFlight Beta](https://img.shields.io/badge/iOS_%26_macOS-Join_TestFlight_Beta-0D96F6?style=for-the-badge&logo=apple&logoColor=white)](#apple-apps)
+[![Android Google Play Beta](https://img.shields.io/badge/Android-Join_Google_Play_Beta-3DDC84?style=for-the-badge&logo=googleplay&logoColor=white)](https://groups.google.com/g/romarr-testers)
+[![Windows Microsoft Store](https://img.shields.io/badge/Windows-Microsoft_Store-0078D6?style=for-the-badge&logo=windows&logoColor=white)](https://apps.microsoft.com/search?query=ROMarr)
+[![Android APK](https://img.shields.io/badge/Android-Download_APK-2EA043?style=for-the-badge&logo=android&logoColor=white)](https://github.com/BlizzHacker/romarr/releases/latest)
+
 **If ROMarr saves you time, [give it a ⭐ on GitHub](https://github.com/BlizzHacker/romarr/stargazers).** Stars are how other self-hosters find it.
 
 ![ROMarr tour: Games, Interactive Search, Wanted, Plugins and Friends](docs/img/tour/tour.gif)
@@ -48,13 +53,13 @@ bash -c "$(curl -fsSL https://raw.githubusercontent.com/BlizzHacker/romarr/main/
 
 | Platform | Install |
 |---|---|
-| **Windows 10/11** | `winget install MoveWeight.ROMarr`, or the [ZIP / MSIX](https://github.com/BlizzHacker/romarr/releases/latest) |
-| **iPhone, iPad & Mac** | [Native client build and distribution guide](#apple-apps) |
+| **Windows 10/11** | [Microsoft Store](https://apps.microsoft.com/search?query=ROMarr), `winget install MoveWeight.ROMarr`, or the [ZIP / MSIX](https://github.com/BlizzHacker/romarr/releases/latest) (Standalone + Remote) |
+| **iPhone, iPad & Mac** | [iOS & macOS TestFlight Beta](#apple-apps) — 100% Standalone (embedded Python 3.13 + ROM Hub) or Remote Controller; join via [Discord](https://discord.gg/ywNFceuAd) |
 | **macOS & Linux** (Homebrew) | `brew install blizzhacker/romarr/romarr` |
-| **Android** phones, tablets, handhelds | [APK from the latest release](https://github.com/BlizzHacker/romarr/releases/latest) or the Google Play beta: [join the testers group](https://groups.google.com/g/romarr-testers), then [opt in](https://play.google.com/apps/testing/org.romarr.android) |
+| **Android** phones, tablets, handhelds | Signed `ROMarr-<version>-android.apk` from the [latest release](https://github.com/BlizzHacker/romarr/releases/latest) *(note: `romarr_<version>_any.apk` is for Asustor NAS, not Android)*, or the Google Play closed beta: first [join the testers group](https://groups.google.com/g/romarr-testers) with the Google account signed into Play Store, then [opt in](https://play.google.com/apps/testing/org.romarr.android) *(Google Play returns 404 until you join the group first)* |
 | **Unraid** | Apps → search **ROMarr** ([listing](https://ca.unraid.net/apps/romarr-04jslct0riva81?q=romarr)) |
 | **TrueNAS SCALE** | Apps → Discover → **ROMarr** (Community train) |
-| **Synology, QNAP, Asustor** | `.spk`, `.qpkg` and `.apk` packages on the [latest release](https://github.com/BlizzHacker/romarr/releases/latest); [NAS guide](docs/NAS.md) |
+| **Synology, QNAP, Asustor** | `.spk` (Synology), `.qpkg` (QNAP) and `romarr_<version>_any.apk` (Asustor NAS — not Android) on the [latest release](https://github.com/BlizzHacker/romarr/releases/latest); [NAS guide](docs/NAS.md) |
 | **qBittorrent only** (standalone) | If a full server is a bit much, install the [ROMarr qBittorrent Plugin](https://github.com/BlizzHacker/romarr-qbittorrent-plugin) directly in qBittorrent (`Search → Search plugins → Install a new one → Web link`: `https://raw.githubusercontent.com/BlizzHacker/romarr-qbittorrent-plugin/main/romarr_games.py`) |
 
 More choices, Docker Compose and first-run steps are under [Install](#install) below.
