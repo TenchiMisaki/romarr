@@ -32,6 +32,7 @@ permissions:
 env:
   PIP_DISABLE_PIP_VERSION_CHECK: "1"
   PYTHONUTF8: "1"
+  ROMARR_CONSOLIDATE_MACOS: ${{ github.repository_id == '1486459831' && github.event_name == 'pull_request' && github.event.pull_request.number == 78 }}
 
 jobs:
   scope:
@@ -76,7 +77,7 @@ jobs:
     needs: scope
     if: ${{ !cancelled() && !failure() && needs.scope.outputs.skip != 'true' }}
     name: ${{ matrix.os }} / py${{ matrix.python }}
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ matrix.os == 'macos-latest' && (github.repository_id == '1486459831' && github.event_name == 'pull_request' && github.event.pull_request.number == 78) && 'macos-26' || matrix.os }}
     timeout-minutes: 60
     strategy:
       fail-fast: false
@@ -206,6 +207,146 @@ jobs:
           fi
           python scripts/run_platform_suite.py "${os_deselections[@]}"
 
+      - name: Install RAR and rclone tools
+        if: ${{ !cancelled() && runner.os == 'macOS' && env.ROMARR_CONSOLIDATE_MACOS == 'true' }}
+        run: |
+          brew install unar rclone
+          command -v unar
+          command -v lsar
+          command -v rclone
+          rclone version
+
+      - name: Require both offline fixture cases to pass
+        if: ${{ !cancelled() && runner.os == 'macOS' && env.ROMARR_CONSOLIDATE_MACOS == 'true' }}
+        run: |
+          report="$RUNNER_TEMP/archive-org.xml"
+          test_case=tests/test_ia_plugin.py::test_authenticated_set_search_plan_and_download
+          status=0
+          ROMARR_ARCHIVE_ORG_PLUGIN_SOURCE="$RUNNER_TEMP/archive-org-proof" \
+            python -m pytest -q --junitxml="$report" "$test_case" \
+            >"$RUNNER_TEMP/archive-org.log" 2>&1 || status=$?
+          if (( status != 0 )); then
+            echo "::error::pytest exit code $status for $test_case."
+            exit "$status"
+          fi
+          python -I - "$report" <<'PY'
+          import sys
+          from xml.etree import ElementTree
+
+          expected = {
+              "test_authenticated_set_search_plan_and_download[False]",
+              "test_authenticated_set_search_plan_and_download[True]",
+          }
+          cases = ElementTree.parse(sys.argv[1]).findall(".//testcase")
+          if (len(cases) != len(expected) or {case.get("name") for case in cases} != expected
+              or any(case.find(result) is not None
+                     for case in cases for result in ("failure", "error", "skipped"))):
+              raise SystemExit("Expected both offline Archive.org fixture cases to run and pass.")
+          print("Both offline Archive.org fixture cases passed with zero skips.")
+          PY
+
+      - name: Install and verify RAR-capable 7-Zip
+        if: ${{ !cancelled() && runner.os == 'macOS' && env.ROMARR_CONSOLIDATE_MACOS == 'true' }}
+        run: |
+          # The Homebrew sevenzip formula omits the RAR decoders.
+          tool_dir="$RUNNER_TEMP/romarr-sevenzip"
+          mkdir "$tool_dir"
+          archive="$tool_dir/7z2605-mac.tar.xz"
+          curl --proto '=https' --proto-redir '=https' --fail --silent --show-error --location --output "$archive" \
+            https://github.com/ip7z/7zip/releases/download/26.05/7z2605-mac.tar.xz
+          printf '%s  %s\n' 12ef6830317743cfd3f0ab1724bde43fcc270d8b6d8564f8c12c2a2b7f993570 "$archive" \
+            | shasum -a 256 -c -
+          tar -xJf "$archive" -C "$tool_dir" 7zz License.txt
+          PYTHONPATH="$GITHUB_WORKSPACE" python - "$tool_dir/7zz" <<'PYCODE'
+          import sys
+          from romarr.library import _reads_rar
+
+          if not _reads_rar(sys.argv[1]):
+              raise SystemExit("The pinned 7-Zip binary does not provide the required RAR decoders.")
+          PYCODE
+          echo "$tool_dir" >> "$GITHUB_PATH"
+
+      - name: Require the RAR extraction and import cases to pass
+        if: ${{ !cancelled() && runner.os == 'macOS' && env.ROMARR_CONSOLIDATE_MACOS == 'true' }}
+        run: |
+          report="$RUNNER_TEMP/macos-rar.xml"
+          status=0
+          python -m pytest -q --junitxml="$report" \
+            tests/test_decompress_engines.py::test_a_real_split_rar_set_extracts_with_7zip \
+            tests/test_split_rar_sets.py::test_split_set_imports_the_whole_disc \
+            tests/test_split_rar_sets.py::test_missing_last_volume_fails_instead_of_importing_a_short_image \
+            tests/test_split_rar_sets.py::test_bracketed_member_name_is_matched_literally \
+            tests/test_split_rar_sets.py::test_single_rar_download_uses_the_rar_tool \
+            tests/test_split_rar_sets.py::test_a_one_part_numbered_set_opens_with_either_tool \
+            tests/test_split_rar_sets.py::test_a_one_part_numbered_file_opens_directly_with_either_tool \
+            >"$RUNNER_TEMP/macos-rar.log" 2>&1 || status=$?
+          if (( status != 0 )); then
+            echo "::error::pytest exit code $status in the RAR extraction and import tests."
+            exit "$status"
+          fi
+          python -I - "$report" <<'PY'
+          import sys
+          from xml.etree import ElementTree
+
+          cases = ElementTree.parse(sys.argv[1]).findall(".//testcase")
+          skipped = sum(case.find("skipped") is not None for case in cases)
+          unsuccessful = sum(case.find("failure") is not None or case.find("error") is not None
+                             for case in cases)
+          if len(cases) != 21 or skipped or unsuccessful:
+              raise SystemExit(f"Expected 21 passing RAR cases. Collected: {len(cases)}, "
+                               f"skipped: {skipped}, failed or errored: {unsuccessful}.")
+          print("All 21 RAR cases passed.")
+          PY
+
+      - name: Require both real rclone transfers to pass
+        if: ${{ !cancelled() && runner.os == 'macOS' && env.ROMARR_CONSOLIDATE_MACOS == 'true' }}
+        run: |
+          report="$RUNNER_TEMP/macos-rclone.xml"
+          status=0
+          python -m pytest -q --junitxml="$report" \
+            tests/test_handheld_deploy.py::test_rclone_preserves_device_saves_in_nested_folders_without_templates \
+            tests/test_save_deploy_integration.py::test_deploy_preserves_the_save_selected_and_backed_up_by_save_sync \
+            >"$RUNNER_TEMP/macos-rclone.log" 2>&1 || status=$?
+          if (( status != 0 )); then
+            echo "::error::pytest exit code $status in the macOS rclone transfer tests."
+            cat "$RUNNER_TEMP/macos-rclone.log" || echo "::warning::Could not read the pytest log."
+            exit "$status"
+          fi
+          python -I - "$report" <<'PY'
+          import sys
+          from xml.etree import ElementTree
+
+          expected = {
+              "test_rclone_preserves_device_saves_in_nested_folders_without_templates",
+              "test_deploy_preserves_the_save_selected_and_backed_up_by_save_sync",
+          }
+          cases = ElementTree.parse(sys.argv[1]).findall(".//testcase")
+          if (len(cases) != len(expected) or {case.get("name") for case in cases} != expected
+              or any(case.find(result) is not None
+                     for case in cases for result in ("failure", "error", "skipped"))):
+              raise SystemExit("Expected both named rclone transfer tests to run and pass.")
+          print("Both rclone transfer tests passed with zero skips.")
+          PY
+
+      - name: Install the formula from a local tap
+        if: ${{ !cancelled() && runner.os == 'macOS' && env.ROMARR_CONSOLIDATE_MACOS == 'true' }}
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+          HOMEBREW_NO_INSTALL_CLEANUP: "1"
+          HOMEBREW_NO_ANALYTICS: "1"
+        run: |
+          brew tap-new --no-git local/romarr
+          cp packaging/homebrew/Formula/romarr.rb "$(brew --repository local/romarr)/Formula/romarr.rb"
+          brew install --build-from-source local/romarr/romarr
+
+      - name: Run the formula's own test
+        if: ${{ !cancelled() && runner.os == 'macOS' && env.ROMARR_CONSOLIDATE_MACOS == 'true' }}
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+          HOMEBREW_NO_INSTALL_CLEANUP: "1"
+          HOMEBREW_NO_ANALYTICS: "1"
+        run: brew test local/romarr/romarr
+
   plugins-boot:
     needs: scope
     if: ${{ !cancelled() && !failure() && needs.scope.outputs.skip != 'true' }}
@@ -234,7 +375,7 @@ jobs:
 
   homebrew:
     needs: scope
-    if: ${{ !cancelled() && !failure() && needs.scope.outputs.skip != 'true' }}
+    if: ${{ !cancelled() && !failure() && needs.scope.outputs.skip != 'true' && !(github.repository_id == '1486459831' && github.event_name == 'pull_request' && github.event.pull_request.number == 78) }}
     # The Homebrew formula is how most Mac users install ROMarr, and nothing
     # built it in CI: a broken resource or wrapper reached users with the
     # release. This installs the formula exactly as the tap publishes it and

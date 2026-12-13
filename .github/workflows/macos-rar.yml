@@ -10,7 +10,8 @@ permissions:
 
 jobs:
   macos-rar:
-    runs-on: ${{ github.repository_id == '1486459831' && github.event_name == 'pull_request' && github.event.pull_request.number == 78 && 'macos-26-intel' || 'macos-latest' }}
+    if: ${{ !(github.repository_id == '1486459831' && github.event_name == 'pull_request' && github.event.pull_request.number == 78) }}
+    runs-on: macos-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -21,14 +22,7 @@ jobs:
           python-version: "3.13"
       - name: Install test dependencies and RAR tools
         run: |
-          pip_formats=(--only-binary :all:)
-          if [[ "$RUNNER_ARCH" == X64 ]]; then
-            # The locked cryptography release has no Intel macOS wheel.
-            brew install openssl@3
-            export OPENSSL_DIR="$(brew --prefix openssl@3)"
-            pip_formats+=(--no-binary cryptography)
-          fi
-          python -m pip install "${pip_formats[@]}" --require-hashes -r locks/ci.txt
+          python -m pip install --only-binary :all: --require-hashes -r locks/ci.txt
           brew install unar
           command -v unar
           command -v lsar
