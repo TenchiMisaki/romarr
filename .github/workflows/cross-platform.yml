@@ -207,17 +207,8 @@ jobs:
           fi
           python scripts/run_platform_suite.py "${os_deselections[@]}"
 
-      - name: Install RAR and rclone tools
-        if: ${{ !cancelled() && runner.os == 'macOS' && env.ROMARR_CONSOLIDATE_MACOS == 'true' }}
-        run: |
-          brew install unar rclone
-          command -v unar
-          command -v lsar
-          command -v rclone
-          rclone version
-
       - name: Require both offline fixture cases to pass
-        if: ${{ !cancelled() && runner.os == 'macOS' && env.ROMARR_CONSOLIDATE_MACOS == 'true' }}
+        if: ${{ !cancelled() && runner.os == 'Linux' && env.ROMARR_CONSOLIDATE_MACOS == 'true' }}
         run: |
           report="$RUNNER_TEMP/archive-org.xml"
           test_case=tests/test_ia_plugin.py::test_authenticated_set_search_plan_and_download
@@ -246,16 +237,16 @@ jobs:
           PY
 
       - name: Install and verify RAR-capable 7-Zip
-        if: ${{ !cancelled() && runner.os == 'macOS' && env.ROMARR_CONSOLIDATE_MACOS == 'true' }}
+        if: ${{ !cancelled() && runner.os == 'Linux' && env.ROMARR_CONSOLIDATE_MACOS == 'true' }}
         run: |
-          # The Homebrew sevenzip formula omits the RAR decoders.
+          # Use the pinned Linux 7-Zip release with RAR decoders.
           tool_dir="$RUNNER_TEMP/romarr-sevenzip"
           mkdir "$tool_dir"
-          archive="$tool_dir/7z2605-mac.tar.xz"
+          archive="$tool_dir/7z2605-linux-x64.tar.xz"
           curl --proto '=https' --proto-redir '=https' --fail --silent --show-error --location --output "$archive" \
-            https://github.com/ip7z/7zip/releases/download/26.05/7z2605-mac.tar.xz
-          printf '%s  %s\n' 12ef6830317743cfd3f0ab1724bde43fcc270d8b6d8564f8c12c2a2b7f993570 "$archive" \
-            | shasum -a 256 -c -
+            https://github.com/ip7z/7zip/releases/download/26.05/7z2605-linux-x64.tar.xz
+          printf '%s  %s\n' 22cf82fcc6eb7474f1d5bb4f02c0f8ebd573a718089d6833dc30f8350a3b232e "$archive" \
+            | sha256sum -c -
           tar -xJf "$archive" -C "$tool_dir" 7zz License.txt
           PYTHONPATH="$GITHUB_WORKSPACE" python - "$tool_dir/7zz" <<'PYCODE'
           import sys
@@ -267,7 +258,7 @@ jobs:
           echo "$tool_dir" >> "$GITHUB_PATH"
 
       - name: Require the RAR extraction and import cases to pass
-        if: ${{ !cancelled() && runner.os == 'macOS' && env.ROMARR_CONSOLIDATE_MACOS == 'true' }}
+        if: ${{ !cancelled() && runner.os == 'Linux' && env.ROMARR_CONSOLIDATE_MACOS == 'true' }}
         run: |
           report="$RUNNER_TEMP/macos-rar.xml"
           status=0
@@ -299,7 +290,7 @@ jobs:
           PY
 
       - name: Require both real rclone transfers to pass
-        if: ${{ !cancelled() && runner.os == 'macOS' && env.ROMARR_CONSOLIDATE_MACOS == 'true' }}
+        if: ${{ !cancelled() && runner.os == 'Linux' && env.ROMARR_CONSOLIDATE_MACOS == 'true' }}
         run: |
           report="$RUNNER_TEMP/macos-rclone.xml"
           status=0
