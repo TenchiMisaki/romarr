@@ -17,7 +17,10 @@ def test_handheld_projection_probe_uses_real_projection_code(tmp_path, monkeypat
     assert not prove_platform.FAILURES
     source = tmp_path / "projection-library" / "gba" / "Proof (World).gba"
     projected = tmp_path / "projection-device" / "gba" / source.name
-    assert projected.samefile(source)
+    from romarr.handheld_sync import hardlinks_work
+
+    assert projected.read_bytes() == source.read_bytes()
+    assert projected.samefile(source) == hardlinks_work(projected.parent)
 
 
 @pytest.mark.parametrize("installed_slugs", [[], ["first"]])

@@ -343,7 +343,7 @@ def prove_plugins(server: Server) -> None:
             check(f"{slug}: starts (unconfined on this OS, as documented)", True, reason)
         for capability, entrypoint in sorted(plugin.manifest.capabilities.items()):
             done = subprocess.run(  # noqa: S603
-                [sys.executable, "-I", "-c", IMPORT_PROBE, str(plugin.path), entrypoint],
+                [sys.executable, "-P", "-c", IMPORT_PROBE, str(plugin.path), entrypoint],
                 cwd=plugin.path, capture_output=True, text=True, timeout=120,
                 env={**plugin_environment(), "PYTHONUTF8": "1"})
             last = (done.stderr.strip().splitlines() or [""])[-1]

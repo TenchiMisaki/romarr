@@ -281,3 +281,19 @@ def test_macos_fails_closed_when_a_secure_move_is_unavailable(tmp_path, monkeypa
         reports._move_no_replace(source, target)
     assert source.read_bytes() == b"source"
     assert target.read_bytes() == b"target"
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="Native macOS rename proof")
+def test_macos_native_move_never_overwrites(tmp_path):
+    source = tmp_path / "source"
+    target = tmp_path / "target"
+    source.write_bytes(b"source")
+    target.write_bytes(b"target")
+    with pytest.raises(FileExistsError):
+        reports._move_no_replace(source, target)
+    assert source.read_bytes() == b"source"
+    assert target.read_bytes() == b"target"
+    target.unlink()
+    reports._move_no_replace(source, target)
+    assert not source.exists()
+    assert target.read_bytes() == b"source"
