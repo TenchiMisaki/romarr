@@ -371,7 +371,7 @@ jobs:
         run: brew test local/romarr/romarr
 
   macos-archive-transfer-proofs:
-    name: macOS integration tests
+    name: macOS Integration Tests
     needs: scope
     if: ${{ !cancelled() && !failure() && needs.scope.outputs.skip != 'true' && github.repository_id == '1486459831' && github.event_name == 'workflow_dispatch' && github.ref_name == 'ci/parallel-platform-integration-all' }}
     runs-on: macos-latest
@@ -541,7 +541,7 @@ jobs:
   plugins-boot:
     needs: scope
     if: ${{ !cancelled() && !failure() && needs.scope.outputs.skip != 'true' }}
-    name: ${{ (github.repository_id == '1486459831' && github.event_name == 'workflow_dispatch' && github.ref_name == 'ci/parallel-platform-integration-all') && (matrix.os == 'windows-latest' && 'Windows integration tests' || 'Ubuntu integration tests') || format('plugins on {0}', matrix.os) }}
+    name: ${{ (github.repository_id == '1486459831' && github.event_name == 'workflow_dispatch' && github.ref_name == 'ci/parallel-platform-integration-all') && (matrix.os == 'windows-latest' && 'Windows Integration Tests' || 'Ubuntu Integration Tests') || format('plugins on {0}', matrix.os) }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     strategy:
