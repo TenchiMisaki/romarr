@@ -22,7 +22,7 @@ def run_batch(batch: list[str], pytest_args: list[str]) -> int:
         with log.open("w", encoding="utf-8") as output:
             result = subprocess.run(
                 [
-                    sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "-rfE",
+                    sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "-rfsE",
                     *pytest_args, "--basetemp", str(Path(directory) / "fixtures"), *batch,
                 ],
                 stdout=output,

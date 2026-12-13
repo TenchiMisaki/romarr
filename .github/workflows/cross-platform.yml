@@ -176,6 +176,11 @@ jobs:
             os_deselections+=(--deselect=tests/test_custom_script.py
                               --deselect=tests/test_steam_deck_plan.py)
           fi
+          if [[ "$RUNNER_OS" != macOS ]]; then
+            os_deselections+=(
+              --deselect=tests/test_file_reports.py::test_macos_native_move_never_overwrites
+            )
+          fi
           if [[ "$RUNNER_OS" == Windows ]]; then
             os_deselections+=(--deselect=tests/test_state_crypto.py
                               --deselect=tests/test_update_safety.py)
