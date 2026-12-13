@@ -32,7 +32,7 @@ permissions:
 env:
   PIP_DISABLE_PIP_VERSION_CHECK: "1"
   PYTHONUTF8: "1"
-  ROMARR_CONSOLIDATE_MACOS: ${{ github.repository_id == '1486459831' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.id == '1486459831' && github.head_ref == 'ci/cross-platform-pytest-coverage-clean' }}
+  ROMARR_CONSOLIDATE_MACOS: ${{ (github.repository_id == '1486459831' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.id == '1486459831' && github.head_ref == 'ci/cross-platform-pytest-coverage-clean') || (github.repository_id == '1486459831' && github.event_name == 'workflow_dispatch' && github.ref_name == 'ci/macos-4gib-upload-full-suite') }}
 
 jobs:
   scope:
@@ -286,6 +286,8 @@ jobs:
 
       - name: Whole suite
         if: ${{ success() || (!cancelled() && runner.os == 'Linux' && env.ROMARR_CONSOLIDATE_MACOS == 'true' && steps.platform_setup.outcome == 'success') }}
+        env:
+          ROMARR_TEST_LARGE_UPLOAD: ${{ runner.os == 'macOS' && (github.repository_id == '1486459831' && github.event_name == 'workflow_dispatch' && github.ref_name == 'ci/macos-4gib-upload-full-suite') && '1' || '' }}
         shell: bash
         run: |
           # Deselect cases that require another OS. Tests that lack an
@@ -370,7 +372,7 @@ jobs:
 
   homebrew:
     needs: scope
-    if: ${{ !cancelled() && !failure() && needs.scope.outputs.skip != 'true' && !(github.repository_id == '1486459831' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.id == '1486459831' && github.head_ref == 'ci/cross-platform-pytest-coverage-clean') }}
+    if: ${{ !cancelled() && !failure() && needs.scope.outputs.skip != 'true' && !((github.repository_id == '1486459831' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.id == '1486459831' && github.head_ref == 'ci/cross-platform-pytest-coverage-clean') || (github.repository_id == '1486459831' && github.event_name == 'workflow_dispatch' && github.ref_name == 'ci/macos-4gib-upload-full-suite')) }}
     # The Homebrew formula is how most Mac users install ROMarr, and nothing
     # built it in CI: a broken resource or wrapper reached users with the
     # release. This installs the formula exactly as the tap publishes it and
