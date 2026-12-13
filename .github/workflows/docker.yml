@@ -16,7 +16,7 @@ on:
 # for installation"). Pushes to main and tags each keep their own run, because
 # every one of them publishes.
 concurrency:
-  group: docker-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.sha }}
+  group: docker-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 # Jobs that publish ask for packages: write themselves; nothing else needs it.
