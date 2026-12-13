@@ -8,7 +8,7 @@ name: Every platform
 #
 # The pytest suite runs in bounded batches on all three systems.
 #
-# plugins-boot then starts ROMarr from source on Linux and Windows with ROM Hub
+# plugins-boot then starts ROMarr from source on each system with ROM Hub
 # installed, installs the plugins ROMarr preinstalls and checks that each one
 # loads and answers the host's handshake.
 
@@ -211,7 +211,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        os: [ubuntu-latest, windows-latest, macos-latest]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
