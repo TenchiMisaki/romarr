@@ -4,6 +4,8 @@ from pathlib import Path
 import subprocess
 import sys
 
+from pytest import ExitCode
+
 
 def main(pytest_args: list[str]) -> int:
     """Run bounded, sequential batches and retain a failing exit status."""
@@ -16,6 +18,7 @@ def main(pytest_args: list[str]) -> int:
         raise SystemExit("No pytest modules found in tests/")
 
     failed = False
+    selected = False
     for start in range(0, len(modules), 32):
         batch = modules[start:start + 32]
         print(f"Running test modules {start + 1}–{start + len(batch)} of {len(modules)}", flush=True)
@@ -23,7 +26,12 @@ def main(pytest_args: list[str]) -> int:
             [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "-rfE", *pytest_args, *batch],
             check=False,
         )
-        failed |= result.returncode != 0
+        if result.returncode == ExitCode.NO_TESTS_COLLECTED:
+            continue
+        selected = True
+        failed |= result.returncode != ExitCode.OK
+    if not selected:
+        return ExitCode.NO_TESTS_COLLECTED
     return int(failed)
 
 
