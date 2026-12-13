@@ -6,12 +6,7 @@ name: Every platform
 # this workflow the full test suite ran on Linux only, so a feature could pass
 # CI and still break on the Windows install most players use, or on a Mac.
 #
-# Two layers, both on all three systems:
-#
-# * features -- the tests for each feature that shipped recently (themes,
-#   Handheld Sync, linked-instance copies, the queue and NFS import fixes) and
-#   for the plugin host. A failure here names the feature that broke.
-# * suite -- every test in the repository, so nothing older regresses either.
+# The pytest suite runs in bounded batches on all three systems.
 #
 # plugins-boot then starts ROMarr from source on each system with ROM Hub
 # installed, installs the plugins ROMarr preinstalls and checks that each one
@@ -137,40 +132,6 @@ jobs:
           test "$(git -C "$fixture" rev-parse HEAD)" = 3b49c1c67ccedfc5f072c19e3dd4990fec0b0d5f
           printf 'ROMARR_ARCHIVE_ORG_PLUGIN_SOURCE=%s\n' "$fixture" >> "$GITHUB_ENV"
 
-      - name: Recent features and the plugin host
-        shell: bash
-        run: >-
-          python -m pytest -q -p no:cacheprovider -rfE
-          tests/test_ui_themes.py
-          tests/test_sidebar.py
-          tests/test_handheld_sync.py
-          tests/test_handheld_projection.py
-          tests/test_handheld_deploy.py
-          tests/test_romm_curation.py
-          tests/test_federation.py
-          tests/test_peer_transfer.py
-          tests/test_friend_shelf_paging.py
-          tests/test_collection_queue_room.py
-          tests/test_queue_persistence.py
-          tests/test_queue_actions.py
-          tests/test_issue_547_network_publish.py
-          tests/test_issue_547_staging_cleanup.py
-          tests/test_default_plugins.py
-          tests/test_plugin_sandbox.py
-          tests/test_plugin_startup.py
-          tests/test_plugin_sources.py
-          tests/test_plugin_trust.py
-          tests/test_plugin_dashboard.py
-          tests/test_hub_setup.py
-          tests/test_hub_acquisition.py
-          tests/test_hub_plugin_origin.py
-          tests/test_hub_plugin_secrets.py
-          tests/test_compressatorium_plugin.py
-          tests/test_mdm_plugin.py
-          tests/test_ia_plugin.py
-          tests/test_exo2romm_plugin.py
-          tests/test_non_game_plugins.py
-
       - name: Theme files validate
         shell: bash
         run: python scripts/validate_theme.py romarr/themes/*.json
@@ -234,11 +195,7 @@ jobs:
               --deselect=tests/test_portable_exports.py::test_real_desktop_parser_round_trips_literal_filename_arguments
             )
           fi
-          if [[ "$RUNNER_OS" == Linux ]]; then
-            python -m pytest -q -p no:cacheprovider -rfE "${os_deselections[@]}" tests/
-          else
-            python scripts/run_platform_suite.py "${os_deselections[@]}"
-          fi
+          python scripts/run_platform_suite.py "${os_deselections[@]}"
 
   plugins-boot:
     needs: scope
