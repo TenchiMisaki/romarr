@@ -106,7 +106,7 @@ def test_moving_head_or_base_cannot_claim_current_pass(args, monkeypatch, change
 
 
 @pytest.mark.parametrize("repository", [ci.REPOSITORY, ci.FORK])
-@pytest.mark.parametrize("changed", [None, "head", "base", "repository", "number"])
+@pytest.mark.parametrize("changed", [None, "head", "base", "repository", "repository_id", "number", "invalid_sha"])
 def test_pr_closed_after_pin_does_not_pass_docker_gate(args, monkeypatch, changed, repository):
     """Report closure only for the pinned PR and keep the Docker gate closed."""
     live = ci.live
@@ -123,8 +123,12 @@ def test_pr_closed_after_pin_does_not_pass_docker_gate(args, monkeypatch, change
         data[changed]["sha"] = "c" * 40
     elif changed == "repository":
         data["base"]["repo"]["full_name"] = "fork/romarr"
+    elif changed == "repository_id":
+        data["base"]["repo"]["id"] += 1
     elif changed == "number":
         data["number"] += 1
+    elif changed == "invalid_sha":
+        data["head"]["sha"] = HEAD[:7]
     with pytest.raises(ValueError):
         ci.pin(args)
 
