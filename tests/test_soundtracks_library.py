@@ -138,6 +138,7 @@ def test_extension_filter_matches_what_the_jukebox_accepts(tmp_path, ext, ok):
     assert len(st.collect_album(st.resolve_album(str(tmp_path / "lib"), "Album"))) == ok
 
 
+@pytest.mark.skipif(os.name == "nt", reason="Windows cannot create the unsafe names this test starts from")
 def test_names_are_made_safe_for_romm(tmp_path):
     if os.name == "nt":
         # Windows cannot create these source names, so exercise the sanitizer directly.

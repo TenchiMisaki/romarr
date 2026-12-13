@@ -2,6 +2,8 @@
 
 import os
 
+import pytest
+
 from romarr import hub
 
 
@@ -164,16 +166,16 @@ def test_device_plan_page_offers_copy_and_shows_errors():
     assert "Could not build the plan" in portal
 
 
+@pytest.mark.skipif(os.name == "nt", reason="the command runs on the device's POSIX shell, which a Windows runner lacks")
 def test_home_relative_device_folders_still_expand_in_the_shell():
     """`~/ROMs` inside single quotes is a folder named "~", not home."""
     import subprocess
     local = hub.build_fleet_sync_plan({"device_id": "es-de", "source_path": "/roms"})
     output_arg = local["igir_command"].split("--output ")[1].split(" ")[0]
     assert output_arg == "~/'ROMs/{es}'"
-    if os.name != "nt":
-        expanded = subprocess.run(["bash", "-c", "printf %s " + output_arg],
-                                  capture_output=True, text=True, check=True).stdout
-        assert expanded.startswith("/") and expanded.endswith("/ROMs/{es}")
+    expanded = subprocess.run(["bash", "-c", "printf %s " + output_arg],
+                              capture_output=True, text=True, check=True).stdout
+    assert expanded.startswith("/") and expanded.endswith("/ROMs/{es}")
 
     remote = hub.build_fleet_sync_plan({"device_id": "steamos-deck", "transport": "ssh"})
     assert "deck@steamdeck.local:Emulation/roms/" in remote["network_sync_command"]

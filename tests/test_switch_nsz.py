@@ -27,15 +27,6 @@ KEY = bytes(range(16))
 NONCE = bytes.fromhex("0000000100000000") + b"\0" * 8
 
 
-def test_macos_crypto_candidates_exclude_unversioned_system_library(monkeypatch):
-    monkeypatch.setattr(switch_nsz.sys, "platform", "darwin")
-    monkeypatch.setattr(switch_nsz, "_loaded_libraries", lambda _: [])
-    monkeypatch.setattr(switch_nsz.ctypes.util, "find_library", lambda _: "/usr/lib/libcrypto.dylib")
-    monkeypatch.setattr(switch_nsz.glob, "glob", lambda _: [])
-    fallback = "/opt/homebrew/lib/libcrypto.3.dylib"
-    assert switch_nsz._candidates("crypto", "libcrypto", ("libcrypto.dylib", fallback)) == [fallback]
-
-
 def _ctr(key: bytes, nonce: bytes, offset: int, data: bytes) -> bytes:
     """AES-CTR as an NCA applies it, through the module's own backend."""
     counter = nonce[:8] + (offset >> 4).to_bytes(8, "big")
@@ -255,7 +246,8 @@ def test_nsz_tool_needs_the_users_keys(tmp_path):
 
 def test_nsz_tool_command_line():
     command = switch_nsz.tool_command("nsz", "compress", Path("/l/G.nsp"), Path("/l/.w"), "/k/prod.keys", "solid:19")
-    assert command == ["nsz", "--keys", "/k/prod.keys", "-C", "-l", "19", "--solid", "-V", "-o", str(Path("/l/.w")), str(Path("/l/G.nsp"))]
+    assert command == ["nsz", "--keys", "/k/prod.keys", "-C", "-l", "19", "--solid", "-V", "-o",
+                       str(Path("/l/.w")), str(Path("/l/G.nsp"))]
     assert switch_nsz.tool_command("nsz", "decompress", Path("G.xcz"), Path("w"), "k")[3] == "-D"
 
 
@@ -361,3 +353,21 @@ def test_http_routes_convert_inside_the_switch_library_only(tmp_path):
         server.shutdown()
         server.server_close()
         worker.join(timeout=5)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="resolves POSIX paths as a Mac would")
+def test_macos_system_libcrypto_is_never_loaded(monkeypatch):
+    """dlopen of /usr/lib/libcrypto.dylib aborts the whole process on a Mac."""
+    monkeypatch.setattr(switch_nsz.sys, "platform", "darwin")
+    assert switch_nsz._unsafe_on_macos("/usr/lib/libcrypto.dylib")
+    assert switch_nsz._unsafe_on_macos("libcrypto.dylib")
+    assert switch_nsz._unsafe_on_macos("/usr/lib/libssl.dylib")
+    assert not switch_nsz._unsafe_on_macos("/opt/homebrew/lib/libcrypto.3.dylib")
+    assert not switch_nsz._unsafe_on_macos("/usr/local/lib/libzstd.dylib")
+    monkeypatch.setattr(switch_nsz.ctypes.util, "find_library", lambda name: "/usr/lib/libcrypto.dylib")
+    assert "/usr/lib/libcrypto.dylib" not in switch_nsz._candidates("crypto", "libcrypto", ())
+
+
+def test_other_platforms_keep_every_candidate(monkeypatch):
+    monkeypatch.setattr(switch_nsz.sys, "platform", "linux")
+    assert not switch_nsz._unsafe_on_macos("/usr/lib/libcrypto.so.3")

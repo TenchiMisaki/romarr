@@ -110,8 +110,7 @@ def test_http_requires_final_tree_review_and_persists_roles(tmp_path,monkeypatch
         body={"index":0,"token":p["token"],"choices":roles(),"mode":"single"}
         assert "Review the final" in requests.post(base,headers=headers,json={**body,"confirm":True}).json()["error"]
         reviewed=requests.post(base,headers=headers,json={**body,"review":True}).json()["preview"]
-        assert Path(reviewed["planned_destinations"]["Fixture Game DLC.nsp"]).parts[-3:] == (
-            "Fixture Game", "dlc", "Fixture Game DLC.nsp")
+        assert reviewed["planned_destinations"]["Fixture Game DLC.nsp"].replace("\\", "/").endswith("/Fixture Game/dlc/Fixture Game DLC.nsp")
         assert (tmp_path/"state.json").read_bytes()==before and not (tmp_path/"library").exists()
         answer=requests.post(base,headers=headers,json={**body,"confirm":True,"reviewed_destinations":reviewed["planned_destinations"]}).json()
         assert answer["ok"]

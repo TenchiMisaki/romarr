@@ -12,7 +12,6 @@ from __future__ import annotations
 import json
 import os
 import shutil
-import stat
 import subprocess
 
 import pytest
@@ -22,6 +21,7 @@ from rom_hub import catalog_sources as _catalog_sources, registry as _registry, 
 
 from romarr import compressatorium_plugin as cp  # noqa: E402
 from romarr import hub  # noqa: E402
+from romarr import preinstalled_plugins as pp  # noqa: E402
 
 MANIFEST = """[plugin]
 slug        = "compressatorium"
@@ -99,22 +99,12 @@ def test_a_disabled_plugin_stays_disabled(home, bundled):
     assert not _registry.Registry(home).get(cp.SLUG).enabled
 
 
-def remove_plugin_tree(path):
-    """Remove a test checkout, including read-only Git files on Windows."""
-    def retry_readonly(function, name, exc_info):
-        if os.name != "nt" or not isinstance(exc_info[1], PermissionError):
-            raise exc_info[1]
-        os.chmod(name, stat.S_IWRITE)
-        function(name)
-
-    shutil.rmtree(path, onerror=retry_readonly)
-
-
 def test_a_plugin_removed_by_hand_stays_removed(home, bundled):
     """ROM Hub has no uninstall; removing means its folder and state entry."""
     env = {"ROMARR_BUNDLED_PLUGINS": str(bundled)}
     cp.preinstall(home=home, env=env)
-    remove_plugin_tree(home / "plugins" / cp.SLUG)
+    import shutil
+    pp.remove_tree(home / "plugins" / cp.SLUG)
     state = json.loads((home / "state.json").read_text())
     state.pop(cp.SLUG)
     (home / "state.json").write_text(json.dumps(state))
@@ -241,8 +231,9 @@ def test_configure_replaces_the_key_without_touching_the_url(home, bundled):
     ("http://user:pw@comp:8080", "API key in its own field"),
     ("http://comp:8080/?x=1", "no query"),
 ])
-def test_configure_refuses_a_url_it_cannot_use(home, bundled, url, why):
-    cp.preinstall(home=home, env={"ROMARR_BUNDLED_PLUGINS": str(bundled)})
+def test_configure_refuses_a_url_it_cannot_use(home, monkeypatch, url, why):
+    """Check URL validation with the plugin already present."""
+    monkeypatch.setattr(_registry.Registry, "get", lambda self, slug: object())
 
     result = cp.configure(url=url, home=home)
 
@@ -340,17 +331,19 @@ def test_a_failed_address_save_restores_the_previous_key(home, bundled, monkeypa
 
 
 def test_a_missing_registered_bundled_plugin_repairs_without_losing_settings(home, bundled):
+    import shutil
+
     env = {"ROMARR_BUNDLED_PLUGINS": str(bundled)}
     assert cp.preinstall(home=home, env=env) == "installed"
     reg = _registry.Registry(home)
     reg.set_config(cp.SLUG, {"sentinel": "saved"})
-    remove_plugin_tree(reg.plugins_dir / cp.SLUG)
+    pp.remove_tree(reg.plugins_dir / cp.SLUG)
 
     assert cp.preinstall(home=home, env=env) == "repaired"
     # Repair retains operator values and fills in any missing manifest defaults.
     assert reg.get(cp.SLUG).config == {"sentinel": "saved", "url": ""}
 
     reg.set_enabled(cp.SLUG, False)
-    remove_plugin_tree(reg.plugins_dir / cp.SLUG)
+    pp.remove_tree(reg.plugins_dir / cp.SLUG)
     assert cp.preinstall(home=home, env=env) == "offered"
     assert not (reg.plugins_dir / cp.SLUG).exists()

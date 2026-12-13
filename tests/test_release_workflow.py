@@ -16,7 +16,10 @@ ROOT = Path(__file__).resolve().parents[1]
 WORKFLOW = ROOT / ".github/workflows/release-pipeline.yml"
 SCRIPTS = ROOT / "scripts/release"
 BASH = shutil.which("bash")
-needs_bash = pytest.mark.skipif(BASH is None, reason="bash is required")
+# The scripts run on Linux runners (and msstore on Git Bash); these tests stand
+# in GNU tools on PATH, which neither macOS's BSD userland nor Git Bash match.
+needs_bash = pytest.mark.skipif(BASH is None or not sys.platform.startswith("linux"),
+                                reason="exercises the release scripts with Linux stand-in tools")
 PUBLISHING = ("play", "msstore", "winget", "homebrew")
 # Anything a person can type into a run, or a release can carry, must reach a script by environment only.
 UNTRUSTED = ("inputs.", "github.event.release", "steps.which.outputs", "needs.validate.outputs.tag", "github.head_ref")
@@ -66,6 +69,23 @@ def test_publishing_jobs_wait_for_the_release_environment_and_never_run_for_pull
     assert "require_secrets.sh" in job and "steps.cfg.outputs.configured == 'true'" in job
 
 
+@pytest.mark.parametrize("name", ["packaging-pr", "render-packaging"])
+def test_rehearsal_uses_matching_packaging_checkout(name):
+    job = jobs()[name]
+    match = ("ref: ${{ needs.validate.outputs.dry_run == 'true' && github.sha || "
+             "github.event.repository.default_branch }}\n          path: main")
+    assert match in job
+    if name == "packaging-pr":
+        assert ("needs.validate.outputs.dry_run == 'false' && github.event_name != "
+                "'pull_request' && secrets.RELEASE_PAT" in job)
+    else:
+        assert "RELEASE_PAT" not in job
+        render_branch, publish_branch = job.split('if [ "$DRY_RUN" = true ]; then', 1)[1].split("else", 1)
+        assert "--branch" not in render_branch
+        assert "--render --check-zip" in render_branch
+        assert '--branch "$DEFAULT_BRANCH" --wait-minutes 60 --check-zip' in publish_branch
+
+
 def test_only_publishing_jobs_see_publishing_secrets():
     for name, job in jobs().items():
         secrets = set(re.findall(r"secrets\.([A-Z0-9_]+)", job)) - {"GITHUB_TOKEN"}
@@ -105,12 +125,10 @@ def test_shell_helpers_are_strict_executable_and_lf(script):
     assert b"\r" not in data
     if script not in ("lib.sh", "msstore_lib.sh"):  # sourced libraries, not entry points
         assert b"set -euo pipefail" in data
-        if os.name == "nt":
-            mode = subprocess.check_output(
-                ["git", "ls-files", "--stage", "--", path.relative_to(ROOT).as_posix()],
-                cwd=ROOT, text=True,
-            ).split()[0]
-            assert mode == "100755", f"{script} must be tracked as executable"
+        if os.name == "nt":  # a Windows checkout has no mode bits; git keeps them
+            staged = subprocess.run(["git", "ls-files", "-s", "--", f"scripts/release/{script}"], cwd=ROOT,
+                                    capture_output=True, text=True, check=True).stdout
+            assert staged.startswith("100755"), f"{script} must be executable"
         else:
             assert path.stat().st_mode & stat.S_IXUSR, f"{script} must be executable"
 
@@ -351,7 +369,7 @@ def test_homebrew_publishes_a_newer_version_once(tmp_path, tap):
     new = formula_file(tmp_path, "1.1.0")
     run("homebrew_publish.sh", str(new), tmp_path=tmp_path, TAP_TOKEN="t", TAP_URL=str(tap), VERSION="1.1.0", DRY_RUN="false")
     assert "v1.1.0" in git(tap, "show", "main:Formula/romarr.rb").stdout
-    (tmp_path / "tap").rename(tmp_path / "first-tap")
+    shutil.rmtree(tmp_path / "tap")
     again = run("homebrew_publish.sh", str(new), tmp_path=tmp_path, TAP_TOKEN="t", TAP_URL=str(tap), VERSION="1.1.0",
                 DRY_RUN="false")
     assert "already at 1.1.0" in again.stdout and git(tap, "rev-list", "--count", "main").stdout.strip() == "2"
@@ -374,7 +392,6 @@ def test_homebrew_refuses_a_formula_for_another_version(tmp_path, tap):
 
 
 @needs_bash
-@pytest.mark.skipif(sys.platform == "darwin", reason="release packaging uses GNU realpath on Ubuntu")
 def test_the_packaging_pr_step_saves_a_patch_and_stops_when_it_must(tmp_path):
     work = tmp_path / "main"
     work.mkdir()
@@ -397,7 +414,6 @@ KEYTOOL = shutil.which("keytool") and shutil.which("jarsigner")
 
 @needs_bash
 @pytest.mark.skipif(not KEYTOOL, reason="a JDK (keytool, jarsigner) is required")
-@pytest.mark.skipif(sys.platform == "darwin", reason="Android signing is tested with the release runner tools on Ubuntu")
 def test_the_bundle_is_signed_and_the_wrong_upload_key_is_refused(tmp_path):
     keystore = tmp_path / "ks.p12"
     subprocess.run(["keytool", "-genkeypair", "-keystore", str(keystore), "-storetype", "PKCS12", "-storepass", "testpass",
@@ -462,7 +478,6 @@ def fake_msstore(tmp_path):
         "curl": "#!/usr/bin/env bash\nwhile [ $# -gt 1 ]; do [ \"$1\" = -o ] && : > \"$2\"; shift; done\n",
         "sha256sum": "#!/usr/bin/env bash\ncat > /dev/null\n",
         "tar": "#!/usr/bin/env bash\nexit 0\n",
-        "unzip": "#!/usr/bin/env bash\nexit 0\n",
     }
     for name, body in tools.items():
         tool = bin_dir / name
@@ -472,8 +487,7 @@ def fake_msstore(tmp_path):
     (tmp_path / "runner-temp").mkdir()
     return {"PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}", "MSSTORE_LOG": str(tmp_path / "msstore.log"),
             "RUNNER_TEMP": str(tmp_path / "runner-temp"), "PRODUCT_ID": "9PN1VX549NSW", "VERSION": "1.2.3",
-            "MSSTORE_VERSION": "0.4.4", "MSSTORE_SHA256": "0" * 64, "MSSTORE_WIN_SHA256": "0" * 64,
-            "AZURE_AD_TENANT_ID": "t",
+            "MSSTORE_VERSION": "0.4.4", "MSSTORE_SHA256": "0" * 64, "AZURE_AD_TENANT_ID": "t",
             "AZURE_AD_APPLICATION_CLIENT_ID": "c", "AZURE_AD_APPLICATION_SECRET": "s", "SELLER_ID": "1"}
 
 
@@ -592,7 +606,6 @@ def test_the_weekly_check_flags_a_waiting_draft(tmp_path, fake_msstore):
 
 
 @needs_bash
-@pytest.mark.skipif(sys.platform == "darwin", reason="store health uses GNU date on its release runner")
 def test_the_weekly_check_warns_before_the_key_expires(tmp_path, fake_msstore):
     import datetime
 
