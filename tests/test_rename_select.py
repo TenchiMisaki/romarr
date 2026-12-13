@@ -60,5 +60,5 @@ assert.equal(picker.count(),2); assert.ok(boxes[0].checked&&boxes[3].checked&&!b
 
 
 def test_the_rename_list_has_the_controls():
-    assert 'id="rn-all">Select all' in JS and 'id="rn-none">Select none' in JS
+    assert 'id="rn-all">Select All' in JS and 'id="rn-none">Select None' in JS
     assert "wireCheckList(rnList,'.rn-file'" in JS

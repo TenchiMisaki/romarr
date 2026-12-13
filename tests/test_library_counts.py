@@ -298,6 +298,9 @@ def test_the_three_numbers_never_come_from_two_different_places(tmp_path):
     assert split["counted_from"] == "cached rows"
     assert split["on_disk"] + split["catalogued"] == split["total"]
 
+    stats = s.stats()
+    assert stats["library_games"] == stats["library_on_disk"] + stats["library_catalogued"]
+
 
 def test_nothing_is_known_before_the_first_refresh(tmp_path):
     """A dash, not a zero. "Not counted yet" and "empty" are different."""
