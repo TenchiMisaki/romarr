@@ -76,8 +76,8 @@ jobs:
   tests:
     needs: scope
     if: ${{ !cancelled() && !failure() && needs.scope.outputs.skip != 'true' }}
-    name: ${{ matrix.os == 'macos-latest' && (github.repository_id == '1486459831' && github.event_name == 'pull_request' && github.event.pull_request.number == 78) && 'macos-26 ARM64' || matrix.os }} / py${{ matrix.python }}
-    runs-on: ${{ matrix.os == 'macos-latest' && (github.repository_id == '1486459831' && github.event_name == 'pull_request' && github.event.pull_request.number == 78) && 'macos-26' || matrix.os }}
+    name: ${{ matrix.os }} / py${{ matrix.python }}
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     strategy:
       fail-fast: false
