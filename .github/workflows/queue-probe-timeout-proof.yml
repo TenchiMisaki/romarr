@@ -14,7 +14,7 @@ jobs:
         with:
           ref: 166cc143b21e49279ff63d7d9cc59a91a3671e0f
           persist-credentials: false
-      - uses: actions/setup-python@6d4fd22b20465ccc0f735447658e8df7c9ca0e0
+      - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
         with:
           python-version: "3.13"
       - name: Install locked CI dependencies
