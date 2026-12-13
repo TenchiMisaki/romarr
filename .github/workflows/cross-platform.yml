@@ -520,7 +520,7 @@ jobs:
             tests/test_manual_upload.py::test_browser_resumes_after_committed_response_is_lost
           )
           python -m pytest -q -rA --junitxml="$RUNNER_TEMP/macos-browser-results.xml" "${tests[@]}"
-          python - "$RUNNER_TEMP/browser-results.xml" "${#tests[@]}" <<'PY'
+          python - "$RUNNER_TEMP/macos-browser-results.xml" "${#tests[@]}" <<'PY'
           import sys
           import xml.etree.ElementTree as ET
 
