@@ -23,7 +23,7 @@ import java.util.List;
  * on a thread of the app's own Python, with each capability importable.
  */
 @RunWith(AndroidJUnit4.class)
-public class PluginsTest {
+public class StarterPluginProofTest {
  private static final List<String> STARTER =
   Arrays.asList("archive-org", "homebrew", "libretro-content", "scummvm-freeware", "universal-db");
  private static final List<String> INSTALLED = Arrays.asList("installed", "present", "offered", "repaired");
