@@ -4,6 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
+    types: [opened, synchronize, reopened, labeled]
   workflow_dispatch:
   release:
     types: [published]
@@ -17,6 +18,10 @@ permissions:
 
 jobs:
   source-smoke:
+    if: >-
+      github.repository_id != '1486459831' ||
+      github.event_name != 'pull_request' ||
+      contains(github.event.pull_request.labels.*.name, 'run-windows')
     runs-on: windows-latest
     timeout-minutes: 10
     strategy:
@@ -143,6 +148,7 @@ jobs:
           }
 
       - name: Test file reports and unsupported encryption guards
+        id: source-reports
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -153,6 +159,10 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Windows report/path checks failed' }
 
   desktop:
+    if: >-
+      github.repository_id != '1486459831' ||
+      github.event_name != 'pull_request' ||
+      contains(github.event.pull_request.labels.*.name, 'run-windows')
     name: Native desktop package and EXE proof
     runs-on: windows-latest
     timeout-minutes: 45
