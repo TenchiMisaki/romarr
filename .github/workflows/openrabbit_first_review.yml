@@ -1,9 +1,10 @@
-name: Queue first OpenRabbit review
+name: Queue OpenRabbit review
 
 on:
-  pull_request_target:
-    types: [opened, ready_for_review]
-    branches: [main]
+  # Run from the default branch and use PR CI metadata without checking out PR code.
+  workflow_run:
+    workflows: [Every platform]
+    types: [requested]
 
 permissions: {}
 
@@ -11,20 +12,42 @@ jobs:
   queue:
     if: >-
       github.repository_id == '1486459831' &&
-      github.event.pull_request.draft == false &&
-      github.event.pull_request.head.repo.id == github.repository_id
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.head_repository.id == github.event.repository.id
     runs-on: ubuntu-24.04
     timeout-minutes: 2
     permissions:
       actions: write
+      pull-requests: read
     steps:
-      # The dispatcher reads event metadata only. The review job runs separately on main.
-      - name: Dispatch first review
+      # Read event metadata only. The reviewer runs separately on trusted main.
+      - name: Dispatch review for the current pull request head
         env:
           GH_TOKEN: ${{ github.token }}
-          PULL_NUMBER: ${{ github.event.pull_request.number }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          REVIEW_REPOSITORY: ${{ github.repository }}
+          REVIEW_REPOSITORY_ID: ${{ github.repository_id }}
+          REVIEW_SHA: ${{ github.event.workflow_run.head_sha }}
         run: |
-          [[ "$PULL_NUMBER" =~ ^[1-9][0-9]*$ && "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]] || exit 1
-          gh workflow run pr_agent.yml --repo TenchiMisaki/romarr --ref main \
-            -f "pull_number=$PULL_NUMBER" -f "head_sha=$HEAD_SHA" -f first_review=true
+          [[ "$REVIEW_SHA" =~ ^[0-9a-f]{40}$ ]] || exit 1
+          pull_number=$(jq -r '
+            .workflow_run.pull_requests
+            | if length == 1 then .[0].number else empty end
+          ' "$GITHUB_EVENT_PATH")
+          if [[ -z "$pull_number" ]]; then
+            echo "::warning::No unambiguous pull request association. Skipping review dispatch."
+            exit 0
+          fi
+          [[ "$pull_number" =~ ^[1-9][0-9]*$ ]] || exit 1
+
+          pr=$(gh api "repos/$REVIEW_REPOSITORY/pulls/$pull_number")
+          if ! jq -e --arg head "$REVIEW_SHA" --argjson repo "$REVIEW_REPOSITORY_ID" '
+            .state == "open" and .draft == false and .head.sha == $head
+            and .head.repo.id == $repo and .base.repo.id == $repo
+            and .base.ref == "main"
+          ' <<< "$pr" > /dev/null; then
+            echo "Pull request is no longer eligible for this review."
+            exit 0
+          fi
+
+          gh workflow run pr_agent.yml --repo "$REVIEW_REPOSITORY" --ref main \
+            -f "pull_number=$pull_number" -f "head_sha=$REVIEW_SHA"

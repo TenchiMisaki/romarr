@@ -16,6 +16,10 @@ on:
         description: Skip if OpenRabbit already reviewed this PR
         default: false
         type: boolean
+      final_review:
+        description: Run the final review after an initial review on this exact head
+        default: false
+        type: boolean
       provider_recovered:
         description: Confirm provider recovery for a hold with no reset time
         default: false
@@ -44,6 +48,7 @@ jobs:
       OPENRABBIT_PR: ${{ inputs.pull_number }}
       OPENRABBIT_HEAD: ${{ inputs.head_sha }}
       OPENRABBIT_FIRST_REVIEW: ${{ inputs.first_review }}
+      OPENRABBIT_FINAL_REVIEW: ${{ inputs.final_review }}
       OPENRABBIT_PROVIDER_RECOVERED: ${{ inputs.provider_recovered }}
     steps:
       - name: Record the review time budget

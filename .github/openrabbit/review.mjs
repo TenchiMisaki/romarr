@@ -18,6 +18,7 @@ const retryTimeoutMs = 30_000;
 const replyReserveMs = 5_000;
 const maxRequestBytes = 16 * 1024 * 1024;
 const reviewMarker = '<!-- romarr-openrabbit-review:v1 -->\n';
+const finalReviewMarker = reviewMarker + '<!-- romarr-openrabbit-phase:final -->\n';
 
 function resetTime(value) {
   if (!/^\d{10}([0-9]{3})?$/.test(String(value ?? ''))) return 0;
@@ -126,15 +127,28 @@ export async function run({ mode, env, fetch, review }) {
   if (reason) return `OpenRouter hold active: ${reason}.`;
 
   const firstReview = env.OPENRABBIT_FIRST_REVIEW === 'true';
+  const finalReview = env.OPENRABBIT_FINAL_REVIEW === 'true';
+  // GITHUB_REF binds the dispatch to the trusted workflow on main; getCurrentPull checks the PR base.
+  if (finalReview && (firstReview || env.GITHUB_EVENT_NAME !== 'workflow_dispatch' ||
+      env.GITHUB_REF !== 'refs/heads/main')) {
+    throw new Error('Final OpenRabbit reviews require a manual dispatch on main.');
+  }
+
+  const postedReview = entry => entry.state === 'COMMENTED' &&
+    entry.user?.login === 'github-actions[bot]' && entry.body?.startsWith(reviewMarker);
 
   function existingReview() {
     return findInPages(reviewsUrl, entry =>
-      (firstReview || entry.commit_id === head) && entry.state === 'COMMENTED' &&
-      entry.user?.login === 'github-actions[bot]' && entry.body?.startsWith(reviewMarker));
+      postedReview(entry) && (firstReview || entry.commit_id === head) &&
+      (!finalReview || entry.body.startsWith(finalReviewMarker)));
   }
 
   const existing = await existingReview();
   if (existing) return `OpenRabbit already reviewed ${existing.commit_id}.`;
+  if (finalReview && !await findInPages(reviewsUrl, entry => postedReview(entry) &&
+      entry.commit_id === head && !entry.body.startsWith(finalReviewMarker))) {
+    return 'Final OpenRabbit review requires an initial review of this exact head.';
+  }
   const plan = reviewPlan(pull);
   const utcDay = () => new Date(Date.now()).toISOString().slice(0, 10);
   let budget;
@@ -354,7 +368,7 @@ export async function run({ mode, env, fetch, review }) {
           throw new Error('PR head changed before publishing the OpenRabbit review.');
         }
         const marked = new Request(request, { body: JSON.stringify({
-          ...body, body: reviewMarker + body.body,
+          ...body, body: (finalReview ? finalReviewMarker : reviewMarker) + body.body,
         }) });
         marked.headers.delete('content-length');
         const response = await fetch(marked);
