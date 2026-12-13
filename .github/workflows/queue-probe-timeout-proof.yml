@@ -1,0 +1,44 @@
+name: Queue probe timeout proof
+on:
+  push:
+    branches: [ci/queue-probe-timeout-hosted-proof]
+permissions:
+  contents: read
+jobs:
+  proof:
+    if: github.repository_id == '1486459831'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 166cc143b21e49279ff63d7d9cc59a91a3671e0f
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f735447658e8df7c9ca0e0
+        with:
+          python-version: "3.13"
+      - name: Install locked CI dependencies
+        run: 'python -m pip install --require-hashes --only-binary=:all: --no-binary=rom-hub -r locks/ci.txt'
+      - name: Require both queue probe tests to pass without skips
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD)" = 166cc143b21e49279ff63d7d9cc59a91a3671e0f
+          report="$RUNNER_TEMP/queue-probe-proof.xml"
+          python -m pytest -v --junitxml="$report" \
+            tests/test_queue_actions.py::test_completion_probe_wait_is_bounded_and_reuses_inflight_worker \
+            tests/test_queue_actions.py::test_timed_out_client_does_not_hide_ready_blackhole_item
+          python -I - "$report" <<'PY'
+          import sys
+          from xml.etree import ElementTree
+
+          expected = {
+              "test_completion_probe_wait_is_bounded_and_reuses_inflight_worker",
+              "test_timed_out_client_does_not_hide_ready_blackhole_item",
+          }
+          cases = ElementTree.parse(sys.argv[1]).findall(".//testcase")
+          if (len(cases) != len(expected) or {case.get("name") for case in cases} != expected
+                  or any(case.find(result) is not None
+                         for case in cases for result in ("failure", "error", "skipped"))):
+              raise SystemExit("Expected both queue probe tests to pass without skips.")
+          print("Both queue probe tests passed with zero skips.")
+          PY
