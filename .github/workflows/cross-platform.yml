@@ -75,7 +75,7 @@ jobs:
 
   tests:
     needs: scope
-    if: ${{ !cancelled() && !failure() && needs.scope.outputs.skip != 'true' }}
+    if: ${{ !cancelled() && !failure() && needs.scope.outputs.skip != 'true' && !(github.repository_id == '1486459831' && github.event_name == 'workflow_dispatch' && github.ref_name == 'ci/ubuntu-integration-proof') }}
     name: ${{ matrix.os }} / py${{ matrix.python }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
@@ -345,13 +345,13 @@ jobs:
   plugins-boot:
     needs: scope
     if: ${{ !cancelled() && !failure() && needs.scope.outputs.skip != 'true' }}
-    name: plugins on ${{ matrix.os }}
+    name: ${{ matrix.os == 'ubuntu-latest' && (github.repository_id == '1486459831' && github.event_name == 'workflow_dispatch' && github.ref_name == 'ci/ubuntu-integration-proof') && 'Ubuntu integration tests' || format('plugins on {0}', matrix.os) }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        os: ${{ fromJSON((github.repository_id == '1486459831' && github.event_name == 'workflow_dispatch' && github.ref_name == 'ci/ubuntu-integration-proof') && '["ubuntu-latest"]' || '["ubuntu-latest","windows-latest"]') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -368,9 +368,59 @@ jobs:
         shell: bash
         run: python scripts/prove_platform.py --plugins
 
+      - name: Install pinned Linux rclone
+        if: ${{ runner.os == 'Linux' && github.repository_id == '1486459831' && github.event_name == 'workflow_dispatch' && github.ref_name == 'ci/ubuntu-integration-proof' }}
+        shell: bash
+        run: |
+          archive="$RUNNER_TEMP/rclone-v1.76.1-linux-amd64.zip"
+          tool_dir="$RUNNER_TEMP/romarr-rclone"
+          mkdir "$tool_dir"
+          curl --proto '=https' --proto-redir '=https' --fail --silent --show-error --location --output "$archive" \
+            https://github.com/rclone/rclone/releases/download/v1.76.1/rclone-v1.76.1-linux-amd64.zip
+          printf '%s  %s\n' 76e009a1d5d9325eeec3f9e0f6140c48f7b06a8cc66cec4d8ce8f1024ffa6c31 "$archive" | sha256sum -c -
+          unzip -q "$archive" 'rclone-v1.76.1-linux-amd64/rclone' -d "$tool_dir"
+          bin="$tool_dir/rclone-v1.76.1-linux-amd64"
+          "$bin/rclone" version
+          echo "$bin" >> "$GITHUB_PATH"
+
+      - name: Install locked Playwright and Chromium
+        if: ${{ runner.os == 'Linux' && github.repository_id == '1486459831' && github.event_name == 'workflow_dispatch' && github.ref_name == 'ci/ubuntu-integration-proof' }}
+        shell: bash
+        run: |
+          python -m pip install --require-hashes --only-binary=:all: -r locks/browser-ci.txt
+          python -m playwright install --with-deps chromium
+
+      - name: Require Ubuntu rclone and browser cases to pass without skips
+        if: ${{ runner.os == 'Linux' && github.repository_id == '1486459831' && github.event_name == 'workflow_dispatch' && github.ref_name == 'ci/ubuntu-integration-proof' }}
+        shell: bash
+        run: |
+          report="$RUNNER_TEMP/ubuntu-integration.xml"
+          python -m pytest -v --junitxml="$report" \
+            tests/test_handheld_deploy.py::test_rclone_preserves_device_saves_in_nested_folders_without_templates \
+            tests/test_save_deploy_integration.py::test_deploy_preserves_the_save_selected_and_backed_up_by_save_sync \
+            tests/test_manual_upload.py::test_browser_resumes_after_committed_response_is_lost \
+            tests/test_conversion_page.py::test_ps1_conversion_preview_run_history_and_confirmed_cleanup
+          python - "$report" <<'PY'
+          import sys
+          from xml.etree import ElementTree
+
+          expected = {
+              "test_rclone_preserves_device_saves_in_nested_folders_without_templates",
+              "test_deploy_preserves_the_save_selected_and_backed_up_by_save_sync",
+              "test_browser_resumes_after_committed_response_is_lost",
+              "test_ps1_conversion_preview_run_history_and_confirmed_cleanup",
+          }
+          cases = ElementTree.parse(sys.argv[1]).findall(".//testcase")
+          if (len(cases) != len(expected) or {case.get("name") for case in cases} != expected
+                  or any(case.find(result) is not None for case in cases
+                         for result in ("failure", "error", "skipped"))):
+              raise SystemExit("Expected all four Ubuntu integration tests to pass without skips.")
+          print("All four Ubuntu integration tests passed with zero skips.")
+          PY
+
   homebrew:
     needs: scope
-    if: ${{ !cancelled() && !failure() && needs.scope.outputs.skip != 'true' && !(github.repository_id == '1486459831' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.id == '1486459831' && github.head_ref == 'ci/cross-platform-pytest-coverage-clean') }}
+    if: ${{ !cancelled() && !failure() && needs.scope.outputs.skip != 'true' && !(github.repository_id == '1486459831' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.id == '1486459831' && github.head_ref == 'ci/cross-platform-pytest-coverage-clean') && !(github.repository_id == '1486459831' && github.event_name == 'workflow_dispatch' && github.ref_name == 'ci/ubuntu-integration-proof') }}
     # The Homebrew formula is how most Mac users install ROMarr, and nothing
     # built it in CI: a broken resource or wrapper reached users with the
     # release. This installs the formula exactly as the tap publishes it and
