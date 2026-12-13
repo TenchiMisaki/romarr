@@ -125,7 +125,7 @@ export async function run({ mode, env, fetch, review }) {
   const reason = holdReason(status?.description, recovered);
   if (reason) return `OpenRouter hold active: ${reason}.`;
 
-  const firstReview = env.GITHUB_EVENT_NAME === 'pull_request_target';
+  const firstReview = env.OPENRABBIT_FIRST_REVIEW === 'true';
 
   function existingReview() {
     return findInPages(reviewsUrl, entry =>

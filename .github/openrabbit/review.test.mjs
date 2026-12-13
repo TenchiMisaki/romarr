@@ -242,7 +242,7 @@ test('an expired hold allows one exact-head review and its receipt prevents dupl
 
 test('a ready event with no previous review can start the first pass', async () => {
   const { env, invoke } = fixture();
-  env.GITHUB_EVENT_NAME = 'pull_request_target';
+  env.OPENRABBIT_FIRST_REVIEW = 'true';
   assert.equal(await invoke('check'), null);
 });
 
@@ -255,10 +255,10 @@ test('ready events skip a previous review while a manual dispatch can review a c
     state: 'COMMENTED',
     user: { login: 'github-actions[bot]' },
   });
-  env.GITHUB_EVENT_NAME = 'pull_request_target';
+  env.OPENRABBIT_FIRST_REVIEW = 'true';
   assert.equal(await invoke('check'), `OpenRabbit already reviewed ${previousHead}.`);
   assert.equal(state.providerCalls, 0);
-  env.GITHUB_EVENT_NAME = 'workflow_dispatch';
+  env.OPENRABBIT_FIRST_REVIEW = 'false';
   assert.equal(await invoke('check'), null);
 });
 

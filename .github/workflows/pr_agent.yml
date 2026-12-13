@@ -1,10 +1,7 @@
 name: OpenRabbit PR review
-run-name: "OpenRabbit PR #${{ inputs.pull_number || github.event.pull_request.number }} at ${{ inputs.head_sha || github.event.pull_request.head.sha }}"
+run-name: "OpenRabbit PR #${{ inputs.pull_number }} at ${{ inputs.head_sha }}"
 
 on:
-  pull_request_target:
-    types: [opened, ready_for_review]
-    branches: [main]
   workflow_dispatch:
     inputs:
       pull_number:
@@ -15,6 +12,10 @@ on:
         description: Exact current pull request head SHA
         required: true
         type: string
+      first_review:
+        description: Skip if OpenRabbit already reviewed this PR
+        default: false
+        type: boolean
       provider_recovered:
         description: Confirm provider recovery for a hold with no reset time
         default: false
@@ -26,11 +27,8 @@ jobs:
   review:
     if: >-
       github.repository_id == '1486459831' &&
-      github.ref == 'refs/heads/main' &&
-      (github.event_name == 'workflow_dispatch' ||
-        (github.event_name == 'pull_request_target' &&
-         github.event.pull_request.draft == false &&
-         github.event.pull_request.head.repo.id == github.repository_id))
+      github.event_name == 'workflow_dispatch' &&
+      github.ref == 'refs/heads/main'
     # One OpenRouter account is shared across all eligible pull requests.
     concurrency:
       group: openrabbit-openrouter
@@ -43,8 +41,9 @@ jobs:
     # Large PR reviews make several OpenRouter requests sequentially.
     timeout-minutes: 25
     env:
-      OPENRABBIT_PR: ${{ inputs.pull_number || github.event.pull_request.number }}
-      OPENRABBIT_HEAD: ${{ inputs.head_sha || github.event.pull_request.head.sha }}
+      OPENRABBIT_PR: ${{ inputs.pull_number }}
+      OPENRABBIT_HEAD: ${{ inputs.head_sha }}
+      OPENRABBIT_FIRST_REVIEW: ${{ inputs.first_review }}
       OPENRABBIT_PROVIDER_RECOVERED: ${{ inputs.provider_recovered }}
     steps:
       - name: Record the review time budget
