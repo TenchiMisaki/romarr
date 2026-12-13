@@ -6,6 +6,8 @@ on:
       - '.github/workflows/android-ci.yml'
       - 'desktop/android/**'
       - 'scripts/build-android.sh'
+      - 'scripts/build-android-wheels.sh'
+      - 'scripts/android_wheel.py'
       - 'requirements*.txt'
       - 'romarr/**'
       - 'VERSION'
@@ -35,6 +37,10 @@ jobs:
         with:
           cmdline-tools-version: '12266719'
           packages: 'platform-tools platforms;android-36 build-tools;36.0.0'
+      - name: Build native Python wheels for Android
+        env:
+          ROMARR_BUILD_PYTHON: ${{ steps.python.outputs.python-path }}
+        run: bash scripts/build-android-wheels.sh
       - name: Build APKs and release bundle
         env:
           ROMARR_BUILD_PYTHON: ${{ steps.python.outputs.python-path }}

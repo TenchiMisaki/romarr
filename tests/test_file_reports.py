@@ -269,6 +269,9 @@ def test_feedback_uses_server_token_and_only_reviewed_fields(tmp_path, monkeypat
 
 
 def test_macos_fails_closed_when_a_secure_move_is_unavailable(tmp_path, monkeypatch):
+    import ctypes
+
+    monkeypatch.setattr(ctypes, "CDLL", lambda *args, **kwargs: SimpleNamespace())
     monkeypatch.setattr(reports, "sys", SimpleNamespace(platform="darwin"))
     source = tmp_path / "source"
     target = tmp_path / "target"
