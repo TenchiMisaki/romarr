@@ -144,6 +144,7 @@ jobs:
           echo "broken=${broken# }" >> "$GITHUB_OUTPUT"
           echo "Blocking failures: ${broken:-none}"
       - name: Open, update or close the compatibility issue
+        if: github.event.repository.has_issues == true
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
