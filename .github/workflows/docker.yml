@@ -8,6 +8,7 @@ on:
     branches: [main]
     tags: ["v*"]
   pull_request:
+    types: [opened, synchronize, reopened, labeled]
   workflow_dispatch:
 
 # A new push to a pull request cancels that pull request's older run, so a
@@ -25,6 +26,11 @@ permissions:
 
 jobs:
   test:
+    # Fork PRs use local Docker by default. Add this label for exact-head hosted proof.
+    if: >-
+      github.repository_id != '1486459831' ||
+      github.event_name != 'pull_request' ||
+      contains(github.event.pull_request.labels.*.name, 'run-docker')
     name: ${{ github.event_name == 'workflow_dispatch' && 'ROMarr test suite (manual)' || 'ROMarr test suite' }}
     runs-on: ubuntu-latest
     permissions:
