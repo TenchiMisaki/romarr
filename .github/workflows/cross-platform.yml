@@ -40,7 +40,47 @@ env:
   PYTHONUTF8: "1"
 
 jobs:
+  scope:
+    name: Classify fork PR platform coverage
+    if: github.repository_id == '1486459831' && github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      pull-requests: read
+    outputs:
+      skip: ${{ steps.scope.outputs.skip }}
+    steps:
+      - id: scope
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_REPOSITORY: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          # A missing, stale, or incomplete file list keeps the full matrix.
+          [[ "$PR_NUMBER" =~ ^[1-9][0-9]*$ && "$PR_HEAD" =~ ^[0-9a-f]{40}$ ]] || exit 0
+          pr_url="repos/$PR_REPOSITORY/pulls/$PR_NUMBER"
+          pr=$(gh api "$pr_url") || exit 0
+          files=$(gh api --paginate --slurp "$pr_url/files?per_page=100") || exit 0
+          current_head=$(gh api "$pr_url" --jq .head.sha) || exit 0
+          [[ "$current_head" == "$PR_HEAD" ]] || exit 0
+          count=$(jq -er --arg head "$PR_HEAD" 'select(.head.sha == $head) | .changed_files' <<< "$pr") || exit 0
+          if jq -e --argjson count "$count" '
+            def independent_path:
+              . == "README.md" or . == "CHANGELOG.md" or
+              startswith("docs/") and endswith(".md") or
+              . == ".github/workflows/docker.yml" or
+              . == ".github/workflows/openrabbit_first_review.yml";
+            add | length > 0 and length == $count and
+              all(.[]; (.filename | independent_path) and
+                ((.previous_filename // .filename) | independent_path))
+          ' <<< "$files" > /dev/null; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            echo "Only documentation or independent Docker and review workflows changed."
+          fi
+
   tests:
+    needs: scope
+    if: ${{ !cancelled() && !failure() && needs.scope.outputs.skip != 'true' }}
     name: ${{ matrix.os }} / py${{ matrix.python }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
@@ -175,6 +215,8 @@ jobs:
         run: python scripts/run_platform_suite.py
 
   plugins-boot:
+    needs: scope
+    if: ${{ !cancelled() && !failure() && needs.scope.outputs.skip != 'true' }}
     name: plugins on ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
@@ -199,6 +241,8 @@ jobs:
         run: python scripts/prove_platform.py --plugins
 
   homebrew:
+    needs: scope
+    if: ${{ !cancelled() && !failure() && needs.scope.outputs.skip != 'true' }}
     # The Homebrew formula is how most Mac users install ROMarr, and nothing
     # built it in CI: a broken resource or wrapper reached users with the
     # release. This installs the formula exactly as the tap publishes it and

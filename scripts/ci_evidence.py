@@ -40,6 +40,14 @@ class SourcePinError(ValueError):
     """A fixed, safe explanation for a rejected source pin."""
 
 
+class PullRequestClosedError(ValueError):
+    """Carry the verified head and base of a closed pull request."""
+
+    def __init__(self, source):
+        super().__init__("pull request is closed")
+        self.source = source
+
+
 def sha(value):
     """Accept complete immutable SHA-1 commit IDs only."""
     if not isinstance(value, str) or not re.fullmatch(r"[0-9a-f]{40}", value):
@@ -160,9 +168,14 @@ def live(pr, ref, fetch=None, remote=None, *, repository=REPOSITORY):
         base_repository = data["base"]["repo"]
         if (base_repository["full_name"] != repository
                 or base_repository.get("id") != REPOSITORY_IDS[repository]
-                or data["number"] != int(pr) or data["state"] != "open"):
+                or data["number"] != int(pr)):
             raise ValueError("unexpected source identity")
-        return {"head": sha(data["head"]["sha"]), "base": sha(data["base"]["sha"])}
+        source = {"head": sha(data["head"]["sha"]), "base": sha(data["base"]["sha"])}
+        if data["state"] == "closed":
+            raise PullRequestClosedError(source)
+        if data["state"] != "open":
+            raise ValueError("unexpected source identity")
+        return source
     if not re.fullmatch(r"refs/(heads|tags)/[A-Za-z0-9._/-]+", ref) or ".." in ref:
         raise ValueError("invalid source ref")
     try:
@@ -397,16 +410,20 @@ def finalize(args):
         write(args.public / "cases.json", cases)
     except (OSError, ValueError, KeyError, ET.ParseError):
         pass
+    pinned = {key: target[key] for key in ("head", "base")}
     try:
         repository = workflow_repository()
         if repository == target["repository"]:
             observed = live(target["pr"], target["ref"], repository=repository)
-            if observed == {key: target[key] for key in ("head", "base")} and clean(args.root, target["head"]):
+            if observed == pinned and clean(args.root, target["head"]):
                 summary["source"] = "UNCHANGED"
                 if repository == FORK and source_root is not None:
                     summary["diagnostics"] = diagnostics
                 if repository == REPOSITORY and diagnostics:
                     summary["failed_cases"] = diagnostics
+    except PullRequestClosedError as error:
+        if error.source == pinned:
+            summary["source"] = "PR_CLOSED_DURING_RUN"
     except HTTPError as error:
         if rate_limited(error):
             print(

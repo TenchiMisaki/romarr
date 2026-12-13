@@ -44,7 +44,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager, suppress
 from copy import copy, deepcopy
 import logging
-from typing import NamedTuple
+from typing import Iterator, NamedTuple
 import os
 import platform as host_platform
 import socket
@@ -145,7 +145,7 @@ from .metadata import rawg_platforms
 from .openapi import spec as openapi_spec
 from .ops import (LogRing, RateLimiter, make_backup, read_backup,
                   render_metrics, to_csv)
-from .platforms import PLATFORMS, by_slug, resolve, romm_fs_slug
+from .platforms import PLATFORMS, Platform, by_slug, resolve, romm_fs_slug
 from .sso import ForwardAuth, trusted_peer
 from .totp import Totp
 from .playability import (
@@ -974,6 +974,19 @@ class ROMarr:
         # carrying Prowlarr's API key.
         self._candidates: dict[str, dict] = {}
         self._lock = threading.Lock()
+        self._audit_quarantine_lock = threading.Lock()
+        self._manual_scan_lock = threading.Lock()
+        self._manual_scan_jobs: dict[str, dict] = {}
+        self._igir_job_lock = threading.Lock()
+        self._igir_jobs: dict[str, dict] = {}
+        self._igir_active_job_id: str | None = None
+        self._quarantine_revision = 0
+        self._audit_state: dict = {}
+        self._audit_thread = None
+        self._audit_platform_lock = threading.Lock()
+        self._audit_platform_thread = None
+        self._audit_platform_snapshot = None
+        self._library_rename_lock = threading.Lock()
         # A manual check and the daily sweep must never overlap or auto-apply twice.
         self._update_check_lock = threading.Lock()
         self._update_worker_status_unverified = False
@@ -1630,7 +1643,7 @@ class ROMarr:
                                     on_disk += len(batch)
                                 self._library_scan["read"] = len(shelf)
                                 self._count_split = {"total": total, "on_disk": on_disk,
-                                                     "catalogued": catalogued}
+                                                     "catalogued": catalogued, "partial": True}
                                 self._publish_if_current(generation, shelf, "", partial=True)
                             if read_error is not None:
                                 raise read_error
@@ -1668,7 +1681,7 @@ class ROMarr:
                     # three still come from the same place, which is the
                     # property that stops them disagreeing.
                     self._count_split = {"total": total, "on_disk": on_disk,
-                                         "catalogued": catalogued}
+                                         "catalogued": catalogued, "partial": True}
                 except Exception as err:
                     # The count is a summary, not the read. A slow server-side
                     # count (issue #216: RomM's filtered total took 6-10 s on
@@ -1729,6 +1742,8 @@ class ROMarr:
                 self._count_cache = (total, time.monotonic())
                 self._count_split = {"total": total, "on_disk": on_disk,
                                      "catalogued": catalogued}
+                if not ok:
+                    self._count_split["partial"] = True
                 self._publish_if_current(generation, shelf, "; ".join(failures),
                                          partial=not ok or self._library_scan["limit_reached"])
                 complete = ok and not self._library_scan["limit_reached"]
@@ -6737,13 +6752,23 @@ class ROMarr:
     def tags_for(self, item_id: str) -> list[str]:
         return self.store.item_tags_for(str(item_id))
 
-    def scan(self, directory: str, *, offset: int = 0, limit: int = 2000) -> dict:
+    def scan(self, directory: str, *, offset: int = 0, limit: int = 2000,
+             name_filter: str = "", progress_cb=None) -> dict:
         """Manual import: what is already on disk that ROMarr could adopt."""
         from .sniff import identify_file, looks_hollow
 
+        hash_cache = getattr(self, "_manual_scan_hash_cache", None)
+        if hash_cache is None:
+            hash_cache = {}
+            self._manual_scan_hash_cache = hash_cache
+
         try:
             with self.manual_uploads.review_scope(directory):
-                result = scan_directory(directory, PLATFORMS, self.dats, offset=offset, limit=limit, dat_platform=self._dat_platform)
+                result = scan_directory(
+                    directory, PLATFORMS, self.dats, offset=offset, limit=limit,
+                    dat_platform=self._dat_platform, name_filter=name_filter,
+                    hash_cache=hash_cache, progress_cb=progress_cb,
+                )
         except manual_upload.UploadError as exc:
             return {"candidates": [], "error": str(exc)}
         except Exception as exc:  # noqa: BLE001 - never fail silently with 500
@@ -6759,11 +6784,11 @@ class ROMarr:
         warnings = list(getattr(result, "warnings", []) or [])
         for candidate in result.candidates:
             row = vars(candidate).copy()
-            # One small read per candidate, and it settles two different
-            # problems: a file whose name lies, and a file whose extension is
-            # honest but shared.
+            # Never let a header sniff overwrite a DAT-verified platform: the DAT
+            # that verified the file's bytes is the stronger witness.
+            is_verified = row.get("verdict") == "verified" and bool(row.get("platform"))
             try:
-                sniffed = identify_file(row.get("path", ""))
+                sniffed = None if is_verified else identify_file(row.get("path", ""))
             except OSError as exc:
                 log.warning("manual import header sniff failed for %s: %s", row.get("path", ""), exc)
                 if len(warnings) < 20:
@@ -9178,7 +9203,7 @@ class ROMarr:
         if total is None:
             total = self._count_cache[0]
         on_disk, catalogued = split.get("on_disk"), split.get("catalogued")
-        counted_from = "library server"
+        counted_from = "partial refresh" if split.get("partial") else "library server"
         if on_disk is None or catalogued is None:
             games, _, _ = self._library_cache
             if games:
@@ -10186,9 +10211,12 @@ class ROMarr:
                              "file hashes, so netplay cannot be seeded from "
                              "it -- run an audit instead"}
         from .dat import VERIFIED
+        from .quarantine import manifests
 
         added = offset = seen = confirmed = 0
         truncated = ""
+        quarantine_snapshot = None
+        quarantined = set()
         while offset < 500_000:
             try:
                 page, raw = client.hashes(limit=500, offset=offset)
@@ -10208,25 +10236,41 @@ class ROMarr:
             if not raw:
                 break
             seen += raw
-            for row in page:
-                # The library server's hash says what a file IS. Whether it
-                # is a good dump is a different claim, and only a DAT can
-                # make it -- so check here rather than leaving the whole
-                # index unverified until somebody runs an hours-long audit
-                # over a library this size. That audit still upgrades what
-                # a DAT does not cover; this just stops it being the only
-                # way to ever see a verified flag.
-                good = row["verified"]
-                if not good and self.dats is not None:
-                    good = self.dats.lookup(sha1=row["sha1"]).status == VERIFIED
-                    if good:
-                        confirmed += 1
-                stored_platform = str(row["platform"] or "")
-                resolved = resolve(stored_platform)
-                if self.hashes.add(row["sha1"], row["name"],
-                                   resolved.slug if resolved else stored_platform,
-                                   good, row.get("path", "")):
-                    added += 1
+            with self._audit_quarantine_lock:
+                library_root = self.library.resolve()
+                snapshot = library_root, getattr(self, "_quarantine_revision", 0)
+                if snapshot != quarantine_snapshot:
+                    quarantined = {
+                        library_root / journal["platform"] / entry["original"]
+                        for journal in manifests(library_root)
+                        for entry in journal.get("entries", [])
+                        if entry.get("status") in ("pending", "quarantined", "recovery_needed", "restoring")
+                        and isinstance(journal.get("platform"), str)
+                        and isinstance(entry.get("original"), str)
+                    }
+                    quarantine_snapshot = snapshot
+                for row in page:
+                    path = row.get("path") or ""
+                    if path and (library_root / path).resolve() in quarantined:
+                        continue
+                    # The library server's hash says what a file IS. Whether it
+                    # is a good dump is a different claim, and only a DAT can
+                    # make it -- so check here rather than leaving the whole
+                    # index unverified until somebody runs an hours-long audit
+                    # over a library this size. That audit still upgrades what
+                    # a DAT does not cover; this just stops it being the only
+                    # way to ever see a verified flag.
+                    good = row["verified"]
+                    if not good and self.dats is not None:
+                        good = self.dats.lookup(sha1=row["sha1"]).status == VERIFIED
+                        if good:
+                            confirmed += 1
+                    stored_platform = str(row["platform"] or "")
+                    resolved = resolve(stored_platform)
+                    if self.hashes.add(row["sha1"], row["name"],
+                                       resolved.slug if resolved else stored_platform,
+                                       good, row.get("path", "")):
+                        added += 1
             if progress is not None:
                 progress["seen"], progress["added"] = seen, added
                 # Reported live, not only in the final result. Without this
@@ -11828,7 +11872,6 @@ class ROMarr:
         meta = self.store.all_game_meta()
         ratings = [int(m["rating"]) for m in meta if m.get("rating")]
         statuses = Counter(m["status"] for m in meta if m.get("status"))
-        games, _ = self._count_cache
         split = self.library_split()
         try:
             played = self.play_journal().summary()
@@ -11839,7 +11882,9 @@ class ROMarr:
             "update_available": self._update_check_view()["update_available"],
             "latest_version": self.store.settings.get("_latest_version", ""),
             "uptime_seconds": int(time.monotonic() - self._started),
-            "library_games": games,
+            "library_games": self._count_cache[0],
+            "library_split_total": split["total"],
+            "library_counted_from": split["counted_from"],
             # "Games in library" was this page's headline number and it was
             # the sum of two unlike things. It stays, because a stat page
             # that renumbered itself would be its own confusion, but it no
@@ -11987,11 +12032,76 @@ class ROMarr:
         label = found.name if found is not None else platform
         return art_compose.compose(identity.get("title") or title, label, layout, image)
 
-    #: One audit at a time; the state the UI polls.
-    _audit_state: dict = {}
-    _audit_thread = None
+    @staticmethod
+    def _audit_files(root: Path, platform: Platform) -> Iterator[Path]:
+        """Yield the supported, regular files under an audit platform folder."""
+        from .audit_archive import ZIP_ARCHIVES
+        from .libraries import FolderLibrary
 
-    def audit_library(self, platform_slug: str) -> dict:
+        extensions = {
+            "." + ext.lower().lstrip(".")
+            for ext in (set(platform.extensions)
+                        | set(MANUAL_EXTENSIONS.get(platform.slug, ()))
+                        | set(FolderLibrary.ARCHIVES) | ZIP_ARCHIVES)
+        }
+        return (path for path in root.rglob("*")
+                if path.suffix.lower() in extensions
+                and not any(part.startswith(".romarr-import-")
+                            for part in path.relative_to(root).parts[:-1])
+                and not path.is_symlink() and path.is_file())
+
+    def audit_platforms(self) -> list[dict[str, str]]:
+        """List platforms with at least one file eligible for this audit."""
+        return self._scan_audit_platforms(self.library, self.platform_folders())
+
+    def _scan_audit_platforms(self, library_root: Path, folders: dict) -> list[dict[str, str]]:
+        """Find platform folders containing files eligible for the audit."""
+        found = []
+        for platform in sorted(PLATFORMS, key=lambda item: item.name.casefold()):
+            root = platform_dir(library_root, platform, platform_folders=folders)
+            try:
+                eligible = next(self._audit_files(root, platform), None)
+            except OSError as err:
+                log.warning("could not list audit files for %s: %s", platform.slug, err)
+                continue
+            if eligible is not None:
+                found.append({"slug": platform.slug, "name": platform.name})
+        return found
+
+    def audit_platform_snapshot(self) -> dict:
+        """Refresh audit platform discovery away from the HTTP request."""
+        library_root = self.library
+        folders = dict(self.platform_folders())
+        key = (library_root, folders)
+        with self._audit_platform_lock:
+            snapshot = self._audit_platform_snapshot
+            if snapshot and snapshot["key"] == key:
+                if time.monotonic() - snapshot["finished"] < 30:
+                    return {"status": snapshot["status"], "platforms": snapshot["rows"]}
+            if not self._audit_platform_thread or not self._audit_platform_thread.is_alive():
+                def refresh():
+                    """Publish a completed discovery snapshot for the requested shelf."""
+                    rows, status = [], "failed"
+                    try:
+                        rows = self._scan_audit_platforms(library_root, folders)
+                        status = "done"
+                    finally:
+                        with self._audit_platform_lock:
+                            self._audit_platform_snapshot = {
+                                "key": key, "rows": rows, "status": status,
+                                "finished": time.monotonic()}
+
+                self._audit_platform_thread = threading.Thread(
+                    target=refresh, name="romarr-audit-platforms", daemon=True)
+                self._audit_platform_thread.start()
+        return {"status": "running", "platforms": []}
+
+    def audit_library(self, platform_slug: str, *, deep_chd: bool = False) -> dict:
+        """Start an audit while excluding concurrent library mutations."""
+        with self._audit_quarantine_lock:
+            return self._start_library_audit(platform_slug, deep_chd=deep_chd)
+
+    def _start_library_audit(self, platform_slug: str, *, deep_chd: bool = False) -> dict:
         """Verify what is already on the shelf, one platform at a time.
 
         The import path verifies files at the border; this walks files that
@@ -12017,55 +12127,93 @@ class ROMarr:
             return {"error": "no DATs loaded -- set the DAT directory under "
                              "Settings -> Media Management first"}
 
-        library_root = self.library
+        library_root = self.library.resolve()
         root = platform_dir(library_root, platform,
                             platform_folders=self.platform_folders())
+        audit_id = uuid.uuid4().hex
+        self._audit_scope = (audit_id, library_root, root.resolve())
         state = {"status": "running", "platform": platform.slug,
-                 "scanned": 0, "verified": 0, "bad": 0, "unknown": 0,
-                 "bad_files": [], "duplicates": [], "archive_skipped": 0,
-                 "started": datetime.now(timezone.utc).isoformat(timespec="seconds")}
-        ROMarr._audit_state = state
+                 "audit_id": audit_id, "deep_chd": bool(deep_chd),
+                 "scanned": 0, "total": 0, "current": "", "bytes_done": 0,
+                 "verified": 0, "bad": 0, "unknown": 0, "unavailable": 0,
+                 "shared_tracks": 0,
+                 "bad_files": [], "unknown_files": [], "duplicates": [], "archive_skipped": 0,
+                 "started": datetime.now(timezone.utc).isoformat()}
+        self._audit_state = state
         dats = self.dats
 
         def run():
             from .audit_archive import (CHIP_ARCHIVES, EXTERNAL_ARCHIVES, ZIP_ARCHIVES,
                                         archive_file_stamp, audit_external, audit_zip)
+            from .chd_header import CD, DVD, GDROM, chd_media, chd_raw_sha1, verify_cd_or_gd_chd
             from .dat import (BAD_DUMP, UNKNOWN, VERIFIED, Match, file_hash_variants,
-                              hash_file, lookup_hash_variants)
-            from .compressatorium import DOLPHIN_CONTAINERS, DOLPHIN_PLATFORMS, verify_dolphin_image
+                              hash_file, header_size, lookup_hash_variants)
+            from .compressatorium import (DOLPHIN_CONTAINERS, DOLPHIN_PLATFORMS,
+                                          verify_dolphin_image_detailed)
+            from .library_doctor import _parse_cue_tracks, _parse_gdi_tracks, _parse_m3u_tracks
             from .quarantine import raw_sha1
             disc_client = self._disc_match_client(platform.slug)
-            seen: dict[tuple[str, int], str] = {}
+            dolphin_cache = getattr(self, "_dolphin_audit_cache", None)
+            if dolphin_cache is None:
+                dolphin_cache = {}
+                self._dolphin_audit_cache = dolphin_cache
+            seen: dict[tuple[str, int], tuple[str, str]] = {}
+            sheet_tracks_by_dir: dict[Path, set[str]] = {}
+
+            def _is_sheet_referenced(fpath: Path) -> bool:
+                parent = fpath.parent
+                owned = sheet_tracks_by_dir.get(parent)
+                if owned is None:
+                    owned = set()
+                    try:
+                        for entry in parent.iterdir():
+                            if not entry.is_file():
+                                continue
+                            ext = entry.suffix.lower()
+                            refs: list[str] = []
+                            if ext == ".cue":
+                                refs = _parse_cue_tracks(entry)
+                            elif ext == ".gdi":
+                                refs = _parse_gdi_tracks(entry)
+                            elif ext == ".m3u":
+                                refs = _parse_m3u_tracks(entry)
+                            for trk in refs:
+                                try:
+                                    owned.add(os.path.normcase(str((parent / trk).resolve())))
+                                except OSError:
+                                    pass
+                    except OSError:
+                        pass
+                    sheet_tracks_by_dir[parent] = owned
+                try:
+                    return os.path.normcase(str(fpath.resolve())) in owned
+                except OSError:
+                    return False
             verified_archives = {}
             # Replace this platform's hashes rather than accumulating them,
             # so a re-audit after a cleanup does not leave netplay offering
             # dumps that are no longer on disk.
             self.hashes.clear_platform(platform.slug)
-            from .libraries import FolderLibrary
-            allowed_extensions = {
-                ext.lower() if ext.startswith(".") else f".{ext.lower()}"
-                for ext in (
-                    set(platform.extensions)
-                    | set(MANUAL_EXTENSIONS.get(platform.slug, ()))
-                    | set(FolderLibrary.ARCHIVES)
-                    | ZIP_ARCHIVES
-                )
-            }
             try:
-                files = [p for p in sorted(root.rglob("*"))
-                         if p.is_file() and not p.is_symlink()
-                         and p.suffix.lower() in allowed_extensions][:50_000]
+                files = sorted(self._audit_files(root, platform))[:50_000]
             except OSError as err:
                 state.update(status="failed", error=str(err))
                 return
+            state["total"] = len(files)
             inspect_archive = not platform.archive_is_the_rom or platform.slug in CHIP_ARCHIVES
             for path in files:
+                state["current"] = path.name
                 suffix = path.suffix.lower()
                 archive = suffix in ZIP_ARCHIVES or suffix in EXTERNAL_ARCHIVES
                 archive_hashes = ()
                 skipped = False
+                is_unavailable = False
+                is_chd = suffix == ".chd"
+                disc_sha = ""
+                digest = None
                 try:
-                    before = archive_file_stamp(path.stat())
+                    st_before = path.stat()
+                    before = archive_file_stamp(st_before)
                     if archive and inspect_archive:
                         digest = hash_file(path)
                         verdict = dats.lookup(**digest) if platform.archive_is_the_rom else Match(UNKNOWN)
@@ -12078,11 +12226,35 @@ class ROMarr:
                                     verdict, archive_hashes = audit_external(path, platform, dats)
                                 except (OSError, ValueError):
                                     verdict, skipped = Match(UNKNOWN), True
+                    elif is_chd:
+                        media = chd_media(path)
+                        raw_chd_sha = chd_raw_sha1(path) if media == DVD else ""
+                        if raw_chd_sha:
+                            digest = {"sha1": raw_chd_sha}
+                            verdict = dats.lookup(sha1=raw_chd_sha)
+                        elif deep_chd and media in (CD, GDROM):
+                            verdict, digest = verify_cd_or_gd_chd(path, dats)
+                        else:
+                            digest = {}
+                            verdict = Match(UNKNOWN, detail="CHD container (not verifiable without decompression)")
                     else:
                         verdict, digest = lookup_hash_variants(dats, file_hash_variants(path))
                         if (verdict.status != VERIFIED and platform.slug in DOLPHIN_PLATFORMS
                                 and suffix in DOLPHIN_CONTAINERS):
-                            verdict = verify_dolphin_image(path, dats, disc_client) or verdict
+                            dkey = (str(path), st_before.st_size, st_before.st_mtime_ns, id(dats))
+                            cached = dolphin_cache.get(dkey)
+                            if cached is not None:
+                                verdict, is_unavailable, disc_sha = cached
+                            else:
+                                dmatch, dreason, dsha = verify_dolphin_image_detailed(path, dats, disc_client)
+                                disc_sha = dsha
+                                if dmatch is not None:
+                                    verdict = dmatch
+                                    is_unavailable = False
+                                else:
+                                    verdict = Match(UNKNOWN, detail=dreason)
+                                    is_unavailable = dreason in ("tool missing", "timeout", "read error")
+                                dolphin_cache[dkey] = (verdict, is_unavailable, disc_sha)
                     after = archive_file_stamp(path.stat())
                 except OSError:
                     continue
@@ -12095,42 +12267,71 @@ class ROMarr:
                     state["verified"] += 1
                 elif verdict.status == BAD_DUMP:
                     state["bad"] += 1
-                    if len(state["bad_files"]) < 200:
-                        state["bad_files"].append({
-                            "file": path.relative_to(library_root).as_posix(),
-                            "detail": verdict.detail or ""})
+                elif is_unavailable:
+                    state["unavailable"] += 1
+                    state["unknown"] += 1
                 else:
                     state["unknown"] += 1
                 sha = (digest or {}).get("sha1", "")
-                # Keep the hash. Netplay is decided on bytes, and this walk
-                # is the only place ROMarr ever computes them; discarding
-                # them here is what left an offer with nothing to carry.
-                # DAT verification strips copier headers on some platforms.
-                # Quarantine candidates must match every physical byte instead.
+                # Reuse the single-pass SHA-1 when no copier header was stripped;
+                # only re-hash if a header was skipped. Skip physical full-file
+                # hashing for non-verifiable CHDs to avoid reading gigabytes twice.
                 try:
-                    raw_sha = digest["sha1"] if archive else raw_sha1(path)
                     final = path.stat()
                     raw_size = final.st_size
+                    if archive and sha:
+                        raw_sha = sha
+                    elif is_chd:
+                        raw_sha = sha
+                    elif sha and header_size(suffix, raw_size) == 0:
+                        raw_sha = sha
+                    else:
+                        raw_sha = raw_sha1(path)
                 except OSError:
                     continue
                 if after != archive_file_stamp(final):
                     continue
+                state["bytes_done"] += raw_size
+                relative = path.relative_to(library_root).as_posix()
+                if verdict.status == BAD_DUMP:
+                    if len(state["bad_files"]) < 200:
+                        state["bad_files"].append({
+                            "file": relative, "detail": verdict.detail or "", "sha1": raw_sha})
+                    else:
+                        state["bad_files_truncated"] = True
+                elif verdict.status != VERIFIED and verdict.detail:
+                    if len(state["unknown_files"]) < 200:
+                        state["unknown_files"].append({
+                            "file": relative,
+                            "status": "unavailable" if is_unavailable else "unknown",
+                            "detail": verdict.detail,
+                            "sha1": sha or raw_sha,
+                        })
                 if archive_hashes and verdict.status == VERIFIED:
                     verified_archives[path] = (after, archive_hashes)
-                if sha:
+                if sha or disc_sha:
                     self.hashes.add(
-                        sha, verdict.game or path.stem, platform.slug,
+                        disc_sha or sha, verdict.game or path.stem, platform.slug,
                         verdict.status == VERIFIED,
-                        path.relative_to(library_root).as_posix(), physical_sha1=raw_sha)
-                key = (raw_sha, raw_size)
-                if key in seen:
-                    state["duplicates"].append({
-                        "file": path.relative_to(library_root).as_posix(),
-                        "same_as": seen[key], "sha1": raw_sha,
-                        "size": raw_size})
-                else:
-                    seen[key] = path.relative_to(library_root).as_posix()
-            self.hashes.save()
+                        relative, physical_sha1=raw_sha)
+                if raw_sha:
+                    if _is_sheet_referenced(path):
+                        state["shared_tracks"] += 1
+                    else:
+                        key = (raw_sha, raw_size)
+                        cur_game = verdict.game or ""
+                        if key in seen:
+                            prev_rel, prev_game = seen[key]
+                            if cur_game and prev_game and cur_game != prev_game:
+                                state["shared_tracks"] += 1
+                            else:
+                                state["duplicates"].append({
+                                    "file": relative,
+                                    "same_as": prev_rel, "sha1": raw_sha,
+                                    "size": raw_size})
+                        else:
+                            seen[key] = (relative, cur_game)
+            self.hashes.save(strict=True)
             self._archive_audit_hashes[platform.slug] = verified_archives
             state["status"] = "done"
             state["indexed"] = len(self.hashes)
@@ -12143,9 +12344,23 @@ class ROMarr:
                      state["unknown"], len(state["duplicates"]),
                      len(self.hashes))
 
-        ROMarr._audit_thread = _threading.Thread(
-            target=run, name="romarr-audit", daemon=True)
-        ROMarr._audit_thread.start()
+        def finish():
+            """Publish a terminal audit state if the worker cannot complete."""
+            try:
+                run()
+            except Exception as err:
+                log.exception("library audit failed for %s", platform.slug)
+                state.update(status="failed", error=f"Library audit failed ({type(err).__name__}).",
+                             finished=datetime.now(timezone.utc).isoformat())
+
+        self._audit_thread = _threading.Thread(
+            target=finish, name="romarr-audit", daemon=True)
+        try:
+            self._audit_thread.start()
+        except RuntimeError:
+            log.exception("could not start library audit")
+            state.update(status="failed", error="Could not start the library audit.",
+                         finished=datetime.now(timezone.utc).isoformat())
         return dict(state)
 
     def duplicate_quarantine_state(self) -> dict:
@@ -12156,26 +12371,100 @@ class ROMarr:
 
     def quarantine_duplicates(self, platform_slug: str,
                               candidates: list[dict]) -> dict:
-        from .quarantine import quarantine
-        state = self._audit_state or {}
-        if state.get("status") != "done" or state.get("platform") != platform_slug:
-            return {"error": "run a completed audit for this platform first"}
-        root = platform_dir(self.library, platform_slug,
-                            platform_folders=self.platform_folders())
-        if not root.is_dir():
-            return {"error": "audited platform directory is unavailable"}
-        try:
-            return quarantine(self.library, root, candidates,
-                              state.get("duplicates") or [])
-        except (OSError, ValueError) as err:
-            return {"error": str(err)}
+        """Keep the original duplicate-only entry point for existing callers."""
+        return self.quarantine_audit_files(platform_slug, candidates)
+
+    def quarantine_audit_files(self, platform_slug: str, candidates: list[dict],
+                               kind: str = "duplicate", *,
+                               audit_started: str | None = None,
+                               audit_id: str | None = None) -> dict:
+        """Quarantine only files in the chosen category of the completed audit."""
+        with self._audit_quarantine_lock:
+            from .quarantine import PartialQuarantineError, quarantine
+            categories = {"duplicate": "duplicates", "bad-dump": "bad_files"}
+            if kind not in categories:
+                return {"error": "unknown audit quarantine category"}
+            state = self._audit_state or {}
+            if state.get("status") != "done" or state.get("platform") != platform_slug:
+                return {"error": "run a completed audit for this platform first"}
+            if ((kind == "bad-dump" or audit_id is not None)
+                    and audit_id != state.get("audit_id")
+                    or audit_started is not None and audit_started != state.get("started")):
+                return {"error": "the audit results changed; review the current results"}
+            library_root = self.library.resolve()
+            root = platform_dir(library_root, platform_slug,
+                                platform_folders=self.platform_folders())
+            if (state.get("audit_id"), library_root, root.resolve()) != getattr(self, "_audit_scope", None):
+                return {"error": "the audited library changed; run a new audit"}
+            if not root.is_dir():
+                return {"error": "audited platform directory is unavailable"}
+            allowed = state.get(categories[kind]) or []
+            indexed_dumps = {}
+            if kind == "bad-dump":
+                for row in allowed:
+                    entry = self.hashes.by_sha1(row["sha1"])
+                    if (entry and not entry.verified
+                            and (library_root / entry.path).resolve() == library_root / row["file"]):
+                        indexed_dumps[row["file"]] = {
+                            "sha1": entry.sha1, "name": entry.name,
+                            "platform": entry.platform, "physical_sha1": row["sha1"]}
+            try:
+                self._quarantine_revision = getattr(self, "_quarantine_revision", 0) + 1
+                result = quarantine(library_root, root, candidates, allowed,
+                                    require_keeper=kind == "duplicate",
+                                    indexed_dumps=indexed_dumps)
+            except PartialQuarantineError as err:
+                result = {"error": str(err), "entries": err.entries}
+            except (OSError, ValueError) as err:
+                return {"error": str(err)}
+            moved = {f"{root.name}/{Path(entry['original']).as_posix()}"
+                     for entry in result["entries"]}
+            if moved:
+                self.hashes.move_paths({
+                    f"{root.name}/{entry['original']}": f"{root.name}/{entry['keeper']}"
+                    for entry in result["entries"]
+                    if entry.get("keeper") and entry.get("status") == "quarantined"
+                }, root=library_root)
+                self.hashes.remove_paths(moved, root=library_root)
+            if kind == "bad-dump" and moved:
+                if any(row["same_as"] in moved and row["file"] not in moved
+                       for row in state.get("duplicates", [])):
+                    state["duplicate_groups_stale"] = True
+            state["bad_files"] = [row for row in state.get("bad_files", [])
+                                  if row["file"] not in moved]
+            state["duplicates"] = [row for row in state.get("duplicates", [])
+                                   if row["file"] not in moved and row["same_as"] not in moved]
+            return result
 
     def restore_duplicate(self, manifest_id: str, entry_id: str) -> dict:
-        from .quarantine import restore
-        try:
-            return restore(self.library, manifest_id, entry_id)
-        except (OSError, ValueError) as err:
-            return {"error": str(err)}
+        """Restore a quarantined file and its checked index evidence."""
+        with self._audit_quarantine_lock:
+            from .quarantine import restore
+            if self._audit_state.get("status") == "running":
+                return {"error": "wait for the current library audit to finish"}
+            try:
+                self._quarantine_revision = getattr(self, "_quarantine_revision", 0) + 1
+                result = restore(self.library, manifest_id, entry_id, include_path=True)
+                restored_path = result.pop("restored_path", None)
+                scope = getattr(self, "_audit_scope", None)
+                if restored_path and scope and self._audit_state.get("status") == "done":
+                    library_root = self.library.resolve()
+                    if scope[1] == library_root and (library_root / restored_path).is_relative_to(scope[2]):
+                        self._invalidate_library_audit(self._audit_state["platform"], library_root)
+                indexed = result.pop("indexed_dump", None)
+                if indexed and all(isinstance(indexed.get(key), str)
+                                   for key in ("sha1", "name", "platform", "path", "physical_sha1")):
+                    if self.hashes.by_sha1(indexed["sha1"]) is None:
+                        self.hashes.add(indexed["sha1"], indexed["name"], indexed["platform"],
+                                        verified=False, path=indexed["path"],
+                                        physical_sha1=indexed["physical_sha1"])
+                    try:
+                        self.hashes.save(strict=True)
+                    except OSError as err:
+                        result["index_warning"] = f"File restored, but the hash index was not saved: {err}"
+                return result
+            except (OSError, ValueError) as err:
+                return {"error": str(err)}
 
     def _library_rename_target(self, platform_slug: str):
         """Resolve the same routed library and layout for every rename step."""
@@ -12218,47 +12507,63 @@ class ROMarr:
         return list(unique.values())
 
     def preview_library_renames(self, platform_slug: str, *,
-                                scope: str = "", offset: int = 0) -> dict:
+                                scope: str = "", offset: int = 0,
+                                request_id: str | None = None) -> dict:
         """Build a DAT-verified, read-only preview in a background thread."""
         import threading as _threading
         from .library_rename import plan, resolve_platform_folder
 
-        active = getattr(self, "_library_rename_thread", None)
-        if active is not None and active.is_alive():
-            return dict(self._library_rename_state)
-        platform = resolve(platform_slug)
-        if platform is None:
-            return {"error": f"unknown platform: {platform_slug!r}"}
-        if (self.dats is None
-                or not getattr(self.dats, "dats", None)):
-            return {"error": "load DATs under Settings -> Media Management first"}
+        if request_id is not None and (not isinstance(request_id, str)
+                                       or re.fullmatch(r"[0-9a-f]{32}", request_id) is None):
+            return {"error": "invalid rename preview request"}
+        if not self._library_rename_lock.acquire(blocking=False):
+            return {"error": "another rename operation is in progress"}
         try:
-            library_root, layout, library_id = self._library_rename_target(platform.slug)
-            folders = self._library_rename_folders(platform.slug)
-            expected_folder = resolve_platform_folder(platform.slug, folders)
-        except (OSError, ValueError) as err:
-            return {"error": str(err)}
-        dats = self.dats
-        state = {"status": "running", "platform": platform.slug,
-                 "folder": expected_folder,
-                 "library_id": library_id, "layout": layout,
-                 "scanned": 0, "entries": []}
-        self._library_rename_root = library_root
-        self._library_rename_state = state
-
-        def run():
+            active = getattr(self, "_library_rename_thread", None)
+            if active is not None and active.is_alive():
+                return dict(self._library_rename_state)
+            platform = resolve(platform_slug)
+            if platform is None:
+                return {"error": f"unknown platform: {platform_slug!r}"}
+            if (self.dats is None
+                    or not getattr(self.dats, "dats", None)):
+                return {"error": "load DATs under Settings -> Media Management first"}
             try:
-                kwargs = {"platform_folders": folders} if folders else {}
-                state.update(plan(library_root, platform.slug, dats,
-                                   scope=scope, offset=offset, layout=layout,
-                                   **kwargs))
+                library_root, layout, library_id = self._library_rename_target(platform.slug)
+                folders = self._library_rename_folders(platform.slug)
+                expected_folder = resolve_platform_folder(platform.slug, folders)
             except (OSError, ValueError) as err:
-                state.update(status="failed", error=str(err))
+                return {"error": str(err)}
+            dats = self.dats
+            state = {"status": "running", "platform": platform.slug,
+                     "preview_id": uuid.uuid4().hex, "request_id": request_id,
+                     "scope": scope.strip(), "offset": offset,
+                     "folder": expected_folder,
+                     "library_id": library_id, "layout": layout,
+                     "scanned": 0, "entries": []}
+            self._library_rename_root = library_root
+            self._library_rename_state = state
 
-        self._library_rename_thread = _threading.Thread(
-            target=run, name="romarr-library-rename-preview", daemon=True)
-        self._library_rename_thread.start()
-        return dict(state)
+            def run():
+                """Complete this preview using the captured route and DATs."""
+                try:
+                    kwargs = {"platform_folders": folders} if folders else {}
+                    state.update(plan(library_root, platform.slug, dats,
+                                       scope=scope, offset=offset, layout=layout,
+                                       **kwargs))
+                except (OSError, ValueError) as err:
+                    state.update(status="failed", error=str(err))
+
+            self._library_rename_thread = _threading.Thread(
+                target=run, name="romarr-library-rename-preview", daemon=True)
+            try:
+                self._library_rename_thread.start()
+            except RuntimeError:
+                log.exception("could not start library rename preview")
+                state.update(status="failed", error="Could not start the library rename preview.")
+            return dict(state)
+        finally:
+            self._library_rename_lock.release()
 
     def library_rename_state(self) -> dict:
         from .library_rename import manifests
@@ -12272,106 +12577,130 @@ class ROMarr:
                                 {"status": "never run"}),
                 "manifests": all_manifests[:10]}
 
-    def apply_library_renames(self, platform_slug: str,
-                              files: list[str]) -> dict:
-        import uuid as _uuid
-        from .library_rename import apply, manifest_for, resolve_platform_folder
-        state = getattr(self, "_library_rename_state", {}) or {}
-        if state.get("status") != "done" or state.get("platform") != platform_slug:
-            return {"error": "run a completed preview for this platform first"}
-        preview_root = getattr(self, "_library_rename_root", None)
-        if preview_root is None:
-            return {"error": "library path changed since preview; run a new preview"}
-        manifest_id = _uuid.uuid4().hex
-        try:
-            current_root, current_layout, current_id = self._library_rename_target(platform_slug)
-            current_folders = self._library_rename_folders(platform_slug)
-            current_folder = resolve_platform_folder(platform_slug, current_folders)
-            if (current_root != Path(preview_root).resolve()
-                    or current_layout != state.get("layout", "flat")
-                    or current_id != state.get("library_id", "")
-                    or current_folder != state.get("folder", current_folder)):
-                return {"error": "library route, folder, or layout changed since preview; run a new preview"}
-            apply_kwargs = ({"platform_folders": current_folders}
-                            if current_folders else {})
-            result = apply(preview_root, platform_slug, files,
-                           state.get("entries") or [], manifest_id=manifest_id,
-                           **apply_kwargs)
-            self.hashes.move_paths({
-                entry["original"]: entry["target"]
-                for entry in result.get("entries", [])
-                if entry.get("status") == "moved"},
-                root=preview_root)
-            self._library_rename_state = {
-                "status": "applied", "platform": platform_slug,
-                "folder": current_folder,
-                "library_id": current_id, "layout": current_layout,
-                "entries": result.get("entries", [])}
-            ROMarr._audit_state = {
+    def _audit_blocks_rename(self, platform_slug: str) -> bool:
+        """Keep a same-platform audit and rename from racing on the hash index."""
+        return (self._audit_state.get("status") == "running"
+                and self._audit_state.get("platform") == platform_slug)
+
+    def _invalidate_library_audit(self, platform_slug: str, library_root: Path) -> None:
+        """Invalidate completed results only when the affected library matches."""
+        state = self._audit_state
+        scope = getattr(self, "_audit_scope", None)
+        if (state.get("platform") == platform_slug
+                and (scope is None or scope[1] == library_root.resolve())):
+            self._audit_state = {
                 "status": "stale", "platform": platform_slug,
                 "error": "The library changed; run Audit again to refresh it."}
-            return result
-        except (OSError, ValueError) as err:
-            partial = manifest_for(preview_root, manifest_id)
-            moved = [entry for entry in (partial or {}).get("entries", [])
-                     if entry.get("status") == "moved"]
-            if moved:
+
+    def apply_library_renames(self, platform_slug: str, files: list[str], *,
+                              preview_id: str | None = None) -> dict:
+        """Apply the approved preview and reconcile any completed moves."""
+        import uuid as _uuid
+        from .library_rename import apply, manifest_for, resolve_platform_folder
+        with self._library_rename_lock, self._audit_quarantine_lock:
+            if self._audit_blocks_rename(platform_slug):
+                return {"error": "wait for the current library audit to finish"}
+            state = getattr(self, "_library_rename_state", {}) or {}
+            if state.get("status") != "done" or state.get("platform") != platform_slug:
+                return {"error": "run a completed preview for this platform first"}
+            preview_root = getattr(self, "_library_rename_root", None)
+            if preview_root is None:
+                return {"error": "library path changed since preview; run a new preview"}
+            if (preview_id is None or preview_id != state.get("preview_id")
+                    or state is not self._library_rename_state):
+                return {"error": "the rename preview changed; run a new preview"}
+            manifest_id = _uuid.uuid4().hex
+            try:
+                current_root, current_layout, current_id = self._library_rename_target(platform_slug)
+                current_folders = self._library_rename_folders(platform_slug)
+                current_folder = resolve_platform_folder(platform_slug, current_folders)
+                if (current_root != Path(preview_root).resolve()
+                        or current_layout != state.get("layout", "flat")
+                        or current_id != state.get("library_id", "")
+                        or current_folder != state.get("folder", current_folder)):
+                    return {"error": "library route, folder, or layout changed since preview; run a new preview"}
+                apply_kwargs = ({"platform_folders": current_folders}
+                                if current_folders else {})
+                result = apply(preview_root, platform_slug, files,
+                               state.get("entries") or [], manifest_id=manifest_id,
+                               **apply_kwargs)
                 self.hashes.move_paths({
-                    entry["original"]: entry["target"] for entry in moved},
+                    entry["original"]: entry["target"]
+                    for entry in result.get("entries", [])
+                    if entry.get("status") == "moved"},
                     root=preview_root)
                 self._library_rename_state = {
-                    "status": "failed", "platform": platform_slug,
-                    "error": str(err), "entries": moved}
-                ROMarr._audit_state = {
-                    "status": "stale", "platform": platform_slug,
-                    "error": "The library changed; run Audit again to refresh it."}
-                return {"error": str(err), "manifest_id": manifest_id,
-                        "entries": moved}
-            return {"error": str(err)}
+                    "status": "applied", "platform": platform_slug,
+                    "folder": current_folder,
+                    "library_id": current_id, "layout": current_layout,
+                    "entries": result.get("entries", [])}
+                self._invalidate_library_audit(platform_slug, preview_root)
+                return result
+            except (OSError, ValueError) as err:
+                partial = manifest_for(preview_root, manifest_id)
+                moved = [entry for entry in (partial or {}).get("entries", [])
+                         if entry.get("status") == "moved"]
+                if moved:
+                    self.hashes.move_paths({
+                        entry["original"]: entry["target"] for entry in moved},
+                        root=preview_root)
+                    self._library_rename_state = {
+                        "status": "failed", "platform": platform_slug,
+                        "error": str(err), "entries": moved}
+                    self._invalidate_library_audit(platform_slug, preview_root)
+                    return {"error": str(err), "manifest_id": manifest_id,
+                            "entries": moved}
+                return {"error": str(err)}
+
 
     def rollback_library_renames(self, manifest_id: str) -> dict:
+        """Restore journaled names and reconcile moves from this attempt."""
         from .library_rename import rollback, manifest_for, ROOT_NAME
-        matches = []
-        for root in self._library_rename_roots():
-            path = root / ROOT_NAME / f"manifest-{manifest_id}.json"
-            if path.is_file() and not path.is_symlink():
-                matches.append(root)
-        if len(matches) != 1:
-            return {"error": "rename journal is unavailable or ambiguous"}
-        library_root = matches[0]
-        journal = manifest_for(library_root, manifest_id) or {}
-        platform_slug = str(journal.get("platform") or "")
-        try:
-            result = rollback(library_root, manifest_id)
-            restored = [entry for entry in result.get("entries", [])
-                        if entry.get("status") == "rolled_back"]
-            self.hashes.move_paths({
-                entry["target"]: entry["original"] for entry in restored},
-                root=library_root)
-            self._library_rename_state = {
-                "status": "rolled_back", "entries": result.get("entries", [])}
-            if restored:
-                ROMarr._audit_state = {
-                    "status": "stale",
-                    "platform": platform_slug,
-                    "error": "The library changed; run Audit again to refresh it."}
-            return result
-        except (OSError, ValueError) as err:
-            partial = manifest_for(library_root, manifest_id)
-            restored = [entry for entry in (partial or {}).get("entries", [])
-                        if entry.get("status") == "rolled_back"]
-            if restored:
+        with self._library_rename_lock, self._audit_quarantine_lock:
+            active = getattr(self, "_library_rename_thread", None)
+            if active is not None and active.is_alive():
+                return {"error": "wait for the current rename preview to finish"}
+            matches = []
+            for root in self._library_rename_roots():
+                path = root / ROOT_NAME / f"manifest-{manifest_id}.json"
+                if path.is_file() and not path.is_symlink():
+                    matches.append(root)
+            if len(matches) != 1:
+                return {"error": "rename journal is unavailable or ambiguous"}
+            library_root = matches[0]
+            journal = manifest_for(library_root, manifest_id) or {}
+            platform_slug = str(journal.get("platform") or "")
+            if self._audit_blocks_rename(platform_slug):
+                return {"error": "wait for the current library audit to finish"}
+            previously_restored = {entry["target"] for entry in journal.get("entries", [])
+                                   if entry.get("status") == "rolled_back"}
+            try:
+                result = rollback(library_root, manifest_id)
+                restored = [entry for entry in result.get("entries", [])
+                            if entry.get("status") == "rolled_back"]
                 self.hashes.move_paths({
                     entry["target"]: entry["original"] for entry in restored},
                     root=library_root)
                 self._library_rename_state = {
-                    "status": "failed", "error": str(err), "entries": restored}
-                ROMarr._audit_state = {
-                    "status": "stale",
-                    "platform": (partial or {}).get("platform", ""),
-                    "error": "The library changed; run Audit again to refresh it."}
-                return {"error": str(err), "entries": restored}
-            return {"error": str(err)}
+                    "status": "rolled_back", "entries": result.get("entries", [])}
+                if any(entry["target"] not in previously_restored for entry in restored):
+                    self._invalidate_library_audit(platform_slug, library_root)
+                return result
+            except (OSError, ValueError) as err:
+                partial = manifest_for(library_root, manifest_id)
+                restored = [entry for entry in (partial or {}).get("entries", [])
+                            if entry.get("status") == "rolled_back"
+                            and entry["target"] not in previously_restored]
+                if restored:
+                    self.hashes.move_paths({
+                        entry["target"]: entry["original"] for entry in restored},
+                        root=library_root)
+                    self._library_rename_state = {
+                        "status": "failed", "error": str(err), "entries": restored}
+                    self._invalidate_library_audit(platform_slug, library_root)
+                    return {"error": str(err), "entries": restored}
+                return {"error": str(err)}
+
 
     def search_missing(self, *, auto: bool = False) -> dict:
         """Retry Wanted, the way *arr's missing search does.
@@ -16864,6 +17193,13 @@ def make_handler(service: ROMarr):
             if route.path == "/api/v1/manualimport/upload/status":
                 return self._upload("status", query)
             if route.path == "/api/v1/manualimport":
+                job_id = (query.get("job_id") or [""])[0].strip()
+                if job_id:
+                    jobs = getattr(service, "_manual_scan_jobs", {})
+                    job = jobs.get(job_id)
+                    if job is None:
+                        return self._json(404, {"error": "scan job not found"})
+                    return self._json(200, dict(job))
                 try:
                     offset = int(query.get("offset", ["0"])[0])
                     limit = int(query.get("limit", ["2000"])[0])
@@ -16871,8 +17207,41 @@ def make_handler(service: ROMarr):
                     offset, limit = -1, 0
                 if offset < 0 or not 1 <= limit <= 2000:
                     return self._json(400, {"error": "offset must be nonnegative and limit must be 1–2000"})
+                name_filter = (query.get("name") or query.get("filter") or [""])[0]
+                scan_path = query.get("path", [""])[0]
+                if (query.get("async") or [""])[0] in ("1", "true", "yes"):
+                    with service._manual_scan_lock:
+                        jobs = service._manual_scan_jobs
+                        if len(jobs) > 20:
+                            finished = [k for k, v in jobs.items() if v.get("status") != "running"]
+                            for old_k in finished[:-10]:
+                                jobs.pop(old_k, None)
+                        jid = uuid.uuid4().hex
+                        state = {"job_id": jid, "status": "running", "scanned": 0, "total": 0, "current": ""}
+                        jobs[jid] = state
+                        initial = dict(state)
+
+                    def _run_scan():
+                        def _cb(done, total, cur):
+                            with service._manual_scan_lock:
+                                state["scanned"] = done
+                                state["total"] = total
+                                state["current"] = cur
+                        try:
+                            res = service.scan(scan_path, offset=offset, limit=limit,
+                                               name_filter=name_filter, progress_cb=_cb)
+                            with service._manual_scan_lock:
+                                state.update(res)
+                                state["status"] = "done"
+                        except Exception as exc:
+                            with service._manual_scan_lock:
+                                state["status"] = "error"
+                                state["error"] = f"Manual import scan failed: {exc.__class__.__name__}: {exc}"
+
+                    threading.Thread(target=_run_scan, name=f"romarr-mi-scan-{jid[:8]}", daemon=True).start()
+                    return self._json(202, initial)
                 return self._json(200, service.scan(
-                    query.get("path", [""])[0], offset=offset, limit=limit))
+                    scan_path, offset=offset, limit=limit, name_filter=name_filter))
             if route.path == "/api/v1/collection/plan":
                 return self._json(200, service.collection_plan(
                     query.get("dat", [""])[0],
@@ -17128,7 +17497,25 @@ def make_handler(service: ROMarr):
                     return self._json(400, {"ok": False, "error": "current and candidate query params are required"})
                 return self._json(200, compare_upgrade(cur, cand))
             if route.path == "/api/v1/doctor/scan":
-                return self._json(200, scan_library_health(Path(service.library)))
+                raw_max = (query.get("max_files") or [""])[0].strip()
+                max_files = None
+                if raw_max:
+                    try:
+                        parsed = int(raw_max)
+                        if parsed > 0:
+                            max_files = parsed
+                    except ValueError:
+                        pass
+                if max_files is None:
+                    env_max = str((getattr(service, "env", None) or {}).get("ROMARR_DOCTOR_MAX_FILES") or "").strip()
+                    if env_max:
+                        try:
+                            parsed = int(env_max)
+                            if parsed > 0:
+                                max_files = parsed
+                        except ValueError:
+                            pass
+                return self._json(200, scan_library_health(Path(service.library), max_files=max_files))
             if route.path == "/api/v1/switch/updates":
                 return self._json(200, service.switch_updates((query.get("refresh") or [""])[0] == "1"))
             if route.path == "/api/v1/switch/gaps":
@@ -17327,6 +17714,10 @@ def make_handler(service: ROMarr):
             if route.path == "/api/v1/ecosystem":
                 from .ecosystem import as_dict
                 return self._json(200, {"categories": as_dict()})
+            if route.path == "/api/v1/audit/platforms":
+                if query.get("background") == ["1"]:
+                    return self._json(200, service.audit_platform_snapshot())
+                return self._json(200, service.audit_platforms())
             if route.path == "/api/v1/audit":
                 return self._json(200, dict(service._audit_state)
                                   or {"status": "never run"})
@@ -17570,7 +17961,19 @@ def make_handler(service: ROMarr):
                 result = plugin_dashboard.detail(slug)
                 return self._json(200 if result.get("ok") else 404, result)
             if route.path == "/api/v1/hub/igir":
-                return self._json(200, hub.igir_status(settings=service.store.settings))
+                job_id = (query.get("job_id") or [""])[0].strip()
+                if job_id:
+                    with service._igir_job_lock:
+                        job = service._igir_jobs.get(job_id)
+                        payload = dict(job) if job else None
+                    if payload is None:
+                        return self._json(404, {"ok": False, "error": "Igir job not found"})
+                    return self._json(200, payload)
+                st = hub.igir_status(settings=service.store.settings)
+                with service._igir_job_lock:
+                    if service._igir_active_job_id:
+                        st["active_job_id"] = service._igir_active_job_id
+                return self._json(200, st)
             if route.path.startswith("/netplay/invite/"):
                 from .netplay_invites import render_public_invite_html
                 token = route.path[len("/netplay/invite/"):].strip("/")
@@ -17716,6 +18119,27 @@ def make_handler(service: ROMarr):
                 if not game:
                     return self._json(400, {"error": "game is required"})
                 return self._json(200, service.search(game, (query.get("platform") or [""])[0]))
+            if route.path.startswith("/sso/"):
+                jf_origin = ""
+                for lib in (service.store.settings.get("libraries") or []):
+                    if not isinstance(lib, dict):
+                        continue
+                    kind = str(lib.get("type") or lib.get("kind") or "").lower()
+                    if kind in ("jellyemu", "jellyfin") and lib.get("enable", True):
+                        candidate = str(lib.get("public_url") or lib.get("url") or "").strip().rstrip("/")
+                        if candidate.startswith(("http://", "https://")) and "\r" not in candidate and "\n" not in candidate:
+                            jf_origin = candidate
+                            break
+                if jf_origin:
+                    from urllib.parse import quote as _url_quote, urlencode as _url_encode
+                    safe_path = _url_quote(route.path.replace("\r", "").replace("\n", ""), safe="/-._~")
+                    safe_qs = _url_encode(query, doseq=True) if query else ""
+                    target_loc = f"{jf_origin}{safe_path}" + (f"?{safe_qs}" if safe_qs else "")
+                    self.send_response(302)
+                    self.send_header("Location", target_loc)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
             if is_portal_subpath(route.path):
                 return self._serve_portal_proxy(
                     target="", sub_path=self.path, method="GET")
@@ -18725,18 +19149,21 @@ def make_handler(service: ROMarr):
                     str(body.get("id") or ""),
                     cancel_all=bool(body.get("all", False))))
             if route.path == "/api/v1/audit/quarantine/move":
-                return self._json(200, service.quarantine_duplicates(
+                return self._json(200, service.quarantine_audit_files(
                     str(body.get("platform") or ""),
-                    list(body.get("files") or [])))
+                    list(body.get("files") or []), str(body.get("kind") or "duplicate"),
+                    audit_started=body.get("audit_started"), audit_id=body.get("audit_id")))
             if route.path == "/api/v1/audit/renames/preview":
                 return self._json(200, service.preview_library_renames(
                     str(body.get("platform") or ""),
                     scope=str(body.get("scope") or ""),
-                    offset=max(0, int(body.get("offset") or 0))))
+                    offset=max(0, int(body.get("offset") or 0)),
+                    request_id=body.get("request_id")))
             if route.path == "/api/v1/audit/renames/apply":
                 return self._json(200, service.apply_library_renames(
                     str(body.get("platform") or ""),
-                    list(body.get("files") or [])))
+                    list(body.get("files") or []),
+                    preview_id=body.get("preview_id")))
             if route.path == "/api/v1/audit/renames/rollback":
                 return self._json(200, service.rollback_library_renames(
                     str(body.get("manifest_id") or "")))
@@ -18746,7 +19173,9 @@ def make_handler(service: ROMarr):
                     str(body.get("entry_id") or "")))
             if route.path == "/api/v1/audit":
                 return self._json(200, service.audit_library(
-                    str(body.get("platform") or "")))
+                    str(body.get("platform") or ""),
+                    deep_chd=bool(body.get("deep_chd")),
+                ))
             if route.path == "/api/v1/queue/import-plan":
                 return self._json(200, service.queue_import_plan(int(body.get("index", -1)), body))
             if route.path == "/api/v1/queue/action":
@@ -19199,9 +19628,83 @@ def make_handler(service: ROMarr):
                 return self._json(200 if result.get("ok") else 500, result)
             if route.path == "/api/v1/hub/igir":
                 cfg = hub.igir_profile_from_settings(service.store.settings)
+                run_async = False
                 if isinstance(body, dict):
-                    cfg.update({k: v for k, v in body.items() if v is not None})
-                res = hub.run_igir(cfg)
+                    run_async = bool(body.get("async"))
+                    cfg.update({k: v for k, v in body.items() if k != "async" and v is not None})
+                if cfg.get("preview_only"):
+                    res = hub.run_igir(cfg)
+                    return self._json(200 if res.get("ok") else 400, res)
+                with service._igir_job_lock:
+                    if service._igir_active_job_id:
+                        return self._json(409, {
+                            "ok": False,
+                            "error": "Another Igir run is already in progress and using the cache.",
+                            "job_id": service._igir_active_job_id,
+                        })
+                    job_id = uuid.uuid4().hex[:12]
+                    service._igir_active_job_id = job_id
+                    service._igir_jobs[job_id] = {
+                        "ok": True,
+                        "job_id": job_id,
+                        "status": "running",
+                        "started_at": time.time(),
+                    }
+                    if len(service._igir_jobs) > 20:
+                        oldest = [k for k, v in service._igir_jobs.items() if k != job_id and v.get("status") != "running"][:-19]
+                        for k in oldest:
+                            service._igir_jobs.pop(k, None)
+                if run_async:
+                    def _run_igir_bg(jid: str, run_cfg: dict) -> None:
+                        try:
+                            res = hub.run_igir(run_cfg)
+                            with service._igir_job_lock:
+                                service._igir_jobs[jid] = {
+                                    **res,
+                                    "job_id": jid,
+                                    "status": "done" if res.get("ok") else "error",
+                                    "finished_at": time.time(),
+                                }
+                        except Exception as exc:
+                            with service._igir_job_lock:
+                                service._igir_jobs[jid] = {
+                                    "ok": False,
+                                    "job_id": jid,
+                                    "status": "error",
+                                    "error": str(exc),
+                                    "finished_at": time.time(),
+                                }
+                        finally:
+                            with service._igir_job_lock:
+                                if service._igir_active_job_id == jid:
+                                    service._igir_active_job_id = None
+
+                    try:
+                        threading.Thread(
+                            target=_run_igir_bg, args=(job_id, cfg),
+                            name=f"romarr-igir-{job_id}", daemon=True,
+                        ).start()
+                    except Exception as exc:
+                        with service._igir_job_lock:
+                            if service._igir_active_job_id == job_id:
+                                service._igir_active_job_id = None
+                            service._igir_jobs[job_id] = {
+                                "ok": False, "job_id": job_id, "status": "error", "error": str(exc),
+                            }
+                        return self._json(500, {"ok": False, "error": str(exc)})
+                    return self._json(202, {"ok": True, "job_id": job_id, "status": "running"})
+                try:
+                    res = hub.run_igir(cfg)
+                    with service._igir_job_lock:
+                        service._igir_jobs[job_id] = {
+                            **res, "job_id": job_id,
+                            "status": "done" if res.get("ok") else "error",
+                            "finished_at": time.time(),
+                        }
+                finally:
+                    with service._igir_job_lock:
+                        if service._igir_active_job_id == job_id:
+                            service._igir_active_job_id = None
                 return self._json(200 if res.get("ok") else 400, res)
             if route.path == "/api/v1/hub/exo2romm":
                 res = hub.run_exo2romm(body if isinstance(body, dict) else {},
