@@ -335,6 +335,9 @@ jobs:
               --deselect=tests/test_handheld_deploy.py::test_rclone_preserves_device_saves_in_nested_folders_without_templates
               --deselect=tests/test_save_deploy_integration.py::test_deploy_preserves_the_save_selected_and_backed_up_by_save_sync
               --deselect=tests/test_arcade_rebuild.py::test_real_igir_split_to_nonmerged_and_back
+              --deselect=tests/test_site_downloader.py::test_the_referer_the_browser_sends_is_one_it_actually_earned
+              --deselect=tests/test_conversion_page.py::test_ps1_conversion_preview_run_history_and_confirmed_cleanup
+              --deselect=tests/test_manual_upload.py::test_browser_resumes_after_committed_response_is_lost
             )
           fi
           python scripts/run_platform_suite.py "${os_deselections[@]}"
@@ -501,6 +504,29 @@ jobs:
                   or any(cases[0].find(result) is not None for result in ("failure", "error", "skipped"))):
               raise SystemExit("Expected one passing real Igir round-trip test.")
           print("Real Igir round-trip passed with zero skips.")
+          PY
+
+      - name: Install locked Playwright and Chromium on macOS
+        run: |
+          python -m pip install --require-hashes --only-binary=:all: -r locks/browser-ci.txt
+          python -m playwright install chromium
+
+      - name: Test download, conversion, and resumable upload
+        shell: bash
+        run: |
+          tests=(
+            tests/test_site_downloader.py::test_the_referer_the_browser_sends_is_one_it_actually_earned
+            tests/test_conversion_page.py::test_ps1_conversion_preview_run_history_and_confirmed_cleanup
+            tests/test_manual_upload.py::test_browser_resumes_after_committed_response_is_lost
+          )
+          python -m pytest -q -rA --junitxml="$RUNNER_TEMP/macos-browser-results.xml" "${tests[@]}"
+          python - "$RUNNER_TEMP/browser-results.xml" "${#tests[@]}" <<'PY'
+          import sys
+          import xml.etree.ElementTree as ET
+
+          cases = ET.parse(sys.argv[1]).findall(".//testcase")
+          if len(cases) != int(sys.argv[2]) or any(len(case) for case in cases):
+              raise SystemExit("Every selected browser integration test must pass")
           PY
 
   plugins-boot:
