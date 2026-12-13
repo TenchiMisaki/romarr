@@ -212,8 +212,6 @@ jobs:
       - name: Whole suite in bounded processes
         if: runner.os != 'Linux'
         shell: bash
-        env:
-          PYTEST_ADDOPTS: ${{ runner.os == 'macOS' && '--deselect=tests/test_custom_script.py' || '' }}
         run: python scripts/run_platform_suite.py
 
   plugins-boot:
