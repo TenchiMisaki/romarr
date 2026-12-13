@@ -45,15 +45,11 @@ def main(pytest_args: list[str]) -> int:
         raise SystemExit("No pytest modules found in tests/")
 
     parallel_modules = [module for module in modules if module not in SERIAL_MODULES]
-    batches = [
-        parallel_modules[start:start + BATCH_SIZE]
-        for start in range(0, len(parallel_modules), BATCH_SIZE)
-    ]
-    if sys.platform == "darwin":
-        # Start the longest measured macOS batch while the second worker handles the others.
-        batches.sort(key=lambda batch: batch[0] != "tests/test_switch_pack.py")
     with ThreadPoolExecutor(max_workers=MAX_CONCURRENT_BATCHES) as pool:
-        results = [pool.submit(run_batch, batch, pytest_args) for batch in batches]
+        results = [
+            pool.submit(run_batch, parallel_modules[start:start + BATCH_SIZE], pytest_args)
+            for start in range(0, len(parallel_modules), BATCH_SIZE)
+        ]
         statuses = [result.result() for result in results]
     serial_modules = sorted(SERIAL_MODULES.intersection(modules))
     if serial_modules:
