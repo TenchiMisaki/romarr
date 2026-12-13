@@ -5,7 +5,7 @@ import subprocess
 import sys
 
 
-def main() -> int:
+def main(pytest_args: list[str]) -> int:
     """Run bounded, sequential batches and retain a failing exit status."""
     modules = sorted(
         path.as_posix()
@@ -20,7 +20,7 @@ def main() -> int:
         batch = modules[start:start + 32]
         print(f"Running test modules {start + 1}–{start + len(batch)} of {len(modules)}", flush=True)
         result = subprocess.run(
-            [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "-ra", *batch],
+            [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "-rfE", *pytest_args, *batch],
             check=False,
         )
         failed |= result.returncode != 0
@@ -28,4 +28,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(main(sys.argv[1:]))

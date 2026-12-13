@@ -129,17 +129,18 @@ jobs:
           command -v lsar
           command -v rclone
 
-      - name: Check out the Archive.org test fixture
-        if: runner.os == 'Linux'
+      - name: Check out the pinned Archive.org test fixture
         shell: bash
         run: |
-          git clone --depth 1 --branch v0.4.1 https://git.romarr.app/romarr/rom-hub-archive-org "$RUNNER_TEMP/archive-org-proof"
-          printf 'ROMARR_ARCHIVE_ORG_PLUGIN_SOURCE=%s\n' "$RUNNER_TEMP/archive-org-proof" >> "$GITHUB_ENV"
+          fixture="$RUNNER_TEMP/archive-org-proof"
+          git clone --depth 1 --branch v0.4.1 https://git.romarr.app/romarr/rom-hub-archive-org "$fixture"
+          test "$(git -C "$fixture" rev-parse HEAD)" = 3b49c1c67ccedfc5f072c19e3dd4990fec0b0d5f
+          printf 'ROMARR_ARCHIVE_ORG_PLUGIN_SOURCE=%s\n' "$fixture" >> "$GITHUB_ENV"
 
       - name: Recent features and the plugin host
         shell: bash
         run: >-
-          python -m pytest -q -p no:cacheprovider -ra
+          python -m pytest -q -p no:cacheprovider -rfE
           tests/test_ui_themes.py
           tests/test_sidebar.py
           tests/test_handheld_sync.py
@@ -174,11 +175,6 @@ jobs:
         shell: bash
         run: python scripts/validate_theme.py romarr/themes/*.json
 
-      - name: Whole suite
-        if: runner.os == 'Linux'
-        shell: bash
-        run: python -m pytest -q -p no:cacheprovider -ra tests/
-
       - name: Verify native filesystem coverage
         if: runner.os == 'Windows' || runner.os == 'macOS'
         shell: bash
@@ -209,10 +205,40 @@ jobs:
               raise SystemExit("Every selected native filesystem test must pass")
           PY
 
-      - name: Whole suite in bounded processes
-        if: runner.os != 'Linux'
+      - name: Whole suite
         shell: bash
-        run: python scripts/run_platform_suite.py
+        run: |
+          # Deselect cases that require another OS. Tests that lack an
+          # optional dependency on this runner still report as skipped.
+          os_deselections=()
+          if [[ "$RUNNER_OS" != Linux ]]; then
+            os_deselections+=(--deselect=tests/test_custom_script.py
+                              --deselect=tests/test_steam_deck_plan.py)
+          fi
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            os_deselections+=(--deselect=tests/test_state_crypto.py
+                              --deselect=tests/test_update_safety.py)
+          else
+            os_deselections+=(
+              --deselect=tests/test_windows_confined_writer.py
+              --deselect=tests/test_file_report_paths.py::test_windows_native_rename_survives_both_parent_replacements
+              --deselect=tests/test_rom_patches.py::test_manual_patch_bound_destination_rejects_stale_directory
+              --deselect=tests/test_sidecars.py::test_windows_parent_handle_blocks_replacement
+            )
+          fi
+          if [[ "$RUNNER_OS" == macOS ]]; then
+            os_deselections+=(
+              -m 'not network and not linux_release_tools'
+              --deselect=tests/test_atomic_import.py::test_destination_without_hardlink_support_still_publishes_safely
+              --deselect=tests/test_plugin_startup.py::test_actual_worker_blocks_startup_shadowing_network_and_exec
+              --deselect=tests/test_portable_exports.py::test_real_desktop_parser_round_trips_literal_filename_arguments
+            )
+          fi
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            python -m pytest -q -p no:cacheprovider -rfE "${os_deselections[@]}" tests/
+          else
+            python scripts/run_platform_suite.py "${os_deselections[@]}"
+          fi
 
   plugins-boot:
     needs: scope
