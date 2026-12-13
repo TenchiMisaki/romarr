@@ -72,7 +72,7 @@ jobs:
           target: google_apis
           arch: x86_64
           disable-animations: true
-          script: bash scripts/build-android.sh connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=org.romarr.android.PluginsTest
+          script: bash scripts/build-android.sh connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=org.romarr.android.StarterPluginProofTest
       - name: Retain instrumentation results
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -163,7 +163,7 @@ jobs:
           adb -s 127.0.0.1:5555 shell pm list instrumentation |
             grep -F 'org.romarr.android.test/androidx.test.runner.AndroidJUnitRunner'
           timeout 12m adb -s 127.0.0.1:5555 shell am instrument -w -r \
-            -e class org.romarr.android.PluginsTest \
+            -e class org.romarr.android.StarterPluginProofTest \
             org.romarr.android.test/androidx.test.runner.AndroidJUnitRunner |
             tee instrumentation.txt
           grep -F 'OK (1 test)' instrumentation.txt

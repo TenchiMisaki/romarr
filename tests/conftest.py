@@ -78,6 +78,41 @@ def isolate_github_metadata_state(monkeypatch):
 
 
 @pytest.fixture
+def symlink_capability(tmp_path):
+    """Run link fixtures wherever the test account can create both link types."""
+    folder = tmp_path / "symlink-probe"
+    folder.mkdir()
+    file = folder / "file"
+    file.touch()
+    try:
+        (folder / "file-link").symlink_to(file)
+        (folder / "directory-link").symlink_to(folder, target_is_directory=True)
+    except (NotImplementedError, OSError) as exc:
+        if isinstance(exc, OSError) and getattr(exc, "winerror", None) != 1314:
+            raise
+        pytest.skip(f"Test account cannot create symbolic links: {exc}")
+    finally:
+        (folder / "file-link").unlink(missing_ok=True)
+        directory_link = folder / "directory-link"
+        if directory_link.is_symlink():
+            directory_link.unlink()
+        file.unlink()
+        folder.rmdir()
+
+
+@pytest.fixture
+def secure_report_move():
+    """Require the native rename primitive for Darwin report integration tests."""
+    import sys
+
+    if sys.platform == "darwin":
+        import ctypes
+
+        if not hasattr(ctypes.CDLL(None), "renameatx_np"):
+            pytest.skip("Native macOS renameatx_np is unavailable")
+
+
+@pytest.fixture
 def unmanaged_update_channel(monkeypatch):
     """Exercise saved update settings independently of the CI checkout channel."""
     from romarr.app import ROMarr
