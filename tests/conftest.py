@@ -98,3 +98,15 @@ def symlink_capability(tmp_path):
             directory_link.unlink()
         file.unlink()
         folder.rmdir()
+
+
+@pytest.fixture
+def secure_report_move():
+    """Require the native rename primitive for Darwin report integration tests."""
+    import sys
+
+    if sys.platform == "darwin":
+        import ctypes
+
+        if not hasattr(ctypes.CDLL(None), "renameatx_np"):
+            pytest.skip("Native macOS renameatx_np is unavailable")

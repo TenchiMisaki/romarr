@@ -111,7 +111,7 @@ def test_snapshot_budget_is_checked_before_background_work(tmp_path, monkeypatch
     assert not service.active
 
 
-@pytest.mark.skipif(sys.platform == "darwin", reason="macOS has no secure no-replace move backend")
+@pytest.mark.usefixtures("secure_report_move")
 def test_quarantine_restore_preserves_bytes_and_refuses_overwrite(tmp_path):
     service = manager(tmp_path)
     r = finished(service, service.submit("snes/game.sfc", "unwanted-file")["id"])
@@ -165,7 +165,7 @@ def test_direct_github_requires_operator_token_and_explicit_confirmation(tmp_pat
         service.github("Example", "duplicate", confirm=True)
 
 
-@pytest.mark.skipif(sys.platform == "darwin", reason="macOS has no secure no-replace move backend")
+@pytest.mark.usefixtures("secure_report_move")
 def test_move_no_replace_preserves_a_raced_destination(tmp_path):
     source = tmp_path / "source"; dest = tmp_path / "dest"
     source.write_bytes(b"source"); dest.write_bytes(b"keep me")

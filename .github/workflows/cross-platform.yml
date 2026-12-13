@@ -150,7 +150,12 @@ jobs:
               )
               ;;
             macOS)
-              tests=(tests/test_file_reports.py::test_macos_native_move_never_overwrites)
+              tests=(
+                  tests/test_file_reports.py::test_macos_native_move_never_overwrites
+                  tests/test_file_reports.py::test_quarantine_restore_preserves_bytes_and_refuses_overwrite
+                  'tests/test_file_report_paths.py::test_interrupted_recovery_never_hashes_a_replaced_path[False]'
+                  'tests/test_file_report_paths.py::test_parent_swap_at_rename_never_moves_outside_known_hash_bytes[False-restore]'
+                )
               ;;
           esac
           python -m pytest -q -rA --junitxml=native-results.xml "${tests[@]}"
