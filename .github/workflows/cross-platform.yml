@@ -276,7 +276,8 @@ jobs:
           if [[ "$RUNNER_OS" != Linux ]]; then
             os_deselections+=(--deselect=tests/test_steam_deck_plan.py)
           fi
-          if [[ "$RUNNER_OS" == Windows ]]; then
+          if [[ "$RUNNER_OS" != Linux ]]; then
+            # The custom-script fixture requires an unprivileged Linux user.
             os_deselections+=(--deselect=tests/test_custom_script.py)
           fi
           if [[ "$RUNNER_OS" != macOS ]]; then
@@ -377,6 +378,14 @@ jobs:
               '--deselect=tests/test_split_rar_sets.py::test_a_one_part_numbered_set_opens_with_either_tool[unar]'
               '--deselect=tests/test_split_rar_sets.py::test_a_one_part_numbered_file_opens_directly_with_either_tool[unar]'
             )
+          fi
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            # The 4 GiB upload runs on macOS and in Windows Integrations.
+            os_deselections+=(--deselect=tests/test_manual_upload.py::test_four_gib_upload_resumes_and_preserves_exact_bytes)
+          fi
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            # Preserve pytest node IDs when Git Bash launches native Python.
+            export MSYS2_ARG_CONV_EXCL='--deselect='
           fi
           python scripts/run_platform_suite.py "${os_deselections[@]}"
 
