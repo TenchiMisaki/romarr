@@ -809,14 +809,45 @@ def test_rtorrent_completed_builds_fresh_bounded_proxy_after_cached_reachable():
     assert len(built) == 2
 
 
-def test_timeout_aware_probe_enforces_wall_clock_and_caps_inflight_per_client(tmp_path):
-    """Slow trickle probes accepting `timeout` are wall-clock bounded and deduplicated per client."""
+def test_completion_probe_wait_is_bounded_and_reuses_inflight_worker(tmp_path, monkeypatch):
+    """Check the timeout and single-flight behavior without a wall-clock assertion."""
     import threading
-    import time
+    from unittest.mock import call
+
+    from romarr import app
+
+    s = svc(tmp_path)
+    client = object()
+    probe = Mock(return_value=[])
+    done = Mock()
+    done.wait.return_value = False
+    worker = Mock()
+    thread = Mock(return_value=worker)
+    monkeypatch.setattr(app, "threading", SimpleNamespace(
+        Lock=threading.Lock, Event=Mock(return_value=done), Thread=thread,
+    ))
+
+    for _ in range(2):
+        with pytest.raises(TimeoutError, match=r"client completed\(\) probe timed out"):
+            s._call_with_timeout(client, probe, 0.05)
+
+    assert done.wait.call_args_list == [call(timeout=0.05), call(timeout=0.05)]
+    thread.assert_called_once()
+    worker.start.assert_called_once()
+    probe.assert_not_called()
+
+    thread.call_args.kwargs["target"]()
+    probe.assert_called_once_with()
+    done.set.assert_called_once_with()
+    assert s._inflight_probes == {}
+
+
+def test_timed_out_client_does_not_hide_ready_blackhole_item(tmp_path, caplog):
+    """A hung completion probe does not prevent a ready local import preview."""
+    import threading
     from romarr.downloaders import Blackhole, BlackholeConfig
 
     release_probe = threading.Event()
-    calls = 0
 
     class TrickleClient:
         """Timeout-aware client whose completed() ignores its timeout arg until released."""
@@ -828,8 +859,6 @@ def test_timeout_aware_probe_enforces_wall_clock_and_caps_inflight_per_client(tm
 
         def completed(self, timeout: float | None = None):
             """Block past the queue probe timeout until released by the test."""
-            nonlocal calls
-            calls += 1
             release_probe.wait(timeout=2.0)
             return []
 
@@ -851,16 +880,10 @@ def test_timeout_aware_probe_enforces_wall_clock_and_caps_inflight_per_client(tm
     ]
 
     try:
-        started = time.monotonic()
-        rows_first = s.queue_rows()
-        elapsed = time.monotonic() - started
-        assert elapsed < 0.3
-        assert rows_first[0]["can_preview_import"] is False
-        assert rows_first[1]["can_preview_import"] is True
-        # A second poll while the first TrickleClient probe is still hung must not spawn a 2nd thread.
-        rows_second = s.queue_rows()
-        assert rows_second[1]["can_preview_import"] is True
-        assert calls == 1
+        rows = s.queue_rows()
+        assert rows[0]["can_preview_import"] is False
+        assert rows[1]["can_preview_import"] is True
+        assert "Trickle completed() failed: client completed() probe timed out" in caplog.messages
     finally:
         release_probe.set()
 

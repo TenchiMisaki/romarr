@@ -57,7 +57,8 @@ def test_http_auth_cannot_be_disabled_and_does_not_accept_cookie_or_query(server
     service.auth.enabled = False
     for suffix, headers in [("", {}), ("?apikey=mcp-fixture-key", {}),
                             ("", {"Cookie": "romarr_session=" + service.auth.issue_session()})]:
-        answer = requests.post(base + mcp.PATH + suffix, json=rpc("ping"), headers=headers, timeout=5)
+        # Authentication rejects the headers before reading a request body.
+        answer = requests.post(base + mcp.PATH + suffix, headers=headers, timeout=5)
         assert answer.status_code == 401
     answer = requests.post(base + mcp.PATH, json=rpc("ping"),
                            headers={"Authorization": "Bearer mcp-fixture-key"}, timeout=5)
