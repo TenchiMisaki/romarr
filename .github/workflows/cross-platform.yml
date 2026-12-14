@@ -32,12 +32,12 @@ permissions:
 env:
   PIP_DISABLE_PIP_VERSION_CHECK: "1"
   PYTHONUTF8: "1"
-  ROMARR_PARALLEL_PLATFORM_INTEGRATION: ${{ github.repository_id == '1486459831' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.id == '1486459831' && github.head_ref == 'ci/cross-platform-pytest-coverage-clean' }}
-  ROMARR_CONSOLIDATE_MACOS: ${{ github.repository_id == '1486459831' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.id == '1486459831' && github.head_ref == 'ci/cross-platform-pytest-coverage-clean' }}
+  ROMARR_PARALLEL_PLATFORM_INTEGRATION: ${{ ((github.repository_id == '1486459831' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.id == '1486459831' && github.head_ref == 'ci/cross-platform-pytest-coverage-clean') || (github.repository_id == '1486459831' && github.event_name == 'workflow_dispatch' && github.ref_name == 'ci/platform-remaining-coverage')) }}
+  ROMARR_CONSOLIDATE_MACOS: ${{ ((github.repository_id == '1486459831' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.id == '1486459831' && github.head_ref == 'ci/cross-platform-pytest-coverage-clean') || (github.repository_id == '1486459831' && github.event_name == 'workflow_dispatch' && github.ref_name == 'ci/platform-remaining-coverage')) }}
 
 jobs:
   scope:
-    name: ${{ (github.repository_id == '1486459831' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.id == '1486459831' && github.head_ref == 'ci/cross-platform-pytest-coverage-clean') && 'Classify Fork PR Platform Coverage' || 'Classify fork PR platform coverage' }}
+    name: ${{ (((github.repository_id == '1486459831' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.id == '1486459831' && github.head_ref == 'ci/cross-platform-pytest-coverage-clean') || (github.repository_id == '1486459831' && github.event_name == 'workflow_dispatch' && github.ref_name == 'ci/platform-remaining-coverage'))) && 'Classify Fork PR Platform Coverage' || 'Classify fork PR platform coverage' }}
     if: github.repository_id == '1486459831' && github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     permissions:
@@ -77,7 +77,7 @@ jobs:
   tests:
     needs: scope
     if: ${{ !cancelled() && !failure() && needs.scope.outputs.skip != 'true' }}
-    name: ${{ (github.repository_id == '1486459831' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.id == '1486459831' && github.head_ref == 'ci/cross-platform-pytest-coverage-clean') && format('{0} Suite / py{1}', matrix.os == 'macos-latest' && 'macOS' || matrix.os == 'windows-latest' && 'Windows' || 'Ubuntu', matrix.python) || format('{0} / py{1}', matrix.os, matrix.python) }}
+    name: ${{ (((github.repository_id == '1486459831' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.id == '1486459831' && github.head_ref == 'ci/cross-platform-pytest-coverage-clean') || (github.repository_id == '1486459831' && github.event_name == 'workflow_dispatch' && github.ref_name == 'ci/platform-remaining-coverage'))) && format('{0} Suite / py{1}', matrix.os == 'macos-latest' && 'macOS' || matrix.os == 'windows-latest' && 'Windows' || 'Ubuntu', matrix.python) || format('{0} / py{1}', matrix.os, matrix.python) }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     strategy:
@@ -288,7 +288,7 @@ jobs:
       - name: Whole suite
         if: ${{ success() || (!cancelled() && runner.os == 'Linux' && env.ROMARR_CONSOLIDATE_MACOS == 'true' && steps.platform_setup.outcome == 'success') }}
         env:
-          ROMARR_TEST_LARGE_UPLOAD: ${{ runner.os == 'macOS' && (github.repository_id == '1486459831' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.id == '1486459831' && github.head_ref == 'ci/cross-platform-pytest-coverage-clean') && '1' || '' }}
+          ROMARR_TEST_LARGE_UPLOAD: ${{ runner.os == 'macOS' && (((github.repository_id == '1486459831' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.id == '1486459831' && github.head_ref == 'ci/cross-platform-pytest-coverage-clean') || (github.repository_id == '1486459831' && github.event_name == 'workflow_dispatch' && github.ref_name == 'ci/platform-remaining-coverage'))) && '1' || '' }}
         shell: bash
         run: |
           # Deselect cases that require another OS. Tests that lack an
@@ -381,7 +381,7 @@ jobs:
   macos-archive-transfer-proofs:
     name: macOS Integrations / py3.13
     needs: scope
-    if: ${{ !cancelled() && !failure() && needs.scope.outputs.skip != 'true' && github.repository_id == '1486459831' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.id == '1486459831' && github.head_ref == 'ci/cross-platform-pytest-coverage-clean' }}
+    if: ${{ !cancelled() && !failure() && needs.scope.outputs.skip != 'true' && ((github.repository_id == '1486459831' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.id == '1486459831' && github.head_ref == 'ci/cross-platform-pytest-coverage-clean') || (github.repository_id == '1486459831' && github.event_name == 'workflow_dispatch' && github.ref_name == 'ci/platform-remaining-coverage')) }}
     runs-on: macos-latest
     timeout-minutes: 20
     steps:
@@ -630,7 +630,7 @@ jobs:
   plugins-boot:
     needs: scope
     if: ${{ !cancelled() && !failure() && needs.scope.outputs.skip != 'true' }}
-    name: ${{ (github.repository_id == '1486459831' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.id == '1486459831' && github.head_ref == 'ci/cross-platform-pytest-coverage-clean') && (matrix.os == 'windows-latest' && 'Windows Integrations / py3.13' || 'Ubuntu Integrations / py3.13') || format('plugins on {0}', matrix.os) }}
+    name: ${{ (((github.repository_id == '1486459831' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.id == '1486459831' && github.head_ref == 'ci/cross-platform-pytest-coverage-clean') || (github.repository_id == '1486459831' && github.event_name == 'workflow_dispatch' && github.ref_name == 'ci/platform-remaining-coverage'))) && (matrix.os == 'windows-latest' && 'Windows Integrations / py3.13' || 'Ubuntu Integrations / py3.13') || format('plugins on {0}', matrix.os) }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     strategy:
@@ -791,7 +791,7 @@ jobs:
           PY
 
       - name: Install pinned Windows rclone
-        if: ${{ runner.os == 'Windows' && github.repository_id == '1486459831' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.id == '1486459831' && github.head_ref == 'ci/cross-platform-pytest-coverage-clean' }}
+        if: ${{ runner.os == 'Windows' && ((github.repository_id == '1486459831' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.id == '1486459831' && github.head_ref == 'ci/cross-platform-pytest-coverage-clean') || (github.repository_id == '1486459831' && github.event_name == 'workflow_dispatch' && github.ref_name == 'ci/platform-remaining-coverage')) }}
         shell: pwsh
         run: |
           $archive = Join-Path $env:RUNNER_TEMP 'rclone-v1.76.1-windows-amd64.zip'
@@ -808,7 +808,7 @@ jobs:
           Add-Content -LiteralPath $env:GITHUB_PATH -Value $bin -Encoding utf8
 
       - name: Install pinned Linux rclone
-        if: ${{ runner.os == 'Linux' && github.repository_id == '1486459831' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.id == '1486459831' && github.head_ref == 'ci/cross-platform-pytest-coverage-clean' }}
+        if: ${{ runner.os == 'Linux' && ((github.repository_id == '1486459831' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.id == '1486459831' && github.head_ref == 'ci/cross-platform-pytest-coverage-clean') || (github.repository_id == '1486459831' && github.event_name == 'workflow_dispatch' && github.ref_name == 'ci/platform-remaining-coverage')) }}
         shell: bash
         run: |
           archive="$RUNNER_TEMP/rclone-v1.76.1-linux-amd64.zip"
@@ -823,7 +823,7 @@ jobs:
           echo "$bin" >> "$GITHUB_PATH"
 
       - name: Install locked Playwright and Chromium
-        if: ${{ github.repository_id == '1486459831' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.id == '1486459831' && github.head_ref == 'ci/cross-platform-pytest-coverage-clean' }}
+        if: ${{ ((github.repository_id == '1486459831' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.id == '1486459831' && github.head_ref == 'ci/cross-platform-pytest-coverage-clean') || (github.repository_id == '1486459831' && github.event_name == 'workflow_dispatch' && github.ref_name == 'ci/platform-remaining-coverage')) }}
         shell: bash
         run: |
           python -m pip install --require-hashes --only-binary=:all: -r locks/browser-ci.txt
@@ -834,7 +834,7 @@ jobs:
           fi
 
       - name: Require rclone and browser cases to pass without skips
-        if: ${{ github.repository_id == '1486459831' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.id == '1486459831' && github.head_ref == 'ci/cross-platform-pytest-coverage-clean' }}
+        if: ${{ ((github.repository_id == '1486459831' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.id == '1486459831' && github.head_ref == 'ci/cross-platform-pytest-coverage-clean') || (github.repository_id == '1486459831' && github.event_name == 'workflow_dispatch' && github.ref_name == 'ci/platform-remaining-coverage')) }}
         shell: bash
         run: |
           report="$RUNNER_TEMP/platform-integration.xml"
@@ -863,14 +863,59 @@ jobs:
           print("All five platform integration tests passed with zero skips.")
           PY
 
+      - name: Install the pinned native zstd reference
+        if: runner.os == 'Windows' && github.ref_name == 'ci/platform-remaining-coverage' && github.event_name == 'workflow_dispatch'
+        shell: bash
+        run: |
+          python -m pip install --require-hashes --only-binary=:all: -r locks/windows-zstd-ci.txt
+
+      - name: Require native zstd and libarchive streaming coverage
+        if: runner.os == 'Windows' && github.ref_name == 'ci/platform-remaining-coverage' && github.event_name == 'workflow_dispatch'
+        shell: bash
+        run: |
+          report="$RUNNER_TEMP/windows-native-archive.xml"
+          python -m pytest -q -rA --junitxml="$report" \
+            tests/test_switch_zstd.py::test_decoder_matches_the_reference_encoder \
+            tests/test_switch_zstd.py::test_corrupt_compressed_blocks_are_refused \
+            tests/test_switch_zstd.py::test_nsz_to_nsp_runs_on_pure_python \
+            tests/test_streamed_verify.py::test_bsdtar_source_streams
+          python -I - "$report" <<'PY'
+          import sys
+          from xml.etree import ElementTree
+
+          cases = ElementTree.parse(sys.argv[1]).findall(".//testcase")
+          if len(cases) != 9 or any(case.find(result) is not None for case in cases
+                                    for result in ("failure", "error", "skipped")):
+              raise SystemExit("Expected all nine native archive cases to pass with zero skips.")
+          PY
+
+      - name: Require the 4 GiB upload to resume and preserve its checksum
+        if: github.ref_name == 'ci/platform-remaining-coverage' && github.event_name == 'workflow_dispatch'
+        shell: bash
+        env:
+          ROMARR_TEST_LARGE_UPLOAD: "1"
+        run: |
+          report="$RUNNER_TEMP/large-upload-proof.xml"
+          python -m pytest -q -rA --junitxml="$report" \
+            tests/test_manual_upload.py::test_four_gib_upload_resumes_and_preserves_exact_bytes
+          python -I - "$report" <<'PY'
+          import sys
+          from xml.etree import ElementTree
+
+          cases = ElementTree.parse(sys.argv[1]).findall(".//testcase")
+          if len(cases) != 1 or any(cases[0].find(result) is not None
+                                    for result in ("failure", "error", "skipped")):
+              raise SystemExit("Expected the 4 GiB upload case to pass with zero skips.")
+          PY
+
   homebrew:
     needs: scope
-    if: ${{ !cancelled() && !failure() && needs.scope.outputs.skip != 'true' && !(github.repository_id == '1486459831' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.id == '1486459831' && github.head_ref == 'ci/cross-platform-pytest-coverage-clean') }}
+    if: ${{ !cancelled() && !failure() && needs.scope.outputs.skip != 'true' && !(((github.repository_id == '1486459831' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.id == '1486459831' && github.head_ref == 'ci/cross-platform-pytest-coverage-clean') || (github.repository_id == '1486459831' && github.event_name == 'workflow_dispatch' && github.ref_name == 'ci/platform-remaining-coverage'))) }}
     # The Homebrew formula is how most Mac users install ROMarr, and nothing
     # built it in CI: a broken resource or wrapper reached users with the
     # release. This installs the formula exactly as the tap publishes it and
     # runs its own `test do` block (start, health, state file).
-    name: ${{ (github.repository_id == '1486459831' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.id == '1486459831' && github.head_ref == 'ci/cross-platform-pytest-coverage-clean') && 'macOS Homebrew Formula Test' || 'Homebrew formula on macOS' }}
+    name: ${{ (((github.repository_id == '1486459831' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.id == '1486459831' && github.head_ref == 'ci/cross-platform-pytest-coverage-clean') || (github.repository_id == '1486459831' && github.event_name == 'workflow_dispatch' && github.ref_name == 'ci/platform-remaining-coverage'))) && 'macOS Homebrew Formula Test' || 'Homebrew formula on macOS' }}
     runs-on: macos-latest
     timeout-minutes: 30
     env:
