@@ -351,6 +351,33 @@ jobs:
               '--deselect=tests/test_split_rar_sets.py::test_a_one_part_numbered_file_opens_directly_with_either_tool[7z]'
             )
           fi
+          # Ubuntu Integrations requires these POSIX cases before they leave the full suites.
+          if [[ "$RUNNER_OS" == Linux || "$RUNNER_OS" == Windows ]]; then
+            while IFS= read -r node; do
+              os_deselections+=("--deselect=${node%$'\r'}")
+            done < scripts/ci/windows-posix-cases.txt
+          fi
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            # Linux and macOS cover unar. The older native Windows unar is unsupported.
+            os_deselections+=(
+              '--deselect=tests/test_switch_zstd.py::test_decoder_matches_the_reference_encoder'
+              '--deselect=tests/test_switch_zstd.py::test_corrupt_compressed_blocks_are_refused'
+              '--deselect=tests/test_switch_zstd.py::test_nsz_to_nsp_runs_on_pure_python'
+              '--deselect=tests/test_streamed_verify.py::test_bsdtar_source_streams'
+              '--deselect=tests/test_send_to_engine.py::test_a_symlink_on_the_device_cannot_carry_a_write_outside'
+              '--deselect=tests/test_manual_upload.py::test_four_gib_upload_resumes_and_preserves_exact_bytes'
+              '--deselect=tests/test_split_rar_sets.py::test_split_set_imports_the_whole_disc[unar-part-False]'
+              '--deselect=tests/test_split_rar_sets.py::test_split_set_imports_the_whole_disc[unar-old-False]'
+              '--deselect=tests/test_split_rar_sets.py::test_split_set_imports_the_whole_disc[unar-num-False]'
+              '--deselect=tests/test_split_rar_sets.py::test_split_set_imports_the_whole_disc[unar-part-True]'
+              '--deselect=tests/test_split_rar_sets.py::test_split_set_imports_the_whole_disc[unar-num-True]'
+              '--deselect=tests/test_split_rar_sets.py::test_missing_last_volume_fails_instead_of_importing_a_short_image[unar]'
+              '--deselect=tests/test_split_rar_sets.py::test_bracketed_member_name_is_matched_literally[unar]'
+              '--deselect=tests/test_split_rar_sets.py::test_single_rar_download_uses_the_rar_tool[unar]'
+              '--deselect=tests/test_split_rar_sets.py::test_a_one_part_numbered_set_opens_with_either_tool[unar]'
+              '--deselect=tests/test_split_rar_sets.py::test_a_one_part_numbered_file_opens_directly_with_either_tool[unar]'
+            )
+          fi
           python scripts/run_platform_suite.py "${os_deselections[@]}"
 
       # Use the macOS suite runner for the formula smoke test as well.
@@ -885,4 +912,86 @@ jobs:
                                      for result in ("failure", "error", "skipped")):
               raise SystemExit("Expected all 11 Windows 7-Zip RAR cases to pass with zero skips.")
           print("All 11 Windows 7-Zip RAR cases passed with zero skips.")
+          PY
+
+      - name: Install tools for Ubuntu POSIX coverage
+        id: ubuntu_posix_tools
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          ubuntu_sources=/etc/apt/sources.list.d/ubuntu.sources
+          test -r "$ubuntu_sources"
+          apt_lists=$(mktemp -d /tmp/romarr-apt-lists.XXXXXX)
+          trap 'sudo rm -rf -- "$apt_lists"' EXIT
+          sudo chown root:root "$apt_lists"
+          sudo chmod 0755 "$apt_lists"
+          apt_options=(
+            -o "Dir::Etc::sourcelist=$ubuntu_sources"
+            -o "Dir::Etc::sourceparts=-"
+            -o "Dir::State::lists=$apt_lists"
+          )
+          sudo apt-get "${apt_options[@]}" update --error-on=any
+          sudo apt-get "${apt_options[@]}" install --yes --no-install-recommends libarchive-tools libglib2.0-bin
+
+      - name: Require the POSIX cases excluded from Windows
+        if: runner.os == 'Linux' && steps.ubuntu_posix_tools.outcome == 'success'
+        shell: bash
+        run: |
+          report="$RUNNER_TEMP/ubuntu-posix.xml"
+          mapfile -t tests < scripts/ci/windows-posix-cases.txt
+          python -m pytest -q -rA --junitxml="$report" "${tests[@]}"
+          python -I - "$report" <<'PY'
+          import sys
+          from xml.etree import ElementTree
+
+          cases = ElementTree.parse(sys.argv[1]).findall(".//testcase")
+          if len(cases) != 118 or any(case.find(result) is not None for case in cases
+                                     for result in ("failure", "error", "skipped")):
+              raise SystemExit("Expected 118 passing cases with zero skips.")
+          PY
+
+      - name: Install the pinned native zstd reference on Windows
+        id: native_zstd
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          python -m pip install --require-hashes --only-binary=:all: -r locks/windows-zstd-ci.txt
+
+      - name: Require Windows zstd, archive streaming, and symlink coverage
+        if: runner.os == 'Windows' && steps.native_zstd.outcome == 'success'
+        shell: bash
+        run: |
+          report="$RUNNER_TEMP/windows-native-tools.xml"
+          python -m pytest -q -rA --junitxml="$report" \
+            'tests/test_switch_zstd.py::test_decoder_matches_the_reference_encoder' \
+            'tests/test_switch_zstd.py::test_corrupt_compressed_blocks_are_refused' \
+            'tests/test_switch_zstd.py::test_nsz_to_nsp_runs_on_pure_python' \
+            'tests/test_streamed_verify.py::test_bsdtar_source_streams' \
+            'tests/test_send_to_engine.py::test_a_symlink_on_the_device_cannot_carry_a_write_outside'
+          python -I - "$report" <<'PY'
+          import sys
+          from xml.etree import ElementTree
+
+          cases = ElementTree.parse(sys.argv[1]).findall(".//testcase")
+          if len(cases) != 10 or any(case.find(result) is not None for case in cases
+                                     for result in ("failure", "error", "skipped")):
+              raise SystemExit("Expected 10 passing cases with zero skips.")
+          PY
+
+      - name: Require the Windows 4 GiB upload to preserve its checksum
+        if: runner.os == 'Windows'
+        shell: bash
+        env:
+          ROMARR_TEST_LARGE_UPLOAD: "1"
+        run: |
+          report="$RUNNER_TEMP/windows-large-upload.xml"
+          python -m pytest -q -rA --junitxml="$report" tests/test_manual_upload.py::test_four_gib_upload_resumes_and_preserves_exact_bytes
+          python -I - "$report" <<'PY'
+          import sys
+          from xml.etree import ElementTree
+
+          cases = ElementTree.parse(sys.argv[1]).findall(".//testcase")
+          if len(cases) != 1 or any(case.find(result) is not None for case in cases
+                                     for result in ("failure", "error", "skipped")):
+              raise SystemExit("Expected the 4 GiB upload case to pass with zero skips.")
           PY

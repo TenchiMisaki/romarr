@@ -226,7 +226,7 @@ def test_unreadable_settings_are_left_alone(tmp_path):
     assert result.errors and (dest / "cfg.json").read_text() == "garbage"
 
 
-@pytest.mark.skipif(os.name == "nt", reason="symlinks need a privilege on Windows")
+@pytest.mark.usefixtures("symlink_capability")
 def test_a_symlink_on_the_device_cannot_carry_a_write_outside(library, tmp_path):
     rows, _ = library
     dest = tmp_path / "card"
