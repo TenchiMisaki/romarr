@@ -1,0 +1,31 @@
+name: macOS workflow changes
+
+on:
+  schedule:
+    - cron: '43 17 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: macos-workflow-change-notification
+  cancel-in-progress: false
+
+jobs:
+  check:
+    if: github.repository == 'TenchiMisaki/romarr' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check the upstream and fork workflow digests
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: TenchiMisaki/romarr
+        run: |
+          gh auth setup-git --hostname github.com
+          bash scripts/ci/check-macos-workflow-drift.sh --notify
