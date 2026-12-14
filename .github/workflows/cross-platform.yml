@@ -357,6 +357,21 @@ jobs:
           if [[ "$RUNNER_OS" == macOS && "$ROMARR_PARALLEL_PLATFORM_INTEGRATION" == true ]]; then
             os_deselections+=(--deselect=tests/test_retroachievements.py::test_optional_official_reference)
           fi
+          if [[ "$RUNNER_OS" == Windows && "$ROMARR_PARALLEL_PLATFORM_INTEGRATION" == true ]]; then
+            os_deselections+=(
+              '--deselect=tests/test_decompress_engines.py::test_a_real_split_rar_set_extracts_with_7zip'
+              '--deselect=tests/test_split_rar_sets.py::test_split_set_imports_the_whole_disc[7z-part-False]'
+              '--deselect=tests/test_split_rar_sets.py::test_split_set_imports_the_whole_disc[7z-old-False]'
+              '--deselect=tests/test_split_rar_sets.py::test_split_set_imports_the_whole_disc[7z-num-False]'
+              '--deselect=tests/test_split_rar_sets.py::test_split_set_imports_the_whole_disc[7z-part-True]'
+              '--deselect=tests/test_split_rar_sets.py::test_split_set_imports_the_whole_disc[7z-num-True]'
+              '--deselect=tests/test_split_rar_sets.py::test_missing_last_volume_fails_instead_of_importing_a_short_image[7z]'
+              '--deselect=tests/test_split_rar_sets.py::test_bracketed_member_name_is_matched_literally[7z]'
+              '--deselect=tests/test_split_rar_sets.py::test_single_rar_download_uses_the_rar_tool[7z]'
+              '--deselect=tests/test_split_rar_sets.py::test_a_one_part_numbered_set_opens_with_either_tool[7z]'
+              '--deselect=tests/test_split_rar_sets.py::test_a_one_part_numbered_file_opens_directly_with_either_tool[7z]'
+            )
+          fi
           python scripts/run_platform_suite.py "${os_deselections[@]}"
 
       - name: Install the formula from a local tap
@@ -861,6 +876,34 @@ jobs:
                          for result in ("failure", "error", "skipped"))):
               raise SystemExit("Expected all five platform integration tests to pass without skips.")
           print("All five platform integration tests passed with zero skips.")
+          PY
+
+      - name: Require Windows 7-Zip RAR cases to pass
+        if: runner.os == 'Windows' && env.ROMARR_PARALLEL_PLATFORM_INTEGRATION == 'true'
+        shell: bash
+        run: |
+          report="$RUNNER_TEMP/windows-rar.xml"
+          python -m pytest -q -rA --junitxml="$report" \
+            'tests/test_decompress_engines.py::test_a_real_split_rar_set_extracts_with_7zip' \
+            'tests/test_split_rar_sets.py::test_split_set_imports_the_whole_disc[7z-part-False]' \
+            'tests/test_split_rar_sets.py::test_split_set_imports_the_whole_disc[7z-old-False]' \
+            'tests/test_split_rar_sets.py::test_split_set_imports_the_whole_disc[7z-num-False]' \
+            'tests/test_split_rar_sets.py::test_split_set_imports_the_whole_disc[7z-part-True]' \
+            'tests/test_split_rar_sets.py::test_split_set_imports_the_whole_disc[7z-num-True]' \
+            'tests/test_split_rar_sets.py::test_missing_last_volume_fails_instead_of_importing_a_short_image[7z]' \
+            'tests/test_split_rar_sets.py::test_bracketed_member_name_is_matched_literally[7z]' \
+            'tests/test_split_rar_sets.py::test_single_rar_download_uses_the_rar_tool[7z]' \
+            'tests/test_split_rar_sets.py::test_a_one_part_numbered_set_opens_with_either_tool[7z]' \
+            'tests/test_split_rar_sets.py::test_a_one_part_numbered_file_opens_directly_with_either_tool[7z]'
+          python -I - "$report" <<'PY'
+          import sys
+          from xml.etree import ElementTree
+
+          cases = ElementTree.parse(sys.argv[1]).findall(".//testcase")
+          if len(cases) != 11 or any(case.find(result) is not None for case in cases
+                                     for result in ("failure", "error", "skipped")):
+              raise SystemExit("Expected all 11 Windows 7-Zip RAR cases to pass with zero skips.")
+          print("All 11 Windows 7-Zip RAR cases passed with zero skips.")
           PY
 
   homebrew:
