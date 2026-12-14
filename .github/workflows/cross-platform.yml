@@ -960,6 +960,37 @@ jobs:
               raise SystemExit("Expected the 4 GiB upload case to pass with zero skips.")
           PY
 
+      - name: Require the Windows symlink fixture to run
+        if: runner.os == 'Windows' && github.ref_name == 'ci/platform-remaining-coverage' && github.event_name == 'workflow_dispatch'
+        shell: bash
+        run: |
+          report="$RUNNER_TEMP/windows-symlink.xml"
+          python -m pytest -q -rA --junitxml="$report" \
+            tests/test_send_to_engine.py::test_a_symlink_on_the_device_cannot_carry_a_write_outside
+          python -I -c 'import sys; from xml.etree import ElementTree as ET; cases = ET.parse(sys.argv[1]).findall(".//testcase"); sys.exit(0 if len(cases) == 1 and not len(cases[0]) else 1)' "$report"
+
+      - name: Require the Linux release, repack, and custom-script suites
+        if: runner.os == 'Linux' && github.ref_name == 'ci/platform-remaining-coverage' && github.event_name == 'workflow_dispatch'
+        shell: bash
+        run: |
+          report="$RUNNER_TEMP/linux-posix-coverage.xml"
+          python -m pytest -q -rA --junitxml="$report" \
+            tests/test_release_workflow.py tests/test_repack_unpack.py tests/test_custom_script.py
+          python -I - "$report" <<'PY'
+          import sys
+          from collections import Counter
+          from xml.etree import ElementTree
+
+          cases = ElementTree.parse(sys.argv[1]).findall(".//testcase")
+          modules = Counter(case.get("classname", "").rsplit(".", 1)[-1] for case in cases)
+          minimums = {"test_release_workflow": 36, "test_repack_unpack": 21, "test_custom_script": 6}
+          if any(modules[module] < count for module, count in minimums.items()) or any(
+              case.find(result) is not None for case in cases
+              for result in ("failure", "error", "skipped")
+          ):
+              raise SystemExit("Expected all selected Linux release, repack and custom-script cases to pass.")
+          PY
+
   homebrew:
     needs: scope
     if: ${{ !cancelled() && !failure() && needs.scope.outputs.skip != 'true' && !(((github.repository_id == '1486459831' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.id == '1486459831' && github.head_ref == 'ci/cross-platform-pytest-coverage-clean') || (github.repository_id == '1486459831' && github.event_name == 'workflow_dispatch' && github.ref_name == 'ci/platform-remaining-coverage'))) }}
