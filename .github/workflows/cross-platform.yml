@@ -32,8 +32,8 @@ permissions:
 env:
   PIP_DISABLE_PIP_VERSION_CHECK: "1"
   PYTHONUTF8: "1"
-  ROMARR_PARALLEL_PLATFORM_INTEGRATION: ${{ github.repository_id == '1486459831' && github.event_name == 'workflow_dispatch' && github.ref_name == 'ci/parallel-platform-integration-all' }}
-  ROMARR_CONSOLIDATE_MACOS: ${{ (github.repository_id == '1486459831' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.id == '1486459831' && github.head_ref == 'ci/cross-platform-pytest-coverage-clean') || (github.repository_id == '1486459831' && github.event_name == 'workflow_dispatch' && github.ref_name == 'ci/parallel-platform-integration-all') }}
+  ROMARR_PARALLEL_PLATFORM_INTEGRATION: ${{ github.repository_id == '1486459831' && github.event_name == 'workflow_dispatch' && github.ref_name == 'ci/macos-mdns-skip' }}
+  ROMARR_CONSOLIDATE_MACOS: ${{ (github.repository_id == '1486459831' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.id == '1486459831' && github.head_ref == 'ci/cross-platform-pytest-coverage-clean') || (github.repository_id == '1486459831' && github.event_name == 'workflow_dispatch' && github.ref_name == 'ci/macos-mdns-skip') }}
 
 jobs:
   scope:
@@ -288,7 +288,7 @@ jobs:
       - name: Whole suite
         if: ${{ success() || (!cancelled() && runner.os == 'Linux' && env.ROMARR_CONSOLIDATE_MACOS == 'true' && steps.platform_setup.outcome == 'success') }}
         env:
-          ROMARR_TEST_LARGE_UPLOAD: ${{ runner.os == 'macOS' && (github.repository_id == '1486459831' && github.event_name == 'workflow_dispatch' && github.ref_name == 'ci/parallel-platform-integration-all') && '1' || '' }}
+          ROMARR_TEST_LARGE_UPLOAD: ${{ runner.os == 'macOS' && (github.repository_id == '1486459831' && github.event_name == 'workflow_dispatch' && github.ref_name == 'ci/macos-mdns-skip') && '1' || '' }}
         shell: bash
         run: |
           # Deselect cases that require another OS. Tests that lack an
@@ -336,6 +336,7 @@ jobs:
               --deselect=tests/test_handheld_deploy.py::test_rclone_preserves_device_saves_in_nested_folders_without_templates
               --deselect=tests/test_save_deploy_integration.py::test_deploy_preserves_the_save_selected_and_backed_up_by_save_sync
               --deselect=tests/test_arcade_rebuild.py::test_real_igir_split_to_nonmerged_and_back
+              --deselect=tests/test_lan_discovery.py::test_real_optional_provider_serializes_the_record_without_sockets
               --deselect=tests/test_site_downloader.py::test_the_referer_the_browser_sends_is_one_it_actually_earned
               --deselect=tests/test_conversion_page.py::test_ps1_conversion_preview_run_history_and_confirmed_cleanup
               --deselect=tests/test_manual_upload.py::test_browser_resumes_after_committed_response_is_lost
@@ -373,7 +374,7 @@ jobs:
   macos-archive-transfer-proofs:
     name: macOS Integration Tests
     needs: scope
-    if: ${{ !cancelled() && !failure() && needs.scope.outputs.skip != 'true' && github.repository_id == '1486459831' && github.event_name == 'workflow_dispatch' && github.ref_name == 'ci/parallel-platform-integration-all' }}
+    if: ${{ !cancelled() && !failure() && needs.scope.outputs.skip != 'true' && github.repository_id == '1486459831' && github.event_name == 'workflow_dispatch' && github.ref_name == 'ci/macos-mdns-skip' }}
     runs-on: macos-latest
     timeout-minutes: 20
     steps:
@@ -390,6 +391,41 @@ jobs:
         # only, so no package runs a setup script, except ROM Hub itself: the
         # lock pins its source archive by hash, and it is this project's own.
         run: 'python -m pip install --require-hashes --only-binary=:all: --no-binary=rom-hub -r locks/ci.txt'
+
+      - name: Install the optional mDNS provider
+        run: |
+          python -m pip install --only-binary :all: --require-hashes -r locks/mdns.txt
+          python -I - <<'PYCODE'
+          from importlib.metadata import version
+          from pathlib import Path
+
+          pins = [line.split("#", 1)[0].strip()
+                  for line in Path("requirements-mdns.txt").read_text().splitlines()]
+          if [pin for pin in pins if pin] != [f"zeroconf=={version('zeroconf')}"]:
+              raise SystemExit("The mDNS provider lock does not match requirements-mdns.txt.")
+          PYCODE
+      - name: Require the real-provider serialization test to pass
+        run: |
+          report="$RUNNER_TEMP/mdns-provider.xml"
+          test_case=tests/test_lan_discovery.py::test_real_optional_provider_serializes_the_record_without_sockets
+          status=0
+          python -m pytest -q --junitxml="$report" "$test_case" \
+            >"$RUNNER_TEMP/mdns-provider.log" 2>&1 || status=$?
+          if (( status != 0 )); then
+            echo "::error::pytest exit code $status for $test_case. See pytest exit codes for the failure category."
+            exit "$status"
+          fi
+          python -I - "$report" <<'PY'
+          import sys
+          from xml.etree import ElementTree
+
+          cases = ElementTree.parse(sys.argv[1]).findall(".//testcase")
+          if (len(cases) != 1
+              or cases[0].get("name") != "test_real_optional_provider_serializes_the_record_without_sockets"
+              or any(cases[0].find(result) is not None for result in ("failure", "error", "skipped"))):
+              raise SystemExit("Expected one passing mDNS provider case. The result was missing, skipped, or unsuccessful.")
+          print("mDNS provider serialization test passed.")
+          PY
 
       - name: Install macOS RAR and rclone test tools
         env:
@@ -541,7 +577,7 @@ jobs:
   plugins-boot:
     needs: scope
     if: ${{ !cancelled() && !failure() && needs.scope.outputs.skip != 'true' }}
-    name: ${{ (github.repository_id == '1486459831' && github.event_name == 'workflow_dispatch' && github.ref_name == 'ci/parallel-platform-integration-all') && (matrix.os == 'windows-latest' && 'Windows Integration Tests' || 'Ubuntu Integration Tests') || format('plugins on {0}', matrix.os) }}
+    name: ${{ (github.repository_id == '1486459831' && github.event_name == 'workflow_dispatch' && github.ref_name == 'ci/macos-mdns-skip') && (matrix.os == 'windows-latest' && 'Windows Integration Tests' || 'Ubuntu Integration Tests') || format('plugins on {0}', matrix.os) }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     strategy:
@@ -565,7 +601,7 @@ jobs:
         run: python scripts/prove_platform.py --plugins
 
       - name: Install pinned Windows rclone
-        if: ${{ runner.os == 'Windows' && github.repository_id == '1486459831' && github.event_name == 'workflow_dispatch' && github.ref_name == 'ci/parallel-platform-integration-all' }}
+        if: ${{ runner.os == 'Windows' && github.repository_id == '1486459831' && github.event_name == 'workflow_dispatch' && github.ref_name == 'ci/macos-mdns-skip' }}
         shell: pwsh
         run: |
           $archive = Join-Path $env:RUNNER_TEMP 'rclone-v1.76.1-windows-amd64.zip'
@@ -582,7 +618,7 @@ jobs:
           Add-Content -LiteralPath $env:GITHUB_PATH -Value $bin -Encoding utf8
 
       - name: Install pinned Linux rclone
-        if: ${{ runner.os == 'Linux' && github.repository_id == '1486459831' && github.event_name == 'workflow_dispatch' && github.ref_name == 'ci/parallel-platform-integration-all' }}
+        if: ${{ runner.os == 'Linux' && github.repository_id == '1486459831' && github.event_name == 'workflow_dispatch' && github.ref_name == 'ci/macos-mdns-skip' }}
         shell: bash
         run: |
           archive="$RUNNER_TEMP/rclone-v1.76.1-linux-amd64.zip"
@@ -597,7 +633,7 @@ jobs:
           echo "$bin" >> "$GITHUB_PATH"
 
       - name: Install locked Playwright and Chromium
-        if: ${{ github.repository_id == '1486459831' && github.event_name == 'workflow_dispatch' && github.ref_name == 'ci/parallel-platform-integration-all' }}
+        if: ${{ github.repository_id == '1486459831' && github.event_name == 'workflow_dispatch' && github.ref_name == 'ci/macos-mdns-skip' }}
         shell: bash
         run: |
           python -m pip install --require-hashes --only-binary=:all: -r locks/browser-ci.txt
@@ -608,7 +644,7 @@ jobs:
           fi
 
       - name: Require rclone and browser cases to pass without skips
-        if: ${{ github.repository_id == '1486459831' && github.event_name == 'workflow_dispatch' && github.ref_name == 'ci/parallel-platform-integration-all' }}
+        if: ${{ github.repository_id == '1486459831' && github.event_name == 'workflow_dispatch' && github.ref_name == 'ci/macos-mdns-skip' }}
         shell: bash
         run: |
           report="$RUNNER_TEMP/platform-integration.xml"
@@ -637,7 +673,7 @@ jobs:
 
   homebrew:
     needs: scope
-    if: ${{ !cancelled() && !failure() && needs.scope.outputs.skip != 'true' && !((github.repository_id == '1486459831' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.id == '1486459831' && github.head_ref == 'ci/cross-platform-pytest-coverage-clean') || (github.repository_id == '1486459831' && github.event_name == 'workflow_dispatch' && github.ref_name == 'ci/parallel-platform-integration-all')) }}
+    if: ${{ !cancelled() && !failure() && needs.scope.outputs.skip != 'true' && !((github.repository_id == '1486459831' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.id == '1486459831' && github.head_ref == 'ci/cross-platform-pytest-coverage-clean') || (github.repository_id == '1486459831' && github.event_name == 'workflow_dispatch' && github.ref_name == 'ci/macos-mdns-skip')) }}
     # The Homebrew formula is how most Mac users install ROMarr, and nothing
     # built it in CI: a broken resource or wrapper reached users with the
     # release. This installs the formula exactly as the tap publishes it and
