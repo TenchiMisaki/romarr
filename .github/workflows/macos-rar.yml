@@ -1,16 +1,14 @@
 name: macOS archive tools
 
+# Every platform runs this coverage automatically. Keep this standalone check for diagnostics.
 on:
-  pull_request:
-  push:
-    branches: [main]
+  workflow_dispatch:
 
 permissions:
   contents: read
 
 jobs:
   macos-rar:
-    if: ${{ !(github.repository_id == '1486459831' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.id == '1486459831' && github.head_ref == 'ci/cross-platform-pytest-coverage-clean') }}
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -60,6 +58,7 @@ jobs:
             >"$RUNNER_TEMP/macos-rar.log" 2>&1 || status=$?
           if (( status != 0 )); then
             echo "::error::pytest exit code $status in the RAR extraction and import tests."
+            cat "$RUNNER_TEMP/macos-rar.log" || echo "::warning::Could not read the pytest log."
             exit "$status"
           fi
           python -I - "$report" <<'PY'

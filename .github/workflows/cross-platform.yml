@@ -24,7 +24,8 @@ on:
 
 concurrency:
   group: every-platform-${{ github.ref }}
-  cancel-in-progress: ${{ !(github.repository_id == '1486459831' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.id == '1486459831' && github.head_ref == 'ci/cross-platform-pytest-coverage-clean') }}
+  # Let running PR suites finish so new pushes do not interrupt runner assignment.
+  cancel-in-progress: ${{ github.event_name != 'pull_request' }}
 
 permissions:
   contents: read
@@ -32,13 +33,11 @@ permissions:
 env:
   PIP_DISABLE_PIP_VERSION_CHECK: "1"
   PYTHONUTF8: "1"
-  ROMARR_PARALLEL_PLATFORM_INTEGRATION: ${{ github.repository_id == '1486459831' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.id == '1486459831' && github.head_ref == 'ci/cross-platform-pytest-coverage-clean' }}
-  ROMARR_CONSOLIDATE_MACOS: ${{ github.repository_id == '1486459831' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.id == '1486459831' && github.head_ref == 'ci/cross-platform-pytest-coverage-clean' }}
 
 jobs:
   scope:
-    name: ${{ (github.repository_id == '1486459831' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.id == '1486459831' && github.head_ref == 'ci/cross-platform-pytest-coverage-clean') && 'Classify Fork PR Platform Coverage' || 'Classify fork PR platform coverage' }}
-    if: github.repository_id == '1486459831' && github.event_name == 'pull_request'
+    name: Classify PR Platform Coverage
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     permissions:
       pull-requests: read
@@ -77,14 +76,22 @@ jobs:
   tests:
     needs: scope
     if: ${{ !cancelled() && !failure() && needs.scope.outputs.skip != 'true' }}
-    name: ${{ (github.repository_id == '1486459831' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.id == '1486459831' && github.head_ref == 'ci/cross-platform-pytest-coverage-clean') && format('{0} Suite / py{1}', matrix.os == 'macos-latest' && 'macOS' || matrix.os == 'windows-latest' && 'Windows' || 'Ubuntu', matrix.python) || format('{0} / py{1}', matrix.os, matrix.python) }}
+    name: ${{ matrix.platform }} Suite / py${{ matrix.python }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
-        python: ["3.13"]
+        include:
+          - os: ubuntu-latest
+            platform: Ubuntu
+            python: "3.13"
+          - os: windows-latest
+            platform: Windows
+            python: "3.13"
+          - os: macos-latest
+            platform: macOS
+            python: "3.13"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -174,7 +181,7 @@ jobs:
           PY
 
       - name: Require both offline fixture cases to pass
-        if: ${{ !cancelled() && runner.os == 'Linux' && env.ROMARR_CONSOLIDATE_MACOS == 'true' }}
+        if: ${{ !cancelled() && runner.os != 'Windows' }}
         run: |
           report="$RUNNER_TEMP/archive-org.xml"
           test_case=tests/test_ia_plugin.py::test_authenticated_set_search_plan_and_download
@@ -184,6 +191,7 @@ jobs:
             >"$RUNNER_TEMP/archive-org.log" 2>&1 || status=$?
           if (( status != 0 )); then
             echo "::error::pytest exit code $status for $test_case."
+            cat "$RUNNER_TEMP/archive-org.log" || echo "::warning::Could not read the pytest log."
             exit "$status"
           fi
           python -I - "$report" <<'PY'
@@ -203,7 +211,7 @@ jobs:
           PY
 
       - name: Install and verify RAR-capable 7-Zip
-        if: ${{ !cancelled() && runner.os == 'Linux' && env.ROMARR_CONSOLIDATE_MACOS == 'true' }}
+        if: ${{ !cancelled() && runner.os == 'Linux' }}
         run: |
           # Use the pinned Linux 7-Zip release with RAR decoders.
           tool_dir="$RUNNER_TEMP/romarr-sevenzip"
@@ -223,7 +231,7 @@ jobs:
           PYCODE
 
       - name: Require the RAR extraction and import cases to pass
-        if: ${{ !cancelled() && runner.os == 'Linux' && env.ROMARR_CONSOLIDATE_MACOS == 'true' }}
+        if: ${{ !cancelled() && runner.os == 'Linux' }}
         run: |
           export PATH="$RUNNER_TEMP/romarr-sevenzip:$PATH"
           report="$RUNNER_TEMP/macos-rar.xml"
@@ -239,6 +247,7 @@ jobs:
             >"$RUNNER_TEMP/macos-rar.log" 2>&1 || status=$?
           if (( status != 0 )); then
             echo "::error::pytest exit code $status in the RAR extraction and import tests."
+            cat "$RUNNER_TEMP/macos-rar.log" || echo "::warning::Could not read the pytest log."
             exit "$status"
           fi
           python -I - "$report" <<'PY'
@@ -255,40 +264,10 @@ jobs:
           print("All 21 RAR cases passed.")
           PY
 
-      - name: Require both real rclone transfers to pass
-        if: ${{ !cancelled() && runner.os == 'Linux' && env.ROMARR_CONSOLIDATE_MACOS == 'true' && env.ROMARR_PARALLEL_PLATFORM_INTEGRATION != 'true' }}
-        run: |
-          report="$RUNNER_TEMP/macos-rclone.xml"
-          status=0
-          python -m pytest -q --junitxml="$report" \
-            tests/test_handheld_deploy.py::test_rclone_preserves_device_saves_in_nested_folders_without_templates \
-            tests/test_save_deploy_integration.py::test_deploy_preserves_the_save_selected_and_backed_up_by_save_sync \
-            >"$RUNNER_TEMP/macos-rclone.log" 2>&1 || status=$?
-          if (( status != 0 )); then
-            echo "::error::pytest exit code $status in the macOS rclone transfer tests."
-            cat "$RUNNER_TEMP/macos-rclone.log" || echo "::warning::Could not read the pytest log."
-            exit "$status"
-          fi
-          python -I - "$report" <<'PY'
-          import sys
-          from xml.etree import ElementTree
-
-          expected = {
-              "test_rclone_preserves_device_saves_in_nested_folders_without_templates",
-              "test_deploy_preserves_the_save_selected_and_backed_up_by_save_sync",
-          }
-          cases = ElementTree.parse(sys.argv[1]).findall(".//testcase")
-          if (len(cases) != len(expected) or {case.get("name") for case in cases} != expected
-              or any(case.find(result) is not None
-                     for case in cases for result in ("failure", "error", "skipped"))):
-              raise SystemExit("Expected both named rclone transfer tests to run and pass.")
-          print("Both rclone transfer tests passed with zero skips.")
-          PY
-
       - name: Whole suite
-        if: ${{ success() || (!cancelled() && runner.os == 'Linux' && env.ROMARR_CONSOLIDATE_MACOS == 'true' && steps.platform_setup.outcome == 'success') }}
+        if: ${{ success() || (!cancelled() && runner.os == 'Linux' && steps.platform_setup.outcome == 'success') }}
         env:
-          ROMARR_TEST_LARGE_UPLOAD: ${{ runner.os == 'macOS' && (github.repository_id == '1486459831' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.id == '1486459831' && github.head_ref == 'ci/cross-platform-pytest-coverage-clean') && '1' || '' }}
+          ROMARR_TEST_LARGE_UPLOAD: ${{ runner.os == 'macOS' && '1' || '' }}
         shell: bash
         run: |
           # Deselect cases that require another OS. Tests that lack an
@@ -324,7 +303,7 @@ jobs:
               --deselect=tests/test_portable_exports.py::test_real_desktop_parser_round_trips_literal_filename_arguments
             )
           fi
-          if [[ "$RUNNER_OS" == macOS && "$ROMARR_CONSOLIDATE_MACOS" == true ]]; then
+          if [[ "$RUNNER_OS" == macOS ]]; then
             os_deselections+=(
               --deselect=tests/test_decompress_engines.py::test_a_real_split_rar_set_extracts_with_7zip
               --deselect=tests/test_split_rar_sets.py::test_split_set_imports_the_whole_disc
@@ -342,7 +321,7 @@ jobs:
               --deselect=tests/test_manual_upload.py::test_browser_resumes_after_committed_response_is_lost
             )
           fi
-          if [[ "$RUNNER_OS" != macOS && "$ROMARR_PARALLEL_PLATFORM_INTEGRATION" == true ]]; then
+          if [[ "$RUNNER_OS" != macOS ]]; then
             os_deselections+=(
               --deselect=tests/test_handheld_deploy.py::test_rclone_preserves_device_saves_in_nested_folders_without_templates
               --deselect=tests/test_save_deploy_integration.py::test_deploy_preserves_the_save_selected_and_backed_up_by_save_sync
@@ -354,10 +333,10 @@ jobs:
               --deselect=tests/test_retroachievements.py::test_optional_official_reference
             )
           fi
-          if [[ "$RUNNER_OS" == macOS && "$ROMARR_PARALLEL_PLATFORM_INTEGRATION" == true ]]; then
+          if [[ "$RUNNER_OS" == macOS ]]; then
             os_deselections+=(--deselect=tests/test_retroachievements.py::test_optional_official_reference)
           fi
-          if [[ "$RUNNER_OS" == Windows && "$ROMARR_PARALLEL_PLATFORM_INTEGRATION" == true ]]; then
+          if [[ "$RUNNER_OS" == Windows ]]; then
             os_deselections+=(
               '--deselect=tests/test_decompress_engines.py::test_a_real_split_rar_set_extracts_with_7zip'
               '--deselect=tests/test_split_rar_sets.py::test_split_set_imports_the_whole_disc[7z-part-False]'
@@ -374,8 +353,9 @@ jobs:
           fi
           python scripts/run_platform_suite.py "${os_deselections[@]}"
 
+      # Use the macOS suite runner for the formula smoke test as well.
       - name: Install the formula from a local tap
-        if: ${{ !cancelled() && runner.os == 'macOS' && env.ROMARR_CONSOLIDATE_MACOS == 'true' }}
+        if: ${{ !cancelled() && runner.os == 'macOS' }}
         env:
           HOMEBREW_NO_AUTO_UPDATE: "1"
           HOMEBREW_NO_INSTALL_CLEANUP: "1"
@@ -386,7 +366,7 @@ jobs:
           brew install --build-from-source local/romarr/romarr
 
       - name: Run the formula's own test
-        if: ${{ !cancelled() && runner.os == 'macOS' && env.ROMARR_CONSOLIDATE_MACOS == 'true' }}
+        if: ${{ !cancelled() && runner.os == 'macOS' }}
         env:
           HOMEBREW_NO_AUTO_UPDATE: "1"
           HOMEBREW_NO_INSTALL_CLEANUP: "1"
@@ -396,7 +376,7 @@ jobs:
   macos-archive-transfer-proofs:
     name: macOS Integrations / py3.13
     needs: scope
-    if: ${{ !cancelled() && !failure() && needs.scope.outputs.skip != 'true' && github.repository_id == '1486459831' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.id == '1486459831' && github.head_ref == 'ci/cross-platform-pytest-coverage-clean' }}
+    if: ${{ !cancelled() && !failure() && needs.scope.outputs.skip != 'true' }}
     runs-on: macos-latest
     timeout-minutes: 20
     steps:
@@ -435,6 +415,7 @@ jobs:
             >"$RUNNER_TEMP/mdns-provider.log" 2>&1 || status=$?
           if (( status != 0 )); then
             echo "::error::pytest exit code $status for $test_case. See pytest exit codes for the failure category."
+            cat "$RUNNER_TEMP/mdns-provider.log" || echo "::warning::Could not read the pytest log."
             exit "$status"
           fi
           python -I - "$report" <<'PY'
@@ -480,6 +461,7 @@ jobs:
             >"$RUNNER_TEMP/rcheevos.log" 2>&1 || status=$?
           if (( status != 0 )); then
             echo "::error::pytest exit code $status for $test_case."
+            cat "$RUNNER_TEMP/rcheevos.log" || echo "::warning::Could not read the pytest log."
             exit "$status"
           fi
           python -I - "$report" <<'PY'
@@ -540,6 +522,7 @@ jobs:
             >"$RUNNER_TEMP/macos-rar.log" 2>&1 || status=$?
           if (( status != 0 )); then
             echo "::error::pytest exit code $status in the RAR extraction and import tests."
+            cat "$RUNNER_TEMP/macos-rar.log" || echo "::warning::Could not read the pytest log."
             exit "$status"
           fi
           python -I - "$report" <<'PY'
@@ -645,13 +628,17 @@ jobs:
   plugins-boot:
     needs: scope
     if: ${{ !cancelled() && !failure() && needs.scope.outputs.skip != 'true' }}
-    name: ${{ (github.repository_id == '1486459831' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.id == '1486459831' && github.head_ref == 'ci/cross-platform-pytest-coverage-clean') && (matrix.os == 'windows-latest' && 'Windows Integrations / py3.13' || 'Ubuntu Integrations / py3.13') || format('plugins on {0}', matrix.os) }}
+    name: ${{ matrix.platform }} Integrations / py3.13
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        include:
+          - os: ubuntu-latest
+            platform: Ubuntu
+          - os: windows-latest
+            platform: Windows
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -669,7 +656,6 @@ jobs:
         run: python scripts/prove_platform.py --plugins
 
       - name: Install the optional mDNS provider
-        if: env.ROMARR_PARALLEL_PLATFORM_INTEGRATION == 'true'
         shell: bash
         run: |
           python -m pip install --only-binary :all: --require-hashes -r locks/mdns.txt
@@ -683,7 +669,6 @@ jobs:
               raise SystemExit("The mDNS provider lock does not match requirements-mdns.txt.")
           PYCODE
       - name: Require the real-provider serialization test to pass
-        if: env.ROMARR_PARALLEL_PLATFORM_INTEGRATION == 'true'
         shell: bash
         run: |
           report="$RUNNER_TEMP/mdns-provider.xml"
@@ -693,6 +678,7 @@ jobs:
             >"$RUNNER_TEMP/mdns-provider.log" 2>&1 || status=$?
           if (( status != 0 )); then
             echo "::error::pytest exit code $status for $test_case. See pytest exit codes for the failure category."
+            cat "$RUNNER_TEMP/mdns-provider.log" || echo "::warning::Could not read the pytest log."
             exit "$status"
           fi
           python -I - "$report" <<'PY'
@@ -708,7 +694,6 @@ jobs:
           PY
 
       - name: Build the pinned rcheevos reference
-        if: env.ROMARR_PARALLEL_PLATFORM_INTEGRATION == 'true'
         shell: bash
         run: |
           reference="$RUNNER_TEMP/rcheevos"
@@ -724,7 +709,6 @@ jobs:
             Linux) cc -shared -fPIC -O2 -D_FILE_OFFSET_BITS=64 -Iinclude -Wl,-z,defs -o "$RUNNER_TEMP/librcheevos.so" src/hash/*.c src/util/*.c -lm ;;
           esac
       - name: Require all three reference comparisons to pass
-        if: env.ROMARR_PARALLEL_PLATFORM_INTEGRATION == 'true'
         shell: bash
         run: |
           report="$RUNNER_TEMP/rcheevos.xml"
@@ -740,6 +724,7 @@ jobs:
             >"$RUNNER_TEMP/rcheevos.log" 2>&1 || status=$?
           if (( status != 0 )); then
             echo "::error::pytest exit code $status for $test_case."
+            cat "$RUNNER_TEMP/rcheevos.log" || echo "::warning::Could not read the pytest log."
             exit "$status"
           fi
           python -I - "$report" <<'PY'
@@ -756,7 +741,6 @@ jobs:
           PY
 
       - name: Install pinned Igir for Linux and Windows
-        if: env.ROMARR_PARALLEL_PLATFORM_INTEGRATION == 'true'
         shell: bash
         run: |
           test "$RUNNER_ARCH" = X64
@@ -786,7 +770,6 @@ jobs:
           echo "$tool_dir" >> "$GITHUB_PATH"
 
       - name: Require the real Igir round-trip test to pass
-        if: env.ROMARR_PARALLEL_PLATFORM_INTEGRATION == 'true'
         shell: bash
         env:
           ROMARR_REQUIRE_REAL_IGIR_FIXTURE: "1"
@@ -806,7 +789,7 @@ jobs:
           PY
 
       - name: Install pinned Windows rclone
-        if: ${{ runner.os == 'Windows' && github.repository_id == '1486459831' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.id == '1486459831' && github.head_ref == 'ci/cross-platform-pytest-coverage-clean' }}
+        if: ${{ runner.os == 'Windows' }}
         shell: pwsh
         run: |
           $archive = Join-Path $env:RUNNER_TEMP 'rclone-v1.76.1-windows-amd64.zip'
@@ -823,7 +806,7 @@ jobs:
           Add-Content -LiteralPath $env:GITHUB_PATH -Value $bin -Encoding utf8
 
       - name: Install pinned Linux rclone
-        if: ${{ runner.os == 'Linux' && github.repository_id == '1486459831' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.id == '1486459831' && github.head_ref == 'ci/cross-platform-pytest-coverage-clean' }}
+        if: ${{ runner.os == 'Linux' }}
         shell: bash
         run: |
           archive="$RUNNER_TEMP/rclone-v1.76.1-linux-amd64.zip"
@@ -838,7 +821,6 @@ jobs:
           echo "$bin" >> "$GITHUB_PATH"
 
       - name: Install locked Playwright and Chromium
-        if: ${{ github.repository_id == '1486459831' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.id == '1486459831' && github.head_ref == 'ci/cross-platform-pytest-coverage-clean' }}
         shell: bash
         run: |
           python -m pip install --require-hashes --only-binary=:all: -r locks/browser-ci.txt
@@ -849,7 +831,6 @@ jobs:
           fi
 
       - name: Require rclone and browser cases to pass without skips
-        if: ${{ github.repository_id == '1486459831' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.id == '1486459831' && github.head_ref == 'ci/cross-platform-pytest-coverage-clean' }}
         shell: bash
         run: |
           report="$RUNNER_TEMP/platform-integration.xml"
@@ -879,7 +860,7 @@ jobs:
           PY
 
       - name: Require Windows 7-Zip RAR cases to pass
-        if: runner.os == 'Windows' && env.ROMARR_PARALLEL_PLATFORM_INTEGRATION == 'true'
+        if: runner.os == 'Windows'
         shell: bash
         run: |
           report="$RUNNER_TEMP/windows-rar.xml"
@@ -905,31 +886,3 @@ jobs:
               raise SystemExit("Expected all 11 Windows 7-Zip RAR cases to pass with zero skips.")
           print("All 11 Windows 7-Zip RAR cases passed with zero skips.")
           PY
-
-  homebrew:
-    needs: scope
-    if: ${{ !cancelled() && !failure() && needs.scope.outputs.skip != 'true' && !(github.repository_id == '1486459831' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.id == '1486459831' && github.head_ref == 'ci/cross-platform-pytest-coverage-clean') }}
-    # The Homebrew formula is how most Mac users install ROMarr, and nothing
-    # built it in CI: a broken resource or wrapper reached users with the
-    # release. This installs the formula exactly as the tap publishes it and
-    # runs its own `test do` block (start, health, state file).
-    name: ${{ (github.repository_id == '1486459831' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.id == '1486459831' && github.head_ref == 'ci/cross-platform-pytest-coverage-clean') && 'macOS Homebrew Formula Test' || 'Homebrew formula on macOS' }}
-    runs-on: macos-latest
-    timeout-minutes: 30
-    env:
-      HOMEBREW_NO_AUTO_UPDATE: "1"
-      HOMEBREW_NO_INSTALL_CLEANUP: "1"
-      HOMEBREW_NO_ANALYTICS: "1"
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Install the formula from a local tap
-        run: |
-          brew tap-new --no-git local/romarr
-          cp packaging/homebrew/Formula/romarr.rb "$(brew --repository local/romarr)/Formula/romarr.rb"
-          brew install --build-from-source local/romarr/romarr
-
-      - name: Run the formula's own test
-        run: brew test local/romarr/romarr

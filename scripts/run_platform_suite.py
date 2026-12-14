@@ -17,6 +17,7 @@ SERIAL_MODULES = {"tests/test_manual_upload.py"}
 
 def run_batch(batch: list[str], pytest_args: list[str]) -> int:
     """Run one batch and keep its output together in the CI log."""
+    print(f"Test batch starting with {batch[0]} ({len(batch)} modules)", flush=True)
     with TemporaryDirectory(prefix="romarr-pytest-") as directory:
         log = Path(directory) / "pytest.log"
         with log.open("w", encoding="utf-8") as output:
@@ -29,7 +30,7 @@ def run_batch(batch: list[str], pytest_args: list[str]) -> int:
                 stderr=subprocess.STDOUT,
                 check=False,
             )
-        print(f"Test batch starting with {batch[0]} ({len(batch)} modules)", flush=True)
+        print(f"Finished batch starting with {batch[0]} (exit {result.returncode})", flush=True)
         print(log.read_text(encoding="utf-8", errors="replace"), end="", flush=True)
     return result.returncode
 
@@ -63,6 +64,7 @@ def main(pytest_args: list[str]) -> int:
         return 1
     if ExitCode.OK in statuses:
         return ExitCode.OK
+    # Match pytest for an empty selection across the entire suite.
     return ExitCode.NO_TESTS_COLLECTED
 
 
