@@ -916,13 +916,14 @@ jobs:
           PY
 
       - name: Install the pinned native zstd reference
-        if: runner.os == 'Windows' && github.ref_name == 'ci/platform-remaining-coverage' && github.event_name == 'workflow_dispatch'
+        id: native_zstd
+        if: ${{ !cancelled() && runner.os == 'Windows' && github.ref_name == 'ci/platform-remaining-coverage' && github.event_name == 'workflow_dispatch' }}
         shell: bash
         run: |
           python -m pip install --require-hashes --only-binary=:all: -r locks/windows-zstd-ci.txt
 
       - name: Require native zstd and libarchive streaming coverage
-        if: runner.os == 'Windows' && github.ref_name == 'ci/platform-remaining-coverage' && github.event_name == 'workflow_dispatch'
+        if: ${{ !cancelled() && steps.native_zstd.outcome == 'success' && runner.os == 'Windows' && github.ref_name == 'ci/platform-remaining-coverage' && github.event_name == 'workflow_dispatch' }}
         shell: bash
         run: |
           report="$RUNNER_TEMP/windows-native-archive.xml"
@@ -942,7 +943,7 @@ jobs:
           PY
 
       - name: Require the 4 GiB upload to resume and preserve its checksum
-        if: github.ref_name == 'ci/platform-remaining-coverage' && github.event_name == 'workflow_dispatch'
+        if: ${{ !cancelled() && github.ref_name == 'ci/platform-remaining-coverage' && github.event_name == 'workflow_dispatch' }}
         shell: bash
         env:
           ROMARR_TEST_LARGE_UPLOAD: "1"
@@ -961,7 +962,7 @@ jobs:
           PY
 
       - name: Require the Windows symlink fixture to run
-        if: runner.os == 'Windows' && github.ref_name == 'ci/platform-remaining-coverage' && github.event_name == 'workflow_dispatch'
+        if: ${{ !cancelled() && runner.os == 'Windows' && github.ref_name == 'ci/platform-remaining-coverage' && github.event_name == 'workflow_dispatch' }}
         shell: bash
         run: |
           report="$RUNNER_TEMP/windows-symlink.xml"
@@ -970,7 +971,7 @@ jobs:
           python -I -c 'import sys; from xml.etree import ElementTree as ET; cases = ET.parse(sys.argv[1]).findall(".//testcase"); sys.exit(0 if len(cases) == 1 and not len(cases[0]) else 1)' "$report"
 
       - name: Require the Linux release, repack, and custom-script suites
-        if: runner.os == 'Linux' && github.ref_name == 'ci/platform-remaining-coverage' && github.event_name == 'workflow_dispatch'
+        if: ${{ !cancelled() && runner.os == 'Linux' && github.ref_name == 'ci/platform-remaining-coverage' && github.event_name == 'workflow_dispatch' }}
         shell: bash
         run: |
           report="$RUNNER_TEMP/linux-posix-coverage.xml"
