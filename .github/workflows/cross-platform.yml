@@ -379,7 +379,7 @@ jobs:
         run: brew test local/romarr/romarr
 
   macos-archive-transfer-proofs:
-    name: macOS Integration (Py 3.13)
+    name: macOS Integrations (Py 3.13)
     needs: scope
     if: ${{ !cancelled() && !failure() && needs.scope.outputs.skip != 'true' && github.repository_id == '1486459831' && github.event_name == 'workflow_dispatch' && github.ref_name == 'ci/platform-optional-test-tools' }}
     runs-on: macos-latest
@@ -630,7 +630,7 @@ jobs:
   plugins-boot:
     needs: scope
     if: ${{ !cancelled() && !failure() && needs.scope.outputs.skip != 'true' }}
-    name: ${{ (github.repository_id == '1486459831' && github.event_name == 'workflow_dispatch' && github.ref_name == 'ci/platform-optional-test-tools') && (matrix.os == 'windows-latest' && 'Windows Integration (Py 3.13)' || 'Ubuntu Integration (Py 3.13)') || format('plugins on {0}', matrix.os) }}
+    name: ${{ (github.repository_id == '1486459831' && github.event_name == 'workflow_dispatch' && github.ref_name == 'ci/platform-optional-test-tools') && (matrix.os == 'windows-latest' && 'Windows Integrations (Py 3.13)' || 'Ubuntu Integrations (Py 3.13)') || format('plugins on {0}', matrix.os) }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     strategy:
