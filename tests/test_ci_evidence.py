@@ -24,7 +24,7 @@ def args(tmp_path):
     private = tmp_path / "private"
     private.mkdir()
     return SimpleNamespace(private=private, public=tmp_path / "public", root=tmp_path / "source",
-                           scope="full", pr="188", ref="refs/pull/188/merge", expected=HEAD)
+                           scope="full", coverage=False, pr="188", ref="refs/pull/188/merge", expected=HEAD)
 
 
 def junit(args, body='<testcase name="private-token-example"/>', **totals):
@@ -38,16 +38,25 @@ def junit(args, body='<testcase name="private-token-example"/>', **totals):
 
 def prepared(args, monkeypatch):
     """Provide successful raw facts while retaining real collector and gate."""
-    ci.write(args.private / "pin.json", dict(head=HEAD, base=BASE, pr="188", ref=args.ref))
+    monkeypatch.setenv("GITHUB_REPOSITORY", ci.REPOSITORY)
+    monkeypatch.setenv("GITHUB_REPOSITORY_ID", str(ci.REPOSITORY_IDS[ci.REPOSITORY]))
+    ci.write(args.private / "pin.json",
+             dict(head=HEAD, base=BASE, pr="188", ref=args.ref, repository=ci.REPOSITORY))
     ci.write(args.private / "run.json", dict(environment="PASS", test="PASS", exit=0))
-    monkeypatch.setattr(ci, "live", lambda *a: dict(head=HEAD, base=BASE))
+    monkeypatch.setattr(ci, "live", lambda *a, **kw: dict(head=HEAD, base=BASE))
     monkeypatch.setattr(ci, "clean", lambda *a: True)
     monkeypatch.setenv("ARTIFACT_STATUS", "success")
     junit(args)
 
 
-def test_sanitized_success_contains_no_case_names_or_raw_output(args, monkeypatch):
+@pytest.mark.parametrize("repository", [ci.REPOSITORY, ci.FORK])
+def test_sanitized_success_contains_no_case_names_or_raw_output(args, monkeypatch, repository):
+    """Allow all-passing evidence for both repositories without exposing raw names."""
     prepared(args, monkeypatch)
+    pin = args.private / "pin.json"
+    ci.write(pin, ci.read(pin) | {"repository": repository})
+    monkeypatch.setenv("GITHUB_REPOSITORY", repository)
+    monkeypatch.setenv("GITHUB_REPOSITORY_ID", str(ci.REPOSITORY_IDS[repository]))
     ci.finalize(args)
     assert ci.gate(args)
     public = "".join(path.read_text() for path in args.public.iterdir())
@@ -68,8 +77,8 @@ def test_failure_diagnostics_only_publish_public_test_definitions(args, monkeypa
                     "-c", "user.email=test@example.invalid", "commit", "-qm", "Public base"], check=True)
     base = subprocess.check_output(["git", "-C", args.root, "rev-parse", "HEAD"], text=True).strip()
     target = dict(head=HEAD, base=base)
-    ci.write(args.private / "pin.json", dict(**target, pr="188", ref=args.ref))
-    monkeypatch.setattr(ci, "live", lambda *a: target)
+    ci.write(args.private / "pin.json", dict(**target, pr="188", ref=args.ref, repository=ci.REPOSITORY))
+    monkeypatch.setattr(ci, "live", lambda *a, **kw: target)
     junit(args, '<testcase classname="tests.test_sample.TestSuite" name="test_visible[private-value]">'
                 '<failure>private traceback</failure></testcase>'
                 '<testcase classname="tests.test_sample" name="test_private"><error/></testcase>',
@@ -90,15 +99,49 @@ def test_failure_diagnostics_only_publish_public_test_definitions(args, monkeypa
 @pytest.mark.parametrize("changed", ["head", "base"])
 def test_moving_head_or_base_cannot_claim_current_pass(args, monkeypatch, changed):
     prepared(args, monkeypatch)
-    monkeypatch.setattr(ci, "live", lambda *a: dict(head=HEAD, base=BASE) | {changed: "c" * 40})
+    monkeypatch.setattr(ci, "live", lambda *a, **kw: dict(head=HEAD, base=BASE) | {changed: "c" * 40})
     ci.finalize(args)
     assert ci.read(args.public / "summary.json")["source"] == "STALE_OR_UNVERIFIED"
     assert not ci.gate(args)
 
 
+@pytest.mark.parametrize("repository", [ci.REPOSITORY, ci.FORK])
+@pytest.mark.parametrize("changed", [None, "head", "base", "repository", "repository_id", "number", "invalid_sha"])
+def test_pr_closed_after_pin_does_not_pass_docker_gate(args, monkeypatch, changed, repository):
+    """Report closure only for the pinned PR and keep the Docker gate closed."""
+    live = ci.live
+    prepared(args, monkeypatch)
+    data = dict(number=188, state="open", head=dict(sha=HEAD),
+                base=dict(sha=BASE, repo=dict(full_name=repository, id=ci.REPOSITORY_IDS[repository])))
+    monkeypatch.setattr(ci, "live", lambda pr, ref, **kw: live(pr, ref, fetch=lambda _: data, **kw))
+    monkeypatch.setenv("GITHUB_REPOSITORY", repository)
+    monkeypatch.setenv("GITHUB_REPOSITORY_ID", str(ci.REPOSITORY_IDS[repository]))
+    ci.pin(args)
+
+    data["state"] = "closed"
+    if changed in ("head", "base"):
+        data[changed]["sha"] = "c" * 40
+    elif changed == "repository":
+        data["base"]["repo"]["full_name"] = "fork/romarr"
+    elif changed == "repository_id":
+        data["base"]["repo"]["id"] += 1
+    elif changed == "number":
+        data["number"] += 1
+    elif changed == "invalid_sha":
+        data["head"]["sha"] = HEAD[:7]
+    with pytest.raises(ValueError):
+        ci.pin(args)
+
+    ci.finalize(args)
+    summary = ci.read(args.public / "summary.json")
+    assert summary["test"] == summary["collection"] == "PASS"
+    assert summary["source"] == ("STALE_OR_UNVERIFIED" if changed else "PR_CLOSED_DURING_RUN")
+    assert not ci.gate(args)
+
+
 def test_metadata_unavailable_is_unverified(args, monkeypatch):
     prepared(args, monkeypatch)
-    def unavailable(*a):
+    def unavailable(*a, **kw):
         """Represent denied or unavailable postcheck metadata."""
         raise OSError("secret detail")
     monkeypatch.setattr(ci, "live", unavailable)
@@ -162,7 +205,10 @@ def test_official_base_identity_and_full_sha_are_required():
                 base=dict(sha=BASE, repo=dict(full_name="fork/romarr")))
     with pytest.raises(ValueError, match="source identity"):
         ci.live("188", "", fetch=lambda _: data)
-    data["base"]["repo"]["full_name"] = ci.REPOSITORY
+    data["base"]["repo"] = dict(full_name=ci.REPOSITORY, id=1486459831)
+    with pytest.raises(ValueError, match="source identity"):
+        ci.live("188", "", fetch=lambda _: data)
+    data["base"]["repo"]["id"] = ci.REPOSITORY_IDS[ci.REPOSITORY]
     data["head"]["sha"] = "abc123"
     with pytest.raises(ValueError, match="commit identifier"):
         ci.live("188", "", fetch=lambda _: data)
@@ -236,11 +282,87 @@ def test_metadata_api_fails_closed_outside_retry_budget(monkeypatch, code, retry
 def test_source_pin_reports_why_it_rejected_a_checkout(args, monkeypatch, repository, head, clean, message):
     """Keep the repository, live head and checkout gates independently enforced."""
     monkeypatch.setenv("GITHUB_REPOSITORY", repository)
-    monkeypatch.setattr(ci, "live", lambda *a: {"head": head, "base": BASE})
+    monkeypatch.setenv("GITHUB_REPOSITORY_ID", "1314859463")
+    monkeypatch.setattr(ci, "live", lambda *a, **kw: {"head": head, "base": BASE})
     monkeypatch.setattr(ci, "clean", lambda *a: clean)
     with pytest.raises(ci.SourcePinError, match=message):
         ci.pin(args)
     assert not (args.private / "pin.json").exists()
+
+
+@pytest.mark.parametrize(("repository", "repository_id"), [
+    ("BlizzHacker/romarr", 1314859463),
+    ("TenchiMisaki/romarr", 1486459831),
+])
+@pytest.mark.parametrize("ref", ["refs/heads/ci/contributor-docker-source-pin", "refs/pull/188/merge"])
+def test_pin_and_finalize_use_the_same_approved_repository(args, monkeypatch, repository, repository_id, ref):
+    """Resolve push refs and PR metadata from the workflow's exact repository."""
+    monkeypatch.setenv("GITHUB_REPOSITORY", repository)
+    monkeypatch.setenv("GITHUB_REPOSITORY_ID", str(repository_id))
+    monkeypatch.setenv("ARTIFACT_STATUS", "success")
+    monkeypatch.setattr(ci, "clean", lambda *a: True)
+    args.ref = ref
+    args.pr = "188" if ref.startswith("refs/pull/") else ""
+    endpoint = "pulls/188" if args.pr else "commits/" + ref
+    response = (dict(number=188, state="open", head=dict(sha=HEAD),
+                     base=dict(sha=BASE, repo=dict(full_name=repository, id=repository_id)))
+                if args.pr else dict(sha=HEAD))
+    calls = []
+
+    def fetch(request, *, timeout):
+        calls.append(request.full_url)
+        return BytesIO(json.dumps(response).encode())
+
+    monkeypatch.setattr(ci, "urlopen", fetch)
+    ci.pin(args)
+    ci.write(args.private / "run.json", dict(environment="PASS", test="PASS", exit=0))
+    junit(args)
+    ci.finalize(args)
+    assert ci.gate(args)
+    assert calls == [f"https://api.github.com/repos/{repository}/{endpoint}"] * 2
+    assert ci.read(args.public / "summary.json")["repository"] == repository
+
+
+@pytest.mark.parametrize(("repository", "repository_id"), [
+    ("TenchiMisaki/romarr", "1314859463"),
+    ("TenchiMisaki/romarr", ""),
+    ("TenchiMisaki/romarr-legacy", "1450491734"),
+    ("fork/romarr", "1486459831"),
+])
+def test_pin_rejects_wrong_workflow_identity_before_looking_up_source(
+        args, monkeypatch, repository, repository_id):
+    monkeypatch.setenv("GITHUB_REPOSITORY", repository)
+    monkeypatch.setenv("GITHUB_REPOSITORY_ID", repository_id)
+
+    def unexpected_lookup(*a, **kw):
+        pytest.fail("repository identity must be checked before any source lookup")
+
+    monkeypatch.setattr(ci, "live", unexpected_lookup)
+    with pytest.raises(ci.SourcePinError, match="workflow repository"):
+        ci.pin(args)
+    assert not (args.private / "pin.json").exists()
+
+
+def test_finalize_rejects_receipt_bound_to_another_approved_repository(args, monkeypatch):
+    prepared(args, monkeypatch)
+    monkeypatch.setenv("GITHUB_REPOSITORY", "TenchiMisaki/romarr")
+    monkeypatch.setenv("GITHUB_REPOSITORY_ID", "1486459831")
+    ci.finalize(args)
+    assert ci.read(args.public / "summary.json")["source"] == "STALE_OR_UNVERIFIED"
+    assert not ci.gate(args)
+
+
+def test_docker_release_steps_require_the_official_repository():
+    """Both image jobs can validate forks while publishing only from upstream."""
+    workflow = (Path(__file__).resolve().parents[1] / ".github/workflows/docker.yml").read_text()
+    release_guard = ("github.repository == 'BlizzHacker/romarr' && "
+                     "github.repository_id == '1314859463' && github.event_name != 'pull_request'")
+    for job in ("image", "image-browser"):
+        body = workflow.split(f"\n  {job}:\n", 1)[1].split("\n  image-browser:", 1)[0]
+        assert "push: ${{ " + release_guard + " }}" in body
+        for step in ("Log in to GHCR", "Install cosign", "Sign the image and check the signature",
+                     "Attest build provenance"):
+            assert f"- name: {step}\n        if: {release_guard}" in body
 
 
 def test_git_status_checks_real_head_and_untracked_files(tmp_path, monkeypatch):
@@ -272,8 +394,8 @@ def test_tokens_are_absent_from_actual_pytest_process(args, monkeypatch):
     monkeypatch.setattr(ci, "clean", lambda *a: True)
     ci.run(args)
     assert ci.read(args.private / "run.json")["test"] == "PASS"
-    counts, cases, failures = ci.collect(args.private / "junit.xml")
-    assert not failures
+    counts, cases, diagnostics = ci.collect(args.private / "junit.xml")
+    assert not diagnostics
     assert counts["passed"] == 1 and cases == [{"id": 1, "outcome": "passed"}]
 
 
@@ -299,6 +421,63 @@ def test_windows_desktop_workflow_sanitizes_native_proof_artifact():
     assert "Get-Content -LiteralPath $evidence\n" not in text, "Raw smoke-proof JSON should not be dumped to workflow logs"
     assert "Get-ChildItem -LiteralPath $proof -Filter '*error*'" not in text, "Raw error/traceback dumps should not be spewed to workflow logs"
 
+
+
+def test_fork_diagnostics_publish_only_declared_source_names(args, monkeypatch):
+    """Report failed and skipped declarations without names from runtime data."""
+    prepared(args, monkeypatch)
+    pin = args.private / "pin.json"
+    ci.write(pin, ci.read(pin) | {"repository": ci.FORK})
+    monkeypatch.setenv("GITHUB_REPOSITORY", ci.FORK)
+    monkeypatch.setenv("GITHUB_REPOSITORY_ID", str(ci.REPOSITORY_IDS[ci.FORK]))
+    summary_path = args.private / "job-summary.md"
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary_path))
+    source = args.root / "tests/test_proof.py"
+    source.parent.mkdir(parents=True)
+    source.write_text("def test_fails(): pass\nclass TestExample:\n    def test_skips(self): pass\n")
+    junit(args, '<testcase classname="tests.test_proof" name="test_fails[private-parameter]">'
+          '<failure>private traceback</failure></testcase>'
+          '<testcase classname="tests.test_proof.TestExample" name="test_skips">'
+          '<skipped message="private reason"/></testcase>'
+          '<testcase classname="tests.test_proof" name="test_private_unlisted"><error/></testcase>',
+          tests=3, failures=1, skipped=1, errors=1)
+    ci.finalize(args)
+    summary = ci.read(args.public / "summary.json")
+    assert summary["diagnostics"] == [
+        {"id": 1, "outcome": "failed", "test": "tests/test_proof.py::test_fails", "line": 1},
+        {"id": 2, "outcome": "skipped", "test": "tests/test_proof.py::TestExample::test_skips", "line": 3},
+        {"id": 3, "outcome": "error", "test": None, "line": None},
+    ]
+    public = (args.public / "summary.json").read_text() + summary_path.read_text()
+    assert all(secret not in public for secret in (
+        "private-parameter", "private traceback", "private reason", "test_private_unlisted"))
+    report = summary_path.read_text()
+    assert f"[case 1](https://github.com/{ci.FORK}/blob/{HEAD}/tests/test_proof.py#L1)" in report
+    assert "error · case 3 · `source name unavailable`" in report
+    assert not ci.gate(args)
+
+
+def test_unparseable_source_keeps_ordinal_evidence(tmp_path):
+    """Keep reporting other cases if a test declaration cannot be parsed."""
+    source = tmp_path / "tests/test_broken.py"
+    source.parent.mkdir()
+    source.write_text("def test_broken(): [")
+    assert ci.source_test_name(tmp_path, {"classname": "tests.test_broken",
+                                         "name": "test_broken"}, {}) is None
+
+
+
+def test_summary_write_failure_preserves_artifact(args, monkeypatch):
+    """A broken job summary must not prevent verification of the artifact."""
+    prepared(args, monkeypatch)
+
+    def broken(*_):
+        """Simulate the job summary destination becoming unavailable."""
+        raise OSError("private detail")
+
+    monkeypatch.setattr(ci, "write_diagnostics", broken)
+    ci.finalize(args)
+    assert ci.gate(args)
 
 
 def _quota_spent(request_url="https://api.github.com/x"):
@@ -340,6 +519,37 @@ def test_a_spent_quota_reads_a_branch_over_git():
                      remote=lambda ref: seen.append(ref) or HEAD)
     assert target == {"head": HEAD, "base": HEAD}
     assert seen == ["refs/heads/main"]
+
+
+@pytest.mark.parametrize("error", [
+    subprocess.CalledProcessError(1, ["git", "ls-remote"]),
+    subprocess.TimeoutExpired(["git", "ls-remote"], 5),
+])
+def test_failed_git_fallback_preserves_test_evidence(args, monkeypatch, capsys, error):
+    live = ci.live
+    prepared(args, monkeypatch)
+    pin = args.private / "pin.json"
+    ci.write(pin, ci.read(pin) | {"pr": "", "ref": "refs/heads/main", "base": HEAD})
+    monkeypatch.setattr(ci, "live", live)
+    monkeypatch.setenv("CI_EVIDENCE_PUBLIC_PR", "false")
+
+    def rate_limit(*args, **kwargs):
+        raise _quota_spent()
+
+    def failed_git(*args, **kwargs):
+        raise error
+
+    monkeypatch.setattr(ci, "urlopen", rate_limit)
+    monkeypatch.setattr(ci.subprocess, "check_output", failed_git)
+    ci.finalize(args)
+
+    summary = ci.read(args.public / "summary.json")
+    assert summary["test"] == "PASS"
+    assert summary["source"] == "STALE_OR_UNVERIFIED"
+    assert summary["counts"]["passed"] == 1
+    assert set(ci.read(args.public / "manifest.json")) == ci.FILES
+    assert not ci.gate(args)
+    assert "Git source verification failed" in capsys.readouterr().err
 
 
 def test_a_spent_quota_never_falls_back_for_a_pull_request():

@@ -253,10 +253,9 @@ def test_single_rar_download_uses_the_rar_tool(tmp_path, tool):
         source.close()
 
 
+@pytest.mark.usefixtures("symlink_capability")
 def test_unar_links_for_a_numbered_set_are_removed_on_close(tmp_path):
     """The temporary RAR-named links unar needs for `.001` sets go away with the source."""
-    if os.name == "nt":
-        pytest.skip("symlinks need extra rights on Windows")
     paths = write_set(tmp_path, "num")
     source = library._RarToolSource(paths[0], library.RarTool("unar", "unar", "lsar"), paths)
     staged = Path(source.archive).parent
@@ -266,10 +265,9 @@ def test_unar_links_for_a_numbered_set_are_removed_on_close(tmp_path):
     assert not staged.exists()
 
 
+@pytest.mark.usefixtures("symlink_capability")
 def test_a_volume_linked_outside_the_download_is_refused_before_reading(tmp_path, monkeypatch):
     """A later volume that is a symlink out of the download stops the import before any tool runs."""
-    if os.name == "nt":
-        pytest.skip("symlinks need extra rights on Windows")
     outside = tmp_path / "outside.part02.rar"
     paths = write_set(tmp_path / "download", "part")
     outside.write_bytes(paths[1].read_bytes())

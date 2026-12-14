@@ -20,12 +20,12 @@ from romarr.libraries import FolderConfig, FolderLibrary, Game
 from romarr.store import Store
 
 def windows_junction(link, target):
-    # Pass paths as data, not interpolated PowerShell syntax.
+    # Pass paths as data and allow PowerShell to start on a busy Windows runner.
     subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
                     "$ErrorActionPreference='Stop'; New-Item -ItemType Junction "
                     "-Path $env:ROMARR_TEST_LINK -Target $env:ROMARR_TEST_TARGET | Out-Null"],
                    env={**os.environ, "ROMARR_TEST_LINK": str(link), "ROMARR_TEST_TARGET": str(target)},
-                   capture_output=True, check=True, timeout=10)
+                   capture_output=True, check=True, timeout=60)
 
 
 

@@ -13882,7 +13882,7 @@ class ROMarr:
                 "/System/", "/Users/", "/Branding/",
                 "/Items/", "/Library/", "/DisplayPreferences/", "/Sessions/",
                 "/Devices/", "/Plugins/", "/Playback/", "/Videos/",
-                "/Audio/", "/Images/", "/jellyemu/", "/sso/",
+                "/Audio/", "/Images/", "/jellyemu/", "/JellyEmu/", "/Moonfin/", "/sso/",
             )
             if sub_path.startswith(_jf_only_prefixes):
                 for _orig, _meta in targets.items():
@@ -14579,10 +14579,17 @@ class ROMarr:
                         est = (os.lstat(entry.path) if os.name == "nt"
                                else entry.stat(follow_symlinks=False))
                         rel = os.path.relpath(entry.path, path)
-                        marks.append((rel, est.st_size, est.st_mtime_ns))
+                        directory = entry.is_dir(follow_symlinks=False)
+                        # Windows directory listings can report stale metadata for
+                        # nested directories. Their names and children still track
+                        # tree changes, including additions and removals.
+                        if directory and os.name == "nt":
+                            marks.append((rel, -1, 0))
+                        else:
+                            marks.append((rel, est.st_size, est.st_mtime_ns))
                         if len(marks) > ROMarr._DOWNLOAD_STAMP_MAX:
                             return None
-                        if entry.is_dir(follow_symlinks=False):
+                        if directory:
                             pending.append(Path(entry.path))
         except OSError:
             return None
@@ -15529,7 +15536,7 @@ def has_unsafe_path_segments(path: str) -> bool:
 def is_portal_asset(path: str) -> bool:
     """Whether `path` is a static asset or manifest requested by the embedded portal shell."""
     if path.startswith(("/assets/", "/_next/", "/_app/", "/static/", "/emulatorjs/", "/web/",
-                        "/js/", "/css/", "/fonts/", "/img/")):
+                        "/js/", "/css/", "/fonts/", "/img/", "/jellyemu/", "/JellyEmu/", "/Moonfin/")):
         return True
     if path in ("/site.webmanifest", "/manifest.webmanifest", "/manifest.json",
                 "/apple-touch-icon.png", "/safari-pinned-tab.svg",
@@ -15723,11 +15730,12 @@ def make_handler(service: ROMarr):
                     header_list.append(("Vary", "Accept-Encoding"))
 
             self.send_response(code)
-            self.send_header("Content-Type", content_type)
+            safe_ct = str(content_type).replace("\r", "").replace("\n", "")
+            self.send_header("Content-Type", safe_ct)
             for name, value in header_list:
                 if "\r" in value or "\n" in value:
                     raise ValueError(f"line break in the {name} header")
-                self.send_header(name, value)
+                self.send_header(name, value.replace("\r", "").replace("\n", ""))
             self.send_header("Content-Length", str(len(body)))
             try:
                 self.end_headers()
@@ -18221,23 +18229,27 @@ def make_handler(service: ROMarr):
                         )
                         body_bytes = resp.content[:5 * 1024 * 1024]
                         self.send_response(resp.status_code)
-                        if resp.headers.get("Content-Type"):
-                            self.send_header("Content-Type", resp.headers["Content-Type"])
+                        resp_ct = resp.headers.get("Content-Type")
+                        if resp_ct:
+                            safe_resp_ct = str(resp_ct).replace("\r", "").replace("\n", "")
+                            self.send_header("Content-Type", safe_resp_ct)
                         loc = resp.headers.get("Location")
                         if loc and "\r" not in loc and "\n" not in loc:
-                            self.send_header("Location", loc)
+                            safe_loc = str(loc).replace("\r", "").replace("\n", "")
+                            self.send_header("Location", safe_loc)
                         raw_hdrs = getattr(resp.raw, "headers", None)
                         cookies = raw_hdrs.getlist("Set-Cookie") if raw_hdrs and hasattr(raw_hdrs, "getlist") else []
                         for ck in cookies:
                             if "\r" not in ck and "\n" not in ck:
-                                self.send_header("Set-Cookie", ck)
+                                safe_ck = str(ck).replace("\r", "").replace("\n", "")
+                                self.send_header("Set-Cookie", safe_ck)
                         self.send_header("Content-Length", str(len(body_bytes)))
                         self.end_headers()
                         if body_bytes:
                             self.wfile.write(body_bytes)
                         return
                     except Exception:
-                        target_loc = f"{jf_public}{suffix}"
+                        target_loc = f"{jf_public}{suffix}".replace("\r", "").replace("\n", "")
                         self.send_response(302)
                         self.send_header("Location", target_loc)
                         self.send_header("Content-Length", "0")
@@ -18263,6 +18275,18 @@ def make_handler(service: ROMarr):
                     limit=int((query.get("limit") or ["48"])[0] or 48),
                     offset=int((query.get("offset") or ["0"])[0] or 0),
                 ))
+            if route.path == "/api/v1/media/manual":
+                from . import media_companions
+                code, ctype, raw, filename = media_companions.serve_local_manual(
+                    service,
+                    root_idx=(query.get("root") or ["0"])[0],
+                    rel_path=(query.get("path") or [""])[0],
+                )
+                safe_fn = filename.replace('"', "").replace("\r", "").replace("\n", "")
+                hdrs = [("Cache-Control", "private, max-age=1800")]
+                if code == 200 and safe_fn:
+                    hdrs.append(("Content-Disposition", f'inline; filename="{safe_fn}"'))
+                return self._send(code, raw, ctype, hdrs)
             if route.path == "/api/v1/media/cover":
                 from . import media_companions
                 code, ctype, raw = media_companions.proxy_media_cover(

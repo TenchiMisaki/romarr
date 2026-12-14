@@ -179,14 +179,28 @@ class SecretStore:
             else:
                 data.pop(key, None)
             self.path.parent.mkdir(parents=True, exist_ok=True)
-            # mkstemp makes the file 0600 already; the chmod below only
-            # repeats that where the platform has it (os.fchmod is POSIX-only
-            # before Python 3.13).
             fd, tmp = tempfile.mkstemp(dir=self.path.parent, prefix=".secrets-", suffix=".tmp")
             try:
                 with os.fdopen(fd, "w", encoding="utf-8") as handle:
-                    if hasattr(os, "fchmod"):
+                    if os.name == "nt":
+                        system = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32"
+                        identity = subprocess.check_output(
+                            [str(system / "whoami.exe"), "/user", "/fo", "csv", "/nh"],
+                            timeout=15)
+                        # The account name may use the Windows console code page.
+                        # The quoted SID is ASCII regardless of that encoding.
+                        raw_sid = identity.rsplit(b",", 1)[-1].strip().strip(b'"')
+                        if not re.fullmatch(rb"S-1-(?:[0-9]+-)*[0-9]+", raw_sid):
+                            raise OSError("Could not determine the Windows secret-store owner")
+                        sid = raw_sid.decode("ascii")
+                        subprocess.run(
+                            [str(system / "icacls.exe"), tmp, "/grant:r",
+                             f"*{sid}:F", "*S-1-5-18:F", "/inheritance:r"],
+                            check=True, capture_output=True, timeout=15)
+                    elif hasattr(os, "fchmod"):
                         os.fchmod(handle.fileno(), 0o600)
+                    else:
+                        os.chmod(tmp, 0o600)
                     json.dump(data, handle)
                 os.replace(tmp, self.path)
             except BaseException:

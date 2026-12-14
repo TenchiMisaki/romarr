@@ -351,10 +351,10 @@ def test_builtin_nzb_url_origin_redirect_and_size_caps(tmp_path, monkeypatch):
         "save_path": str(tmp_path / "dl2"),
     })
     assert built is not None and callable(built.allowed_origins_provider)
-    origins = svc._nzb_allowed_origins()
-    assert "http://prowlarr.local:9696" in origins
-    assert "https://nzb.allowed:8443/api" in origins
-    assert "https://disabled.invalid/api" not in origins
+    assert svc._nzb_allowed_origins() == (
+        "http://prowlarr.local:9696",
+        "https://nzb.allowed:8443/api",
+    )
     # Smoke-check valid fetch via fake session on the wired client without spinning live NNTP.
     built._session = _FakeSession()
     monkeypatch.setattr(built._pool, "submit", lambda *a, **kw: type("F", (), {"done": lambda self: True})())

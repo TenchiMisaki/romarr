@@ -67,6 +67,35 @@ def test_the_queue_survives_a_restart(tmp_path):
     assert reopened.queue[0].state == "grabbed"
 
 
+def test_interrupted_queue_write_preserves_last_committed_state(tmp_path, monkeypatch):
+    """Keep the last saved state readable and persist queued changes on retry."""
+    path = tmp_path / "state.json"
+    store = Store(path)
+    store.update_settings({"preferred_regions": ["USA", "EUR"]})
+    store.enqueue(QueueItem("Contra", "nes", "Contra (USA)", 3, "grabbed"))
+    before = path.read_bytes()
+
+    def fail_replacement(source, destination):
+        """Interrupt the atomic write before it replaces persisted state."""
+        assert destination == path
+        raise OSError("simulated interruption before replacing persisted state")
+
+    with monkeypatch.context() as patch:
+        patch.setattr("romarr.store.os.replace", fail_replacement)
+        store.enqueue(QueueItem("Metroid", "nes", "Metroid (USA)", 4, "grabbed"))
+
+    assert path.read_bytes() == before
+    assert list(tmp_path.glob(".romarr-*.tmp")) == []
+    reopened = Store(path)
+    assert reopened.settings["preferred_regions"] == ["USA", "EUR"]
+    assert [item.release for item in reopened.queue] == ["Contra (USA)"]
+
+    store.save(raise_on_error=True)
+    reopened = Store(path)
+    assert reopened.settings["preferred_regions"] == ["USA", "EUR"]
+    assert [item.release for item in reopened.queue] == ["Contra (USA)", "Metroid (USA)"]
+
+
 def test_a_file_written_before_the_queue_existed_still_loads(tmp_path):
     """Every install upgrading into this has a romarr.json with no queue key,
     and an empty queue is exactly what those installs had after a restart
@@ -93,7 +122,9 @@ def test_a_row_written_by_a_newer_romarr_does_not_stop_this_one_starting(tmp_pat
 
 def test_the_queue_is_capped_so_it_cannot_grow_without_bound(tmp_path):
     s = Store(tmp_path / "r.json")
-    for n in range(Store.MAX_QUEUE + 25):
+    s.set_queue(QueueItem(f"Game {n}", "nes", f"Release {n}", 1, "imported")
+                for n in range(Store.MAX_QUEUE))
+    for n in range(Store.MAX_QUEUE, Store.MAX_QUEUE + 25):
         s.enqueue(QueueItem(f"Game {n}", "nes", f"Release {n}", 1, "imported"))
     assert len(s.queue) == Store.MAX_QUEUE
     assert s.queue[-1].game == f"Game {Store.MAX_QUEUE + 24}"
@@ -127,8 +158,9 @@ def test_max_queue_is_configurable_and_persists(tmp_path):
     path = tmp_path / "r.json"
     s = Store(path)
     s.update_settings({"max_queue": 750})
-    for n in range(620):
-        s.enqueue(QueueItem(f"Game {n}", "nes", f"Release {n}", 1, "grabbed"))
+    s.set_queue(QueueItem(f"Game {n}", "nes", f"Release {n}", 1, "grabbed")
+                for n in range(619))
+    s.enqueue(QueueItem("Game 619", "nes", "Release 619", 1, "grabbed"))
     assert len(s.queue) == 620
 
     reloaded = Store(path)
@@ -148,10 +180,9 @@ def test_queue_trims_failed_rows_before_active_downloads(tmp_path):
     s = Store(tmp_path / "r.json")
     s.update_settings({"max_queue": 50})
     # Fill with 10 active downloads followed by 40 failed items.
-    for n in range(10):
-        s.enqueue(QueueItem(f"Active {n}", "snes", f"Active {n}", 5, "grabbed"))
-    for n in range(40):
-        s.enqueue(QueueItem(f"Failed {n}", "snes", f"Failed {n}", 0, "failed"))
+    active = [QueueItem(f"Active {n}", "snes", f"Active {n}", 5, "grabbed") for n in range(10)]
+    failed = [QueueItem(f"Failed {n}", "snes", f"Failed {n}", 0, "failed") for n in range(40)]
+    s.set_queue(active + failed)
     # Adding 5 more active items should evict 5 oldest failed rows, keeping all active rows.
     for n in range(10, 15):
         s.enqueue(QueueItem(f"Active {n}", "snes", f"Active {n}", 5, "grabbed"))
@@ -167,10 +198,9 @@ def test_lowering_max_queue_preserves_active_downloads(tmp_path):
     path = tmp_path / "r.json"
     s = Store(path)
     s.update_settings({"max_queue": 120})
-    for n in range(80):
-        s.enqueue(QueueItem(f"Active {n}", "snes", f"Active {n}", 5, "grabbed"))
-    for n in range(20):
-        s.enqueue(QueueItem(f"Failed {n}", "snes", f"Failed {n}", 0, "failed"))
+    active = [QueueItem(f"Active {n}", "snes", f"Active {n}", 5, "grabbed") for n in range(80)]
+    failed = [QueueItem(f"Failed {n}", "snes", f"Failed {n}", 0, "failed") for n in range(20)]
+    s.set_queue(active + failed)
     s.update_settings({"max_queue": 50})
     # All 20 failed rows are trimmed, while all 80 active downloads survive on disk.
     assert [q.game for q in s.queue] == [f"Active {n}" for n in range(80)]

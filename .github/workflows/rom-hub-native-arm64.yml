@@ -1,0 +1,46 @@
+name: ROM Hub native ARM64
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/rom-hub-native-arm64.yml'
+      - 'scripts/rom-hub-native-pilot.py'
+      - 'Dockerfile'
+      - '.dockerignore'
+      - 'docker/**'
+      - 'requirements*.txt'
+      - 'romarr/app.py'
+      - 'romarr/hub*.py'
+      - 'romarr/catalogue.py'
+      - 'romarr/update_safety.py'
+      - 'tests/test_hub*.py'
+      - 'tests/test_update_controls_http.py'
+
+permissions:
+  contents: read
+
+jobs:
+  rom-hub-native:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Build on native ARM64
+        run: |
+          test "$(uname -m)" = aarch64
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          docker build --platform linux/arm64 --tag romarr:arm64-pilot .
+          test "$(docker image inspect romarr:arm64-pilot --format '{{.Architecture}}')" = arm64
+      - name: Verify the sandbox, replacement and recreation
+        run: |
+          fixture="$(mktemp -d)"
+          for mode in install verify; do
+            if [ "$mode" = install ]; then set --; else set -- verify; fi
+            docker run --rm --network none --user "$(id -u):$(id -g)" \
+              --volume "$fixture:/config" \
+              --volume "$PWD/scripts/rom-hub-native-pilot.py:/app/pilot.py:ro" \
+              --entrypoint python romarr:arm64-pilot /app/pilot.py "$@"
+          done

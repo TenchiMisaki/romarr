@@ -30,9 +30,14 @@ from romarr import hub
 def _ensure_fake_sdk():
     try:
         import rom_hub  # noqa: F401
-        return                      # the real SDK is here; use it
     except ImportError:
         pass
+    else:
+        # The dispatcher binds PluginProcess at import time. Load it before
+        # _wire replaces the broker class so later search tests use the real one.
+        from rom_hub import dispatcher  # noqa: F401
+
+        return
     root = types.ModuleType("rom_hub")
     registry = types.ModuleType("rom_hub.registry")
     registry.Registry = object          # replaced per-test
