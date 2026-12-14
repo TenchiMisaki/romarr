@@ -77,7 +77,7 @@ jobs:
   tests:
     needs: scope
     if: ${{ !cancelled() && !failure() && needs.scope.outputs.skip != 'true' }}
-    name: ${{ (github.repository_id == '1486459831' && github.event_name == 'workflow_dispatch' && github.ref_name == 'ci/platform-optional-test-tools') && format('{0} Full Suite (Python {1})', matrix.os == 'macos-latest' && 'macOS' || matrix.os == 'windows-latest' && 'Windows' || 'Ubuntu', matrix.python) || format('{0} / py{1}', matrix.os, matrix.python) }}
+    name: ${{ (github.repository_id == '1486459831' && github.event_name == 'workflow_dispatch' && github.ref_name == 'ci/platform-optional-test-tools') && format('{0} Suite (Py {1})', matrix.os == 'macos-latest' && 'macOS' || matrix.os == 'windows-latest' && 'Windows' || 'Ubuntu', matrix.python) || format('{0} / py{1}', matrix.os, matrix.python) }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     strategy:
@@ -379,7 +379,7 @@ jobs:
         run: brew test local/romarr/romarr
 
   macos-archive-transfer-proofs:
-    name: macOS Integration Tests
+    name: macOS Integration (Py 3.13)
     needs: scope
     if: ${{ !cancelled() && !failure() && needs.scope.outputs.skip != 'true' && github.repository_id == '1486459831' && github.event_name == 'workflow_dispatch' && github.ref_name == 'ci/platform-optional-test-tools' }}
     runs-on: macos-latest
@@ -630,7 +630,7 @@ jobs:
   plugins-boot:
     needs: scope
     if: ${{ !cancelled() && !failure() && needs.scope.outputs.skip != 'true' }}
-    name: ${{ (github.repository_id == '1486459831' && github.event_name == 'workflow_dispatch' && github.ref_name == 'ci/platform-optional-test-tools') && (matrix.os == 'windows-latest' && 'Windows Integration Tests' || 'Ubuntu Integration Tests') || format('plugins on {0}', matrix.os) }}
+    name: ${{ (github.repository_id == '1486459831' && github.event_name == 'workflow_dispatch' && github.ref_name == 'ci/platform-optional-test-tools') && (matrix.os == 'windows-latest' && 'Windows Integration (Py 3.13)' || 'Ubuntu Integration (Py 3.13)') || format('plugins on {0}', matrix.os) }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     strategy:
