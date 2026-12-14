@@ -984,7 +984,7 @@ jobs:
           sudo apt-get update --error-on=any
           sudo apt-get install --yes --no-install-recommends libarchive-tools libglib2.0-bin unar
 
-      - name: Audit the 60 platform-specific cases from the Windows skip list
+      - name: Audit the Windows skip list and Linux sidecar variants
         if: ${{ !cancelled() && steps.linux_audit_tools.outcome == 'success' }}
         shell: bash
         run: |
@@ -1036,9 +1036,10 @@ jobs:
           from xml.etree import ElementTree
 
           cases = ElementTree.parse(sys.argv[1]).findall(".//testcase")
-          if len(cases) != 60 or any(case.find(result) is not None for case in cases
+          # The sidecar fixture has one additional Linux parameter.
+          if len(cases) != 61 or any(case.find(result) is not None for case in cases
                                      for result in ("failure", "error", "skipped")):
-              raise SystemExit("Expected all 60 platform-specific cases to pass on Ubuntu.")
+              raise SystemExit("Expected all 61 selected cases to pass on Ubuntu.")
           PY
 
       - name: Audit the 10 unar cases on Ubuntu
