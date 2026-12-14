@@ -976,6 +976,93 @@ jobs:
               raise SystemExit("Expected all selected Linux release, repack and custom-script cases to pass.")
           PY
 
+      - name: Install Linux tools for the platform coverage audit
+        id: linux_audit_tools
+        if: ${{ !cancelled() && runner.os == 'Linux' && github.ref_name == 'ci/platform-remaining-coverage' && github.event_name == 'workflow_dispatch' }}
+        shell: bash
+        run: |
+          sudo apt-get update --error-on=any
+          sudo apt-get install --yes --no-install-recommends libarchive-tools libglib2.0-bin unar
+
+      - name: Audit the 60 platform-specific cases from the Windows skip list
+        if: ${{ !cancelled() && steps.linux_audit_tools.outcome == 'success' }}
+        shell: bash
+        run: |
+          report="$RUNNER_TEMP/linux-platform-skip-audit.xml"
+          python -m pytest -q -rA --junitxml="$report" \
+            tests/test_atomic_import.py::test_destination_without_hardlink_support_still_publishes_safely \
+            tests/test_bsdtar_glob_members.py::test_bracketed_member_round_trips \
+            tests/test_bsdtar_glob_members.py::test_unescaped_name_fails_without_the_fix \
+            tests/test_clamav.py::test_a_download_is_scanned_file_by_file \
+            tests/test_clamav.py::test_an_infected_download_is_refused_and_blamed_on_the_release \
+            tests/test_coderabbit_retry.py::test_restart_does_not_repeat_attempt \
+            tests/test_file_report_paths.py::test_android_private_anchor_never_opens_filesystem_root \
+            tests/test_file_report_paths.py::test_android_anchor_is_native_identified_and_contains_library \
+            tests/test_fleet_profiles.py::test_home_relative_device_folders_still_expand_in_the_shell \
+            tests/test_hardlink_import.py::test_private_inode_copies_without_chmod \
+            tests/test_issue_547_network_publish.py::test_network_filesystems_publish_by_rename_without_linking \
+            tests/test_issue_547_network_publish.py::test_a_failed_rename_releases_the_claimed_name \
+            tests/test_issue_547_network_publish.py::test_mountinfo_detects_nfs_and_fuse_user_shares \
+            tests/test_issue_547_network_publish.py::test_an_import_onto_a_network_share_never_hard_links \
+            tests/test_nas_packaging.py::test_fuse_check_names_an_unnamed_uid \
+            tests/test_nested_zip.py::test_digital_symlink_alias_rejected_before_first_publication \
+            tests/test_nested_zip.py::test_digital_aliased_file_directory_conflict_is_preflighted \
+            tests/test_lancache.py::test_a_file_that_cannot_run_is_refused \
+            tests/test_library.py::test_bare_import_keeps_source_permissions_and_uses_the_process_umask \
+            tests/test_lxc_update.py::test_lxc_result_only_reports_states_that_need_attention \
+            tests/test_lxc_update.py::test_lxc_worker_reservation_handles_an_unloaded_unit \
+            tests/test_lxc_update.py::test_manual_import_holds_slot_and_exclusive_update_refuses_new_imports \
+            tests/test_lxc_update.py::test_manual_import_releases_lock_with_an_inherited_descriptor \
+            tests/test_lxc_update.py::test_lxc_worker_cleans_only_confirmed_pre_swap_refusals \
+            tests/test_lxc_update.py::test_successful_lxc_activation_survives_an_unwritable_receipt \
+            tests/test_plugin_startup.py::test_actual_worker_blocks_startup_shadowing_network_and_exec \
+            tests/test_portable_exports.py::test_real_desktop_parser_round_trips_literal_filename_arguments \
+            tests/test_security_hardening.py::test_settings_cannot_widen_roots_to_the_disk_or_system_folders \
+            tests/test_send_to_engine.py::test_destination_and_confinement_reject_resolved_system_tree \
+            tests/test_sidecars.py::test_escape_and_special_files_fail_closed \
+            tests/test_sidecars.py::test_parent_replacement_cannot_redirect_pinned_read \
+            tests/test_sidecars.py::test_unsupported_platform_is_explicit \
+            tests/test_review_hardening.py::test_plugin_workers_can_import_a_user_site_seccomp_binding \
+            tests/test_split_rar_sets.py::test_7zip_without_rar_decoders_is_not_used \
+            tests/test_state_crypto_prereqs.py::test_missing_optional_dependency_refuses_before_path_key_or_backend_access \
+            tests/test_streamed_verify.py::test_stalled_bsdtar_is_killed_and_reported_unknown \
+            tests/test_streamed_verify.py::test_slow_but_steady_bsdtar_is_not_a_stall \
+            tests/test_streamed_verify.py::test_failing_bsdtar_raises \
+            tests/test_streamed_verify.py::test_bsdtar_that_closes_stdout_but_hangs_returns_unknown \
+            tests/test_switch_nsz.py::test_nsz_tool_output_is_staged_then_moved \
+            tests/test_switch_nsz.py::test_macos_system_libcrypto_is_never_loaded
+          python -I - "$report" <<'PY'
+          import sys
+          from xml.etree import ElementTree
+
+          cases = ElementTree.parse(sys.argv[1]).findall(".//testcase")
+          if len(cases) != 60 or any(case.find(result) is not None for case in cases
+                                     for result in ("failure", "error", "skipped")):
+              raise SystemExit("Expected all 60 platform-specific cases to pass on Ubuntu.")
+          PY
+
+      - name: Audit the 10 unar cases on Ubuntu
+        if: ${{ !cancelled() && steps.linux_audit_tools.outcome == 'success' }}
+        shell: bash
+        run: |
+          report="$RUNNER_TEMP/linux-unar-skip-audit.xml"
+          python -m pytest -q -rA -k unar --junitxml="$report" \
+            tests/test_split_rar_sets.py::test_split_set_imports_the_whole_disc \
+            tests/test_split_rar_sets.py::test_missing_last_volume_fails_instead_of_importing_a_short_image \
+            tests/test_split_rar_sets.py::test_bracketed_member_name_is_matched_literally \
+            tests/test_split_rar_sets.py::test_single_rar_download_uses_the_rar_tool \
+            tests/test_split_rar_sets.py::test_a_one_part_numbered_set_opens_with_either_tool \
+            tests/test_split_rar_sets.py::test_a_one_part_numbered_file_opens_directly_with_either_tool
+          python -I - "$report" <<'PY'
+          import sys
+          from xml.etree import ElementTree
+
+          cases = ElementTree.parse(sys.argv[1]).findall(".//testcase")
+          if len(cases) != 10 or any(case.find(result) is not None for case in cases
+                                     for result in ("failure", "error", "skipped")):
+              raise SystemExit("Expected all 10 unar cases to pass on Ubuntu.")
+          PY
+
   homebrew:
     needs: scope
     if: ${{ !cancelled() && !failure() && needs.scope.outputs.skip != 'true' && !(((github.repository_id == '1486459831' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.id == '1486459831' && github.head_ref == 'ci/cross-platform-pytest-coverage-clean') || (github.repository_id == '1486459831' && github.event_name == 'workflow_dispatch' && github.ref_name == 'ci/platform-remaining-coverage'))) }}
