@@ -32,8 +32,8 @@ permissions:
 env:
   PIP_DISABLE_PIP_VERSION_CHECK: "1"
   PYTHONUTF8: "1"
-  ROMARR_PARALLEL_PLATFORM_INTEGRATION: ${{ github.repository_id == '1486459831' && github.event_name == 'workflow_dispatch' && github.ref_name == 'ci/macos-mdns-skip' }}
-  ROMARR_CONSOLIDATE_MACOS: ${{ (github.repository_id == '1486459831' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.id == '1486459831' && github.head_ref == 'ci/cross-platform-pytest-coverage-clean') || (github.repository_id == '1486459831' && github.event_name == 'workflow_dispatch' && github.ref_name == 'ci/macos-mdns-skip') }}
+  ROMARR_PARALLEL_PLATFORM_INTEGRATION: ${{ github.repository_id == '1486459831' && github.event_name == 'workflow_dispatch' && github.ref_name == 'ci/platform-optional-test-tools' }}
+  ROMARR_CONSOLIDATE_MACOS: ${{ (github.repository_id == '1486459831' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.id == '1486459831' && github.head_ref == 'ci/cross-platform-pytest-coverage-clean') || (github.repository_id == '1486459831' && github.event_name == 'workflow_dispatch' && github.ref_name == 'ci/platform-optional-test-tools') }}
 
 jobs:
   scope:
@@ -288,7 +288,7 @@ jobs:
       - name: Whole suite
         if: ${{ success() || (!cancelled() && runner.os == 'Linux' && env.ROMARR_CONSOLIDATE_MACOS == 'true' && steps.platform_setup.outcome == 'success') }}
         env:
-          ROMARR_TEST_LARGE_UPLOAD: ${{ runner.os == 'macOS' && (github.repository_id == '1486459831' && github.event_name == 'workflow_dispatch' && github.ref_name == 'ci/macos-mdns-skip') && '1' || '' }}
+          ROMARR_TEST_LARGE_UPLOAD: ${{ runner.os == 'macOS' && (github.repository_id == '1486459831' && github.event_name == 'workflow_dispatch' && github.ref_name == 'ci/platform-optional-test-tools') && '1' || '' }}
         shell: bash
         run: |
           # Deselect cases that require another OS. Tests that lack an
@@ -348,7 +348,14 @@ jobs:
               --deselect=tests/test_save_deploy_integration.py::test_deploy_preserves_the_save_selected_and_backed_up_by_save_sync
               --deselect=tests/test_manual_upload.py::test_browser_resumes_after_committed_response_is_lost
               --deselect=tests/test_conversion_page.py::test_ps1_conversion_preview_run_history_and_confirmed_cleanup
+              --deselect=tests/test_lan_discovery.py::test_real_optional_provider_serializes_the_record_without_sockets
+              --deselect=tests/test_arcade_rebuild.py::test_real_igir_split_to_nonmerged_and_back
+              --deselect=tests/test_site_downloader.py::test_the_referer_the_browser_sends_is_one_it_actually_earned
+              --deselect=tests/test_retroachievements.py::test_optional_official_reference
             )
+          fi
+          if [[ "$RUNNER_OS" == macOS && "$ROMARR_PARALLEL_PLATFORM_INTEGRATION" == true ]]; then
+            os_deselections+=(--deselect=tests/test_retroachievements.py::test_optional_official_reference)
           fi
           python scripts/run_platform_suite.py "${os_deselections[@]}"
 
@@ -374,7 +381,7 @@ jobs:
   macos-archive-transfer-proofs:
     name: macOS Integration Tests
     needs: scope
-    if: ${{ !cancelled() && !failure() && needs.scope.outputs.skip != 'true' && github.repository_id == '1486459831' && github.event_name == 'workflow_dispatch' && github.ref_name == 'ci/macos-mdns-skip' }}
+    if: ${{ !cancelled() && !failure() && needs.scope.outputs.skip != 'true' && github.repository_id == '1486459831' && github.event_name == 'workflow_dispatch' && github.ref_name == 'ci/platform-optional-test-tools' }}
     runs-on: macos-latest
     timeout-minutes: 20
     steps:
@@ -425,6 +432,52 @@ jobs:
               or any(cases[0].find(result) is not None for result in ("failure", "error", "skipped"))):
               raise SystemExit("Expected one passing mDNS provider case. The result was missing, skipped, or unsuccessful.")
           print("mDNS provider serialization test passed.")
+          PY
+
+      - name: Build the pinned rcheevos reference
+        shell: bash
+        run: |
+          reference="$RUNNER_TEMP/rcheevos"
+          revision=1376722fa59c223a7e7e79edc978e1c5fb6f74aa
+          git init -q "$reference"
+          git -C "$reference" fetch --quiet --depth=1 https://github.com/RetroAchievements/rcheevos.git "$revision"
+          test "$(git -C "$reference" rev-parse FETCH_HEAD)" = "$revision"
+          git -C "$reference" checkout --quiet --detach FETCH_HEAD
+          cd "$reference"
+          case "$RUNNER_OS" in
+            macOS) cc -dynamiclib -O2 -Iinclude -o "$RUNNER_TEMP/librcheevos.dylib" src/hash/*.c src/util/*.c ;;
+            Windows) gcc -shared -O2 -Iinclude -Wl,--export-all-symbols -o "$RUNNER_TEMP/librcheevos.dll" src/hash/*.c src/util/*.c -lm ;;
+            Linux) cc -shared -fPIC -O2 -D_FILE_OFFSET_BITS=64 -Iinclude -Wl,-z,defs -o "$RUNNER_TEMP/librcheevos.so" src/hash/*.c src/util/*.c -lm ;;
+          esac
+      - name: Require all three reference comparisons to pass
+        shell: bash
+        run: |
+          report="$RUNNER_TEMP/rcheevos.xml"
+          test_case=tests/test_retroachievements.py::test_optional_official_reference
+          status=0
+          case "$RUNNER_OS" in
+            macOS) library=librcheevos.dylib ;;
+            Windows) library=librcheevos.dll ;;
+            Linux) library=librcheevos.so ;;
+          esac
+          ROMARR_TEST_RCHEEVOS="$RUNNER_TEMP/$library" \
+            python -m pytest -q --junitxml="$report" "$test_case" \
+            >"$RUNNER_TEMP/rcheevos.log" 2>&1 || status=$?
+          if (( status != 0 )); then
+            echo "::error::pytest exit code $status for $test_case."
+            exit "$status"
+          fi
+          python -I - "$report" <<'PY'
+          import sys
+          from xml.etree import ElementTree
+
+          cases = ElementTree.parse(sys.argv[1]).findall(".//testcase")
+          expected = {f"test_optional_official_reference[{kind}]" for kind in ("snes", "iso", "cue")}
+          if (len(cases) != len(expected) or {case.get("name") for case in cases} != expected
+              or any(case.find(result) is not None
+                     for case in cases for result in ("failure", "error", "skipped"))):
+              raise SystemExit("Expected passing SNES, ISO, and CUE reference comparisons.")
+          print("SNES, ISO, and CUE reference comparisons passed.")
           PY
 
       - name: Install macOS RAR and rclone test tools
@@ -577,7 +630,7 @@ jobs:
   plugins-boot:
     needs: scope
     if: ${{ !cancelled() && !failure() && needs.scope.outputs.skip != 'true' }}
-    name: ${{ (github.repository_id == '1486459831' && github.event_name == 'workflow_dispatch' && github.ref_name == 'ci/macos-mdns-skip') && (matrix.os == 'windows-latest' && 'Windows Integration Tests' || 'Ubuntu Integration Tests') || format('plugins on {0}', matrix.os) }}
+    name: ${{ (github.repository_id == '1486459831' && github.event_name == 'workflow_dispatch' && github.ref_name == 'ci/platform-optional-test-tools') && (matrix.os == 'windows-latest' && 'Windows Integration Tests' || 'Ubuntu Integration Tests') || format('plugins on {0}', matrix.os) }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     strategy:
@@ -600,8 +653,144 @@ jobs:
         shell: bash
         run: python scripts/prove_platform.py --plugins
 
+      - name: Install the optional mDNS provider
+        if: env.ROMARR_PARALLEL_PLATFORM_INTEGRATION == 'true'
+        shell: bash
+        run: |
+          python -m pip install --only-binary :all: --require-hashes -r locks/mdns.txt
+          python -I - <<'PYCODE'
+          from importlib.metadata import version
+          from pathlib import Path
+
+          pins = [line.split("#", 1)[0].strip()
+                  for line in Path("requirements-mdns.txt").read_text().splitlines()]
+          if [pin for pin in pins if pin] != [f"zeroconf=={version('zeroconf')}"]:
+              raise SystemExit("The mDNS provider lock does not match requirements-mdns.txt.")
+          PYCODE
+      - name: Require the real-provider serialization test to pass
+        if: env.ROMARR_PARALLEL_PLATFORM_INTEGRATION == 'true'
+        shell: bash
+        run: |
+          report="$RUNNER_TEMP/mdns-provider.xml"
+          test_case=tests/test_lan_discovery.py::test_real_optional_provider_serializes_the_record_without_sockets
+          status=0
+          python -m pytest -q --junitxml="$report" "$test_case" \
+            >"$RUNNER_TEMP/mdns-provider.log" 2>&1 || status=$?
+          if (( status != 0 )); then
+            echo "::error::pytest exit code $status for $test_case. See pytest exit codes for the failure category."
+            exit "$status"
+          fi
+          python -I - "$report" <<'PY'
+          import sys
+          from xml.etree import ElementTree
+
+          cases = ElementTree.parse(sys.argv[1]).findall(".//testcase")
+          if (len(cases) != 1
+              or cases[0].get("name") != "test_real_optional_provider_serializes_the_record_without_sockets"
+              or any(cases[0].find(result) is not None for result in ("failure", "error", "skipped"))):
+              raise SystemExit("Expected one passing mDNS provider case. The result was missing, skipped, or unsuccessful.")
+          print("mDNS provider serialization test passed.")
+          PY
+
+      - name: Build the pinned rcheevos reference
+        if: env.ROMARR_PARALLEL_PLATFORM_INTEGRATION == 'true'
+        shell: bash
+        run: |
+          reference="$RUNNER_TEMP/rcheevos"
+          revision=1376722fa59c223a7e7e79edc978e1c5fb6f74aa
+          git init -q "$reference"
+          git -C "$reference" fetch --quiet --depth=1 https://github.com/RetroAchievements/rcheevos.git "$revision"
+          test "$(git -C "$reference" rev-parse FETCH_HEAD)" = "$revision"
+          git -C "$reference" checkout --quiet --detach FETCH_HEAD
+          cd "$reference"
+          case "$RUNNER_OS" in
+            macOS) cc -dynamiclib -O2 -Iinclude -o "$RUNNER_TEMP/librcheevos.dylib" src/hash/*.c src/util/*.c ;;
+            Windows) gcc -shared -O2 -Iinclude -Wl,--export-all-symbols -o "$RUNNER_TEMP/librcheevos.dll" src/hash/*.c src/util/*.c -lm ;;
+            Linux) cc -shared -fPIC -O2 -D_FILE_OFFSET_BITS=64 -Iinclude -Wl,-z,defs -o "$RUNNER_TEMP/librcheevos.so" src/hash/*.c src/util/*.c -lm ;;
+          esac
+      - name: Require all three reference comparisons to pass
+        if: env.ROMARR_PARALLEL_PLATFORM_INTEGRATION == 'true'
+        shell: bash
+        run: |
+          report="$RUNNER_TEMP/rcheevos.xml"
+          test_case=tests/test_retroachievements.py::test_optional_official_reference
+          status=0
+          case "$RUNNER_OS" in
+            macOS) library=librcheevos.dylib ;;
+            Windows) library=librcheevos.dll ;;
+            Linux) library=librcheevos.so ;;
+          esac
+          ROMARR_TEST_RCHEEVOS="$RUNNER_TEMP/$library" \
+            python -m pytest -q --junitxml="$report" "$test_case" \
+            >"$RUNNER_TEMP/rcheevos.log" 2>&1 || status=$?
+          if (( status != 0 )); then
+            echo "::error::pytest exit code $status for $test_case."
+            exit "$status"
+          fi
+          python -I - "$report" <<'PY'
+          import sys
+          from xml.etree import ElementTree
+
+          cases = ElementTree.parse(sys.argv[1]).findall(".//testcase")
+          expected = {f"test_optional_official_reference[{kind}]" for kind in ("snes", "iso", "cue")}
+          if (len(cases) != len(expected) or {case.get("name") for case in cases} != expected
+              or any(case.find(result) is not None
+                     for case in cases for result in ("failure", "error", "skipped"))):
+              raise SystemExit("Expected passing SNES, ISO, and CUE reference comparisons.")
+          print("SNES, ISO, and CUE reference comparisons passed.")
+          PY
+
+      - name: Install pinned Igir for Linux and Windows
+        if: env.ROMARR_PARALLEL_PLATFORM_INTEGRATION == 'true'
+        shell: bash
+        run: |
+          test "$RUNNER_ARCH" = X64
+          tool_dir="$RUNNER_TEMP/romarr-igir"
+          mkdir "$tool_dir"
+          case "$RUNNER_OS" in
+            Linux)
+              archive=igir-5.8.1-Linux-amd64.tar.gz
+              checksum=baa12c8d203af5d27edd3945ffb07c5cb8fffc41c2c9628d1b46896c9a4f0f3c
+              ;;
+            Windows)
+              archive=igir-5.8.1-Windows-x64.zip
+              checksum=48025baccb4ee564b6dda4b3aa65c9b90ab01340c2a43773fa506dc880d013f2
+              ;;
+          esac
+          curl --proto '=https' --proto-redir '=https' --fail --silent --show-error --location --output "$tool_dir/$archive" \
+            "https://github.com/emmercm/igir/releases/download/v5.8.1/$archive"
+          printf '%s  %s\n' "$checksum" "$tool_dir/$archive" | sha256sum -c -
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            tar -xzf "$tool_dir/$archive" -C "$tool_dir" igir
+            "$tool_dir/igir" --version
+          else
+            unzip -q "$tool_dir/$archive" igir.exe -d "$tool_dir"
+            "$tool_dir/igir.exe" --version
+          fi
+          echo "$tool_dir" >> "$GITHUB_PATH"
+
+      - name: Require the real Igir round-trip test to pass
+        if: env.ROMARR_PARALLEL_PLATFORM_INTEGRATION == 'true'
+        shell: bash
+        env:
+          ROMARR_REQUIRE_REAL_IGIR_FIXTURE: "1"
+        run: |
+          report="$RUNNER_TEMP/platform-igir.xml"
+          python -m pytest -q --junitxml="$report" \
+            tests/test_arcade_rebuild.py::test_real_igir_split_to_nonmerged_and_back
+          python -I - "$report" <<'PY'
+          import sys
+          from xml.etree import ElementTree
+
+          cases = ElementTree.parse(sys.argv[1]).findall(".//testcase")
+          if (len(cases) != 1 or cases[0].get("name") != "test_real_igir_split_to_nonmerged_and_back"
+                  or any(cases[0].find(result) is not None for result in ("failure", "error", "skipped"))):
+              raise SystemExit("Expected one passing real Igir round-trip test.")
+          print("Real Igir round-trip passed with zero skips.")
+          PY
+
       - name: Install pinned Windows rclone
-        if: ${{ runner.os == 'Windows' && github.repository_id == '1486459831' && github.event_name == 'workflow_dispatch' && github.ref_name == 'ci/macos-mdns-skip' }}
+        if: ${{ runner.os == 'Windows' && github.repository_id == '1486459831' && github.event_name == 'workflow_dispatch' && github.ref_name == 'ci/platform-optional-test-tools' }}
         shell: pwsh
         run: |
           $archive = Join-Path $env:RUNNER_TEMP 'rclone-v1.76.1-windows-amd64.zip'
@@ -618,7 +807,7 @@ jobs:
           Add-Content -LiteralPath $env:GITHUB_PATH -Value $bin -Encoding utf8
 
       - name: Install pinned Linux rclone
-        if: ${{ runner.os == 'Linux' && github.repository_id == '1486459831' && github.event_name == 'workflow_dispatch' && github.ref_name == 'ci/macos-mdns-skip' }}
+        if: ${{ runner.os == 'Linux' && github.repository_id == '1486459831' && github.event_name == 'workflow_dispatch' && github.ref_name == 'ci/platform-optional-test-tools' }}
         shell: bash
         run: |
           archive="$RUNNER_TEMP/rclone-v1.76.1-linux-amd64.zip"
@@ -633,7 +822,7 @@ jobs:
           echo "$bin" >> "$GITHUB_PATH"
 
       - name: Install locked Playwright and Chromium
-        if: ${{ github.repository_id == '1486459831' && github.event_name == 'workflow_dispatch' && github.ref_name == 'ci/macos-mdns-skip' }}
+        if: ${{ github.repository_id == '1486459831' && github.event_name == 'workflow_dispatch' && github.ref_name == 'ci/platform-optional-test-tools' }}
         shell: bash
         run: |
           python -m pip install --require-hashes --only-binary=:all: -r locks/browser-ci.txt
@@ -644,7 +833,7 @@ jobs:
           fi
 
       - name: Require rclone and browser cases to pass without skips
-        if: ${{ github.repository_id == '1486459831' && github.event_name == 'workflow_dispatch' && github.ref_name == 'ci/macos-mdns-skip' }}
+        if: ${{ github.repository_id == '1486459831' && github.event_name == 'workflow_dispatch' && github.ref_name == 'ci/platform-optional-test-tools' }}
         shell: bash
         run: |
           report="$RUNNER_TEMP/platform-integration.xml"
@@ -652,7 +841,8 @@ jobs:
             tests/test_handheld_deploy.py::test_rclone_preserves_device_saves_in_nested_folders_without_templates \
             tests/test_save_deploy_integration.py::test_deploy_preserves_the_save_selected_and_backed_up_by_save_sync \
             tests/test_manual_upload.py::test_browser_resumes_after_committed_response_is_lost \
-            tests/test_conversion_page.py::test_ps1_conversion_preview_run_history_and_confirmed_cleanup
+            tests/test_conversion_page.py::test_ps1_conversion_preview_run_history_and_confirmed_cleanup \
+            tests/test_site_downloader.py::test_the_referer_the_browser_sends_is_one_it_actually_earned
           python - "$report" <<'PY'
           import sys
           from xml.etree import ElementTree
@@ -662,18 +852,19 @@ jobs:
               "test_deploy_preserves_the_save_selected_and_backed_up_by_save_sync",
               "test_browser_resumes_after_committed_response_is_lost",
               "test_ps1_conversion_preview_run_history_and_confirmed_cleanup",
+              "test_the_referer_the_browser_sends_is_one_it_actually_earned",
           }
           cases = ElementTree.parse(sys.argv[1]).findall(".//testcase")
           if (len(cases) != len(expected) or {case.get("name") for case in cases} != expected
                   or any(case.find(result) is not None for case in cases
                          for result in ("failure", "error", "skipped"))):
-              raise SystemExit("Expected all four platform integration tests to pass without skips.")
-          print("All four platform integration tests passed with zero skips.")
+              raise SystemExit("Expected all five platform integration tests to pass without skips.")
+          print("All five platform integration tests passed with zero skips.")
           PY
 
   homebrew:
     needs: scope
-    if: ${{ !cancelled() && !failure() && needs.scope.outputs.skip != 'true' && !((github.repository_id == '1486459831' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.id == '1486459831' && github.head_ref == 'ci/cross-platform-pytest-coverage-clean') || (github.repository_id == '1486459831' && github.event_name == 'workflow_dispatch' && github.ref_name == 'ci/macos-mdns-skip')) }}
+    if: ${{ !cancelled() && !failure() && needs.scope.outputs.skip != 'true' && !((github.repository_id == '1486459831' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.id == '1486459831' && github.head_ref == 'ci/cross-platform-pytest-coverage-clean') || (github.repository_id == '1486459831' && github.event_name == 'workflow_dispatch' && github.ref_name == 'ci/platform-optional-test-tools')) }}
     # The Homebrew formula is how most Mac users install ROMarr, and nothing
     # built it in CI: a broken resource or wrapper reached users with the
     # release. This installs the formula exactly as the tap publishes it and
