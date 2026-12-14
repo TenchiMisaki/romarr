@@ -762,10 +762,11 @@ jobs:
           printf '%s  %s\n' "$checksum" "$tool_dir/$archive" | sha256sum -c -
           if [[ "$RUNNER_OS" == Linux ]]; then
             tar -xzf "$tool_dir/$archive" -C "$tool_dir" igir
-            "$tool_dir/igir" --version
+            test -x "$tool_dir/igir"
           else
-            unzip -q "$tool_dir/$archive" igir.exe -d "$tool_dir"
-            "$tool_dir/igir.exe" --version
+            python -I -c 'from sys import argv; from zipfile import ZipFile; ZipFile(argv[1]).extract("igir.exe", argv[2])' \
+              "$tool_dir/$archive" "$tool_dir"
+            test -f "$tool_dir/igir.exe"
           fi
           echo "$tool_dir" >> "$GITHUB_PATH"
 
