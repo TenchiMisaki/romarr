@@ -352,12 +352,6 @@ jobs:
               '--deselect=tests/test_split_rar_sets.py::test_a_one_part_numbered_file_opens_directly_with_either_tool[7z]'
             )
           fi
-          # Ubuntu Integrations requires these POSIX cases before they leave the full suites.
-          if [[ "$RUNNER_OS" == Linux || "$RUNNER_OS" == Windows ]]; then
-            while IFS= read -r node; do
-              os_deselections+=("--deselect=${node%$'\r'}")
-            done < scripts/ci/windows-posix-cases.txt
-          fi
           if [[ "$RUNNER_OS" == Windows ]]; then
             # Linux and macOS cover unar. The older native Windows unar is unsupported.
             os_deselections+=(
@@ -387,7 +381,26 @@ jobs:
             # Preserve pytest node IDs when Git Bash launches native Python.
             export MSYS2_ARG_CONV_EXCL='--deselect='
           fi
-          python scripts/run_platform_suite.py "${os_deselections[@]}"
+          python - "${os_deselections[@]}" <<'PY'
+          import os
+          from pathlib import Path
+          import sys
+
+          from scripts.run_platform_suite import main
+
+          pytest_args = sys.argv[1:]
+          if os.environ["RUNNER_OS"] in {"Linux", "Windows"}:
+              # Ubuntu Integrations runs these cases and checks their exact count.
+              nodes = Path("scripts/ci/windows-posix-cases.txt").read_text(encoding="utf-8").splitlines()
+              print(f"Applying {len(nodes)} POSIX deselection selectors.", flush=True)
+              for node in nodes:
+                  pytest_args.append(f"--deselect={node}")
+                  if sys.platform == "win32":
+                      path, separator, test = node.partition("::")
+                      native_path = str(Path(path))
+                      pytest_args.append(f"--deselect={native_path}{separator}{test}")
+          sys.exit(main(pytest_args))
+          PY
 
       # Use the macOS suite runner for the formula smoke test as well.
       - name: Install the formula from a local tap
