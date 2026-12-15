@@ -15217,8 +15217,13 @@ RENDER.health=async()=>{
     if(ok&&fixId==='create-backup'){
       const publication=res.backup_published_at;
       const ordered=validBackupOrder(res.backup_order)&&validBackupOrder(backupServerOrder);
-      const historical=ordered?res.backup_order.instance!==backupServerOrder.instance||
-        res.backup_order.sequence<backupServerOrder.sequence:
+      const sameInstance=ordered&&res.backup_order.instance===backupServerOrder.instance;
+      const startedFrom=result.backupOrderAtDispatch;
+      // An instance change is not an ordering comparison. A newly issued attempt
+      // can be the first receipt after restart, provided no newer observation arrived.
+      const freshAfterRestart=result.freshAttempt&&validBackupOrder(startedFrom)&&
+        startedFrom.instance===backupServerOrder?.instance&&startedFrom.sequence===backupServerOrder?.sequence;
+      const historical=ordered?(sameInstance?res.backup_order.sequence<backupServerOrder.sequence:!freshAfterRestart):
         Number.isFinite(publication)&&backupServerTimestamp!==null&&publication<backupServerTimestamp;
       paint(out,res.retention_warning?'warning':'current',historical?'Backup Previously Saved':'Backup Saved');
       out.innerHTML+='<p class="help health-feedback-hint">'+esc(message)+'</p>';
@@ -15250,6 +15255,8 @@ RENDER.health=async()=>{
         repairState.attempts.delete(fixId);
         saveRepairState();
       }
+      const freshAttempt=!repairState.attempts.has(fixId);
+      const backupOrderAtDispatch=backupServerOrder;
       lane.lastResult=null;
       if(lane===ordinary)actionResult.textContent='';
       else{inlineBackupResult.textContent='';$('#health-backup-result').textContent='';lane.feedbackTarget=btn.dataset.feedbackTarget;}
@@ -15286,7 +15293,7 @@ RENDER.health=async()=>{
         repairState.attempts.delete(fixId);repairState.terminalAttempts.delete(fixId);
       }
       saveRepairState();
-      lane.lastResult={res,detail:unconfirmed?(detail||t('Invalid server response. Check again before retrying.')):detail,unconfirmed,needsReport:unconfirmed,backupHint,busy,fixId};
+      lane.lastResult={res,detail:unconfirmed?(detail||t('Invalid server response. Check again before retrying.')):detail,unconfirmed,needsReport:unconfirmed,backupHint,busy,fixId,freshAttempt,backupOrderAtDispatch};
       if(ok&&lane===backup){
         const ageSeconds=res.backup_age_seconds;
         repairState.lastBackup=Number.isFinite(ageSeconds)&&ageSeconds>=0?Date.now()-ageSeconds*1000:null;

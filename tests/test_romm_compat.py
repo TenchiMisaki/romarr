@@ -184,3 +184,18 @@ def test_server_version_reads_the_heartbeat_and_never_raises():
         raise requests.ConnectionError("down")
     romm._session = SimpleNamespace(get=down)
     assert romm.server_version() == ""
+
+
+@pytest.mark.parametrize("enabled_folder", [False, True])
+def test_romm_health_uses_saved_config_positions(monkeypatch, enabled_folder):
+    """Disabled libraries still occupy their settings position."""
+    monkeypatch.setattr(romm_compat, "record", lambda: RECORD)
+    first = {"id": "a", "name": "RomM", "enable": False}
+    second = {"id": "b", "name": "RomM", "enable": True}
+    third = {"id": "c", "name": "Folder", "enable": enabled_folder}
+    service = SimpleNamespace(game_libraries=[(second, _Library("4.9.2"))]
+                              + ([(third, object())] if enabled_folder else []))
+    found = health._check_romm_version(service, {"romm_versions": {"value": health._romm_versions(service)}})
+    health._annotate_affected_instances({"libraries": [first, second, third]}, found)
+    assert found[0]["id"] == "romm-version:b"
+    assert found[0]["affected"] == "Library 2: RomM"

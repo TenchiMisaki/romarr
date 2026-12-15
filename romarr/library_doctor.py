@@ -510,13 +510,20 @@ def scan_library_health(root: Path, *, max_files: int | None = None,
     }
 
 
-def configured_scan_selection(service) -> tuple[tuple[Path, ...], tuple[tuple[str, str], ...]]:
+def configured_scan_selection(service, *, deadline=None) -> tuple[tuple[Path, ...], tuple[tuple[str, str], ...]]:
     """Capture the requested local paths without touching the filesystem."""
     roots = []
     unavailable = []
-    list_items = getattr(getattr(service, "store", None), "list_items", None)
-    configs = (list_items("libraries") if callable(list_items) else
-               [cfg for cfg, _ in (getattr(service, "game_libraries", []) or [])])
+    store = getattr(service, "store", None)
+    list_items = getattr(store, "list_items", None)
+    if deadline is not None and callable(list_items):
+        bounded = getattr(store, "list_items_before", None)
+        if not callable(bounded):
+            raise TimeoutError("A deadline-bounded library snapshot is unavailable.")
+        configs = bounded("libraries", deadline)
+    else:
+        configs = (list_items("libraries") if callable(list_items) else
+                   [cfg for cfg, _ in (getattr(service, "game_libraries", []) or [])])
     for index, cfg in enumerate(configs, 1):
         if cfg.get("enable", True):
             try:

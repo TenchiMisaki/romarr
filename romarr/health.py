@@ -1162,13 +1162,13 @@ def _romm_versions(service) -> list[dict]:
     """The version each connected RomM library reports, one unauthenticated call each."""
     out = []
     captured = list(getattr(service, "game_libraries", []) or [])
-    for position, (cfg, backend) in enumerate(captured, 1):
+    for cfg, backend in captured:
         ask = getattr(backend, "server_version", None)
         if not callable(ask):
             continue  # not a RomM library
         name = cfg.get("name") or getattr(backend, "name", "") or "RomM"
-        label = _affected_label("libraries", position, cfg) if len(captured) > 1 else ""
-        out.append({"id": str(cfg.get("id") or name), "name": name, "affected": label, "version": ask()})
+        # Saved settings positions are applied by _annotate_affected_instances.
+        out.append({"id": str(cfg.get("id") or name), "name": name, "version": ask()})
     return out
 
 
@@ -1183,7 +1183,6 @@ def _check_romm_version(_service, probes) -> list[dict]:
         seen = romm_compat.assess(row.get("version") or "")
         version, name, ident = seen["version"], row["name"], row["id"]
         status = seen["status"]
-        before = len(out)
         if status == "too_old":
             out.append(finding(
                 f"romm-version:{ident}", "services", "warning",
@@ -1206,8 +1205,6 @@ def _check_romm_version(_service, probes) -> list[dict]:
                 f"RomM {version} is {kind} ROMarr has not tested yet. The last tested stable version is {seen['tested_stable'] or 'unknown'}.",
                 "No action is needed unless you run into a RomM-related issue.",
                 detail=version))
-        if len(out) > before:
-            out[-1]["affected"] = row.get("affected", "")
     return out
 
 

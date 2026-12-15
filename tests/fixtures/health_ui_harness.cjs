@@ -767,6 +767,23 @@ async function main(){
     await f.click('health-recheck');
     assert.equal(f.get('health-backup-row-age').textContent,'None yet');
   });
+  await test('new backup after server restart is not historical',async()=>{
+    const now=Date.now()/1000,old={instance:'a'.repeat(32),sequence:8},fresh={instance:'b'.repeat(32),sequence:1};
+    const before={...base,backup:{exists:false,observed_timestamp:now-5,backup_order:old}};
+    const after={...base,backup:{exists:true,age_seconds:0,observed_timestamp:now+1,backup_order:{...fresh,sequence:2}}};
+    const f=fixture({clock:true,reports:[before,after],repair:{ok:true,message:'Saved',backup_published_at:now,
+      backup_saved_at:now,backup_age_seconds:0,backup_order:fresh}});
+    await f.render();await f.buttons.get('header:create-backup').onclick();
+    assert(f.get('health-backup-result').textContent.includes('Backup Saved'));
+    assert(!f.get('health-backup-result').textContent.includes('Backup Previously Saved'));
+    const storage=new Map();
+    const initial=fixture({storage,reports:[before],repair:new Error('lost reply')});
+    await initial.render();await initial.buttons.get('header:create-backup').onclick();
+    const replay=fixture({storage,reports:[after,after],repair:{ok:true,message:'Old saved backup',
+      backup_published_at:now-100,backup_saved_at:now-100,backup_age_seconds:100,backup_order:old}});
+    await replay.render();await replay.buttons.get('header:create-backup').onclick();
+    assert(replay.get('health-backup-result').textContent.includes('Backup Previously Saved'));
+  });
   await test('unavailable session storage requires explicit repair confirmation',async()=>{
     const prompts=[];
     const denied=fixture({storage:null,confirm:message=>{prompts.push(message);return false;}});

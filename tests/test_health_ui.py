@@ -52,6 +52,7 @@ pytestmark = pytest.mark.skipif(shutil.which("node") is None, reason="node is no
     "busy repair guidance and retained refusal survive Check Again",
     "unresolved repair survives browser reload without a new request ID",
     "backup ordering survives clock rollback and unknown probes",
+    "new backup after server restart is not historical",
     "unavailable session storage requires explicit repair confirmation",
     "partial duplicate counts are scoped to scanned folders",
 ])

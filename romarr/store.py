@@ -28,6 +28,7 @@ import os
 import stat
 import tempfile
 import threading
+import time
 from dataclasses import asdict, dataclass, field, fields as dataclass_fields, is_dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -1290,6 +1291,15 @@ class Store:
     def list_items(self, key: str) -> list[dict]:
         with self._lock:
             return [dict(i) for i in self._collection(key)]
+
+    def list_items_before(self, key: str, deadline: float) -> list[dict]:
+        """Snapshot a collection without waiting past the caller's lock deadline."""
+        if not self._lock.acquire(timeout=max(0, deadline - time.monotonic())):
+            raise TimeoutError("The settings snapshot is unavailable before the deadline.")
+        try:
+            return [dict(i) for i in self._collection(key)]
+        finally:
+            self._lock.release()
 
     def coalesce_hub_clients(self) -> int:
         """Combine ROM Hub rows that use the same staging ledger."""

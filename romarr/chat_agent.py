@@ -43,6 +43,7 @@ import threading
 import time
 from collections.abc import Callable, Iterator
 from concurrent.futures import Future
+from contextlib import contextmanager
 from pathlib import Path
 
 from . import chat_providers as providers
@@ -534,24 +535,44 @@ def _library_doctor_scan(service, args, user, *, deadline=None):
     # Directory I/O (especially a stalled NAS) cannot be interrupted safely
     # in Python. Keep at most one chat-initiated scan alive until it actually
     # exits, and never hold the user's chat session waiting indefinitely.
-    wait = DOCTOR_CHAT_WAIT_SECONDS
+    selection_deadline = time.monotonic() + DOCTOR_CHAT_WAIT_SECONDS
     if deadline is not None:
-        wait = min(wait, deadline - time.monotonic())
-    if wait <= 0:
+        selection_deadline = min(selection_deadline, deadline)
+    if selection_deadline <= time.monotonic():
         raise ValueError("The chat reply deadline has been reached.")
     slot = _doctor_chat_slot
     from .library_doctor import configured_max_files, configured_scan_selection
     max_files = configured_max_files(args.get("max_files"))
-    selection = configured_scan_selection(service)
     requested_recovery = args.get("scan_id")
     recovery_id = requested_recovery or secrets.token_hex(16)
+
+    def capture_selection(*, recoverable=False):
+        try:
+            return configured_scan_selection(service, deadline=selection_deadline)
+        except TimeoutError:
+            if recoverable or requested_recovery:
+                raise _DoctorScanTimeout(recovery_id) from None
+            raise ValueError("The library configuration could not be read before the chat deadline.") from None
+
+    @contextmanager
+    def recovery_lock(*, recoverable=False):
+        if not _doctor_chat_recovery_lock.acquire(timeout=max(0, selection_deadline - time.monotonic())):
+            if recoverable or requested_recovery:
+                raise _DoctorScanTimeout(recovery_id)
+            raise ValueError("The library configuration could not be read before the chat deadline.")
+        try:
+            yield
+        finally:
+            _doctor_chat_recovery_lock.release()
+
+    selection = capture_selection()
     key = (user, getattr(service, "_library_generation", 0), str(getattr(service, "library", "")),
            max_files, recovery_id, selection)
-    def verify_selection():
+    def verify_selection(*, recoverable=False):
         if (key[1:3] != (getattr(service, "_library_generation", 0), str(getattr(service, "library", "")))
-                or configured_scan_selection(service) != selection):
+                or capture_selection(recoverable=recoverable) != selection):
             raise ValueError("The library configuration changed. Run Library Doctor again.")
-    with _doctor_chat_recovery_lock:
+    with recovery_lock():
         verify_selection()
         records = getattr(service, "_doctor_chat_recovery", None)
         if not isinstance(records, dict):
@@ -571,10 +592,18 @@ def _library_doctor_scan(service, args, user, *, deadline=None):
             future = previous[0]
             if not future.done():
                 raise ValueError("A Library Doctor chat scan is still running. Try again later.")
+            try:
+                rep, _completed_at = future.result()
+                verify_selection(recoverable=True)
+            except _DoctorScanTimeout:
+                raise
+            except Exception:
+                del records[key]
+                raise
             del records[key]
-            rep, _completed_at = future.result()
-            verify_selection()
             return _doctor_chat_report(rep)
+        if time.monotonic() >= selection_deadline:
+            raise ValueError("The chat reply deadline has been reached.")
         if len(records) >= DOCTOR_CHAT_RECOVERY_LIMIT:
             raise ValueError("Recent Library Doctor results are waiting to be retrieved. Try again later.")
         if not slot.acquire(blocking=False):
@@ -596,34 +625,41 @@ def _library_doctor_scan(service, args, user, *, deadline=None):
 
     try:
         threading.Thread(target=scan, daemon=True, name="chat-library-doctor").start()
-    except Exception:
+    except Exception as exc:
+        future.set_exception(exc)
         slot.release()
-        with _doctor_chat_recovery_lock:
+        with recovery_lock(recoverable=True):
             if records.get(key, (None,))[0] is future:
                 del records[key]
         raise
-    if deadline is not None:
-        wait = max(0, min(wait, deadline - time.monotonic()))
+    wait = max(0, selection_deadline - time.monotonic())
     try:
-        rep, _completed_at = future.result(timeout=wait)
-    except TimeoutError:
-        if not future.done():
-            raise _DoctorScanTimeout(recovery_id) from None
-        # Completion raced the wait deadline. Retrieve the real result or
-        # worker exception, not an artificial caller-side timeout.
-        with _doctor_chat_recovery_lock:
-            if records.get(key, (None,))[0] is future:
-                del records[key]
-        rep, _completed_at = future.result()
+        try:
+            rep, _completed_at = future.result(timeout=wait)
+        except TimeoutError:
+            if not future.done():
+                raise _DoctorScanTimeout(recovery_id) from None
+            # Completion raced the wait deadline. Retrieve the real result or
+            # worker exception, not an artificial caller-side timeout.
+            rep, _completed_at = future.result()
+    except _DoctorScanTimeout:
+        raise
     except Exception:
-        with _doctor_chat_recovery_lock:
+        with recovery_lock(recoverable=True):
             if records.get(key, (None,))[0] is future:
                 del records[key]
         raise
-    with _doctor_chat_recovery_lock:
+    with recovery_lock(recoverable=True):
+        try:
+            verify_selection(recoverable=True)
+        except _DoctorScanTimeout:
+            raise  # keep the completed result recoverable after a blocked snapshot
+        except Exception:
+            if records.get(key, (None,))[0] is future:
+                del records[key]
+            raise
         if records.get(key, (None,))[0] is future:
             del records[key]
-    verify_selection()
     return _doctor_chat_report(rep)
 
 

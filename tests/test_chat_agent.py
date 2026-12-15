@@ -703,3 +703,73 @@ def test_native_tool_batch_does_not_dispatch_after_deadline(monkeypatch):
     assert invoked == ["library_doctor_scan"]
     assert len(history) == 2 and "recover" in history[0]["content"] and "skipped" in history[1]["content"]
     assert events[-1]["ok"] is False
+
+
+def test_chat_doctor_bounds_initial_settings_snapshot(service, monkeypatch):
+    """A blocked store must not dispatch a scan past the chat deadline."""
+    from romarr import library_doctor
+    locked, release = threading.Event(), threading.Event()
+    calls = []
+    monkeypatch.setattr(library_doctor, "scan_configured_libraries", lambda *a, **k: calls.append(1))
+
+    def hold():
+        with service.store._lock:
+            locked.set()
+            release.wait(3)
+
+    holder = threading.Thread(target=hold)
+    holder.start()
+    try:
+        assert locked.wait(1)
+        tool = next(t for t in chat_agent.tools() if t["name"] == "library_doctor_scan")
+        started = time.monotonic()
+        ok, result = chat_agent.execute(service, tool, {}, "owner", deadline=started + 0.05)
+        assert not ok and "deadline" in result
+        assert time.monotonic() - started < 1
+        assert not calls
+    finally:
+        release.set()
+        holder.join(3)
+
+
+def test_chat_doctor_preserves_result_if_verification_snapshot_blocks(service, monkeypatch):
+    """A completed scan remains recoverable while configuration verification waits."""
+    from romarr import library_doctor
+    locked, release = threading.Event(), threading.Event()
+    holder = None
+    calls = []
+    slot = threading.BoundedSemaphore(1)
+    monkeypatch.setattr(chat_agent, "_doctor_chat_slot", slot)
+
+    def hold():
+        with service.store._lock:
+            locked.set()
+            release.wait(3)
+
+    def scan(*args, **kwargs):
+        nonlocal holder
+        calls.append(1)
+        holder = threading.Thread(target=hold)
+        holder.start()
+        assert locked.wait(1)
+        return {"ok": True, "summary": {"empty_files": 3}}
+
+    monkeypatch.setattr(library_doctor, "scan_configured_libraries", scan)
+    tool = next(t for t in chat_agent.tools() if t["name"] == "library_doctor_scan")
+    try:
+        started = time.monotonic()
+        ok, result = chat_agent.execute(service, tool, {}, "owner", deadline=started + 0.2)
+        assert not ok and time.monotonic() - started < 1
+        scan_id = json.loads(result)["scan_id"]
+        assert slot.acquire(timeout=1)
+        slot.release()
+        ok, result = chat_agent.execute(service, tool, {"scan_id": scan_id}, "owner",
+                                        deadline=time.monotonic() + 0.05)
+        assert not ok and json.loads(result)["scan_id"] == scan_id
+    finally:
+        release.set()
+        if holder is not None:
+            holder.join(3)
+    ok, result = chat_agent.execute(service, tool, {"scan_id": scan_id}, "owner")
+    assert ok and json.loads(result)["summary"]["empty_files"] == 3
+    assert calls == [1]
