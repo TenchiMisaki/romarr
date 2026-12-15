@@ -47,6 +47,34 @@ def test_staging_dir_is_removed_normally(tmp_path):
     assert not Path(staging).exists()
 
 
+def test_staging_cleanup_preserves_replacement_before_exit(tmp_path):
+    with staging_dir(tmp_path) as staging:
+        stage = Path(staging)
+        original = stage.with_name("renamed-original")
+        (stage / "old.bin").write_bytes(b"owned")
+        stage.rename(original)
+        stage.mkdir()
+        (stage / "new.bin").write_bytes(b"unrelated")
+    assert (original / "old.bin").read_bytes() == b"owned"
+    assert (stage / "new.bin").read_bytes() == b"unrelated"
+
+
+def test_staging_cleanup_rechecks_identity_between_retries(tmp_path, monkeypatch):
+    stage = tmp_path / "stage"
+    stage.mkdir()
+    identity = (stage.stat().st_dev, stage.stat().st_ino)
+    calls = []
+    def replace_during_cleanup(path, **kwargs):
+        calls.append(path)
+        path.rename(path.with_name("renamed-original"))
+        path.mkdir()
+        (path / "new.bin").write_bytes(b"unrelated")
+    monkeypatch.setattr(library.shutil, "rmtree", replace_during_cleanup)
+    assert not remove_staging(stage, expected_identity=identity, delay=0)
+    assert len(calls) == 1
+    assert (stage / "new.bin").read_bytes() == b"unrelated"
+
+
 def test_staging_dir_never_masks_the_real_error(tmp_path):
     try:
         with staging_dir(tmp_path):

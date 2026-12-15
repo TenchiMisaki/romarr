@@ -88,6 +88,8 @@ def latest_backup(service) -> Path | None:
     """The newest Health backup, or None."""
     newest = None
     mtime = float("-inf")
+    observed = time.time()
+    future_dated = False
     try:
         paths = list(backup_dir(service).iterdir())
     except FileNotFoundError:
@@ -99,8 +101,13 @@ def latest_backup(service) -> Path | None:
             candidate_mtime = _backup_mtime(path)
         except (FileNotFoundError, _NotRegularBackup):
             continue
+        if candidate_mtime > observed:
+            future_dated = True
+            continue
         if candidate_mtime > mtime:
             newest, mtime = path, candidate_mtime
+    if newest is None and future_dated:
+        raise OSError("Backup timestamps are ahead of the system clock")
     return newest
 
 
@@ -128,7 +135,9 @@ def backup_age_observation(service, *, include_order=False):
         with _backup_guard:
             if generation == _backup_generation:
                 observed = time.time()
-                result = (None if mtime is None else max(0.0, observed - mtime)), observed, mtime
+                if mtime is not None and mtime > observed:
+                    raise OSError("Backup timestamp is ahead of the system clock")
+                result = (None if mtime is None else observed - mtime), observed, mtime
                 return (*result, _next_backup_order()) if include_order else result
     raise OSError("Backup publication changed during the observation")
 

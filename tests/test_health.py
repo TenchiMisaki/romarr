@@ -526,13 +526,30 @@ def test_an_old_backup_does_not_count(service, tmp_path, monkeypatch):
     assert result["needs_backup"] is True and lock.exists()
 
 
+def test_future_dated_backup_cannot_authorize_repair_or_hide_new_backup(service, tmp_path, monkeypatch):
+    Path(service.store.path).write_text("{}")
+    created = health_fixes.create_backup(service)
+    old = health_fixes.backup_dir(service) / created["backup"]
+    stamp = time.time() + 86400
+    os.utime(old, (stamp, stamp))
+    lock = make_lock(tmp_path, files=("run_id",), age=7200)
+    monkeypatch.setattr(health_fixes, "update_lock_dir", lambda s, env=None: lock)
+    monkeypatch.setattr(health_fixes, "unit_active", lambda run_id: False)
+    result = health.apply_fix(service, "release-update-lock", confirm=True)
+    assert result["needs_backup"] and lock.exists()
+    new = health_fixes.create_backup(service)
+    assert new["ok"] and health_fixes.latest_backup(service).name == new["backup"]
+    assert health._backup_state(service)["saved_at"] == new["backup_saved_at"]
+
+
 def test_backup_is_private_and_pruned(service):
     Path(service.store.path).write_text('{"secret": "kept-locally"}')
     for n in range(health_fixes.BACKUPS_KEPT + 3):
         time.sleep(0.01)
-        health_fixes.create_backup(service)
+        saved = health_fixes.create_backup(service)
+        assert saved["ok"]
         stamp = time.time() + n
-        os.utime(health_fixes.latest_backup(service), (stamp, stamp))
+        os.utime(health_fixes.backup_dir(service) / saved["backup"], (stamp, stamp))
     files = list(health_fixes.backup_dir(service).glob("romarr-*.json.bak"))
     assert len(files) <= health_fixes.BACKUPS_KEPT
     if os.name == "posix":
@@ -1626,10 +1643,9 @@ def test_backup_probe_records_when_age_is_measured(service, monkeypatch):
     assert result["saved_at"] == 1200.5
     assert result["observed_timestamp"] == 1234.5
     monkeypatch.setattr(health_fixes, "time", SimpleNamespace(time=lambda: 1100.0))
-    earlier = health._backup_state(service)
-    assert earlier["age_seconds"] == 0 and earlier["saved_at"] == 1200.5
-    assert earlier["backup_order"]["instance"] == result["backup_order"]["instance"]
-    assert earlier["backup_order"]["sequence"] > result["backup_order"]["sequence"]
+    with pytest.raises(OSError, match="ahead"):
+        health._backup_state(service)
+    assert health_fixes.backup_age_seconds(service) is None
 
 
 def test_health_download_paths_follow_import_mapping(service, tmp_path):

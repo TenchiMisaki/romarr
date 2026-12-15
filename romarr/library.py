@@ -1644,7 +1644,8 @@ def only_releasing_files(folder: Path) -> bool:
     return staging_residue_kind(folder) == "release"
 
 
-def remove_staging(folder: Path, *, attempts: int = 5, delay: float = 0.2) -> bool:
+def remove_staging(folder: Path, *, attempts: int = 5, delay: float = 0.2,
+                   expected_identity: tuple[int, int] | None = None) -> bool:
     """Remove an import's staging folder without ever raising.
 
     Cleanup happens after the ROM is published, so a failure here must not
@@ -1655,6 +1656,19 @@ def remove_staging(folder: Path, *, attempts: int = 5, delay: float = 0.2) -> bo
     """
     folder = Path(folder)
     for attempt in range(max(1, attempts)):
+        if expected_identity is not None:
+            try:
+                current = folder.lstat()
+                junction = getattr(folder, "is_junction", lambda: False)()
+            except FileNotFoundError:
+                return True
+            except OSError:
+                return False
+            if (not stat.S_ISDIR(current.st_mode) or
+                    (current.st_dev, current.st_ino) != expected_identity or
+                    junction):
+                log.warning("Import staging directory changed; leaving replacement untouched")
+                return False
         shutil.rmtree(folder, ignore_errors=True)
         if not folder.exists():
             return True
@@ -1694,7 +1708,7 @@ def staging_dir(target_dir: Path):
         yield path
     finally:
         try:
-            remove_staging(Path(path))
+            remove_staging(Path(path), expected_identity=identity)
         finally:
             with _active_staging_lock:
                 _active_staging_ids.discard(identity)

@@ -461,6 +461,30 @@ def test_doctor_does_not_open_nonregular_descriptors(tmp_path, monkeypatch):
     assert not result["duplicate_detection_complete"]
 
 
+def test_doctor_and_audit_agree_on_disc_track_separators_and_case(tmp_path):
+    import os
+    from romarr.library_doctor import audit_disc_ownership
+    platform = tmp_path / "psx"
+    tracks = platform / "Tracks"
+    tracks.mkdir(parents=True)
+    first = tracks / "Game (USA).bin"
+    first.write_bytes(b"track")
+    (tracks / "Game (Europe).bin").write_bytes(b"other")
+    (platform / "Game.cue").write_text('FILE "tracks\\GAME (usa).BIN" BINARY\n')
+    report = scan_library_health(tmp_path)
+    assert not report["broken_cues"] and report["duplicate_detection_complete"]
+    assert not report["duplicate_groups"]
+    owned, complete = audit_disc_ownership(platform)
+    assert complete and os.path.normcase(str(first.resolve())) in owned
+
+
+def test_doctor_bounds_oversized_track_reference_without_retaining_it(tmp_path):
+    (tmp_path / "Game.cue").write_text('FILE "' + 'x' * 33000 + '" BINARY\n')
+    report = scan_library_health(tmp_path)
+    assert report["files_skipped"] == 1 and not report["duplicate_detection_complete"]
+    assert report["coverage_errors"][0]["reason"] == "OverflowError"
+
+
 def test_doctor_excludes_tracks_owned_by_descriptor_in_another_directory(tmp_path):
     platform = tmp_path / "psx"
     sets = platform / "sets"

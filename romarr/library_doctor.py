@@ -11,7 +11,6 @@ Scans a local ROM directory (read-only, never modifies files) and produces a
 from __future__ import annotations
 
 import os
-import posixpath
 import re
 import stat
 import threading
@@ -200,16 +199,68 @@ def _parse_cue_tracks(cue_path: Path, *, strict: bool = False) -> list[str]:
     return tracks
 
 
+class _DiscTrackLookup:
+    """Resolve descriptor paths with one bounded, case-insensitive directory view."""
+
+    def __init__(self, roots):
+        self.roots = tuple(Path(os.path.abspath(root)) for root in roots)
+        self.cache = {}
+        self.entries = 0
+
+    def _names(self, parent):
+        if parent not in self.cache:
+            names = {}
+            with os.scandir(parent) as entries:
+                for entry in entries:
+                    self.entries += 1
+                    if self.entries > 200_000:
+                        raise OverflowError("Disc track lookup limit reached")
+                    names.setdefault(entry.name.casefold(), []).append(entry.name)
+            self.cache[parent] = names
+        return self.cache[parent]
+
+    def resolve(self, descriptor, reference):
+        from pathlib import PureWindowsPath
+
+        if len(reference) > 32_768:
+            raise OverflowError("Disc track reference is too long")
+        relative = reference.replace("\\", "/")
+        if "\0" in reference or relative.startswith("/") or PureWindowsPath(reference).drive:
+            raise ValueError("Invalid disc track reference")
+        target = Path(os.path.abspath(descriptor.parent / relative))
+        scope = next((root for root in self.roots if target.is_relative_to(root)), None)
+        if scope is None:
+            raise ValueError("Disc track reference leaves the configured library")
+        current = scope
+        for part in target.relative_to(scope).parts:
+            matches = self._names(current).get(part.casefold(), [])
+            if not matches:
+                # A real access error or a concurrent change is not evidence
+                # that a track is absent.
+                (current / part).stat()
+                raise ValueError("Disc track directory changed during lookup")
+            if len(matches) != 1:
+                raise ValueError("Ambiguous disc track reference")
+            current = current / matches[0]
+            if current.is_symlink() or getattr(current, "is_junction", lambda: False)():
+                raise ValueError("Linked disc track reference")
+        if not stat.S_ISREG(current.stat().st_mode):
+            raise FileNotFoundError("Disc track is not a regular file")
+        resolved = current.resolve(strict=True)
+        if not resolved.is_relative_to(scope.resolve(strict=True)):
+            raise ValueError("Disc track reference leaves the configured library")
+        return resolved
+
+
 def audit_disc_ownership(root: Path) -> tuple[set[str], bool]:
     """Resolve bounded platform-wide disc ownership for audit/quarantine.
 
     Import accepts slash or backslash references and case-insensitive names.
     A descriptor with uncertain ownership must not authorize a file move.
     """
-    from pathlib import PureWindowsPath
     owned: set[str] = set()
     try:
-        resolved_root = root.resolve(strict=True)
+        root.resolve(strict=True)
     except (OSError, RuntimeError, ValueError):
         return owned, False
     complete = True
@@ -217,7 +268,7 @@ def audit_disc_ownership(root: Path) -> tuple[set[str], bool]:
     reference_budget = MAX_TRACK_REFERENCES
     parsers = {".cue": _parse_cue_tracks, ".gdi": _parse_gdi_tracks, ".m3u": _parse_m3u_tracks}
     descriptors: list[Path] = []
-    by_path: dict[str, list[Path]] = {}
+    lookup = _DiscTrackLookup((root,))
 
     def incomplete(_error):
         nonlocal complete
@@ -238,8 +289,6 @@ def audit_disc_ownership(root: Path) -> tuple[set[str], bool]:
         entries += len(names) + len(dirs)
         for name in names:
             path = parent / name
-            key = path.relative_to(root).as_posix().replace("\\", "/").casefold()
-            by_path.setdefault(key, []).append(path)
             if path.suffix.lower() in parsers:
                 descriptors.append(path)
 
@@ -249,27 +298,12 @@ def audit_disc_ownership(root: Path) -> tuple[set[str], bool]:
             if len(refs) > reference_budget:
                 raise OverflowError("Descriptor coverage limit reached")
             reference_budget -= len(refs)
-            parent = descriptor.parent.relative_to(root).as_posix().replace("\\", "/")
             for reference in refs:
-                relative = reference.replace("\\", "/")
-                if relative.startswith("/") or PureWindowsPath(reference).drive:
+                try:
+                    resolved = lookup.resolve(descriptor, reference)
+                    owned.add(os.path.normcase(str(resolved)))
+                except (OSError, OverflowError, RuntimeError, ValueError):
                     complete = False
-                    continue
-                key = posixpath.normpath(posixpath.join(parent, relative)).casefold()
-                if key == ".." or key.startswith("../"):
-                    complete = False
-                    continue
-                matches = by_path.get(key, [])
-                if len(matches) != 1:
-                    # Import also accepts a same-folder basename fallback;
-                    # never guess ownership if the exact reference is uncertain.
-                    complete = False
-                    continue
-                resolved = matches[0].resolve(strict=True)
-                if not resolved.is_relative_to(resolved_root) or not resolved.is_file():
-                    complete = False
-                    continue
-                owned.add(os.path.normcase(str(resolved)))
         except (OSError, OverflowError, RuntimeError, ValueError):
             complete = False
     return owned, complete
@@ -309,7 +343,7 @@ def _duplicate_estimates(duplicate_candidates, owned_tracks):
 
 def scan_library_health(root: Path, *, max_files: int | None = None,
                         exclude_roots: tuple[Path, ...] = (), _duplicate_records=None,
-                        _file_budget=None, _track_budget=None) -> dict:
+                        _file_budget=None, _track_budget=None, _track_lookup=None) -> dict:
     """Run a read-only Library Doctor health & storage audit on `root`."""
     base = Path(root)
     try:
@@ -329,6 +363,7 @@ def scan_library_health(root: Path, *, max_files: int | None = None,
 
     limit = configured_max_files(max_files) if _file_budget is None else _file_budget
     track_budget = [MAX_TRACK_REFERENCES] if _track_budget is None else _track_budget
+    lookup = _DiscTrackLookup((base,)) if _track_lookup is None else _track_lookup
     total_files = 0
     total_bytes = 0
     files_checked = 0
@@ -383,10 +418,10 @@ def scan_library_health(root: Path, *, max_files: int | None = None,
         # do not inspect or allocate another copy of filenames outside the cap.
         if len(batch) < len(filenames):
             duplicate_coverage_complete = False
-        descriptors: dict[str, list[str]] = {}
+        cue_results: dict[str, tuple[int, list[str], bool]] = {}
+        cue_examples = 0
         unreadable: set[str] = set()
         empty_descriptors: set[str] = set()
-        invalid_refs: set[str] = set()
         for fname in batch:
             parser = parsers.get(Path(fname).suffix.lower())
             if parser is None:
@@ -411,26 +446,34 @@ def scan_library_health(root: Path, *, max_files: int | None = None,
                 duplicate_coverage_complete = False
                 coverage_error(cur_dir / fname, exc)
                 continue
-            valid_refs = []
-            descriptors[fname] = valid_refs
+            is_cue = Path(fname).suffix.lower() == ".cue"
+            missing_count = 0
+            missing = []
+            track_error = False
             for trk in refs:
-                if "\0" in trk:
-                    duplicate_coverage_complete = False
-                    invalid_refs.add(fname)
-                    coverage_error(cur_dir / fname, ValueError("Invalid track path"))
-                    if Path(fname).suffix.lower() != ".cue":
-                        unreadable.add(fname)
-                    continue
-                valid_refs.append(trk)
                 try:
-                    owned_tracks.add(os.path.normcase(str((cur_dir / trk).resolve())))
-                except (OSError, RuntimeError, ValueError) as exc:
-                    duplicate_coverage_complete = False
-                    # CUE checks also inspect the individual track paths below:
-                    # do not abandon the rest of a parsed descriptor.
-                    if Path(fname).suffix.lower() != ".cue":
-                        unreadable.add(fname)
-                        coverage_error(cur_dir / trk, exc)
+                    owned_tracks.add(os.path.normcase(str(lookup.resolve(descriptor, trk))))
+                except (FileNotFoundError, NotADirectoryError) as exc:
+                    if is_cue:
+                        missing_count += 1
+                        if broken_cue_count + cue_examples < 200 and len(missing) < 32:
+                            missing.append(trk[:512])
+                    else:
+                        track_error = True
+                        coverage_error(descriptor, exc)
+                except (OSError, RuntimeError, ValueError, OverflowError) as exc:
+                    track_error = True
+                    coverage_error(descriptor, exc)
+            if track_error:
+                duplicate_coverage_complete = False
+                if not is_cue:
+                    unreadable.add(fname)
+            if is_cue:
+                cue_results[fname] = (missing_count, missing, track_error)
+                if missing_count:
+                    cue_examples += 1
+            # Only bounded summaries survive the descriptor pre-read.
+            del refs
 
         for fname in batch:
             total_files += 1
@@ -463,22 +506,7 @@ def scan_library_health(root: Path, *, max_files: int | None = None,
                 continue
 
             if ext == ".cue":
-                missing = []
-                missing_count = 0
-                track_error = fname in invalid_refs
-                for trk in descriptors.get(fname, []):
-                    try:
-                        if not stat.S_ISREG((cur_dir / trk).stat().st_mode):
-                            missing_count += 1
-                            if len(broken_cues) < 200 and len(missing) < 32:
-                                missing.append(trk[:512])
-                    except (FileNotFoundError, NotADirectoryError):
-                        missing_count += 1
-                        if len(broken_cues) < 200 and len(missing) < 32:
-                            missing.append(trk[:512])
-                    except (OSError, ValueError) as exc:
-                        coverage_error(cur_dir / trk, exc)
-                        track_error = True
+                missing_count, missing, track_error = cue_results.get(fname, (0, [], False))
                 if track_error:
                     files_checked -= 1
                     skipped_files += 1
@@ -654,10 +682,12 @@ def _scan_selected_libraries(selection, limit: int) -> dict:
     attempted = []
     remaining = limit
     track_budget = [MAX_TRACK_REFERENCES]
+    lookup = _DiscTrackLookup(roots)
     for root in roots:
         children = tuple(other for other in roots if root in other.parents)
         report = scan_library_health(root, exclude_roots=children, _file_budget=remaining,
-                                     _duplicate_records=duplicate_records, _track_budget=track_budget)
+                                     _duplicate_records=duplicate_records, _track_budget=track_budget,
+                                     _track_lookup=lookup)
         if remaining == 0 and report.get("truncated") and not report.get("directory_errors"):
             summaries.append({"path": str(root), "ok": False, "partial": True,
                               "files_checked": 0, "error": "File limit reached"})

@@ -450,6 +450,8 @@ class Prowlarr:
                     continue
                 try:
                     release = self._to_release(row, privacy)
+                    if not release.title.strip():
+                        raise ValueError("Search result has no title")
                 except (ValueError, TypeError, AttributeError, OverflowError, KeyError):
                     malformed = True
                     continue

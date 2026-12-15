@@ -317,6 +317,17 @@ def test_prowlarr_malformed_category_preserves_other_results(games, other, monke
     assert (result.successful_queries, result.failed_queries) == (1, 1)
 
 
+@pytest.mark.parametrize("row", [{}, {"title": ""}, {"title": "   "}])
+def test_prowlarr_empty_release_is_incomplete_coverage(monkeypatch, row):
+    from romarr.indexers import SEARCH_CATEGORIES
+    client = Prowlarr(ProwlarrConfig(base_url="http://fixture.invalid", api_key="fixture"))
+    monkeypatch.setattr(client, "_private_ids", lambda: {})
+    monkeypatch.setattr(client, "_search_rows", lambda _term, categories, _limit:
+                        [row] if categories == SEARCH_CATEGORIES else [])
+    result = client.search("Fixture")
+    assert result == [] and (result.successful_queries, result.failed_queries) == (1, 1)
+
+
 def test_prowlarr_keeps_valid_rows_from_a_partially_malformed_category(monkeypatch):
     from romarr.indexers import OTHER_SEARCH_CATEGORIES
     client = Prowlarr(ProwlarrConfig(base_url="http://fixture.invalid", api_key="fixture"))
