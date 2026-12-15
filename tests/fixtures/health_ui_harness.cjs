@@ -629,17 +629,24 @@ async function main(){
   });
 
   await test('rate limited retry preserves the original attempt ID',async()=>{
+    const now=Date.now()/1000,storage=new Map(),old={instance:'a'.repeat(32),sequence:8},fresh={instance:'b'.repeat(32),sequence:1};
+    const before={...base,backup:{exists:false,observed_timestamp:now-5,backup_order:old}};
     let n=0;
-    const f=fixture({reports:[base,base],repair:()=>++n===1?{}:n===2?{httpStatus:429,error:'rate limited'}:{ok:true,message:'Saved',backup_saved_at:Date.now()/1000}});
+    const f=fixture({storage,reports:[before,before],repair:()=>++n===1?{}:{httpStatus:429,error:'rate limited'}});
     await f.render();
     await f.buttons.get('header:create-backup').onclick();
     await f.click('health-recheck');
     await f.buttons.get('header:create-backup').onclick();
     assert(f.get('health-backup-result').textContent.includes('HTTP 429'));
-    await f.buttons.get('header:create-backup').onclick();
-    const ids=f.calls.filter(c=>c.url.endsWith('/health/fix')).map(c=>c.body.request_id);
-    assert.equal(ids.length,3);assert(ids.every(id=>id===ids[0]));
-    assert(f.get('health-backup-result').textContent.includes('Backup Saved'));
+    const original=f.calls.filter(c=>c.url.endsWith('/health/fix')).map(c=>c.body.request_id);
+    assert.equal(original.length,2);assert(original.every(id=>id===original[0]));
+    const reload=fixture({storage,reports:[before],repair:{ok:true,message:'Saved',backup_published_at:now,
+      backup_saved_at:now,backup_age_seconds:0,backup_order:fresh}});
+    await reload.render();await reload.buttons.get('header:create-backup').onclick();
+    const retried=reload.calls.find(c=>c.url.endsWith('/health/fix')).body.request_id;
+    assert.equal(retried,original[0]);assert(!reload.calls.some(c=>c.url.endsWith('/health/attempt')));
+    assert(reload.get('health-backup-result').textContent.includes('Backup Saved'));
+    assert(!reload.get('health-backup-result').textContent.includes('Backup Previously Saved'));
   });
   await test('advanced backup timeout clears only after a successful recheck',async()=>{
     const held=deferred(),f=fixture({reports:[base,new Error('offline'),base],repair:held.promise,shortDeadline:true});
@@ -802,7 +809,7 @@ async function main(){
       if(!complete)assert(!f.get('doctor-out').innerHTML.includes('Possible duplicate savings'));
     }
   });
-  assert.equal(passed,process.argv[2]?1:45,'unknown or missing test case');
+  assert.equal(passed,process.argv[2]?1:46,'unknown or missing test case');
   console.log(passed+' passed');
 }
 main().catch(e=>{console.error(e);process.exitCode=1;});

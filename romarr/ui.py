@@ -15028,7 +15028,7 @@ RENDER.health=async()=>{
       // server-issued attempt ID even when that outcome arrives as HTTP 409.
       if((body?.unknown_outcome===true||body?.request_expired===true)&&options?.method==='POST')
         return {body:null,detail:explain(body,response.status),unknown:true,terminalUnknown:true};
-      if(!response.ok)return {body:url==='/api/v1/doctor/scan'&&body&&typeof body==='object'?body:null,detail:explain(body,response.status),backupHint:body?.needs_backup===true?explain(body):'',busy:body?.busy===true,definitive:response.status===409&&body?.ok===false&&!body?.busy,unknown:options?.method==='POST'&&response.status>=500};
+      if(!response.ok)return {body:url==='/api/v1/doctor/scan'&&body&&typeof body==='object'?body:null,detail:explain(body,response.status),backupHint:body?.needs_backup===true?explain(body):'',busy:body?.busy===true,definitive:response.status===409&&body?.ok===false&&!body?.busy,preDispatch:options?.method==='POST'&&(response.status===429||response.status===401||response.status===403||body?.busy===true),unknown:options?.method==='POST'&&response.status>=500};
       if(!body||typeof body!=='object'||Array.isArray(body))return {body:null,detail:t('Invalid server response.'),unknown:options?.method==='POST'};
       return {body,detail:'',definitive:typeof body.ok==='boolean'};
     }catch(_){return {body:null,unknown:options?.method==='POST',detail:t(controller.signal.aborted?(options?.method==='POST'?'The action timed out. Its outcome is unknown. Check again before retrying.':'The request timed out. Try again.'):'The server could not be reached.')};}
@@ -15153,7 +15153,7 @@ RENDER.health=async()=>{
   const validBackupOrder=value=>value&&typeof value.instance==='string'&&/^[0-9a-f]{32}$/.test(value.instance)&&
     Number.isSafeInteger(value.sequence)&&value.sequence>0;
   const restoreRepairState=()=>{
-    const state={ordinary:newLane(),backup:newLane(),lastBackup:null,lastBackupServer:null,lastBackupGeneration:0,backupObservation:null,backupObservationOrder:null,backupObservationGeneration:0,lastBackupOrder:null,attempts:new Map(),terminalAttempts:new Set()};
+    const state={ordinary:newLane(),backup:newLane(),lastBackup:null,lastBackupServer:null,lastBackupGeneration:0,backupObservation:null,backupObservationOrder:null,backupObservationGeneration:0,lastBackupOrder:null,attempts:new Map(),dispatchedAttempts:new Set(),terminalAttempts:new Set()};
     try{
       const saved=JSON.parse(sessionStorage.getItem(repairStorageSlot)||'null');
       if(!saved||!Array.isArray(saved.attempts))return state;
@@ -15162,6 +15162,7 @@ RENDER.health=async()=>{
           typeof entry[1]!=='string'||!/^[0-9a-f]{32}$/.test(entry[1]))continue;
         const [fixId,requestId]=entry;
         state.attempts.set(fixId,requestId);
+        if(Array.isArray(saved.dispatched)&&saved.dispatched.includes(fixId))state.dispatchedAttempts.add(fixId);
         if(Array.isArray(saved.terminal)&&saved.terminal.includes(fixId))state.terminalAttempts.add(fixId);
         const lane=fixId==='create-backup'?state.backup:state.ordinary;
         if(lane===state.backup)lane.feedbackTarget='health-backup-result';
@@ -15178,7 +15179,7 @@ RENDER.health=async()=>{
     try{
       if(!repairState.attempts.size)sessionStorage.removeItem(repairStorageSlot);
       else sessionStorage.setItem(repairStorageSlot,JSON.stringify({
-        attempts:[...repairState.attempts],terminal:[...repairState.terminalAttempts],
+        attempts:[...repairState.attempts],dispatched:[...repairState.dispatchedAttempts],terminal:[...repairState.terminalAttempts],
         backupObservation:repairState.backupObservation,backupObservationOrder:repairState.backupObservationOrder
       }));
       return true;
@@ -15218,11 +15219,20 @@ RENDER.health=async()=>{
   };
   if(typeof window.setInterval==='function')backupAgeTimer=window.setInterval(updateBackupAge,30000);
   const supportBtn=$('#health-support-download'),supportResult=$('#health-support-result');
+  const nativeSupport=typeof navigator!=='undefined'&&/\bROMarr-Android\b/.test(navigator.userAgent||'');
+  window.romarrNativeSupportDownloadComplete=(state,message)=>{
+    if(!current())return;
+    supportBusy=false;supportBtn.disabled=false;
+    if(state==='saved')paint(supportResult,'current','Support Bundle Saved');
+    else if(state==='cancelled')paint(supportResult,'info','Support Bundle Download Cancelled');
+    else paint(supportResult,'failed','Support Bundle Failed',message||t('The download could not be completed.'));
+  };
   supportBtn.onclick=async()=>{
     if(supportBusy||!current())return;
     supportBusy=true;supportBtn.disabled=true;paint(supportResult,'checking','Preparing…');
     const controller=new AbortController();
     const timeout=setTimeout(()=>controller.abort(),120000);
+    let nativePending=false;
     try{
       const response=await fetch('/api/v1/health/support-bundle',{signal:controller.signal});
       if(!current())return;
@@ -15239,12 +15249,19 @@ RENDER.health=async()=>{
       if(!blob.size){paint(supportResult,'failed','Support Bundle Failed',t('The server returned an empty file.'));return;}
       // Only accept the filename shape returned by the support-bundle endpoint.
       const name=(response.headers.get('content-disposition')||'').match(/romarr-support-\d{8}-\d{6}\.zip/i)?.[0]||'romarr-support.zip';
-      const url=URL.createObjectURL(blob),a=document.createElement('a');
+      const a=document.createElement('a');
+      if(nativeSupport){
+        nativePending=true;
+        a.href='/api/v1/health/support-bundle';a.download=name;document.body.append(a);a.click();a.remove();
+        paint(supportResult,'checking','Choose where to save the ZIP.');
+        return;
+      }
+      const url=URL.createObjectURL(blob);
       a.href=url;a.download=name;document.body.append(a);a.click();a.remove();
       setTimeout(()=>URL.revokeObjectURL(url),1000);
       paint(supportResult,'current','Support Bundle Ready');
     }catch(_){if(current())paint(supportResult,'failed','Support Bundle Failed',t(controller.signal.aborted?'The download timed out. Try again.':'The download could not be completed.'));}
-    finally{clearTimeout(timeout);if(current()){supportBusy=false;supportBtn.disabled=false;}}
+    finally{clearTimeout(timeout);if(current()&&!nativePending){supportBusy=false;supportBtn.disabled=false;}}
   };
   const fixButtons=()=>Array.from(document.querySelectorAll('#page [data-fix]'));
   const syncControls=()=>{
@@ -15301,9 +15318,10 @@ RENDER.health=async()=>{
         if(!window.confirm('The previous repair outcome is unknown. Check its effects before starting a new attempt. Start a new attempt?'))return;
         repairState.terminalAttempts.delete(fixId);
         repairState.attempts.delete(fixId);
+        repairState.dispatchedAttempts.delete(fixId);
         saveRepairState();
       }
-      const freshAttempt=!repairState.attempts.has(fixId);
+      const freshAttempt=!repairState.dispatchedAttempts.has(fixId);
       const backupOrderAtDispatch=backupServerOrder;
       lane.lastResult=null;
       if(lane===ordinary)actionResult.textContent='';
@@ -15323,12 +15341,14 @@ RENDER.health=async()=>{
         // Without session storage a lost reply cannot be recovered after reload.
         if(!saveRepairState()&&!window.confirm(t('This browser cannot save the repair ID. If the reply is lost, check the result before retrying. Continue?')))
           return {body:{ok:false},detail:t('Action cancelled.'),definitive:false};
+        repairState.dispatchedAttempts.add(fixId);
+        saveRepairState();
         return request('/api/v1/health/fix',{method:'POST',
           headers:{'content-type':'application/json'},
           body:JSON.stringify({id:fixId,confirm:destructive,request_id:requestId})});
       })();
       lane.pending=pending;lane.generation++;syncControls();
-      const {body:res,detail,unknown,terminalUnknown,backupHint,busy,definitive}=await pending;
+      const {body:res,detail,unknown,terminalUnknown,backupHint,busy,definitive,preDispatch}=await pending;
       const unconfirmed=unknown||Boolean(res&&typeof res.ok!=='boolean');
       const ok=res?.ok===true;
       lane.pending=null;lane.generation++;
@@ -15337,8 +15357,9 @@ RENDER.health=async()=>{
       // A pre-dispatch refusal (for example HTTP 429) says nothing about an
       // earlier uncertain attempt. Only a definitive endpoint result clears it.
       if(terminalUnknown)repairState.terminalAttempts.add(fixId);
+      if(preDispatch)repairState.dispatchedAttempts.delete(fixId);
       if(definitive&&!lane.needsReport&&!lane.serverPending){
-        repairState.attempts.delete(fixId);repairState.terminalAttempts.delete(fixId);
+        repairState.attempts.delete(fixId);repairState.dispatchedAttempts.delete(fixId);repairState.terminalAttempts.delete(fixId);
       }
       saveRepairState();
       lane.lastResult={res,detail:unconfirmed?(detail||t('Invalid server response. Check again before retrying.')):detail,unconfirmed,needsReport:unconfirmed,backupHint,busy,fixId,freshAttempt,backupOrderAtDispatch};

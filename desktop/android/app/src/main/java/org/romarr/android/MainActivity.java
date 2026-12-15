@@ -31,6 +31,10 @@ public final class MainActivity extends androidx.activity.ComponentActivity {
  private boolean signingIn;
  private AlertDialog signInPrompt;
  private LanServerDiscovery lanDiscovery;
+ private static final int SUPPORT_DOCUMENT_REQUEST=12;
+ private static final long SUPPORT_MAX_BYTES=64L*1024L*1024L;
+ private volatile String pendingSupportUrl="",pendingSupportOrigin="",pendingSupportUserAgent="";
+ private volatile int pendingSupportGeneration;
  private final java.util.concurrent.ExecutorService worker = java.util.concurrent.Executors.newSingleThreadExecutor();
  @Override public void onCreate(Bundle saved) {
   super.onCreate(saved);
@@ -75,6 +79,9 @@ public final class MainActivity extends androidx.activity.ComponentActivity {
   web.getSettings().setJavaScriptEnabled(true); web.getSettings().setDomStorageEnabled(true);
   web.getSettings().setAllowFileAccess(false); web.getSettings().setAllowContentAccess(false);
   web.getSettings().setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
+  web.getSettings().setUserAgentString(web.getSettings().getUserAgentString()+" ROMarr-Android");
+  web.setDownloadListener((url,userAgent,contentDisposition,mimeType,contentLength) ->
+    beginSupportDownload(url,userAgent,contentDisposition,mimeType,contentLength));
   web.setWebViewClient(navigationClient = new WebViewClient() {
    @Override public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest r) {
     return navigateRequest(r);
@@ -358,6 +365,18 @@ public final class MainActivity extends androidx.activity.ComponentActivity {
  }
  @Override protected void onActivityResult(int request,int result,Intent data) {
   super.onActivityResult(request,result,data);
+  if(request==SUPPORT_DOCUMENT_REQUEST) {
+   String url=pendingSupportUrl,profile=pendingSupportOrigin,agent=pendingSupportUserAgent;
+   String cookie=profile.isEmpty()?null:CookieManager.getInstance().getCookie(profile);
+   int generation=pendingSupportGeneration;
+   pendingSupportUrl=pendingSupportOrigin=pendingSupportUserAgent="";
+   if(result!=RESULT_OK || data==null || data.getData()==null) {
+    supportDownloadResult("cancelled","Download cancelled.");return;
+   }
+   Uri target=data.getData();
+   worker.execute(() -> saveSupportBundle(url,profile,agent,cookie,generation,target));
+   return;
+  }
   if (dialogs!=null && dialogs.onActivityResult(request,result,data)) return;
   if ((request!=10 && request!=11) || result!=RESULT_OK || data==null || data.getData()==null) return;
   Uri uri=data.getData();
@@ -391,6 +410,70 @@ public final class MainActivity extends androidx.activity.ComponentActivity {
     runOnUiThread(() -> { if (!destroyed) new AlertDialog.Builder(this).setTitle("Open in compatible emulator")
       .setItems(paths,(d,n) -> launch(paths[n])).setNegativeButton("Cancel",null).show(); });
    } catch (Exception e) { runOnUiThread(() -> message("Could not list local library.")); }
+  });
+ }
+ private void beginSupportDownload(String url,String userAgent,String contentDisposition,String mimeType,long contentLength) {
+  if(destroyed || !sameOrigin(url,origin) || !"/api/v1/health/support-bundle".equals(Uri.parse(url).getPath())
+      || (mimeType!=null && !mimeType.toLowerCase(java.util.Locale.ROOT).startsWith("application/zip"))
+      || contentLength>SUPPORT_MAX_BYTES) {
+   supportDownloadResult("failed","The support bundle download was refused.");return;
+  }
+  java.util.regex.Matcher match=java.util.regex.Pattern.compile("romarr-support-\\d{8}-\\d{6}\\.zip",java.util.regex.Pattern.CASE_INSENSITIVE)
+    .matcher(contentDisposition==null?"":contentDisposition);
+  String name=match.find()?match.group():"romarr-support.zip";
+  pendingSupportUrl=url;pendingSupportOrigin=origin;pendingSupportUserAgent=userAgent==null?"":userAgent;
+  pendingSupportGeneration=navigationGeneration;
+  Intent save=new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+    .setType("application/zip").putExtra(Intent.EXTRA_TITLE,name);
+  try {startActivityForResult(save,SUPPORT_DOCUMENT_REQUEST);}
+  catch(ActivityNotFoundException e) {
+   pendingSupportUrl=pendingSupportOrigin=pendingSupportUserAgent="";
+   supportDownloadResult("failed","No document provider is available to save the ZIP.");
+  }
+ }
+ private void saveSupportBundle(String url,String profile,String userAgent,String cookie,int generation,Uri target) {
+  try {
+   if(destroyed || url.isEmpty() || profile.isEmpty() || generation!=navigationGeneration
+       || !profile.equals(origin) || !sameOrigin(url,profile)
+       || !"/api/v1/health/support-bundle".equals(Uri.parse(url).getPath())) throw new IOException();
+   java.net.HttpURLConnection connection=(java.net.HttpURLConnection)new java.net.URL(url).openConnection();
+   try {
+    connection.setInstanceFollowRedirects(false);connection.setConnectTimeout(15000);connection.setReadTimeout(120000);
+    if(cookie!=null&&!cookie.isEmpty())connection.setRequestProperty("Cookie",cookie);
+    if(userAgent!=null&&!userAgent.isEmpty())connection.setRequestProperty("User-Agent",userAgent);
+    if(connection.getResponseCode()!=200)throw new IOException();
+    String type=connection.getContentType();
+    long declared=connection.getContentLengthLong();
+    if(type==null || !type.toLowerCase(java.util.Locale.ROOT).startsWith("application/zip")
+        || declared==0 || declared>SUPPORT_MAX_BYTES)throw new IOException();
+    try(InputStream raw=connection.getInputStream();BufferedInputStream in=new BufferedInputStream(raw);
+        OutputStream out=getContentResolver().openOutputStream(target,"w")) {
+     if(out==null)throw new IOException();
+     byte[] signature=new byte[4];int read=0;
+     while(read<signature.length) {int count=in.read(signature,read,signature.length-read);if(count<0)break;read+=count;}
+     boolean zip=read==4&&signature[0]=='P'&&signature[1]=='K'&&
+       ((signature[2]==3&&signature[3]==4)||(signature[2]==5&&signature[3]==6)||(signature[2]==7&&signature[3]==8));
+     if(!zip)throw new IOException();
+     out.write(signature);long total=4;byte[] buffer=new byte[65536];int count;
+     while((count=in.read(buffer))!=-1) {
+      total+=count;if(total>SUPPORT_MAX_BYTES)throw new IOException();
+      out.write(buffer,0,count);
+     }
+     if(total<4)throw new IOException();
+    }
+   } finally {connection.disconnect();}
+   supportDownloadResult("saved","Support bundle saved.");
+  } catch(Exception error) {
+   try {getContentResolver().delete(target,null,null);}catch(Exception ignored){}
+   supportDownloadResult("failed","The ZIP could not be saved. Try again.");
+  }
+ }
+ private void supportDownloadResult(String state,String detail) {
+  runOnUiThread(() -> {
+   if(destroyed)return;
+   String script="window.romarrNativeSupportDownloadComplete&&window.romarrNativeSupportDownloadComplete("+
+     org.json.JSONObject.quote(state)+","+org.json.JSONObject.quote(detail)+");";
+   web.evaluateJavascript(script,null);
   });
  }
  private void launch(String path) {
