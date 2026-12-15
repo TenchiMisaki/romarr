@@ -1321,3 +1321,25 @@ def test_report_marks_outstanding_repair(service):
     finally:
         health_fixes._fix_guard.release()
     assert health.build_report(service)["repair_pending"] is False
+
+
+def test_mdm_remote_client_does_not_require_local_executable(service, monkeypatch, tmp_path):
+    from romarr import mdm
+    remote = mdm.MdmTorrentClient(mdm.MdmTorrentConfig(
+        mode="remote", remote_url="https://mdm.example:8463",
+        cli_path="unused-remote-path", data_dir=str(tmp_path)))
+    service.clients = [remote]
+    calls = []
+
+    def availability(path, **kwargs):
+        calls.append(path)
+        return {"available": False, "reason": "Executable not installed"}
+
+    monkeypatch.setattr(mdm, "availability", availability)
+    assert "capability:mdm" not in ids(health.build_report(service))
+    assert not calls
+    local = mdm.MdmDirectClient(mdm.MdmDirectConfig(
+        cli_path="local-path", data_dir=str(tmp_path), save_path=str(tmp_path)))
+    service.clients.append(local)
+    assert "capability:mdm" in ids(health.build_report(service))
+    assert calls == ["local-path"]

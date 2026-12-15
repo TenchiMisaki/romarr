@@ -118,6 +118,17 @@ def _indexer_probes(service) -> dict:
     return results
 
 
+def _mdm_local_capability(service, clients) -> dict:
+    from . import mdm
+    # Each CLI client may have a different configured binary.
+    for client in clients:
+        info = mdm.availability(getattr(client, "_cli_path", ""),
+                                data_dir=getattr(client, "_data_dir", "") or service.store.path.parent)
+        if not info.get("available"):
+            return {**info, "configured": True}
+    return {"configured": True, "available": True}
+
+
 def _stalled_probe(service) -> list[str]:
     """Titles of grabs past the stall timeout that no client says is alive.
 
@@ -188,8 +199,14 @@ def run_probes(service, deadline: float = PROBE_DEADLINE_SECONDS) -> dict:
     clients = getattr(service, "clients", []) or []
     if any(getattr(c, "protocol", "") == "browser" for c in clients):
         jobs["browser"] = service.browser_capability
-    if any(type(c).__name__ in {"MdmTorrentClient", "MdmDirectClient"} for c in clients):
-        jobs["mdm"] = service.mdm_capability
+    # Remote-mode MDM uses its API, not a local executable. Its transport
+    # health is already checked through download_clients().
+    local_mdm = [c for c in clients
+                 if type(c).__name__ in {"MdmTorrentClient", "MdmDirectClient"}
+                 and getattr(c, "_mode", "cli") != "remote"
+                 and getattr(c, "configured", False)]
+    if local_mdm:
+        jobs["mdm"] = lambda: _mdm_local_capability(service, local_mdm)
     jobs["backup"] = lambda: _backup_state(service)
     end = time.monotonic() + max(0.0, deadline)
 
