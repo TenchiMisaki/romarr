@@ -371,7 +371,13 @@ class Prowlarr:
         query = urlencode({k: v for k, v in params.items() if v is not None}, doseq=True)
         return f"{base}/api/v1/{path.lstrip('/')}" + (f"?{query}" if query else "")
 
-    def _private_ids(self) -> dict[int, bool]:
+    def _remaining_timeout(self, deadline: float | None) -> float:
+        remaining = self._config.timeout if deadline is None else deadline - time.monotonic()
+        if remaining <= 0:
+            raise requests.Timeout("Prowlarr search deadline expired")
+        return remaining
+
+    def _private_ids(self, *, deadline: float | None = None) -> dict[int, bool]:
         """Which of Prowlarr's indexers are private trackers, by id.
 
         Search results do not say. `privacy` is a property of the indexer, and
@@ -382,7 +388,15 @@ class Prowlarr:
         treats results as public for this search and leaves the cache cold
         so the next search can retry.
         """
-        with self._privacy_lock:
+        if self._privacy is not None:
+            return self._privacy
+        try:
+            remaining = self._remaining_timeout(deadline)
+        except requests.Timeout:
+            return {}
+        if not self._privacy_lock.acquire(timeout=remaining):
+            return {}
+        try:
             if self._privacy is not None:
                 return self._privacy
             privacy: dict[int, bool] = {}
@@ -390,7 +404,7 @@ class Prowlarr:
                 url = f"{self._config.base_url.rstrip('/')}/api/v1/indexer"
                 response = self._requests.get(self._session,
                     url, headers={"X-Api-Key": self._config.api_key},
-                    timeout=self._config.timeout)
+                    timeout=self._remaining_timeout(deadline))
                 response.raise_for_status()
                 for row in response.json():
                     if isinstance(row, dict) and row.get("id") is not None:
@@ -401,6 +415,8 @@ class Prowlarr:
                 return {}
             self._privacy = privacy
             return privacy
+        finally:
+            self._privacy_lock.release()
 
     def search(self, term: str, *, limit: int = 100) -> list[Release]:
         """Search every configured indexer for a game.
@@ -417,9 +433,12 @@ class Prowlarr:
         # limits requests per indexer: the Other query then hit the 60s
         # timeout and its results were lost, for little time saved (82s
         # against 93s on a 54-indexer install). In sequence each takes ~30s.
+        # One shared wall-clock budget for all requests. A Game-category
+        # timeout must not start another full timeout for Other or privacy.
+        deadline = time.monotonic() + self._config.timeout
         failed = 0
         try:
-            rows = self._search_rows(term, SEARCH_CATEGORIES, limit)
+            rows = self._search_rows(term, SEARCH_CATEGORIES, limit, deadline=deadline)
         except IndexerBackoff:
             raise
         except _InvalidSearchResponse:
@@ -434,12 +453,12 @@ class Prowlarr:
             rows = []
             failed += 1
         try:
-            other = self._search_rows(term, OTHER_SEARCH_CATEGORIES, limit)
+            other = self._search_rows(term, OTHER_SEARCH_CATEGORIES, limit, deadline=deadline)
         except Exception as err:  # noqa: BLE001 - best effort; never costs the game results
             log.warning("prowlarr Other-category search failed: %s", err.__class__.__name__)
             other = []
             failed += 1
-        privacy = self._private_ids() if rows or other else {}
+        privacy = self._private_ids(deadline=deadline) if rows or other else {}
         # Decode independently before deduplication: a malformed row in one
         # category must not discard usable releases from either category.
         def decode(category_rows):
@@ -470,13 +489,13 @@ class Prowlarr:
         return SearchResults(converted, successful_queries=successful,
                              failed_queries=failed)
 
-    def _search_rows(self, term: str, categories, limit: int) -> list:
+    def _search_rows(self, term: str, categories, limit: int, *, deadline: float | None = None) -> list:
         indexer_ids = list(self._config.indexer_ids) if self._config.indexer_ids else None
         url = self._url("search", query=term, categories=list(categories),
                         indexerIds=indexer_ids, type="search", limit=limit)
         response = self._requests.get(self._session,
             url, headers={"X-Api-Key": self._config.api_key},
-            timeout=self._config.timeout,
+            timeout=self._remaining_timeout(deadline),
         )
         response.raise_for_status()
         try:

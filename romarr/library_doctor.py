@@ -106,10 +106,18 @@ def _doctor_dedup_key(fname: str) -> str:
     return f"{bt}#" + "#".join(extra_tags)
 
 
+def _descriptor_stamp(info):
+    if not stat.S_ISREG(info.st_mode) or getattr(info, "st_file_attributes", 0) & 0x400:
+        raise OSError("Not a regular non-linked disc descriptor")
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+
 def _read_descriptor(path: Path, *, strict: bool = False) -> str:
     # Enforce the byte limit on the opened stream, not just a prior stat:
     # a descriptor may grow or be replaced between inspection and read.
-    flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
+    expected = _descriptor_stamp(path.lstat())
+    flags = (os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
+             | getattr(os, "O_NOFOLLOW", 0))
     fd = os.open(path, flags)
     try:
         source = os.fdopen(fd, "rb")
@@ -117,9 +125,12 @@ def _read_descriptor(path: Path, *, strict: bool = False) -> str:
         os.close(fd)
         raise
     with source:
-        if not stat.S_ISREG(os.fstat(source.fileno()).st_mode):
-            raise OSError("Not a regular disc descriptor")
+        if _descriptor_stamp(os.fstat(source.fileno())) != expected:
+            raise OSError("Descriptor changed before read")
         raw = source.read(MAX_DESCRIPTOR_BYTES + 1)
+        if (_descriptor_stamp(os.fstat(source.fileno())) != expected or
+                _descriptor_stamp(path.lstat()) != expected):
+            raise OSError("Descriptor changed during read")
     if len(raw) > MAX_DESCRIPTOR_BYTES:
         raise OverflowError("Descriptor coverage limit reached")
     return raw.decode("utf-8-sig", errors="strict" if strict else "replace")
@@ -405,9 +416,17 @@ def scan_library_health(root: Path, *, max_files: int | None = None,
             folder = Path(dirpath) / name
             if folder in excluded:
                 dirnames.remove(name)
-            elif folder.is_symlink():
-                dirnames.remove(name)
-                coverage_error(folder, OSError("Linked directory not followed"), directory=True)
+            else:
+                try:
+                    info = folder.lstat()
+                    linked = stat.S_ISLNK(info.st_mode) or getattr(info, "st_file_attributes", 0) & 0x400
+                except OSError as exc:
+                    dirnames.remove(name)
+                    coverage_error(folder, exc, directory=True)
+                    continue
+                if linked:
+                    dirnames.remove(name)
+                    coverage_error(folder, OSError("Linked directory not followed"), directory=True)
         cur_dir = Path(dirpath)
         rel_dir = cur_dir.relative_to(base)
         platform = rel_dir.parts[0].lower() if rel_dir.parts else "root"
@@ -421,22 +440,22 @@ def scan_library_health(root: Path, *, max_files: int | None = None,
         cue_results: dict[str, tuple[int, list[str], bool]] = {}
         cue_examples = 0
         unreadable: set[str] = set()
-        empty_descriptors: set[str] = set()
+        descriptor_stamps: dict[str, tuple] = {}
         for fname in batch:
             parser = parsers.get(Path(fname).suffix.lower())
             if parser is None:
                 continue
             try:
                 descriptor = cur_dir / fname
-                descriptor_stat = descriptor.stat()
-                if not stat.S_ISREG(descriptor_stat.st_mode):
-                    raise OSError("Not a regular disc descriptor")
+                descriptor_stat = descriptor.lstat()
+                descriptor_stamps[fname] = _descriptor_stamp(descriptor_stat)
                 if descriptor_stat.st_size == 0:
-                    empty_descriptors.add(fname)
                     continue  # An empty descriptor owns no tracks.
                 if descriptor_stat.st_size > MAX_DESCRIPTOR_BYTES or track_budget[0] <= 0:
                     raise OverflowError("Descriptor coverage limit reached")
                 refs = parser(descriptor, strict=True)
+                if _descriptor_stamp(descriptor.lstat()) != descriptor_stamps[fname]:
+                    raise OSError("Descriptor changed during scan")
                 if len(refs) > track_budget[0]:
                     track_budget[0] = 0
                     raise OverflowError("Descriptor coverage limit reached")
@@ -482,8 +501,12 @@ def scan_library_health(root: Path, *, max_files: int | None = None,
                 skipped_files += 1
                 continue
             try:
-                st = fpath.stat()
+                st = fpath.lstat() if fname in descriptor_stamps else fpath.stat()
+                if fname in descriptor_stamps and _descriptor_stamp(st) != descriptor_stamps[fname]:
+                    raise OSError("Descriptor changed during scan")
             except OSError as exc:
+                if fname in descriptor_stamps:
+                    duplicate_coverage_complete = False
                 skipped_files += 1
                 coverage_error(fpath, exc)
                 continue
@@ -492,10 +515,6 @@ def scan_library_health(root: Path, *, max_files: int | None = None,
                 coverage_error(fpath, OSError("Not a regular file"))
                 continue
             size = int(st.st_size)
-            if fname in empty_descriptors and size != 0:
-                skipped_files += 1
-                coverage_error(fpath, OSError("Descriptor changed during scan"))
-                continue
             files_checked += 1
             total_bytes += size
             rel = str(fpath.relative_to(base))

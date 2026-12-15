@@ -695,6 +695,31 @@ async function main(){
     assert.notEqual(repairs[1].body.request_id,first);
     assert.equal(f.calls.filter(c=>c.url.endsWith('/health/attempt')).length,2);
   });
+  await test('unknown repair ID survives temporarily missing finding',async()=>{
+    const issue={...base,findings:[finding({fixes:[action('retry-task:FailedDownloads')]})]};
+    let n=0;
+    const f=fixture({reports:[issue,base,issue],repair:()=>++n===1?{}:{ok:true,message:'Done'}});
+    await f.render();
+    await f.buttons.get('findings:retry-task:FailedDownloads').onclick();
+    const original=f.calls.find(c=>c.body?.id==='retry-task:FailedDownloads').body.request_id;
+    await f.click('health-recheck');await f.click('health-recheck');
+    await f.buttons.get('findings:retry-task:FailedDownloads').onclick();
+    assert.equal(f.calls.filter(c=>c.body?.id==='retry-task:FailedDownloads').at(-1).body.request_id,original);
+    assert.equal(f.calls.filter(c=>c.url.endsWith('/health/attempt')).length,1);
+  });
+  await test('repair failure visible after another lane redraws findings',async()=>{
+    const held=deferred();
+    const issue={...base,findings:[finding({id:'task',fixes:[action('retry-task:ImportCompleted')]}),finding({id:'connection',fixes:[action('retest-client:one')]})]};
+    const f=fixture({reports:[issue,issue],repair:id=>id==='retest-client:one'?held.promise:{ok:true,message:'Task done'}});
+    await f.render();
+    const old=f.buttons.get('findings:retest-client:one');
+    const p=old.onclick();
+    await f.buttons.get('findings:retry-task:ImportCompleted').onclick();
+    const current=f.buttons.get('findings:retest-client:one');
+    assert.notEqual(old,current);
+    held.resolve({ok:false,message:'Connection still unavailable'});await p;
+    assert(current.result.textContent.includes('Connection still unavailable'));
+  });
   await test('overlapping report keeps the in-flight repair request ID',async()=>{
     const storage=new Map(),held=deferred();
     const issue={...base,findings:[finding({fixes:[action('retry-task:FailedDownloads')]})]};

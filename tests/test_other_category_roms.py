@@ -81,10 +81,10 @@ def test_a_failed_other_search_keeps_the_game_results(monkeypatch):
     client = Prowlarr(ProwlarrConfig(base_url="http://p:9696", api_key="k"), session)
     real = client._search_rows
 
-    def flaky(term, cats, limit):
+    def flaky(term, cats, limit, **kwargs):
         if cats == indexers.OTHER_SEARCH_CATEGORIES:
             raise indexers.requests.ConnectionError("boom")
-        return real(term, cats, limit)
+        return real(term, cats, limit, **kwargs)
 
     monkeypatch.setattr(client, "_search_rows", flaky)
     assert [r.title for r in client.search("Chrono Trigger")] == ["Chrono Trigger (USA) [SNES]"]

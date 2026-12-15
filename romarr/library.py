@@ -1644,6 +1644,81 @@ def only_releasing_files(folder: Path) -> bool:
     return staging_residue_kind(folder) == "release"
 
 
+def _same_stage(info, identity):
+    return (stat.S_ISDIR(info.st_mode) and not getattr(info, "st_file_attributes", 0) & 0x400
+            and (info.st_dev, info.st_ino) == identity)
+
+
+def _clear_verified_stage(folder: Path, identity: tuple[int, int]) -> bool:
+    """Only recursively delete children of the verified, pinned staging directory."""
+    def clear_entries(directory, *, fd=None):
+        with os.scandir(directory) as entries:
+            for entry in entries:
+                try:
+                    path = entry.name if fd is not None else Path(entry.path)
+                    info = entry.stat(follow_symlinks=False)
+                    if stat.S_ISDIR(info.st_mode) and not getattr(info, "st_file_attributes", 0) & 0x400:
+                        if fd is None:
+                            shutil.rmtree(path, ignore_errors=True)
+                        else:
+                            shutil.rmtree(path, dir_fd=fd, ignore_errors=True)
+                    elif stat.S_ISDIR(info.st_mode):
+                        # Windows directory reparse points are removed as links.
+                        os.rmdir(path)
+                    elif fd is None:
+                        os.unlink(path)
+                    else:
+                        os.unlink(path, dir_fd=fd)
+                except OSError:
+                    # A releasing filesystem object may remain for the next retry.
+                    continue
+
+    try:
+        if _SCANDIR_FD_SUPPORTED and shutil.rmtree.avoids_symlink_attacks:
+            fd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            try:
+                if not _same_stage(os.fstat(fd), identity):
+                    return False
+                clear_entries(fd, fd=fd)
+            finally:
+                os.close(fd)
+        elif os.name == "nt":
+            # The native directory handle does not share DELETE access. Hold
+            # the parent and directory through the child cleanup, and check
+            # their identity before using the bound pathname.
+            import ctypes
+            from ctypes import wintypes
+            from .file_reports import _windows_handle, _windows_verify_binding
+            close = ctypes.WinDLL("kernel32", use_last_error=True).CloseHandle
+            close.argtypes = [wintypes.HANDLE]
+            parent = _windows_handle(folder.parent, True)
+            try:
+                stage = _windows_handle(folder, True, parent)
+                try:
+                    _windows_verify_binding(folder.parent, parent)
+                    _windows_verify_binding(folder, stage)
+                    if not _same_stage(folder.lstat(), identity):
+                        return False
+                    clear_entries(folder)
+                finally:
+                    close(stage)
+            finally:
+                close(parent)
+        else:
+            # Recursive cleanup of an unpinned path is never safe.
+            return False
+        # Only remove an empty directory after the recursive operation. If a
+        # writer replaced the path, do not remove any of its contents.
+        if not _same_stage(folder.lstat(), identity):
+            return False
+        folder.rmdir()
+        return True
+    except FileNotFoundError:
+        return not folder.exists()
+    except (OSError, ValueError):
+        return False
+
+
 def remove_staging(folder: Path, *, attempts: int = 5, delay: float = 0.2,
                    expected_identity: tuple[int, int] | None = None) -> bool:
     """Remove an import's staging folder without ever raising.
@@ -1664,12 +1739,13 @@ def remove_staging(folder: Path, *, attempts: int = 5, delay: float = 0.2,
                 return True
             except OSError:
                 return False
-            if (not stat.S_ISDIR(current.st_mode) or
-                    (current.st_dev, current.st_ino) != expected_identity or
-                    junction):
+            if not _same_stage(current, expected_identity) or junction:
                 log.warning("Import staging directory changed; leaving replacement untouched")
                 return False
-        shutil.rmtree(folder, ignore_errors=True)
+            if _clear_verified_stage(folder, expected_identity):
+                return True
+        else:
+            shutil.rmtree(folder, ignore_errors=True)
         if not folder.exists():
             return True
         if attempt + 1 < attempts:

@@ -15309,9 +15309,10 @@ RENDER.health=async()=>{
     for(const btn of fixButtons())btn.onclick=async()=>{
       const lane=laneFor(btn);
       if(!current()||blocked(lane))return;
-      const out=lane===backup
+      const feedback=button=>lane===backup
         ?(btn.dataset.feedbackTarget==='health-backup-result'?$('#health-backup-result'):inlineBackupResult)
-        :(btn.parentElement?.querySelector('.fix-result')||btn.parentElement?.parentElement?.querySelector('.fix-result'))||actionResult;
+        :(button?.parentElement?.querySelector('.fix-result')||button?.parentElement?.parentElement?.querySelector('.fix-result'))||actionResult;
+      let out=feedback(btn);
       const destructive=btn.dataset.destructive==='1';
       if(destructive&&!window.confirm((btn.dataset.confirm||'Run this repair?')
           +'\n\nIt cannot be undone automatically and needs a settings backup '
@@ -15363,7 +15364,7 @@ RENDER.health=async()=>{
       // A pre-dispatch refusal (for example HTTP 429) says nothing about an
       // earlier uncertain attempt. Only a definitive endpoint result clears it.
       if(terminalUnknown)repairState.terminalAttempts.add(fixId);
-      if(preDispatch)repairState.dispatchedAttempts.delete(fixId);
+      if(preDispatch&&freshAttempt)repairState.dispatchedAttempts.delete(fixId);
       if(definitive&&!lane.needsReport&&!lane.serverPending){
         repairState.attempts.delete(fixId);repairState.dispatchedAttempts.delete(fixId);repairState.terminalAttempts.delete(fixId);
       }
@@ -15378,6 +15379,9 @@ RENDER.health=async()=>{
         repairState.lastBackupGeneration=lane.generation;
       }
       if(!current())return;
+      // Another independent repair can redraw the findings during this POST.
+      // Resolve the feedback target again instead of writing to a detached row.
+      out=feedback(fixButtons().find(button=>button.dataset.fix===fixId));
       if(unconfirmed){
         out.textContent='';
         showRepairResult(lane===backup?out:actionResult,lane.lastResult);
@@ -15469,14 +15473,14 @@ RENDER.health=async()=>{
         lane.needsReport=false;
         lane.serverPending=Boolean(pending);
       }
-      // Once a fresh report says a finding is gone and no repair is still
-      // running, its retained request ID must not replay if that finding recurs.
+      // Only retire an unused ID. A lost or unconfirmed POST may still arrive
+      // after a report temporarily omits its finding; preserve replay identity.
       {
         const offered=new Set(r.findings.flatMap(f=>
           Array.isArray(f.fixes)?f.fixes.map(fix=>fix.id):[]));
         let retired=false;
         for(const fixId of [...repairState.attempts.keys()]){
-          if(fixId==='create-backup'||offered.has(fixId))continue;
+          if(fixId==='create-backup'||offered.has(fixId)||repairState.dispatchedAttempts.has(fixId)||repairState.terminalAttempts.has(fixId))continue;
           const lane=laneForId(fixId);
           const observedGeneration=lane===connection?connectionGeneration:ordinaryGeneration;
           // A report that overlaps this attempt cannot retire its replay ID.

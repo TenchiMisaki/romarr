@@ -743,6 +743,44 @@ def test_doctor_does_not_scan_disabled_saved_roots(tmp_path):
     assert "no enabled" in result["error"]
 
 
+def test_linked_descriptor_never_reads_external_contents(tmp_path):
+    from romarr import library_doctor
+    root = tmp_path / "library"
+    root.mkdir()
+    outside = tmp_path / "outside.cue"
+    outside.write_text('FILE "outside-secret.bin" BINARY\n')
+    linked = root / "linked.cue"
+    try:
+        linked.symlink_to(outside)
+    except OSError:
+        pytest.skip("symbolic link creation unavailable")
+    result = scan_library_health(root)
+    assert not result["duplicate_detection_complete"]
+    assert result["files_skipped"] == 1
+    assert not result["broken_cues"]
+    assert library_doctor.audit_disc_ownership(root) == (set(), False)
+
+
+def test_modified_cue_invalidates_duplicate_estimates(tmp_path, monkeypatch):
+    from romarr import library_doctor
+    cue = tmp_path / "Game.cue"
+    cue.write_text('FILE "Game.bin" BINARY\n')
+    for filename in ("Game.bin", "Game (USA).bin", "Game (Japan).bin"):
+        (tmp_path / filename).write_bytes(b"data")
+    original = library_doctor._DiscTrackLookup.resolve
+
+    def modify(self, descriptor, reference):
+        track = original(self, descriptor, reference)
+        if descriptor == cue:
+            cue.write_text('FILE "Game (USA).bin" BINARY\n')
+        return track
+
+    monkeypatch.setattr(library_doctor._DiscTrackLookup, "resolve", modify)
+    result = scan_library_health(tmp_path)
+    assert not result["duplicate_detection_complete"]
+    assert result["summary"]["duplicate_reclaimable_bytes"] == 0
+
+
 def test_descriptor_fdopen_failure_closes_raw_descriptor(tmp_path, monkeypatch):
     import os
     from romarr import library_doctor

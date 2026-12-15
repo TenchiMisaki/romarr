@@ -282,12 +282,12 @@ def test_nonempty_unusable_rss_is_not_success():
 def test_prowlarr_partial_query_coverage(monkeypatch):
     from romarr.indexers import OTHER_SEARCH_CATEGORIES
     client = Prowlarr(ProwlarrConfig(base_url="http://fixture.invalid", api_key="fixture"))
-    def rows(term, categories, limit):
+    def rows(term, categories, limit, **kwargs):
         if categories == OTHER_SEARCH_CATEGORIES:
             raise OSError("Fixture Other outage")
         return []
     monkeypatch.setattr(client, "_search_rows", rows)
-    def unexpected_privacy_lookup():
+    def unexpected_privacy_lookup(**kwargs):
         pytest.fail("No release rows require privacy classification")
     monkeypatch.setattr(client, "_private_ids", unexpected_privacy_lookup)
     result = client.search("Fixture")
@@ -310,7 +310,7 @@ def test_prowlarr_malformed_category_preserves_other_results(games, other, monke
                     return super().json()
             return Response(body)
     client = Prowlarr(ProwlarrConfig(base_url="http://fixture.invalid", api_key="fixture"), Session())
-    monkeypatch.setattr(client, "_private_ids", lambda: {})
+    monkeypatch.setattr(client, "_private_ids", lambda **kwargs: {})
     result = client.search("Fixture")
     assert len(result) == 1
     assert result[0].title.startswith("valid ")
@@ -321,8 +321,8 @@ def test_prowlarr_malformed_category_preserves_other_results(games, other, monke
 def test_prowlarr_empty_release_is_incomplete_coverage(monkeypatch, row):
     from romarr.indexers import SEARCH_CATEGORIES
     client = Prowlarr(ProwlarrConfig(base_url="http://fixture.invalid", api_key="fixture"))
-    monkeypatch.setattr(client, "_private_ids", lambda: {})
-    monkeypatch.setattr(client, "_search_rows", lambda _term, categories, _limit:
+    monkeypatch.setattr(client, "_private_ids", lambda **kwargs: {})
+    monkeypatch.setattr(client, "_search_rows", lambda _term, categories, _limit, **kwargs:
                         [row] if categories == SEARCH_CATEGORIES else [])
     result = client.search("Fixture")
     assert result == [] and (result.successful_queries, result.failed_queries) == (1, 1)
@@ -331,8 +331,8 @@ def test_prowlarr_empty_release_is_incomplete_coverage(monkeypatch, row):
 def test_prowlarr_keeps_valid_rows_from_a_partially_malformed_category(monkeypatch):
     from romarr.indexers import OTHER_SEARCH_CATEGORIES
     client = Prowlarr(ProwlarrConfig(base_url="http://fixture.invalid", api_key="fixture"))
-    monkeypatch.setattr(client, "_private_ids", lambda: {})
-    monkeypatch.setattr(client, "_search_rows", lambda _term, categories, _limit: [
+    monkeypatch.setattr(client, "_private_ids", lambda **kwargs: {})
+    monkeypatch.setattr(client, "_search_rows", lambda _term, categories, _limit, **kwargs: [
         {"title": "valid Other"}, {"title": "corrupt", "size": "unknown"}, None
     ] if categories == OTHER_SEARCH_CATEGORIES else [{"title": "valid Games"}])
     result = client.search("Fixture")
@@ -343,9 +343,9 @@ def test_prowlarr_keeps_valid_rows_from_a_partially_malformed_category(monkeypat
 def test_prowlarr_counts_preserved_rows_when_the_other_query_fails(monkeypatch):
     from romarr.indexers import OTHER_SEARCH_CATEGORIES
     client = Prowlarr(ProwlarrConfig(base_url="http://fixture.invalid", api_key="fixture"))
-    monkeypatch.setattr(client, "_private_ids", lambda: {})
+    monkeypatch.setattr(client, "_private_ids", lambda **kwargs: {})
 
-    def rows(_term, categories, _limit):
+    def rows(_term, categories, _limit, **kwargs):
         if categories == OTHER_SEARCH_CATEGORIES:
             raise OSError("fixture Other outage")
         return [{"title": "valid Games"}, {"title": "corrupt", "size": "unknown"}]
@@ -362,7 +362,7 @@ def test_prowlarr_game_transport_failure_preserves_other_results(monkeypatch, fa
     from romarr.indexers import SEARCH_CATEGORIES, OTHER_SEARCH_CATEGORIES
     client = Prowlarr(ProwlarrConfig(base_url="http://fixture.invalid", api_key="fixture"))
     calls = []
-    def rows(term, categories, limit):
+    def rows(term, categories, limit, **kwargs):
         calls.append(categories)
         if categories == SEARCH_CATEGORIES:
             if failure == "timeout":
@@ -372,8 +372,38 @@ def test_prowlarr_game_transport_failure_preserves_other_results(monkeypatch, fa
             raise requests.HTTPError(response=response)
         return [{"title": "valid Other"}]
     monkeypatch.setattr(client, "_search_rows", rows)
-    monkeypatch.setattr(client, "_private_ids", lambda: {})
+    monkeypatch.setattr(client, "_private_ids", lambda **kwargs: {})
     result = client.search("Fixture")
     assert calls == [SEARCH_CATEGORIES, OTHER_SEARCH_CATEGORIES]
     assert [release.title for release in result] == ["valid Other"]
     assert (result.successful_queries, result.failed_queries) == (1, 1)
+
+
+@pytest.mark.parametrize("game_elapsed", [15, 60])
+def test_prowlarr_uses_one_deadline_across_categories_and_privacy(monkeypatch, game_elapsed):
+    from romarr import indexers
+    import requests
+    now = [100.0]
+    monkeypatch.setattr(indexers.time, "monotonic", lambda: now[0])
+    calls = []
+
+    class Session:
+        def get(self, url, **kwargs):
+            calls.append((url, kwargs["timeout"]))
+            if len(calls) == 1:
+                now[0] += game_elapsed
+                raise requests.Timeout()
+            if "/search" in url:
+                now[0] += 5
+                return _FakeResponse([{"title": "Other release"}])
+            return _FakeResponse([])
+
+    client = Prowlarr(ProwlarrConfig(base_url="http://fixture.invalid", api_key="fixture"), Session())
+    result = client.search("Fixture")
+    if game_elapsed == 60:
+        assert len(calls) == 1
+        assert not result and result.successful_queries == 0 and result.failed_queries == 2
+    else:
+        assert [timeout for _, timeout in calls] == [60, 45, 40]
+        assert [release.title for release in result] == ["Other release"]
+        assert (result.successful_queries, result.failed_queries) == (1, 1)

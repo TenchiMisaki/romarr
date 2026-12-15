@@ -45,6 +45,8 @@ pytestmark = pytest.mark.skipif(shutil.which("node") is None, reason="node is no
     "unknown and credential findings preserve meaning and escape contents",
     "rate limited retry preserves the original attempt ID",
     "resolved finding retires its retained repair ID before recurrence",
+    "unknown repair ID survives temporarily missing finding",
+    "repair failure visible after another lane redraws findings",
     "overlapping report keeps the in-flight repair request ID",
     "advanced backup timeout clears only after a successful recheck",
     "another tab repair activity does not display an unknown outcome",
