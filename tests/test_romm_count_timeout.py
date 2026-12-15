@@ -71,7 +71,9 @@ class EndRefresh(Exception):
 
 def refresh_once(backend, library_max=100):
     """Run the real background loop once, without threads or configuration."""
+    import threading
     service = ROMarr.__new__(ROMarr)
+    service._library_snapshot_lock = threading.Lock()
     service.game_libraries = [({"name": "RomM"}, backend)]
     service._library_cache = (None, 0, "")
     service._library_scan = {}
@@ -79,7 +81,7 @@ def refresh_once(backend, library_max=100):
     service.LIBRARY_MAX = library_max
     published = []
 
-    def publish(shelf, error, *, partial):
+    def publish(shelf, error, *, partial, generation=None):
         published.append((list(shelf), error, partial))
         service._library_cache = (list(shelf), 1, error)
 

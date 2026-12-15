@@ -217,7 +217,7 @@ async function main(){
   await test('Doctor distinguishes file cap from access problems',async()=>{
     const f=fixture({doctor:{ok:true,total_files:2,files_checked:2,health_score:100,summary:{},partial:true,truncated:true,roots:[{path:'/missing',ok:false,error:'PermissionError'}]}});
     await f.render();await f.click('run-library-doctor');const html=f.get('doctor-out').innerHTML;
-    assert(html.includes('Increase the scan limit to check more files.'));
+    assert(html.includes('Increase the scan limit (ROMARR_DOCTOR_MAX_FILES) to check more files.'));
     assert(html.includes('Some files or folders could not be checked.'));
   });
   await test('uncertain repair reuses attempt ID after a fresh report',async()=>{
@@ -232,7 +232,7 @@ async function main(){
   });
   await test('refused backup during navigation does not restore old timestamp',async()=>{
     const held=deferred();let requests=0;
-    const f=fixture({reports:[base,base],repair:()=>++requests===1?{ok:true,message:'Saved'}:held.promise});
+    const f=fixture({reports:[base,base],repair:()=>++requests===1?{ok:true,message:'Saved',backup_saved_at:Date.now()/1000}:held.promise});
     await f.render();await f.buttons.get('header:create-backup').onclick();
     const p=f.buttons.get('header:create-backup').onclick();
     f.ctx.pageVersion=2;await f.render();
@@ -276,7 +276,7 @@ async function main(){
     const f=fixture({reports:[{...base,findings:[finding({fixes:[action('create-backup')]})]}],repair:d.promise,clock:true});
     await f.render();const top=f.buttons.get('header:create-backup'),other=f.buttons.get('findings:create-backup');
     const pending=top.onclick();assert(top.disabled&&other.disabled);
-    await other.onclick();d.resolve({ok:true,message:'Settings backup created. Original key required.',backup:'backup.json',encrypted:true});await pending;
+    await other.onclick();d.resolve({ok:true,message:'Settings backup created. Original key required.',backup:'backup.json',backup_saved_at:Date.now()/1000,encrypted:true});await pending;
     assert.equal(f.get('health-backup-age').textContent,'Just now');
     assert.equal(f.get('health-backup-row-age').textContent,'Just now');
     assert(f.get('health-backup-result').textContent.includes('Backup Saved'));
@@ -462,7 +462,60 @@ async function main(){
     await f.render();const markup=f.get('health-findings').innerHTML;
     for(const value of ['Indexer &lt;X&gt;','Authentication Failed','Credentials refused','Check your key','Unfamiliar issue','Preserve explanation','Preserve action'])assert(markup.includes(value),value);
   });
-  assert.equal(passed,process.argv[2]?1:29,'unknown or missing test case');
+
+  await test('rate limited retry preserves the original attempt ID',async()=>{
+    let n=0;
+    const f=fixture({reports:[base,base],repair:()=>++n===1?{}:n===2?{httpStatus:429,error:'rate limited'}:{ok:true,message:'Saved',backup_saved_at:Date.now()/1000}});
+    await f.render();
+    await f.buttons.get('header:create-backup').onclick();
+    await f.click('health-recheck');
+    await f.buttons.get('header:create-backup').onclick();
+    assert(f.get('health-backup-result').textContent.includes('HTTP 429'));
+    await f.buttons.get('header:create-backup').onclick();
+    const ids=f.calls.filter(c=>c.url.endsWith('/health/fix')).map(c=>c.body.request_id);
+    assert.equal(ids.length,3);assert(ids.every(id=>id===ids[0]));
+    assert(f.get('health-backup-result').textContent.includes('Backup Saved'));
+  });
+  await test('advanced backup timeout clears only after a successful recheck',async()=>{
+    const held=deferred(),f=fixture({reports:[base,new Error('offline'),base],repair:held.promise,shortDeadline:true});
+    await f.render();await f.buttons.get('header:create-backup').onclick();
+    assert(f.get('health-backup-result').textContent.includes('Check again before retrying'));
+    await f.click('health-recheck');
+    assert(f.get('health-backup-result').textContent.includes('Check again before retrying'));
+    await f.click('health-recheck');
+    assert(f.get('health-backup-result').textContent.includes('Unknown'));
+    assert(!f.get('health-backup-result').textContent.includes('Check again before retrying'));
+    assert(!f.get('health-inline-backup-result').textContent.includes('Unknown'));
+  });
+  await test('another tab repair activity does not display an unknown outcome',async()=>{
+    const issue={...base,findings:[finding({fixes:[action('retry-task:FailedDownloads')]})]};
+    const f=fixture({reports:[{...issue,nonbackup_repair_pending:true,backup_pending:true},issue]});
+    await f.render();
+    assert(f.buttons.get('header:create-backup').disabled);
+    assert(f.buttons.get('findings:retry-task:FailedDownloads').disabled);
+    await f.click('health-recheck');
+    assert(!f.buttons.get('header:create-backup').disabled);
+    assert(!f.buttons.get('findings:retry-task:FailedDownloads').disabled);
+    for(const id of ['health-action-result','health-backup-result','health-inline-backup-result'])assert(!f.get(id).textContent.includes('Unknown'));
+  });
+  await test('replayed backup uses the saved timestamp',async()=>{
+    const saved=Date.now()/1000-600,held=deferred();
+    const f=fixture({reports:[base,{...base,backup:{exists:true,age_seconds:600}}],repair:held.promise,clock:true});
+    await f.render();
+    const pending=f.buttons.get('header:create-backup').onclick();
+    f.ctx.pageVersion=2;await f.render();
+    held.resolve({ok:true,message:'Saved',backup_saved_at:saved});await pending;
+    assert.equal(f.get('health-backup-age').textContent,'10 min ago');
+    assert.equal(f.get('health-backup-row-age').textContent,'10 min ago');
+  });
+  await test('partial duplicate counts are scoped to scanned folders',async()=>{
+    for(const [complete,count,label,value] of [[false,0,'Duplicate Groups','Unavailable'],[false,1,'Duplicate Groups (scanned)','1'],[true,1,'Duplicate Groups','1']]){
+      const f=fixture({doctor:{ok:true,total_files:2,files_checked:2,health_score:100,duplicate_detection_complete:complete,partial:!complete,summary:{duplicate_groups:count}}});
+      await f.render();await f.click('run-library-doctor');
+      assert(f.get('doctor-out').innerHTML.includes('>'+value+'</b><span>'+label+'</span>'));
+    }
+  });
+  assert.equal(passed,process.argv[2]?1:34,'unknown or missing test case');
   console.log(passed+' passed');
 }
 main().catch(e=>{console.error(e);process.exitCode=1;});

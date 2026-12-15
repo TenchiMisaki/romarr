@@ -1297,6 +1297,7 @@ class ROMarr:
 
         self._seed_from_env(e)
         self.reload_clients()
+        self._library_snapshot_lock = threading.Lock()
         self.reload_libraries()
 
         # The library count is refreshed off the request path entirely.
@@ -1317,7 +1318,6 @@ class ROMarr:
         # that waits its turn is a page that never paints. Fetched here,
         # retried until it lands, then served from memory.
         self._library_scan: dict = {}
-        self._library_snapshot_lock = threading.Lock()
         self._library_cache: tuple[list | None, float, str] = (None, 0.0, "")
         self._count_thread = threading.Thread(target=self._refresh_counts, daemon=True)
         self._count_thread.start()
@@ -1537,13 +1537,18 @@ class ROMarr:
         # getattr: tests build bare services with __new__ and drive this loop.
         closed = getattr(self, "_closed", None)
         while closed is None or not closed.is_set():
-            if not self.game_libraries:
+            with self._library_snapshot_lock:
+                libraries = tuple(self.game_libraries)
+                generation = getattr(self, "_library_generation", 0)
+            if not libraries:
                 # Nothing configured. The shelf stays unknown rather than
                 # becoming an empty list, because "no library is set up" and
                 # "your library has no games in it" are different answers and
                 # only one of them is actionable.
-                cached, at, _ = self._library_cache
-                self._library_cache = (cached, at, "no library configured")
+                with self._library_snapshot_lock:
+                    if generation == getattr(self, "_library_generation", 0):
+                        cached, at, _ = self._library_cache
+                        self._library_cache = (cached, at, "no library configured")
                 self._wait(self.COUNT_TTL)
                 continue
 
@@ -1582,7 +1587,7 @@ class ROMarr:
             # the walk runs, and a person looking for a platform the walk
             # has not reached concludes it is unsupported.
             server_platforms: dict[str, int] = {}
-            for _cfg, backend in self.game_libraries:
+            for _cfg, backend in libraries:
                 lister = getattr(backend, "platforms", None)
                 if not callable(lister):
                     continue
@@ -1598,10 +1603,12 @@ class ROMarr:
                                 getattr(backend, "name", backend),
                                 err.__class__.__name__)
             if server_platforms:
-                self._server_platforms = [
-                    {"platform": name, "count": count}
-                    for name, count in sorted(server_platforms.items(),
-                                              key=lambda kv: (-kv[1], kv[0]))]
+                with self._library_snapshot_lock:
+                    if generation == getattr(self, "_library_generation", 0):
+                        self._server_platforms = [
+                            {"platform": name, "count": count}
+                            for name, count in sorted(server_platforms.items(),
+                                                      key=lambda kv: (-kv[1], kv[0]))]
             # Per library, so the Libraries page can say which one is unhappy
             # and why. A joined string was enough for a log line and no use to
             # a row that has to render one server's state.
@@ -1609,9 +1616,8 @@ class ROMarr:
             # Every library is read, and one failing does not lose the others.
             # A single unreachable server used to be indistinguishable from an
             # empty shelf; now it is one named row that did not answer.
-            multiple = len(self.game_libraries) > 1
-            generation = getattr(self, "_library_generation", 0)
-            for cfg, backend in self.game_libraries:
+            multiple = len(libraries) > 1
+            for cfg, backend in libraries:
                 label = cfg.get("name") or getattr(backend, "name", "library")
                 library_id = str(cfg.get("id") or "")
                 reason_key = library_id or label
@@ -1750,7 +1756,9 @@ class ROMarr:
                 self._publish_if_current(generation, shelf, "; ".join(failures),
                                          partial=not ok or self._library_scan["limit_reached"])
                 complete = ok and not self._library_scan["limit_reached"]
-                self._library_fingerprint_seen = fingerprint if complete else None
+                with self._library_snapshot_lock:
+                    if generation == getattr(self, "_library_generation", 0):
+                        self._library_fingerprint_seen = fingerprint if complete else None
                 log.info("library refreshed: %d games across %d librar%s "
                          "(%s on disk, %s catalogued elsewhere)",
                          len(shelf), len(self.game_libraries),
@@ -1760,8 +1768,10 @@ class ROMarr:
             else:
                 # Keep whatever was last fetched; a transient failure should
                 # not empty a shelf that was working a minute ago.
-                cached, at, _ = self._library_cache
-                self._library_cache = (cached, at, "; ".join(failures))
+                with self._library_snapshot_lock:
+                    if generation == getattr(self, "_library_generation", 0):
+                        cached, at, _ = self._library_cache
+                        self._library_cache = (cached, at, "; ".join(failures))
 
             delay = self.COUNT_TTL if ok else min(delay * 2, 300)
             self._wait(delay)
@@ -2070,8 +2080,6 @@ class ROMarr:
             backend = build_library_from_config(build_cfg)
             if backend is not None:
                 built.append((cfg, backend))
-        self.game_libraries = built
-        self._prune_portal_sessions()
 
         # Keep the single-library attributes pointed at the default, so the
         # status page, the health check and anything else reading them keep
@@ -2079,7 +2087,6 @@ class ROMarr:
         # The cached error describes a configuration that no longer exists, so
         # it must not outlive it -- and the refresh is woken rather than left to
         # finish its interval.
-        cached = getattr(self, "_library_cache", None)
         # Rows from a server that is no longer configured must not answer for
         # its replacement: RomM game ids are only unique per server.
         identity = tuple((str(cfg.get("romarr_id") or cfg.get("id") or cfg.get("name") or ""),
@@ -2087,15 +2094,21 @@ class ROMarr:
                           str(cfg.get("name") or ""),
                           tuple(sorted(self.platform_folders(cfg).items())))
                          for cfg, _backend in built)
-        if getattr(self, "_library_identity", identity) != identity:
-            # Refresh passes already reading the old server check this before publishing.
-            self._library_generation = getattr(self, "_library_generation", 0) + 1
-        if cached is not None:
-            if getattr(self, "_library_identity", identity) != identity:
-                self._library_cache = (None, 0.0, "")
-            else:
-                self._library_cache = (cached[0], cached[1], "")
-        self._library_identity = identity
+        with self._library_snapshot_lock:
+            cached = getattr(self, "_library_cache", None)
+            changed = getattr(self, "_library_identity", identity) != identity
+            self.game_libraries = built
+            if changed:
+                self._library_generation = getattr(self, "_library_generation", 0) + 1
+                self._library_partial = True
+                self._server_platforms = []
+                self._library_platforms = []
+                self._library_facets = {}
+                self._library_sources = {}
+            if cached is not None:
+                self._library_cache = (None, 0.0, "") if changed else (cached[0], cached[1], "")
+            self._library_identity = identity
+        self._prune_portal_sessions()
         if getattr(self, "_refresh_now", None) is not None:
             self._refresh_now.set()
 
@@ -9040,20 +9053,20 @@ class ROMarr:
     def _publish_if_current(self, generation: int, shelf: list, error: str, *,
                             partial: bool) -> None:
         """Publish a refresh pass only if the library configuration is unchanged."""
-        if generation != getattr(self, "_library_generation", 0):
-            log.info("library refresh finished for a configuration that has since changed; not published")
-            return
-        cached, at, _ = self._library_cache
-        if partial and cached is not None and not getattr(self, "_library_partial", True):
-            # Keep the completed catalogue readable while another pass is
-            # traversing its sources, or when the new pass ends incomplete.
-            if error:
-                self._library_cache = (cached, at, error)
-            return
-        self._publish_library(shelf, error, partial=partial)
+        with self._library_snapshot_lock:
+            if generation != getattr(self, "_library_generation", 0):
+                log.info("library refresh finished for a configuration that has since changed; not published")
+                return
+            cached, at, _ = self._library_cache
+            if partial and cached is not None and not getattr(self, "_library_partial", True):
+                # Keep the completed catalogue readable during an incomplete refresh.
+                if error:
+                    self._library_cache = (cached, at, error)
+                return
+        self._publish_library(shelf, error, partial=partial, generation=generation)
 
     def _publish_library(self, shelf: list, error: str, *,
-                         partial: bool) -> None:
+                         partial: bool, generation: int | None = None) -> None:
         """Swap the served library snapshot, sorted the way a shelf reads.
 
         Platform first, then title, the way RomM and every folder frontend
@@ -9063,6 +9076,10 @@ class ROMarr:
         """
         from collections import Counter
 
+        with self._library_snapshot_lock:
+            if generation is None:
+                generation = getattr(self, "_library_generation", 0)
+            authoritative = getattr(self, "_server_platforms", None)
         snapshot = sorted(shelf, key=lambda g: (str(g.platform).lower(),
                                                 str(g.name).lower()))
         platforms = Counter(str(g.platform) or "unknown" for g in snapshot)
@@ -9086,17 +9103,16 @@ class ROMarr:
         # second, where the cached one grows a platform at a time and hides
         # everything the walk has not reached yet. `cached` rides along so
         # the UI can show how much of each platform is browsable now.
-        authoritative = getattr(self, "_server_platforms", None)
         if authoritative:
             have = {p["platform"]: p for p in cached_platforms}
-            self._library_platforms = [
+            library_platforms = [
                 {**row,
                  "cached": have.get(row["platform"], {}).get("count", 0),
                  "on_disk": have.get(row["platform"], {}).get("on_disk", 0),
                  "catalogued": have.get(row["platform"], {}).get("catalogued", 0)}
                 for row in authoritative]
         else:
-            self._library_platforms = [{**p, "cached": p["count"]}
+            library_platforms = [{**p, "cached": p["count"]}
                                        for p in cached_platforms]
 
         # Every other axis worth cutting a 166k-game shelf on, counted once
@@ -9130,7 +9146,7 @@ class ROMarr:
             {"value": name, "count": count}
             for name, count in sorted(counter.items(),
                                       key=lambda kv: (-kv[1], kv[0]))[:limit]]
-        self._library_facets = {
+        library_facets = {
             "genres": rank(genres, 40),
             "regions": rank(regions, 20),
             "franchises": rank(franchises, 40),
@@ -9153,9 +9169,13 @@ class ROMarr:
         # Kept separately from the facet: the facet is a filter menu and gets
         # truncated, where this is a headline the Library and Stats pages both
         # read and must always be complete.
-        self._library_sources = dict(
-            Counter(g.provenance or "local" for g in snapshot))
+        library_sources = dict(Counter(g.provenance or "local" for g in snapshot))
         with self._library_snapshot_lock:
+            if generation != getattr(self, "_library_generation", 0):
+                return
+            self._library_platforms = library_platforms
+            self._library_facets = library_facets
+            self._library_sources = library_sources
             self._library_partial = partial
             self._library_cache = (snapshot, time.monotonic(), error)
 

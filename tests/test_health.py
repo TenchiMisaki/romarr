@@ -1469,3 +1469,15 @@ def test_http_delayed_duplicate_repair_replays_the_same_attempt(served, monkeypa
     assert _call(url + "/api/v1/health/fix", method="POST",
                  body={**body, "request_id": "b" * 32}, key=KEY)[0] == 200
     assert len(calls) == 2
+
+def test_backup_replay_retains_saved_file_timestamp(service):
+    Path(service.store.path).write_text('{"example": 1}')
+    requests = health_fixes.HealthFixRequests()
+    request_id = "a" * 32
+    first = requests.run(service, "create-backup", request_id=request_id)
+    assert first["ok"]
+    saved = health_fixes.backup_dir(service) / first["backup"]
+    assert first["backup_saved_at"] == saved.stat().st_mtime
+    replay = requests.run(service, "create-backup", request_id=request_id)
+    assert replay == first
+    assert list(health_fixes.backup_dir(service).glob("romarr-*.json.bak")) == [saved]

@@ -38,6 +38,11 @@ pytestmark = pytest.mark.skipif(shutil.which("node") is None, reason="node is no
     "rejected action retains HTTP detail",
     "finding status and optional context preserve actionability",
     "unknown and credential findings preserve meaning and escape contents",
+    "rate limited retry preserves the original attempt ID",
+    "advanced backup timeout clears only after a successful recheck",
+    "another tab repair activity does not display an unknown outcome",
+    "replayed backup uses the saved timestamp",
+    "partial duplicate counts are scoped to scanned folders",
 ])
 def test_health_renderer_behaviour(case):
     """Run one controlled report, repair, scan or navigation regression."""

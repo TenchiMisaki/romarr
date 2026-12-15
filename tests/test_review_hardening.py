@@ -176,3 +176,30 @@ def test_a_huge_global_pax_header_is_refused(tmp_path):
     path.write_bytes(buf.getvalue())
     with pytest.raises(ValueError, match="record limit"):
         TarSource(path)
+
+def test_snapshot_computed_during_library_reconfiguration_is_not_published(tmp_path, monkeypatch):
+    from romarr.app import ROMarr
+    from romarr.libraries import Game
+
+    monkeypatch.setattr(ROMarr, "_refresh_counts", lambda self: None)
+    svc = ROMarr({"ROMARR_DATA": str(tmp_path / "romarr.json")})
+    row = svc.store.put_item("libraries", {"type": "romm", "name": "RomM", "url": "http://romm-a.invalid"})
+    svc.reload_libraries()
+    generation = svc._library_generation
+    tally = svc._player_tally
+
+    def change_while_computing(snapshot):
+        svc.store.put_item("libraries", dict(row, url="http://romm-b.invalid"))
+        svc.reload_libraries()
+        return tally(snapshot)
+
+    monkeypatch.setattr(svc, "_player_tally", change_while_computing)
+    svc._publish_if_current(generation, [Game(id="a", name="Old", platform="snes")], "", partial=False)
+    assert svc._library_cache[0] is None
+    assert svc._library_partial
+    assert not svc._library_platforms and not svc._library_facets and not svc._library_sources
+    monkeypatch.setattr(svc, "_player_tally", tally)
+    new = [Game(id="b", name="New", platform="snes")]
+    svc._publish_if_current(svc._library_generation, new, "", partial=False)
+    assert svc._library_cache[0] == new
+    assert not svc._library_partial

@@ -14963,9 +14963,9 @@ RENDER.health=async()=>{
     try{
       const response=await fetch(url,{...options,signal:controller.signal});
       const body=await response.json().catch(error=>{if(controller.signal.aborted)throw error;return null;});
-      if(!response.ok)return {body:null,detail:explain(body,response.status),backupHint:body?.needs_backup===true?explain(body):'',busy:body?.busy===true,unknown:options?.method==='POST'&&response.status>=500};
+      if(!response.ok)return {body:null,detail:explain(body,response.status),backupHint:body?.needs_backup===true?explain(body):'',busy:body?.busy===true,definitive:response.status===409&&body?.ok===false&&!body?.busy,unknown:options?.method==='POST'&&response.status>=500};
       if(!body||typeof body!=='object'||Array.isArray(body))return {body:null,detail:t('Invalid server response.'),unknown:options?.method==='POST'};
-      return {body,detail:''};
+      return {body,detail:'',definitive:typeof body.ok==='boolean'};
     }catch(_){return {body:null,unknown:options?.method==='POST',detail:t(controller.signal.aborted?(options?.method==='POST'?'The action timed out. Its outcome is unknown. Check again before retrying.':'The request timed out. Try again.'):'The server could not be reached.')};}
     finally{clearTimeout(timeout);}
   };
@@ -15083,13 +15083,14 @@ RENDER.health=async()=>{
   const summary=$('#health-summary'),findings=$('#health-findings'),reportFeedback=$('#health-report-feedback');
   const recheck=$('#health-recheck'),actionResult=$('#health-action-result'),inlineBackupResult=$('#health-inline-backup-result');
   // A route change must not make an outstanding repair available a second time.
-  const newLane=()=>({pending:null,needsReport:false,generation:0});
+  const newLane=()=>({pending:null,needsReport:false,serverPending:false,generation:0,feedbackTarget:null});
   const repairState=RENDER._healthRepairState||(RENDER._healthRepairState={ordinary:newLane(),backup:newLane(),lastBackup:null,attempts:new Map()});
   const {ordinary,backup}=repairState;
   const laneFor=btn=>btn.dataset.fix==='create-backup'?backup:ordinary;
   const fixBusy=()=>Boolean(ordinary.pending||backup.pending);
   let reportBusy=false,supportBusy=false,refreshQueued=false;
-  const blocked=lane=>reportBusy||Boolean(lane.pending)||lane.needsReport||(lane===ordinary&&refreshQueued);
+  const blocked=lane=>reportBusy||Boolean(lane.pending)||lane.needsReport||lane.serverPending||(lane===ordinary&&refreshQueued);
+  const laneFeedback=lane=>lane===ordinary?actionResult:lane.feedbackTarget==='health-backup-result'?$('#health-backup-result'):inlineBackupResult;
   let backupTimestamp=null,backupAgeTimer=null;
   const updateBackupAge=()=>{
     if(!current()){
@@ -15148,7 +15149,7 @@ RENDER.health=async()=>{
           +'\n\nIt cannot be undone automatically and needs a settings backup '
           +'less than a day old.'))return;
       if(lane===ordinary)actionResult.textContent='';
-      else{inlineBackupResult.textContent='';$('#health-backup-result').textContent='';}
+      else{inlineBackupResult.textContent='';$('#health-backup-result').textContent='';lane.feedbackTarget=btn.dataset.feedbackTarget;}
       paint(out,'checking','Working…');
       const fixId=btn.dataset.fix;
       // Reuse the same attempt after an unknown response, even across a route
@@ -15162,13 +15163,19 @@ RENDER.health=async()=>{
         headers:{'content-type':'application/json'},
         body:JSON.stringify({id:fixId,confirm:destructive,request_id:requestId})});
       lane.pending=pending;lane.generation++;syncControls();
-      const {body:res,detail,unknown,backupHint,busy}=await pending;
+      const {body:res,detail,unknown,backupHint,busy,definitive}=await pending;
       const unconfirmed=unknown||Boolean(res&&typeof res.ok!=='boolean');
       const ok=res?.ok===true;
       lane.pending=null;lane.generation++;
-      lane.needsReport=unconfirmed||busy===true||res?.busy===true;
-      if(!lane.needsReport)repairState.attempts.delete(fixId);
-      if(ok&&lane===backup)repairState.lastBackup=Date.now();
+      lane.needsReport=unconfirmed;
+      lane.serverPending=busy===true||res?.busy===true;
+      // A pre-dispatch refusal (for example HTTP 429) says nothing about an
+      // earlier uncertain attempt. Only a definitive endpoint result clears it.
+      if(definitive&&!lane.needsReport&&!lane.serverPending)repairState.attempts.delete(fixId);
+      if(ok&&lane===backup){
+        const saved=res.backup_saved_at;
+        repairState.lastBackup=Number.isFinite(saved)&&saved>=0?saved*1000:null;
+      }
       if(!current())return;
       if(unconfirmed){
         out.textContent='';
@@ -15187,7 +15194,9 @@ RENDER.health=async()=>{
       if(ok&&btn.dataset.fix==='create-backup'){
         // A successful create-backup response means the server wrote a snapshot.
         // Do not re-run the expensive health report just to update its age.
-        backupTimestamp=repairState.lastBackup;updateBackupAge();
+        if(repairState.lastBackup!==null){
+          backupTimestamp=Math.max(backupTimestamp??0,repairState.lastBackup);updateBackupAge();
+        }
       }else if(ok){
         // Preserve feedback if the successful repair removes its finding.
         paint(actionResult,'current',message);
@@ -15227,13 +15236,14 @@ RENDER.health=async()=>{
       const backupAgeText=backupTimestamp!==null?age(Math.max(0,(Date.now()-backupTimestamp)/1000)):b.exists===false?t('None yet'):t('Unknown');
       $('#health-backup-row-age').textContent=backupAgeText;
       // A fresh report is required before repeating a repair with an unknown outcome.
-      for(const [lane,generation,pending,out] of [
-        [ordinary,ordinaryGeneration,r.nonbackup_repair_pending??r.repair_pending,actionResult],
-        [backup,backupGeneration,r.backup_pending,inlineBackupResult]
+      for(const [lane,generation,pending] of [
+        [ordinary,ordinaryGeneration,r.nonbackup_repair_pending??r.repair_pending],
+        [backup,backupGeneration,r.backup_pending]
       ]){
         if(lane.pending||lane.generation!==generation)continue;
-        if(lane.needsReport)paint(out,'warning','Unknown');
-        lane.needsReport=Boolean(pending);
+        if(lane.needsReport)paint(laneFeedback(lane),'warning','Unknown');
+        lane.needsReport=false;
+        lane.serverPending=Boolean(pending);
       }
       // After a fresh successful report, use its authoritative backup status.
       const state={ok:'current',warning:'warning',error:'failed'}[r.status];
@@ -15282,7 +15292,7 @@ RENDER.health=async()=>{
       paint(out,'failed','Library Scan Failed',t('Invalid library scan response.'));return;
     }
     const s=d.summary||{};
-    const truncBanner=d.truncated?`<p class="help warn" style="margin:0 0 8px">Stopped after ${esc(fmt(d.total_files))} files (limit ${esc(fmt(d.max_files||d.total_files))}); this score covers only part of the library. Increase the scan limit to check more files.</p>`:'';
+    const truncBanner=d.truncated?`<p class="help warn" style="margin:0 0 8px">Stopped after ${esc(fmt(d.total_files))} files (limit ${esc(fmt(d.max_files||d.total_files))}); this score covers only part of the library. Increase the scan limit (ROMARR_DOCTOR_MAX_FILES) to check more files.</p>`:'';
     const score=Number(d.health_score);
     const checked=d.files_checked??d.total_files;
     const partial=Boolean(d.partial||d.truncated);
@@ -15343,7 +15353,7 @@ RENDER.health=async()=>{
     <div class="status-metrics doctor-issues">
       ${issue('Broken Cue Sheets',s.broken_cues)}
       ${issue('Empty Files',s.empty_files)}
-      ${d.duplicate_detection_complete===false&&!s.duplicate_groups?metric('Duplicate Groups',t('Unavailable')):issue('Duplicate Groups',s.duplicate_groups)}
+      ${d.duplicate_detection_complete===false?(s.duplicate_groups?issue('Duplicate Groups (scanned)',s.duplicate_groups):metric('Duplicate Groups',t('Unavailable'))):issue('Duplicate Groups',s.duplicate_groups)}
     </div>
     ${s.duplicate_reclaimable_bytes?`<p class="help health-result">Possible duplicate savings: ~${esc(fmtBytes(s.duplicate_reclaimable_bytes))}.</p>`:''}
     ${scannedMeta()}
@@ -15388,11 +15398,11 @@ RENDER.health=async()=>{
   bindFixes();syncControls();
   // A previous route may still own a request. Do not block the other lane
   // while waiting; synchronize controls as soon as that request settles.
-  for(const [lane,out] of [[ordinary,actionResult],[backup,inlineBackupResult]]){
-    if(lane.needsReport)paint(out,'warning','Unknown');
+  for(const lane of [ordinary,backup]){
+    if(lane.needsReport)paint(laneFeedback(lane),'warning','Unknown');
     if(lane.pending)lane.pending.then(({body:res})=>{
       if(!current())return;
-      if(lane.needsReport)paint(out,'warning','Unknown');
+      if(lane.needsReport)paint(laneFeedback(lane),'warning','Unknown');
       syncControls();
       if(lane===ordinary&&res?.ok===true){
         if(reportBusy)refreshQueued=true;
@@ -15400,7 +15410,7 @@ RENDER.health=async()=>{
         syncControls();
       }
       if(lane===backup&&res?.ok===true&&repairState.lastBackup!==null){
-        backupTimestamp=repairState.lastBackup;updateBackupAge();
+        backupTimestamp=Math.max(backupTimestamp??0,repairState.lastBackup);updateBackupAge();
       }
     });
   }

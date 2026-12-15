@@ -91,7 +91,9 @@ class EndRefresh(Exception):
 
 def scan_once(backend):
     """Run the real background loop without threads or user configuration."""
+    import threading
     service = ROMarr.__new__(ROMarr)
+    service._library_snapshot_lock = threading.Lock()
     service.game_libraries = [({"name": "NAS"}, backend)]
     service._library_cache = (None, 0, "")
     service._library_scan = {}
@@ -99,7 +101,7 @@ def scan_once(backend):
     service.LIBRARY_MAX = 100
     published = []
 
-    def publish(shelf, error, *, partial):
+    def publish(shelf, error, *, partial, generation=None):
         """Capture the actual snapshots served while the stream advances."""
         published.append((list(shelf), error, partial))
         service._library_cache = (list(shelf), 1, error)

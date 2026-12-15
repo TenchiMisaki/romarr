@@ -393,7 +393,8 @@ DESCRIPTIONS: dict[str, tuple[str, str]] = {
         "retry a task, back up, clear a provably stale update lock) run at once; "
         "destructive ones need confirm=true and a settings backup under a day old. "
         "An optional 32-character lowercase hexadecimal request_id identifies an attempt; "
-        "repeat the same ID after an uncertain outcome to replay its result for up to one hour on the running server."),
+        "repeat the same ID after an uncertain outcome to replay its result for up to one hour on the running server. "
+        "Successful backups include backup_saved_at (Unix seconds), retained on replay."),
     "/api/v1/health/support-bundle": ("GET", "Download a redacted support bundle (zip): "
         "report, status, settings, tasks, queue and logs with secrets, URL credentials "
         "and personal paths replaced by placeholders."),

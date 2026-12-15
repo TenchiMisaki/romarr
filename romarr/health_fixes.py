@@ -127,6 +127,7 @@ def create_backup(service, _arg: str = "") -> dict:
             out.flush()
             os.fsync(out.fileno())
         os.utime(tmp, None)
+        saved_at = _backup_mtime(Path(tmp))
         os.chmod(tmp, 0o600)
         with _backup_guard:
             os.replace(tmp, target)
@@ -159,7 +160,7 @@ def create_backup(service, _arg: str = "") -> dict:
     note = (" This encrypted snapshot requires the original key, which is not included."
             if encrypted else "")
     return {"ok": True, "message": f"Backup saved as {target.name} in the data folder.{note}{retention_warning}",
-            "backup": target.name, "encrypted": encrypted,
+            "backup": target.name, "backup_saved_at": saved_at, "encrypted": encrypted,
             "contains_encryption_key": False, "retention_warning": bool(retention_warning)}
 
 

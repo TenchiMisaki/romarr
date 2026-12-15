@@ -56,12 +56,14 @@ def run(service, cycles, between=lambda n: None):
 
 
 def make_service(backend):
+    import threading
     service = ROMarr.__new__(ROMarr)
+    service._library_snapshot_lock = threading.Lock()
     service.game_libraries = [({"name": "RomM"}, backend)]
     service._library_cache = (None, 0.0, "")
     service._library_scan = {}
 
-    def publish(shelf, error, *, partial):
+    def publish(shelf, error, *, partial, generation=None):
         service._library_cache = (list(shelf), time.monotonic(), error)
         service._library_partial = partial
 
