@@ -1,0 +1,2171 @@
+<!DOCTYPE html>
+<html lang="en" data-theme-font="system" data-theme-style="flat" data-theme-texture="none" data-theme-pack="sauron" data-theme="dark" data-ui-mode="advanced" data-bg-preset="none" data-bg-active="0" class="sidebar-ready"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>ROMarr Health Preview</title><style>
+*{box-sizing:border-box;margin:0;padding:0}
+
+/* ---- the theme -----------------------------------------------------------
+   One accent, three modes. Every colour below is a token because a mode has to
+   be nothing but a block of overrides -- a literal left anywhere in the sheet
+   is a patch that stays dark when the operator asks for light, and that is how
+   half-themed apps happen.
+
+   Only three tokens are written from script: --accent, and the two that cannot
+   be derived in CSS. A colour the user picked has no guaranteed contrast, and
+   deciding whether it needs black or white on top of it, or how far to walk it
+   before it is legible as link text, is luminance maths CSS has no way to do.
+   Everything else here is derived with color-mix so a new accent costs one
+   custom-property write rather than a stylesheet. */
+/* Forgiving :is() keeps the original theme usable without :has() support. */
+:is(:root,
+html:not(.sidebar-ready):has(#fallback-mode-dark:checked)){
+  color-scheme:dark;
+  --bg:#12141a; --surface:#1a1d25; --surface-2:#212734; --surface-3:#2b3240;
+  --rail:#0d0f14; --rail-2:#1a1f2a;
+  --line:#282e3a; --line-soft:#1f2530;
+  --fg:#e8eaf0; --fg-2:#b4bbca; --dim:#89909f;
+  --ok:#3ecf6d; --warn:#f0a92c; --bad:#f4645f; --info:#5aa2e8;
+  --shadow-1:0 1px 2px rgba(0,0,0,.45);
+  --shadow-2:0 2px 6px rgba(0,0,0,.35),0 14px 30px -16px rgba(0,0,0,.8);
+  --shadow-3:0 30px 70px -24px rgba(0,0,0,.85);
+  --edge:inset 0 1px 0 rgba(255,255,255,.045);
+  --art:#0b0d11;
+}
+:is(:root[data-theme="light"],
+html:not(.sidebar-ready):has(#fallback-mode-light:checked)){
+  color-scheme:light;
+  --bg:#eef1f6; --surface:#fff; --surface-2:#f5f7fb; --surface-3:#e7ebf2;
+  --rail:#fff; --rail-2:#eef1f7;
+  --line:#dce2ec; --line-soft:#eaeef5;
+  --fg:#161b24; --fg-2:#404859; --dim:#697083;
+  --ok:#12a150; --warn:#b8760a; --bad:#d43b37; --info:#2b6fbd;
+  --shadow-1:0 1px 2px rgba(16,24,40,.06);
+  --shadow-2:0 1px 3px rgba(16,24,40,.09),0 14px 30px -18px rgba(16,24,40,.32);
+  --shadow-3:0 34px 70px -26px rgba(16,24,40,.38);
+  --edge:inset 0 1px 0 rgba(255,255,255,.9);
+  --art:#e3e8f0;
+}
+/* Easy on the eyes: warm paper, almost no blue, and a deliberately narrow
+   contrast range. It is a light mode you can sit in after midnight -- pure
+   white at 2am is the thing being avoided, so the surfaces stay dimmer than
+   light mode and the ink stays browner than black. */
+:is(:root[data-theme="sepia"],
+html:not(.sidebar-ready):has(#fallback-mode-sepia:checked)){
+  color-scheme:light;
+  --bg:#e6dbcb; --surface:#f3ebde; --surface-2:#ece2d2; --surface-3:#dfd2bd;
+  --rail:#e0d4c0; --rail-2:#d5c6ae;
+  --line:#d2c3ab; --line-soft:#ded0ba;
+  --fg:#3d362c; --fg-2:#5e5446; --dim:#8a7f6e;
+  --ok:#4f8f56; --warn:#a8742a; --bad:#b5544c; --info:#4c7a9e;
+  --shadow-1:0 1px 2px rgba(74,58,36,.09);
+  --shadow-2:0 1px 3px rgba(74,58,36,.10),0 12px 26px -16px rgba(74,58,36,.30);
+  --shadow-3:0 28px 60px -24px rgba(74,58,36,.36);
+  --edge:inset 0 1px 0 rgba(255,255,255,.5);
+  --art:#d9cbb4;
+}
+
+/* Derived once, here, so no rule below ever names a colour twice. Declared
+   after the modes on purpose: these read whatever the mode set, lazily. */
+:root{
+  --accent:#f2a33c; --accent-text:#f2a33c; --accent-ink:#141414;
+  --accent-soft:color-mix(in srgb,var(--accent) 15%,transparent);
+  --accent-softer:color-mix(in srgb,var(--accent) 8%,transparent);
+  --accent-line:color-mix(in srgb,var(--accent) 42%,transparent);
+  --accent-hi:color-mix(in srgb,var(--accent) 86%,#fff);
+  --ring:0 0 0 3px color-mix(in srgb,var(--accent) 26%,transparent);
+  --panel:var(--surface);
+  --r-sm:7px; --r-md:11px; --r-lg:15px; --r-pill:999px;
+  --t:.15s cubic-bezier(.4,0,.2,1);
+}
+
+html{-webkit-text-size-adjust:100%}
+body{background:var(--bg);color:var(--fg);
+  font:14px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,
+    "Helvetica Neue",Arial,sans-serif;
+  -webkit-font-smoothing:antialiased;-moz-osx-font-smoothing:grayscale}
+a{color:var(--accent-text);text-decoration:none}
+a:hover{text-decoration:underline;text-underline-offset:2px}
+::selection{background:var(--accent-soft);color:var(--fg)}
+:focus-visible{outline:2px solid var(--accent-text);outline-offset:2px}
+*{scrollbar-width:thin;scrollbar-color:var(--surface-3) transparent}
+::-webkit-scrollbar{width:11px;height:11px}
+::-webkit-scrollbar-track{background:transparent}
+::-webkit-scrollbar-thumb{background:var(--surface-3);border-radius:var(--r-pill);
+  border:3px solid transparent;background-clip:padding-box}
+::-webkit-scrollbar-thumb:hover{background:var(--dim);background-clip:padding-box}
+
+/* ---- rail ---- */
+#rail{position:fixed;left:0;top:0;bottom:0;width:222px;background:var(--rail);
+  border-right:1px solid var(--line);z-index:20;
+  display:flex;flex-direction:column;overflow:hidden}
+/* No gap: the brand is one word split into two nodes so that "arr" can
+   carry the accent colour, and a flex gap renders it as "ROM arr". */
+#brand{display:flex;align-items:center;gap:0;padding:17px 18px 16px;
+  font-size:20px;font-weight:700;letter-spacing:-.025em;
+  border-bottom:1px solid var(--line-soft);flex:none;overflow:hidden;
+  white-space:nowrap}
+#brand span{color:var(--accent-text)}
+.brand-icon{width:30px;height:27px;margin-right:9px;flex:none;display:block}
+#navwrap{flex:1;overflow-y:auto;padding:6px 0 10px}
+.navgroup{padding:8px 0 2px}
+.navhead{padding:6px 20px;font-size:10.5px;font-weight:600;
+  text-transform:uppercase;letter-spacing:.1em;color:var(--dim);opacity:.8}
+.nav{display:flex;align-items:center;gap:10px;margin:1px 10px;
+  padding:8px 11px;color:var(--fg-2);cursor:pointer;font-size:13.5px;
+  border-radius:var(--r-sm);position:relative;
+  transition:background var(--t),color var(--t)}
+.nav:hover{background:var(--rail-2);color:var(--fg)}
+.nav.on{background:var(--accent-soft);color:var(--accent-text);font-weight:600}
+/* The active marker is a rounded bar rather than *arr's flat 3px border, and
+   it lives on a pseudo-element so the row can keep its own radius. */
+.nav.on::before{content:"";position:absolute;left:-6px;top:7px;bottom:7px;
+  width:3px;border-radius:var(--r-pill);background:var(--accent)}
+.nav .ct{margin-left:auto;font-size:10.5px;font-weight:600;
+  background:var(--surface-3);color:var(--dim);padding:1px 7px;
+  border-radius:var(--r-pill)}
+/* A zero is written as "" rather than "0", which left an empty pill sitting
+   in the rail claiming to be a number. */
+.nav .ct:empty{display:none}
+.nav.on .ct{background:var(--accent);color:var(--accent-ink)}
+
+/* ---- the theme control ----
+   In the rail rather than under Settings: it is a comfort control, and a
+   comfort control you have to navigate to is one you change once and then
+   live with. */
+#railfoot{flex:none;border-top:1px solid var(--line-soft);padding:12px 12px 14px;
+  background:var(--rail)}
+.thm-lbl{font-size:10.5px;font-weight:600;text-transform:uppercase;
+  letter-spacing:.1em;color:var(--dim);opacity:.8;margin:0 0 8px 2px}
+.thm-modes{display:flex;gap:3px;background:var(--surface-2);padding:3px;
+  border-radius:var(--r-sm);margin-bottom:10px}
+/* Longhand, not the `font` shorthand: `inherit` is not a family name, so
+   `font:600 11px/1.3 inherit` is invalid and the browser drops the whole
+   declaration -- a button silently keeps the UA's own font instead. */
+.thm{flex:1;padding:5px 4px;font-family:inherit;font-size:11px;
+  font-weight:600;line-height:1.3;color:var(--dim);
+  background:transparent;border:0;border-radius:5px;cursor:pointer;
+  transition:background var(--t),color var(--t)}
+.thm:hover{color:var(--fg)}
+.thm.on{background:var(--surface);color:var(--fg);box-shadow:var(--shadow-1)}
+.thm-accents{display:flex;flex-wrap:wrap;gap:6px}
+.sw{width:19px;height:19px;padding:0;border-radius:var(--r-pill);
+  border:1px solid rgba(128,128,128,.35);background:var(--sw,var(--accent));
+  cursor:pointer;position:relative;transition:transform var(--t)}
+.sw:hover{transform:scale(1.14)}
+.sw.on{box-shadow:0 0 0 2px var(--rail),0 0 0 4px var(--accent-text)}
+.sw.pick{display:grid;place-items:center;overflow:hidden;
+  background:conic-gradient(#f2635f,#f2a33c,#7bd88f,#2dd4bf,#5aa2f0,#c084fc,#f2635f)}
+.sw.pick input{position:absolute;inset:-4px;width:calc(100% + 8px);
+  height:calc(100% + 8px);opacity:0;cursor:pointer;border:0;padding:0}
+
+/* ---- main ---- */
+#main{margin-left:222px;min-height:100vh}
+#top{position:sticky;top:0;display:flex;align-items:center;gap:14px;
+  padding:13px 26px;z-index:10;border-bottom:1px solid var(--line);
+  background:color-mix(in srgb,var(--bg) 80%,transparent);
+  -webkit-backdrop-filter:saturate(1.6) blur(12px);
+  backdrop-filter:saturate(1.6) blur(12px)}
+/* Align both desktop header dividers at 60px; preserve mobile drawer sizing. */
+@media(min-width:821px){
+  #brand,#top{height:60px;min-height:60px;padding-top:0;padding-bottom:0}
+  #top{border-bottom-color:var(--line-soft)}
+}
+#top h1{font-size:17px;font-weight:650;letter-spacing:-.02em;white-space:nowrap}
+#top input{flex:1;max-width:420px;padding:8px 13px;background:var(--surface);
+  color:var(--fg);border:1px solid var(--line);border-radius:var(--r-sm);
+  outline:none;transition:border-color var(--t),box-shadow var(--t)}
+#top input:focus{border-color:var(--accent-line);box-shadow:var(--ring)}
+.page{padding:20px 24px 44px;max-width:1280px}
+
+/* ---- plugin catalogue ---------------------------------------------------
+   A card grid rather than a table. A plugin is a thing you decide to trust,
+   and that decision needs the description and the permissions in view at the
+   same time -- a table row makes you read across five columns to assemble
+   what one card says at a glance. */
+.cat-bar{display:flex;gap:8px;align-items:center;flex-wrap:wrap;
+  padding:0 0 14px;border-bottom:1px solid var(--line-soft);margin-bottom:16px}
+.cat-bar input{flex:1;min-width:220px;padding:9px 13px;background:var(--bg);
+  color:var(--fg);border:1px solid var(--line);border-radius:var(--r-sm);
+  outline:none;transition:border-color var(--t),box-shadow var(--t)}
+.cat-bar input:focus{border-color:var(--accent-line);box-shadow:var(--ring)}
+.chip{padding:5px 12px;border-radius:var(--r-pill);border:1px solid var(--line);
+  background:var(--bg);color:var(--dim);cursor:pointer;font-size:12px;
+  white-space:nowrap;transition:all var(--t)}
+.chip:hover{border-color:var(--accent-line);color:var(--fg)}
+.chip.on{background:var(--accent);border-color:var(--accent);
+  color:var(--accent-ink);font-weight:600}
+.chip .n{opacity:.65;margin-left:5px}
+
+/* The scroll the catalogue needs once it is more than a screenful. Bounded
+   so the page header and the add-your-own panel stay put while it moves. */
+.cat-scroll{max-height:calc(100vh - 340px);min-height:220px;overflow-y:auto;
+  padding-right:6px;margin-right:-6px}
+
+.pgrid{display:grid;gap:12px;
+  grid-template-columns:repeat(auto-fill,minmax(320px,1fr))}
+.pd-head{display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin:6px 0 12px}
+.pd-head h2{margin:0;font-size:22px}
+.pd-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:16px;margin:12px 0}
+.pd-box{background:var(--bg);border:1px solid var(--line);border-radius:var(--r-md);padding:16px}
+.pd-box h3{margin:0 0 10px;font-size:16px}
+.pd-box ol,.pd-box ul{margin:6px 0 0 18px;line-height:1.6}
+.pd-field{margin:0 0 14px}
+.pd-field label{display:block;font-weight:600;margin-bottom:4px}
+.pd-field input[type=text],.pd-field input[type=number],.pd-field input[type=password],.pd-field textarea{width:100%;font-size:15px}
+.pd-field textarea{min-height:70px}
+.pd-field .help{margin-top:4px}
+.pd-readme{line-height:1.6;max-width:960px;overflow-wrap:break-word}
+.pd-table code{white-space:nowrap}
+.pd-readme h3,.pd-readme h4,.pd-readme h5,.pd-readme h6{margin:16px 0 6px}
+.pd-code,.pd-out{white-space:pre-wrap;background:var(--surface);border:1px solid var(--line-soft);border-radius:var(--r-sm);padding:10px;overflow:auto;font-size:13px}
+.pd-out{max-height:420px}
+.pd-table{border-collapse:collapse;margin:8px 0;font-size:14px}
+.pd-table td,.pd-table th{border:1px solid var(--line);padding:5px 9px;text-align:left;vertical-align:top}
+.pcard{background:var(--bg);border:1px solid var(--line);
+  border-radius:var(--r-md);padding:15px 16px;display:flex;
+  flex-direction:column;gap:9px;
+  transition:border-color var(--t),transform var(--t),box-shadow var(--t)}
+.pcard:hover{border-color:var(--accent-line);transform:translateY(-2px);
+  box-shadow:var(--shadow-2)}
+.pcard.installed{border-left:3px solid var(--ok)}
+/* ---- themes page ---- */
+.thm-pack{display:flex;align-items:center;gap:8px;margin:-4px 2px 10px;font-size:11.5px}
+#theme-pack-name{font-weight:600;color:var(--fg);flex:1;min-width:0;overflow:hidden;
+  text-overflow:ellipsis;white-space:nowrap}
+#theme-gallery-link{margin-left:auto;white-space:nowrap}
+.theme-card.on{border-color:var(--accent-line);box-shadow:var(--ring)}
+/* The preview paints with the theme's own colours through --tp-* properties,
+   scoped to this box, so the gallery can show every theme at once without
+   any of them touching the page around it. */
+.theme-prev{display:flex;height:92px;border-radius:var(--r-sm);overflow:hidden;
+  border:1px solid var(--tp-line);background:var(--tp-bg)}
+.tp-rail{width:28%;background:var(--tp-rail);padding:8px 6px;display:flex;
+  flex-direction:column;gap:6px;border-right:1px solid var(--tp-line)}
+.tp-rail i{display:block;height:7px;border-radius:4px;background:var(--tp-fg-2);opacity:.45}
+.tp-rail i.on{background:var(--tp-accent);opacity:1}
+.tp-main{flex:1;padding:10px}
+.tp-card{background:var(--tp-surface);border:1px solid var(--tp-line);border-radius:6px;
+  padding:8px;display:flex;flex-direction:column;gap:5px;height:100%}
+.tp-card span{display:block;height:6px;width:85%;border-radius:3px;background:var(--tp-fg-2);opacity:.7}
+.tp-card span.short{width:60%;background:var(--tp-dim)}
+.tp-row{display:flex;gap:5px;margin-top:auto;align-items:center}
+.tp-row em{display:block;width:34px;height:12px;border-radius:4px;background:var(--tp-accent)}
+.tp-row u{display:block;width:8px;height:8px;border-radius:50%;background:var(--tp-ok)}
+.tp-row u.bad{background:var(--tp-bad)}
+.theme-ed-meta{display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));
+  gap:10px;margin:6px 0 14px}
+.theme-ed-meta label{display:flex;flex-direction:column;gap:4px;font-size:12px;
+  font-weight:600;color:var(--fg-2)}
+.theme-ed-meta label.wide{grid-column:1/-1}
+.theme-ed-colours{display:grid;grid-template-columns:repeat(auto-fill,minmax(190px,1fr));gap:8px}
+.theme-ed-col{display:flex;align-items:center;gap:9px;padding:6px 8px;
+  border:1px solid var(--line-soft);border-radius:var(--r-sm);background:var(--surface-2)}
+.theme-ed-col input[type=color]{width:34px;height:28px;padding:0;border:1px solid var(--line);
+  border-radius:6px;background:none;cursor:pointer;flex:none}
+.theme-ed-col span{display:flex;flex-direction:column;font-size:12.5px;line-height:1.3}
+.theme-ed-col small{color:var(--dim);font-size:11px;font-family:monospace}
+.theme-problems{margin:10px 0 0 18px;color:var(--bad);font-size:12.5px;line-height:1.5}
+.pcard h4{font-size:14px;font-weight:650;display:flex;align-items:center;
+  gap:8px;margin:0;letter-spacing:-.01em}
+.pcard .by{color:var(--dim);font-size:11px;font-weight:400}
+.pcard .desc{color:var(--fg-2);font-size:12.5px;line-height:1.5;flex:1}
+.pcard .meta{display:flex;gap:6px;flex-wrap:wrap;align-items:center}
+.pcard .foot{display:flex;gap:8px;align-items:center;
+  border-top:1px solid var(--line-soft);padding-top:10px;margin-top:2px}
+.pcard .net{color:var(--dim);font-size:11px;margin-left:auto;text-align:right}
+.card .pcard p.help{margin:6px 0 0}
+.dot-ok{width:7px;height:7px;border-radius:50%;background:var(--ok);
+  display:inline-block;flex:none}
+.dot-off{width:7px;height:7px;border-radius:50%;background:var(--surface-3);
+  display:inline-block;flex:none}
+
+.panels{display:grid;gap:14px;grid-template-columns:1fr 1fr;margin-top:16px}
+@media(max-width:900px){.panels{grid-template-columns:1fr}}
+/* A callout, not a card: bordered on one edge so it reads as an aside even
+   when it is the third one on the page. */
+.panel-note{background:color-mix(in srgb,var(--info) 11%,transparent);
+  border:1px solid color-mix(in srgb,var(--info) 32%,transparent);
+  border-left:3px solid var(--info);border-radius:var(--r-sm);
+  padding:11px 13px;color:var(--fg-2);font-size:12px;line-height:1.55;
+  margin-top:10px}
+.panel-warn{background:color-mix(in srgb,var(--bad) 11%,transparent);
+  border-color:color-mix(in srgb,var(--bad) 32%,transparent);
+  border-left-color:var(--bad)}
+/* Used by Friends and Discover for an inline block of prose. It had no rule
+   at all, so it rendered as loose text in the middle of a card. */
+.panel{background:var(--bg);border:1px solid var(--line-soft);
+  border-radius:var(--r-md);padding:12px 14px;color:var(--fg-2);
+  font-size:12.5px;line-height:1.6}
+.field{display:flex;flex-direction:column;gap:5px;margin-bottom:10px}
+.field label{font-size:10.5px;font-weight:600;text-transform:uppercase;
+  letter-spacing:.07em;color:var(--dim)}
+.field input,.field textarea{padding:9px 12px;background:var(--bg);
+  color:var(--fg);border:1px solid var(--line);border-radius:var(--r-sm);
+  outline:none;font-family:inherit;font-size:13px;line-height:1.5;
+  transition:border-color var(--t),box-shadow var(--t)}
+.field input:focus,.field textarea:focus{border-color:var(--accent-line);
+  box-shadow:var(--ring)}
+.field textarea{resize:vertical;min-height:58px}
+.field input:disabled{color:var(--dim);background:var(--surface-2);
+  cursor:not-allowed}
+.empty-cat{text-align:center;padding:48px 20px;color:var(--dim)}
+.empty-cat b{display:block;color:var(--fg);margin-bottom:6px;font-size:15px}
+.hide{display:none !important}
+.profile-concealed{display:none !important}
+
+/* ---- shared ---- */
+.btn{padding:8px 16px;background:var(--accent);color:var(--accent-ink);
+  font-weight:600;border:0;border-radius:var(--r-sm);cursor:pointer;
+  font-size:13px;line-height:1.35;
+  transition:filter var(--t),box-shadow var(--t),transform var(--t)}
+.btn:hover:where(:not(:disabled)){filter:brightness(1.07);box-shadow:var(--shadow-1)}
+.btn:active{transform:translateY(1px)}
+.btn:disabled{opacity:.55;cursor:default;filter:none;transform:none}
+.btn.ghost{background:var(--surface);color:var(--fg);
+  border:1px solid var(--line);box-shadow:var(--edge)}
+.btn.ghost:hover:where(:not(:disabled)){background:var(--surface-2);border-color:var(--accent-line);
+  filter:none}
+.btn.ghost.accent-label{color:var(--accent-text);font-weight:700}
+.row{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+.card{background:var(--surface);border:1px solid var(--line);
+  border-radius:var(--r-lg);padding:16px 18px;margin-bottom:14px;
+  box-shadow:var(--shadow-1),var(--edge)}
+/* The accent tick. It is the one place the operator's chosen colour appears
+   on every page, which is what makes the choice feel like it took. */
+.card h3{font-size:14px;font-weight:650;letter-spacing:-.01em;
+  margin-bottom:10px;color:var(--fg);display:flex;align-items:center;gap:9px}
+.card h3::before{content:"";flex:none;width:3px;height:14px;border-radius:2px;
+  background:var(--accent)}
+.card p.help{color:var(--dim);font-size:12px;line-height:1.45;margin:-4px 0 12px;max-width:74ch}
+.help{color:var(--dim);font-size:12px;line-height:1.5;max-width:74ch}
+details.disclosure{border:1px solid var(--line-soft);border-radius:var(--r-md);
+  background:var(--bg);padding:10px 12px;margin:10px 0}
+details.disclosure>summary{cursor:pointer;font-size:12.5px;font-weight:600;
+  color:var(--fg);list-style:none;display:flex;align-items:center;gap:8px}
+details.disclosure>summary::-webkit-details-marker{display:none}
+details.disclosure>summary::before{content:"▸";font-size:11px;color:var(--accent-text);transition:transform var(--t)}
+details.disclosure[open]>summary::before{transform:rotate(90deg)}
+details.disclosure[open]>summary{margin-bottom:10px;padding-bottom:8px;border-bottom:1px solid var(--line-soft)}
+.compact-bar{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.compact-bar input,.compact-bar select{width:auto;min-width:140px;flex:1;padding:7px 10px;font-size:12.5px}
+.compact-list{display:flex;flex-direction:column;gap:8px}
+.compact-item{background:var(--bg);border:1px solid var(--line-soft);border-radius:var(--r-md);padding:10px 12px}
+.compact-item:hover{border-color:var(--line)}
+table{width:100%;border-collapse:collapse}
+th,td{text-align:left;padding:10px 12px;border-bottom:1px solid var(--line-soft);
+  vertical-align:top;font-size:13px}
+th{color:var(--dim);font-size:10.5px;font-weight:600;text-transform:uppercase;
+  letter-spacing:.07em;background:var(--surface-2)}
+thead th:first-child{border-top-left-radius:var(--r-sm)}
+thead th:last-child{border-top-right-radius:var(--r-sm)}
+tbody tr{transition:background var(--t)}
+tbody tr:hover td{background:var(--surface-2)}
+tbody tr:last-child td{border-bottom:0}
+/* Queue and History put a table straight on the page with no card around it,
+   so the table has to carry its own chrome there. */
+#page>table{background:var(--surface);border:1px solid var(--line);
+  border-radius:var(--r-lg);box-shadow:var(--shadow-1),var(--edge);
+  overflow:hidden}
+.mini{padding:4px 12px;font-size:12px;border:1px solid var(--line);
+  background:var(--surface);color:var(--fg);border-radius:var(--r-sm);
+  cursor:pointer;margin-left:6px;transition:all var(--t)}
+.mini:hover{border-color:var(--accent-line)}
+.mini.accent{background:var(--accent);color:var(--accent-ink);
+  border-color:var(--accent)}
+.okt{color:var(--ok);font-size:12px}
+.pill{font-size:11px;padding:2px 10px;border-radius:var(--r-pill);
+  border:1px solid var(--line);background:var(--surface-2);color:var(--fg-2);
+  display:inline-block;white-space:nowrap;font-weight:500}
+.pill.grabbed{color:var(--info);border-color:color-mix(in srgb,var(--info) 45%,transparent);
+  background:color-mix(in srgb,var(--info) 13%,transparent)}
+.pill.imported{color:var(--ok);border-color:color-mix(in srgb,var(--ok) 45%,transparent);
+  background:color-mix(in srgb,var(--ok) 13%,transparent)}
+.pill.failed{color:var(--bad);border-color:color-mix(in srgb,var(--bad) 45%,transparent);
+  background:color-mix(in srgb,var(--bad) 13%,transparent)}
+.pill.queued{color:var(--warn);border-color:color-mix(in srgb,var(--warn) 45%,transparent);
+  background:color-mix(in srgb,var(--warn) 13%,transparent)}
+/* An empty page is a state, not an accident. Given a dashed enclosure it
+   reads as "there is a place for things here and it is empty" rather than as
+   a page that failed to load. */
+.empty{color:var(--dim);padding:40px 20px;text-align:center;font-size:13px;
+  background:var(--surface-2);border:1px dashed var(--line);
+  border-radius:var(--r-lg)}
+label{display:block;font-size:12.5px;color:var(--dim);margin-bottom:5px}
+/* `input:not([type])` is in here because most of this UI writes a bare
+   <input>, and an attribute selector does not match an attribute that is not
+   written -- which is how half the fields kept the browser default box. */
+input:not([type]),input[type=text],input[type=number],input[type=password],
+input[type=search],select,textarea{
+  width:100%;padding:9px 12px;background:var(--bg);color:var(--fg);
+  border:1px solid var(--line);border-radius:var(--r-sm);outline:none;
+  font-size:13px;font-family:inherit;
+  transition:border-color var(--t),box-shadow var(--t)}
+input:focus,select:focus,textarea:focus{border-color:var(--accent-line);
+  box-shadow:var(--ring)}
+.field{margin-bottom:14px;max-width:420px}
+.rp-selector{position:relative;display:inline-block;width:100%}
+.rp-selector input.rp-input{box-sizing:border-box;width:100%;min-height:38px;
+  padding:9px 34px 9px 36px;border:1px solid var(--line);border-radius:var(--r-sm);
+  background:var(--bg);color:var(--fg);font:inherit;font-size:13px;outline:none;
+  cursor:pointer;transition:border-color var(--t),box-shadow var(--t)}
+.rp-selector input.rp-input:focus{border-color:var(--accent-line);box-shadow:var(--ring);cursor:text}
+.rp-selector input.rp-input::placeholder{color:var(--dim);opacity:1}
+.rp-selector .rp-search-icon{position:absolute;left:11px;top:50%;width:16px;height:16px;
+  transform:translateY(-50%);color:var(--dim);pointer-events:none}
+.rp-selector .rp-arrow-icon{position:absolute;right:11px;top:50%;width:14px;height:14px;
+  transform:translateY(-50%);color:var(--dim);pointer-events:none;transition:transform .15s ease}
+.rp-selector.open .rp-arrow-icon{transform:translateY(-50%) rotate(180deg)}
+.rp-dropdown{position:absolute;top:calc(100% + 4px);left:0;right:0;min-width:200px;
+  background:var(--surface);border:1px solid var(--line);border-radius:var(--r-sm);
+  box-shadow:var(--shadow-2);max-height:240px;overflow-y:auto;z-index:1000;display:none}
+.rp-selector.open .rp-dropdown{display:block}
+.rp-opt{padding:7px 12px;font-size:13px;color:var(--fg);cursor:pointer;
+  display:flex;align-items:center;justify-content:space-between;user-select:none}
+.rp-opt:hover,.rp-opt.focused{background:var(--surface-2);color:var(--fg)}
+.rp-opt.selected{font-weight:600;color:var(--accent-text)}
+.rp-opt.disabled{color:var(--dim);cursor:default}
+.rp-divider{height:1px;background:var(--line);margin:4px 0}
+.rp-no-match{padding:9px 12px;font-size:12px;color:var(--dim);text-align:center}
+table .rp-selector input.rp-input{min-height:30px;padding:5px 28px 5px 28px;font-size:11.5px}
+table .rp-selector .rp-search-icon{left:8px;width:13px;height:13px}
+table .rp-selector .rp-arrow-icon{right:8px;width:12px;height:12px}
+.check{display:flex;align-items:center;gap:9px;margin-bottom:11px;
+  color:var(--fg);font-size:13px;cursor:pointer}
+.check input{width:16px;height:16px;accent-color:var(--accent);flex:none}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(158px,1fr));
+  gap:16px}
+.tile{background:var(--surface);border:1px solid var(--line);
+  border-radius:var(--r-md);overflow:hidden;box-shadow:var(--shadow-1);
+  transition:transform var(--t),box-shadow var(--t),border-color var(--t)}
+.tile:hover{transform:translateY(-3px);box-shadow:var(--shadow-2);
+  border-color:var(--accent-line)}
+/* background-color only: the cover comes in as an inline background-image and
+   a shorthand here would be overridden by it, taking the placeholder with it. */
+.tile .art{aspect-ratio:3/4;background-color:var(--art);background-position:center;
+  background-size:cover;background-repeat:no-repeat;display:block}
+.tile .nm{padding:10px 10px 2px;font-size:12.5px;line-height:1.35;
+  font-weight:500}
+.tile .pf{padding:2px 10px 10px;font-size:11px;color:var(--dim)}
+/* A month, seven columns wide. Squares carry a count, so an empty month is
+   visibly empty rather than indistinguishable from a month that failed to
+   load -- the failure mode the old Calendar page had permanently. */
+.cal{display:grid;grid-template-columns:repeat(7,1fr);gap:5px}
+.cal .dow{font-size:10.5px;color:var(--dim);text-align:center;padding:2px 0;
+  text-transform:uppercase;letter-spacing:.06em}
+.cal button{background:var(--bg);border:1px solid var(--line-soft);
+  border-radius:var(--r-sm);padding:6px 4px;min-height:52px;cursor:pointer;
+  display:flex;flex-direction:column;align-items:center;justify-content:center;
+  gap:2px;color:var(--fg-2);font-size:12px;transition:border-color var(--t)}
+.cal button:hover{border-color:var(--accent-line)}
+.cal button.on{border-color:var(--accent);background:var(--surface);
+  color:var(--fg)}
+.cal button.none{opacity:.42;cursor:default}
+.cal button.pad{background:none;border:none;cursor:default;min-height:0}
+.cal button b{font-size:11px;font-weight:650;color:var(--accent)}
+/* Stat blocks, as tiles rather than a row of loose numbers. */
+.st{display:grid;grid-template-columns:repeat(auto-fill,minmax(140px,1fr));
+  gap:10px}
+.st div{min-width:0;background:var(--bg);border:1px solid var(--line-soft);
+  border-radius:var(--r-md);padding:12px 14px}
+.st b{display:block;font-size:22px;font-weight:650;letter-spacing:-.02em;
+  line-height:1.2}
+.st span{font-size:11.5px;color:var(--dim)}
+.dot{width:8px;height:8px;border-radius:50%;display:inline-block;
+  margin-right:7px;background:var(--surface-3)}
+.dot.up{background:var(--ok);box-shadow:0 0 0 3px color-mix(in srgb,var(--ok) 22%,transparent)}
+.dot.down{background:var(--bad);box-shadow:0 0 0 3px color-mix(in srgb,var(--bad) 22%,transparent)}
+.dot.warn{background:var(--warn);box-shadow:0 0 0 3px color-mix(in srgb,var(--warn) 22%,transparent)}
+.tabs{display:flex;gap:4px;border-bottom:1px solid var(--line);
+  margin-bottom:18px}
+.tab{padding:9px 15px;cursor:pointer;color:var(--dim);font-size:13px;
+  font-weight:500;border-bottom:2px solid transparent;margin-bottom:-1px;
+  border-radius:var(--r-sm) var(--r-sm) 0 0;transition:all var(--t)}
+.tab:hover{color:var(--fg);background:var(--surface-2)}
+.tab.on{color:var(--accent-text);border-bottom-color:var(--accent)}
+/* Modal controls must sit above the floating AI Chat controls and dock. */
+.modal{position:fixed;inset:0;background:color-mix(in srgb,#000 55%,transparent);
+  -webkit-backdrop-filter:blur(3px);backdrop-filter:blur(3px);z-index:97;
+  display:flex;align-items:flex-start;justify-content:center;
+  padding:60px 20px;overflow-y:auto;animation:fade .16s ease}
+.modal .box{background:var(--surface);border:1px solid var(--line);
+  border-radius:var(--r-lg);width:100%;max-width:520px;padding:22px 24px;
+  box-shadow:var(--shadow-3);animation:rise .2s cubic-bezier(.2,.8,.3,1)}
+.modal h3{font-size:16px;font-weight:650;letter-spacing:-.01em;margin-bottom:4px}
+.modal .sub{color:var(--dim);font-size:12.5px;margin-bottom:18px}
+.modal .foot{display:flex;gap:8px;margin-top:20px;align-items:center;
+  flex-wrap:wrap}
+.modal .foot .sp{margin-left:auto}
+@keyframes fade{from{opacity:0}}
+@keyframes rise{from{opacity:0;transform:translateY(10px) scale(.985)}}
+.btn.danger{background:transparent;color:var(--bad);
+  border:1px solid color-mix(in srgb,var(--bad) 50%,transparent)}
+.btn.danger:hover{background:color-mix(in srgb,var(--bad) 12%,transparent);
+  filter:none}
+.pick{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.pick button{padding:14px;background:var(--bg);border:1px solid var(--line);
+  color:var(--fg);border-radius:var(--r-md);cursor:pointer;text-align:left;
+  font-family:inherit;font-size:13px;font-weight:600;line-height:1.4;
+  transition:all var(--t)}
+.pick button[aria-pressed=true]{border-color:var(--accent);background:var(--accent-softer)}
+.pick button:hover{border-color:var(--accent-line);background:var(--surface-2);
+  transform:translateY(-1px)}
+.pick small{display:block;color:var(--dim);font-size:11px;margin-top:3px;
+  font-weight:400}
+.rowact{display:flex;gap:6px;justify-content:flex-end}
+.rowact button{padding:4px 11px;font-size:12px;background:transparent;
+  color:var(--dim);border:1px solid var(--line);border-radius:var(--r-sm);
+  cursor:pointer;transition:all var(--t)}
+.rowact button:hover{color:var(--accent-text);border-color:var(--accent-line);
+  background:var(--accent-softer)}
+.testline{font-size:12.5px;margin-top:10px;white-space:pre-line}
+.testline.ok{color:var(--ok)}.testline.bad{color:var(--bad)}.testline.warn{color:var(--warn)}
+details.adv{margin-top:10px}details.adv>summary{cursor:pointer;color:var(--dim);font-size:12.5px}
+.hy-steps{margin:8px 0 12px 18px;padding:0;font-size:13px;line-height:1.6}
+.hy-out{margin-top:10px;padding:10px 12px;border:1px solid var(--line);border-radius:var(--r-md);font-size:12.5px}
+.hy-out .ln{white-space:pre-line;margin:2px 0}.hy-out .ln.ok{color:var(--ok)}
+.hy-out .ln.bad{color:var(--bad)}.hy-out .ln.warn{color:var(--warn)}
+.toast{position:fixed;right:22px;bottom:22px;background:var(--surface);
+  border:1px solid var(--line);border-left:3px solid var(--accent);
+  border-radius:var(--r-md);padding:13px 17px;max-width:380px;z-index:98;
+  font-size:13px;color:var(--fg);box-shadow:var(--shadow-2);
+  animation:toastin .22s cubic-bezier(.2,.8,.3,1)}
+@keyframes toastin{from{opacity:0;transform:translateY(10px)}}
+details summary{list-style:none}
+details summary::-webkit-details-marker{display:none}
+details summary::before{content:"\25B8 ";color:var(--accent-text)}
+details[open] summary::before{content:"\25BE "}
+code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+  font-size:.92em;background:var(--surface-2);padding:1px 5px;
+  border-radius:4px;color:var(--fg-2)}
+
+/* Narrow, not collapsed. Every nav entry here is a word -- there is no icon
+   set to fall back on -- so the old 56px rail hid the labels and left a
+   column of blank clickable boxes. It gives up width instead. */
+@media(max-width:820px){
+  #rail{width:168px}
+  #main{margin-left:168px}
+  #brand{font-size:17px;padding:14px 13px 13px}
+  .navhead{padding:5px 14px}
+  .nav{padding:7px 9px;margin:1px 7px;font-size:13px;gap:6px}
+  .nav.on::before{left:-5px}
+  #top{padding:11px 14px}
+  .page{padding:16px 14px 40px}
+  #railfoot{padding:10px 9px 12px}
+  .thm{font-size:10px;padding:5px 2px}
+  .sw{width:17px;height:17px}
+  .grid{grid-template-columns:repeat(auto-fill,minmax(126px,1fr));gap:12px}
+  .pgrid{grid-template-columns:1fr}
+  .panels{grid-template-columns:1fr}
+}
+@media(max-width:540px){
+  #rail{width:138px}
+  #main{margin-left:138px}
+  #brand{font-size:15px;padding:13px 10px 12px}
+  .nav{padding:7px 8px;margin:1px 5px;font-size:12.5px}
+  .thm-modes{flex-direction:column;gap:2px}
+  .thm-accents{justify-content:center;gap:5px}
+  .page{padding:14px 12px 36px}
+  .card{padding:15px 14px}
+  th,td{padding:8px 8px}
+}
+@media(prefers-reduced-motion:reduce){
+  *,*::before,*::after{transition:none !important;animation:none !important}
+}
+/* ---- responsive category navigation ---- */
+#rail{width:222px;min-height:0}
+#navwrap{flex:1 1 auto;min-height:0;overscroll-behavior:contain}
+.navgroup{padding:6px 0 2px}
+.navhead{display:flex;align-items:center;gap:9px;width:calc(100% - 20px);
+  min-height:40px;margin:1px 10px;padding:8px 11px;border-radius:7px;
+  font-family:inherit;font-weight:650;font-size:13px;line-height:1.3;
+  letter-spacing:normal;text-transform:none;
+  color:var(--fg-2);opacity:1;cursor:pointer}
+.navhead:hover{background:var(--rail-2);color:var(--fg)}
+.navhead.active-parent{background:color-mix(in srgb,var(--accent) 14%,var(--rail-2));
+  color:var(--accent-text);box-shadow:inset 3px 0 0 var(--accent)}
+#rail summary::before{content:none}
+.group-icon{width:19px;flex:none;text-align:center;color:var(--dim)}
+.settings-glyph{display:block;width:16px;height:16px;margin:auto;stroke:currentColor}
+.active-parent .group-icon{color:var(--accent-text)}
+.group-title{flex:1}
+.navlinks{margin-left:36px;padding:3px 0 5px;border-left:1px solid var(--line-soft)}
+.navgroup:not([open]) .navlinks{display:none}
+.nav-subgroup-title{margin:9px 12px 3px 18px;color:var(--dim);font-size:11px;
+  font-weight:700;letter-spacing:.025em}
+.navlinks .nav{margin:1px 10px 1px 9px;padding:7px 9px;min-height:34px;
+  font-size:13px;text-decoration:none}
+.navlinks .nav.on::before{left:-11px;top:4px;bottom:4px;width:4px}
+.parent-count{font-size:10.5px;padding:1px 7px;border-radius:var(--r-pill);
+  background:var(--surface-3);color:var(--dim)}
+.navgroup[open] .parent-count,.parent-count:empty{display:none!important}
+#sidebar-menu,#sidebar-close,#sidebar-scrim{display:none}
+#sidebar-menu,#sidebar-close{flex:none;border:1px solid var(--line);
+  border-radius:7px;background:var(--surface);color:var(--accent-text);cursor:pointer}
+#sidebar-menu{padding:6px 10px;font-size:18px;line-height:1.2}
+#sidebar-close{position:absolute;right:12px;top:14px;width:32px;height:32px;
+  align-items:center;justify-content:center;font-size:22px;line-height:1}
+#railfoot{min-height:0;max-height:55vh;max-height:55dvh;overflow-y:auto;
+  overscroll-behavior:contain}
+@media(min-width:701px) and (max-width:820px){#main{margin-left:222px}}
+@media(max-width:700px){
+  #rail{width:min(82vw,270px);z-index:70;bottom:auto;
+    top:var(--sidebar-visual-top,0px);height:100vh;height:var(--sidebar-visual-height,100dvh);
+    transform:translateX(-105%);visibility:hidden;
+    transition:transform .2s ease}
+  #rail.drawer-open{transform:none;visibility:visible}
+  #main{margin-left:0}
+  #sidebar-menu{display:block}
+  html.sidebar-ready #sidebar-close{display:flex}
+  #brand{font-size:20px;padding:17px 50px 16px 18px}
+  #sidebar-scrim:not([hidden]){display:block;position:fixed;inset:0;z-index:69;
+    background:rgba(0,0,0,.6);touch-action:none}
+  html.sidebar-drawer-open,html.sidebar-drawer-open body{overflow:hidden}
+  #railfoot{padding-bottom:max(12px,env(safe-area-inset-bottom,0px))}
+  #top{gap:10px}
+  #top input{min-width:0}
+}
+[hidden]{display:none!important}
+
+/* Appearance is independently expandable and remains reachable on short screens. */
+#railfoot{padding:0}
+#appearance-toggle{display:flex;align-items:center;gap:9px;position:sticky;top:0;
+  z-index:1;background:var(--rail);min-height:44px;padding:12px 15px;
+  color:var(--fg-2);font-size:12.5px;font-weight:650;cursor:pointer}
+#appearance-panel{padding:10px 12px 14px;border-top:1px solid var(--line-soft)}
+.appearance-chevron{margin-left:auto;width:12px;height:12px;fill:none;
+  stroke:currentColor;stroke-width:1.5}
+#appearance-details[open] .appearance-chevron{transform:rotate(180deg)}
+#rail .thm-modes{flex-direction:row}
+#rail .thm-accents{justify-content:space-between;gap:5px}
+#rail .sw{width:22px;height:22px;flex:none;margin:0}
+#rail .sw.pick{display:block}
+.thm-fallback,.sw-fallback{display:none}
+html:not(.sidebar-ready) .thm[data-theme-set],
+html:not(.sidebar-ready) .sw[data-accent],
+html:not(.sidebar-ready) .sw.pick{display:none!important}
+html:not(.sidebar-ready) .thm-fallback{display:block;position:relative;text-align:center;margin:0}
+html:not(.sidebar-ready) .sw-fallback{display:block;position:relative}
+.thm-fallback input,.sw-fallback input{position:absolute;width:1px;height:1px;opacity:0}
+.thm-fallback:focus-within,.sw-fallback:focus-within{outline:2px solid var(--accent-text);outline-offset:2px}
+.thm-fallback:has(input:checked){background:var(--surface);color:var(--fg);box-shadow:var(--shadow-1)}
+.sw-fallback:has(input:checked){box-shadow:0 0 0 2px var(--rail),0 0 0 4px var(--accent-text)}
+html:not(.sidebar-ready) .navgroup[open]>.navhead{
+  background:var(--accent-soft);color:var(--accent-text);box-shadow:inset 3px 0 0 var(--accent)}
+#sidebar-native-toggle,#sidebar-menu-native,#sidebar-native-scrim{display:none}
+@media(max-width:700px){
+  html:not(.sidebar-ready) #sidebar-menu{display:none}
+  html:not(.sidebar-ready) #sidebar-native-toggle{display:block;position:fixed;
+    width:1px;height:1px;opacity:0}
+  html:not(.sidebar-ready) #sidebar-menu-native{display:block;padding:6px 10px;
+    cursor:pointer;border:1px solid var(--line);border-radius:7px;
+    background:var(--surface);color:var(--accent-text)}
+  #sidebar-native-toggle:focus-visible ~ #main #sidebar-menu-native{
+    outline:2px solid var(--accent-text);outline-offset:2px}
+  html:not(.sidebar-ready) #sidebar-native-toggle:checked ~ #rail{
+    visibility:visible;transform:none}
+  html:not(.sidebar-ready) #sidebar-native-toggle:checked ~ #sidebar-native-scrim{
+    display:block;position:fixed;inset:0;z-index:69;background:rgba(0,0,0,.6);
+    touch-action:none;cursor:pointer}
+}
+html:not(.sidebar-ready){--accent-text:var(--fg)}
+html:not(.sidebar-ready):has(#fallback-accent-0:checked){--accent:#f2a33c;}
+html:not(.sidebar-ready):has(#fallback-accent-1:checked){--accent:#f2635f;}
+html:not(.sidebar-ready):has(#fallback-accent-2:checked){--accent:#c084fc;}
+html:not(.sidebar-ready):has(#fallback-accent-3:checked){--accent:#5aa2f0;}
+html:not(.sidebar-ready):has(#fallback-accent-4:checked){--accent:#2dd4bf;}
+html:not(.sidebar-ready):has(#fallback-accent-5:checked){--accent:#7bd88f;}
+#page :is(.stats-full-help p.help,p.stats-full-help){max-width:none;overflow-wrap:anywhere}
+#lb-out th:nth-child(n+3),#lb-out .stats-leaderboard-number{text-align:center}
+#page .stats-action-row{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:8px}
+#page .stats-action-row > :is(.update-channel-picker,.rp-selector){min-width:0}
+#page .stats-action-row > .btn{justify-self:end;white-space:nowrap}
+#page .stats-action-row:has(#lb-error:not(:empty)){grid-template-columns:minmax(0,1fr) auto auto}
+#lb-error{min-width:0}
+#lb-error:empty{position:absolute}
+@media(max-width:620px){
+  #page .stats-action-row:has(#lb-error:not(:empty)){grid-template-columns:minmax(0,1fr) auto}
+  #lb-error:not(:empty){grid-column:2;justify-self:end;max-width:14rem}
+}
+@media(max-width:360px){
+  #page .stats-action-row,#page .stats-action-row:has(#lb-error:not(:empty)){grid-template-columns:minmax(0,1fr)}
+  #page .stats-action-row > .btn,#lb-error:not(:empty){grid-column:1;justify-self:start}
+}
+#lb-out .stats-leaderboard-number{font-variant-numeric:tabular-nums}
+#lb-out td:nth-child(2){overflow-wrap:anywhere}
+@media(min-width:821px){
+  #lb-out table{table-layout:fixed}
+  #lb-out th:first-child{width:6.6%}
+  #lb-out th:nth-child(2){width:17%}
+}
+@media(max-width:820px){
+  #lb-out table{display:table;table-layout:fixed}
+  #lb-out :is(th,td){min-width:0;padding:9px 5px}
+  #lb-out th:nth-child(1){width:8%}
+  #lb-out th:nth-child(2){width:25%}
+  #lb-out th:nth-child(3){width:20%}
+  #lb-out th:nth-child(4),#lb-out th:nth-child(5){width:13.5%}
+  #lb-out th:nth-child(6){width:20%}
+}
+@media(max-width:520px){
+  #lb-out :is(th,td){padding-inline:2px}
+  #lb-out th{font-size:10px;text-transform:none;letter-spacing:0}
+  #lb-out td{font-size:12px}
+}
+#stats-advanced-card .rp-selector input.rp-input{padding-inline-end:36px;background:var(--surface);box-shadow:var(--edge)}
+#stats-advanced-card .rp-selector input.rp-input:hover:not(:disabled){background:var(--surface-2);border-color:var(--accent-line)}
+#stats-advanced-card .rp-selector input.rp-input:focus{box-shadow:var(--ring)}
+#stats-advanced-card .rp-selector .rp-arrow-icon{display:none}
+#stats-advanced-card .rp-selector::after{
+  content:'▾';position:absolute;inset-inline-end:16px;top:50%;transform:translateY(-50%);
+  color:var(--fg);pointer-events:none;font-size:13px;line-height:1.35
+}
+#stats-advanced-card .rp-selector.open::after{transform:translateY(-50%) rotate(180deg)}
+#page .stats-action-row .update-channel-trigger{font-weight:400}
+#page .stats-action-row .update-channel-trigger[data-placeholder=true]{color:var(--dim)}
+#page .stats-action-row .update-channel-trigger[aria-expanded=true]::after{transform:rotate(180deg)}
+#stats-advanced-card .rp-selector.open .rp-dropdown{display:grid;gap:2px;padding:4px;min-width:0;
+  max-height:min(18rem,50vh);background:var(--surface-2);box-shadow:none}
+#stats-advanced-card .rp-opt{padding:8px 12px;border-radius:var(--r-sm);font:inherit}
+#stats-advanced-card .rp-opt:is(:hover,.focused):not(.disabled){background:var(--surface)}
+#stats-advanced-card .rp-opt.selected{font-weight:700;color:var(--fg)}
+.stats-head{display:grid;grid-template-columns:minmax(0,1fr) max-content;align-items:center;gap:8px}
+.stats-head h2,.stats-update-state{margin:0}
+.stats-controls{flex-wrap:wrap;gap:8px}
+.stats-controls :is(select,input){min-width:0;max-width:100%}
+.stats-chart-row{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:3px 8px;margin-block:8px;align-items:center}
+.stats-chart-row>span{overflow-wrap:anywhere;color:var(--fg-2)}
+.stats-chart-track{grid-column:1/-1;height:6px;border-radius:3px;background:var(--line)}
+.stats-chart-track>div{height:100%;border-radius:inherit;background:var(--accent)}
+#stats-advanced-toggle{justify-self:end}
+#stats-update-state:empty{display:none}
+#page #stats-update-state:not(:empty){margin-top:2px}
+#page #stats-update-state .stats-update-state{margin-bottom:0;overflow-wrap:anywhere}
+.stats-maintenance-results:not(:empty){margin-top:12px}
+.stats-maintenance-head,.stats-maintenance-actions{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.stats-section .stats-maintenance-head h4,.stats-section .stats-file-group h4{margin:0}
+.stats-maintenance-status{display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--fg-2)}
+.stats-maintenance-status.done{color:var(--ok)}
+.stats-maintenance-metrics{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:1px;margin:8px 0;background:var(--line);border:1px solid var(--line);border-radius:var(--r-sm);overflow:hidden}
+.stats-maintenance-metrics.renames{grid-template-columns:repeat(3,minmax(0,1fr))}
+.stats-maintenance-metrics>div{display:grid;align-content:start;gap:3px;padding:8px 12px;background:var(--surface-2);min-width:0}
+.stats-maintenance-metrics dd{grid-row:1;margin:0;font-size:14px;font-weight:650;line-height:1.25}
+.stats-maintenance-metrics dt{grid-row:2}
+.stats-maintenance-metrics dt,.stats-file-group small,.stats-file-group summary :is(.stats-file-count,.stats-duplicate-size){color:var(--fg-2);font-size:12px;line-height:1.25;overflow-wrap:anywhere}
+.stats-maintenance-metrics .warn,.stats-maintenance-results .warn{color:var(--warn)}
+.stats-file-group{padding-block:8px}
+.stats-file-group>summary{display:grid;grid-template-columns:10px minmax(0,1fr);align-items:center;gap:4px 8px;cursor:pointer;font-weight:650}
+.stats-file-group>summary::before{content:"▸";color:var(--fg-2)}
+.stats-file-group[open]>summary::before{content:"▾"}
+.stats-file-group[open]>summary{border-bottom:1px solid var(--line);padding-bottom:6px;margin-bottom:4px}
+.stats-file-group>summary>b{display:flex;align-items:center;flex-wrap:wrap;gap:4px 6px;min-width:0;overflow-wrap:anywhere}
+.stats-file-group summary .stats-file-count{flex:none;padding:0 6px;border:1px solid var(--line);border-radius:999px}
+.stats-file-group ul{list-style:none;padding:0;margin:6px 0}
+.stats-file-group li{padding-block:6px;min-width:0;overflow-wrap:anywhere}
+.stats-file-group small{display:block;margin-top:3px}
+#rn-out{--stats-file-checkbox:20px;--stats-file-gap:5px;--stats-file-line:20px}
+.stats-rename-paths{display:grid;grid-template-columns:var(--stats-file-checkbox) minmax(0,1fr);
+  align-items:start;gap:var(--stats-file-gap)}
+.stats-audit-file{display:grid;grid-template-columns:14px minmax(0,1fr);align-items:start;column-gap:4px;
+  min-block-size:24px;margin:0;color:inherit;font:inherit;cursor:pointer}
+.stats-audit-file > input[type=checkbox]{inline-size:14px;block-size:14px;min-block-size:0;
+  margin:5px 0 0;cursor:pointer}
+.stats-audit-file strong{display:block;line-height:20px}
+.stats-rename-paths dt{line-height:var(--stats-file-line)}
+.stats-audit-action{inline-size:min(100%,14rem);margin-block-start:8px}
+.stats-file-check{display:block;position:relative;inline-size:var(--stats-file-checkbox);min-block-size:24px;margin:0;cursor:pointer}
+.stats-file-check input[type=checkbox]{position:absolute;inset-block-start:3px;inset-inline-start:3px;
+  inline-size:14px;block-size:14px;min-block-size:0;margin:0;cursor:pointer}
+.stats-rename-skipped li{padding-inline-start:calc(var(--stats-file-checkbox) + var(--stats-file-gap))}
+.stats-rename-paths dl,.stats-rename-paths dd{margin:0}
+.stats-rename-paths dt{font-size:12px;color:var(--fg-2)}
+.stats-rename-paths dd+dt{margin-top:4px}
+.stats-rename-setup{display:grid;justify-items:start;gap:8px}
+.stats-rename-setup label{display:grid;gap:4px;color:var(--fg-2);font-size:12px;width:min(100%,24rem)}
+.stats-rename-setup input{min-width:0;width:100%}
+.stats-rename-preview-action{display:flex;align-items:center;justify-self:stretch;gap:8px 12px;min-width:0}
+.stats-rename-preview-action .btn{flex:none}
+#rn-error{min-width:0;overflow-wrap:anywhere}
+#rn-error:empty{position:absolute}
+@media(max-width:360px){.stats-rename-preview-action{flex-wrap:wrap}}
+@media(max-width:620px){
+  #page #stats-advanced-card>.stats-section{padding:12px 14px}
+  .stats-maintenance-metrics:not(.renames){grid-template-columns:repeat(2,minmax(0,1fr))}
+}
+@media(max-width:480px) and (orientation:portrait){
+  .stats-maintenance-results:not(:empty){margin-top:8px}
+  .stats-maintenance-metrics{margin-block:6px}
+  .stats-maintenance-metrics>div{padding-block:5px}
+  .stats-file-group{padding-block:6px}
+  .stats-rename-setup{row-gap:5px}
+}
+.stats-duplicate-size{font-weight:400}
+.stats-duplicate-size::before{content:'·';margin-inline-end:6px}
+#au-out .stats-file-group,#au-quarantine .stats-file-group{padding-block:5px}
+:is(#au-out,#au-quarantine) .stats-file-group>summary{pointer-events:none}
+:is(#au-out,#au-quarantine) .stats-file-group>summary::before,
+:is(#au-out,#au-quarantine) .stats-file-group>summary>b>[data-i18n]{pointer-events:auto;cursor:pointer}
+#au-out .stats-file-group ul,#au-quarantine .stats-file-group ul{margin:4px 0}
+#au-out .stats-file-group li,#au-quarantine .stats-file-group li{padding-block:4px}
+#au-out .stats-audit-file small{margin-top:1px}
+.stats-audit-heading,#rn-out .stats-maintenance-head{justify-content:flex-start;gap:10px}
+
+.stats-head h2{font-size:24px;line-height:1.2;overflow-wrap:anywhere}
+#stats-advanced-toggle{inline-size:8.5rem;white-space:nowrap;padding-inline:10px}
+#stats-advanced-toggle[aria-expanded=true]{background:var(--surface-2);border-color:var(--accent-line);color:var(--accent-text)}
+#page .stats-advanced{margin:0 0 16px;padding:0;background:var(--surface);border-color:var(--line)}
+#page .stats-advanced[hidden]{display:none}
+#page .stats-advanced>h3{margin:0;padding:13px 20px}
+.stats-advanced>.stats-section{margin:0;padding:14px 20px;border:0;border-top:1px solid var(--line);border-radius:0;background:transparent;box-shadow:none;overflow-wrap:anywhere}
+.stats-section h3{margin-bottom:6px}
+.stats-section .row{flex-wrap:wrap;gap:8px}
+@media(max-width:620px){
+  #page .stats-advanced>h3{padding:12px 14px}
+}
+
+/* System → Health */
+
+#page .health-feedback{display:flex;align-items:baseline;gap:6px;min-width:0;overflow-wrap:anywhere;font-size:13px}
+#page .health-feedback>.update-check-icon{align-self:center;flex:none}
+#page .health-feedback[data-state="current"]{color:var(--ok)}
+#page .health-feedback[data-state="warning"]{color:var(--warn)}
+#page .health-feedback[data-state="failed"],#page .health-feedback[data-state="failed"]>.update-check-icon{color:var(--bad)}
+#page .health-feedback[data-state="info"]{color:var(--dim)}
+#health-summary>.health-feedback{font-size:14px;font-weight:650}
+#page #health-summary>.health-feedback>.update-check-icon{align-self:flex-start;margin-top:4px}
+#health-summary{container:health-summary / inline-size}
+#page #health-summary>.health-report-meta,#page #health-report-feedback{margin-inline-start:20px}
+#page #health-report-feedback:empty{display:none}
+#page #health-report-feedback:not(:empty){margin-top:8px}
+@container health-summary (max-width:19rem){
+  #page #health-summary>.health-report-meta{flex-direction:column}
+}
+#page .health-technical{min-width:0;overflow-wrap:anywhere;margin:8px 0 0}
+#page .health-technical>summary{cursor:pointer;color:var(--fg-2);font-size:13px}
+#page .health-technical>summary::before{margin-right:6px}
+#page .health-technical>p.help{max-width:none;margin:6px 0 0}
+#page .health-finding-footer{display:flex;align-items:flex-start;justify-content:space-between;flex-wrap:wrap;gap:8px 12px;margin-top:12px}
+#page .health-finding-footer>.health-technical{flex:1 1 180px;margin:0}
+#page .health-finding-footer>.health-actions{flex:1 1 130px;justify-content:flex-end}
+#page .health-finding-footer>.fix-result{flex-basis:100%;min-width:0;text-align:left}
+#page .health-finding-footer>.fix-result:empty{display:none}
+#page .health-finding-footer .health-actions:empty{display:none}
+#page .health-advanced .help.warn{color:var(--warn)}
+#page .health-feedback+.health-technical{margin-top:6px}
+#page .health-feedback-hint{margin:2px 0 0;max-width:none}
+#page .health-finding h3{align-items:center;flex-wrap:nowrap;gap:9px;margin-bottom:4px}
+#page .health-finding-title{min-width:0;overflow-wrap:anywhere}
+#page .health-finding-status{display:flex;align-items:center;gap:6px;font-size:13px;min-width:0;overflow-wrap:anywhere;margin-bottom:4px}
+#page .health-finding-status[data-state="error"],#page .health-finding-status[data-state="error"]>.update-check-icon{color:var(--bad)}
+#page .health-finding-status[data-state="warning"]{color:var(--warn)}
+#page .health-finding-status[data-state="info"]{color:var(--dim)}
+#page .health-finding-status:last-child{margin-bottom:0}
+#page .health-finding>.health-affected{margin:0 0 4px;overflow-wrap:anywhere}
+#page .health-support-row>.fix-result:not(:empty){margin-top:0}
+
+.health-overview,.health-finding,.health-advanced{overflow-wrap:anywhere}
+.health-actions{display:flex;align-items:center;flex-wrap:wrap;gap:8px}
+#page .health-scan-head{display:grid;grid-template-columns:minmax(0,1fr) max-content;align-items:center;gap:8px;margin-bottom:8px}
+#page .health-scan-head>h3{margin:0;min-width:0}
+#page .health-scan-head>.btn{min-inline-size:72px;white-space:nowrap}
+#page .health-support-row{display:grid;grid-template-columns:minmax(0,1fr) max-content;align-items:center;gap:8px}
+.health-support-label{display:grid;gap:3px;min-width:0;overflow-wrap:anywhere}
+.health-support-label>span{font-size:12px;color:var(--fg-2)}
+#page .health-support-row>.btn{min-inline-size:108px;white-space:nowrap;text-align:center}
+#page .health-support-row>.fix-result,#page .health-support-row>.health-result{grid-column:1/-1;margin:0}
+#page .health-support-row>.fix-result:empty,#page .health-support-row>.health-result:empty{display:none}
+#page .health-support-row+.health-support-row{margin-top:12px;padding-top:12px;border-top:1px solid var(--line)}
+#page .health-support-detail{margin-top:12px}
+#page .health-support-detail>summary{cursor:pointer;overflow-wrap:anywhere}
+#page .health-support-detail>summary::before{margin-right:6px}
+#page .health-support-detail[open]>p.help{margin:6px 0 0}
+.health-finding h3{display:flex;align-items:baseline;flex-wrap:wrap;gap:6px 8px;margin:0 0 6px}
+.health-finding p{margin:0 0 8px}
+.health-finding p:last-child{margin-bottom:0}
+.health-finding+.health-finding,#health-findings>.health-finding-group+:is(.health-finding,.health-finding-group),#health-findings>.health-finding+.health-finding-group{border-top:1px solid var(--line);padding-top:14px;margin-top:14px}
+#health-findings>.health-finding-group>.health-finding+.health-finding{border-top:1px solid var(--line-soft);padding-top:5px;margin-top:5px}
+.health-finding code,.health-advanced code{white-space:pre-wrap}
+.health-result:not(:empty){margin-top:8px}
+.health-result:empty,.health-actions>.fix-result:empty{display:none}
+.health-report-meta{display:flex;flex-wrap:wrap;gap:4px 12px;color:var(--fg-2);font-size:.8125rem}
+.health-advanced details{margin-top:8px}
+#page .doctor-summary,#page .doctor-issues{grid-template-columns:repeat(2,minmax(0,1fr));margin-top:8px}
+#page .doctor-issues{grid-template-columns:repeat(3,minmax(0,1fr))}
+#page .doctor-summary>div,#page .doctor-issues>div{border:0;padding:8px 10px}
+#page .doctor-summary>div+div,#page .doctor-issues>div+div{border-left:1px solid var(--line)}
+#page .doctor-compression{margin:12px 0}
+.doctor-compression-row{display:grid;grid-template-columns:minmax(0,1fr) fit-content(53%);align-items:center;gap:12px;padding:12px;background:var(--bg);border:1px solid var(--line);border-radius:8px}
+.doctor-compression-value{display:grid;gap:3px;min-width:0}
+.doctor-compression-value>b{font-size:24px;line-height:1.2;color:var(--fg);font-variant-numeric:tabular-nums}
+.doctor-compression-value>span{font-size:12px;color:var(--fg-2)}
+.doctor-compression-row>.btn{justify-self:end;min-width:0;max-width:100%;white-space:normal;text-align:center;overflow-wrap:anywhere}
+#page #doctor-out details.doctor-compression>summary{cursor:pointer;list-style:none;margin:0;padding:12px;border:1px solid var(--line)}
+#page #doctor-out details.doctor-compression>summary::before{content:none;display:none}
+#page .doctor-compression-hide{display:none}
+#page details.doctor-compression[open] .doctor-compression-show{display:none}
+#page details.doctor-compression[open] .doctor-compression-hide{display:inline}
+#page details.doctor-compression[open] .doctor-compression-row>.btn{background:var(--surface-2);border-color:var(--accent-line);color:var(--accent-text)}
+#page .doctor-eligible{margin-top:12px}
+#page .doctor-eligible-title{font-weight:600;padding-bottom:8px;margin-bottom:10px;border-bottom:1px solid var(--line-soft)}
+#page .doctor-eligible .doctor-open-conversion{display:block;text-align:right;margin-top:8px}
+#doctor-out details>summary::before{margin-right:6px}
+#page #doctor-out .health-detail-list{list-style:none;padding:0;margin:4px 0 0}
+#page #doctor-out .health-detail-list>li{display:grid;grid-template-columns:minmax(0,1fr) max-content;align-items:center;gap:8px 12px;padding:8px 0;margin:0;min-width:0}
+#page #doctor-out .health-detail-list>li+li{border-top:1px solid var(--line)}
+.health-detail-info{display:grid;gap:3px;min-width:0;overflow-wrap:anywhere}
+.health-detail-info>span{font-size:12px;color:var(--fg-2)}
+.health-detail-value{text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}
+#page .doctor-detail{margin-top:12px}
+#page .doctor-detail>summary{cursor:pointer;overflow-wrap:anywhere}
+#page :is(.health-overview,.health-finding,.health-advanced) details:where(:not(.doctor-compression))[open]>summary{margin-bottom:10px;padding-bottom:8px;border-bottom:1px solid var(--line-soft)}
+#page :is(.health-overview,.health-finding,.health-advanced) :is(.health-technical,.health-coverage-errors)[open]>summary{margin-bottom:0;padding-bottom:0;border-bottom:0}
+.health-result ul{padding-inline-start:18px}
+.health-result li+li{margin-top:4px}
+#page .revision-summary{grid-template-columns:repeat(2,minmax(0,1fr));margin-top:8px}
+#page .revision-summary>div{border:0;padding:8px 10px}
+#page .revision-summary>div+div{border-left:1px solid var(--line)}
+#page #upgrades-out .health-revision-list{list-style:none;padding:0;margin:8px 0 0}
+#page .health-revision-list>li{display:flex;align-items:center;justify-content:space-between;gap:8px 16px;padding:10px 0;margin:0;min-width:0}
+#page .health-revision-list>li+li{border-top:1px solid var(--line)}
+.health-revision-game{display:grid;gap:3px;min-width:0;overflow-wrap:anywhere}
+.health-revision-game>span{font-size:12px;color:var(--fg-2)}
+.health-revision-transition{display:inline-flex;flex:none;align-items:center;gap:6px;white-space:nowrap;vertical-align:middle}
+@media(max-width:480px){#page .health-revision-list>li{align-items:flex-start;flex-direction:column;gap:6px}}
+@media(max-width:480px){#page .doctor-issues>div{padding-inline:6px}}
+@media(max-width:480px) and (orientation:portrait){
+  .health-finding+.health-finding,#health-findings>.health-finding-group+:is(.health-finding,.health-finding-group),#health-findings>.health-finding+.health-finding-group{padding-top:10px;margin-top:10px}
+}
+
+/* System → Update */
+.update-overview{container-type:inline-size}
+:is(.update-head,.status-connections-head){display:grid;grid-template-columns:minmax(0,1fr) max-content max-content;align-items:center;column-gap:8px}
+:is(#up-advanced-toggle,#status-advanced-toggle,#health-advanced-toggle){grid-area:1/3}
+:is(#up-advanced-toggle,#status-advanced-toggle,#health-advanced-toggle){inline-size:8.5rem;white-space:nowrap;padding-inline:10px}
+:is(#up-advanced-toggle,#status-advanced-toggle,#health-advanced-toggle)[aria-expanded=true]{background:var(--surface-2);border-color:var(--accent-line);color:var(--accent-text)}
+#up-check-indicator{display:flex;align-items:center;justify-content:center;width:1em}
+#up-check-indicator .update-check-icon[data-state="warning"]{color:var(--bad)}
+#up-msg p{margin:0;overflow-wrap:anywhere}
+#up-msg:has(>.update-check-status-text){position:absolute}
+.update-lxc-controls{display:flex;align-items:center;flex-wrap:wrap;gap:8px}
+.update-lxc-controls select{max-width:100%}
+.update-channel-picker{position:relative;min-width:0;flex:1 1 14rem}
+.update-channel-picker[hidden],.update-channel-picker [hidden],.update-lxc-controls select[hidden]{display:none}
+.update-channel-trigger{display:flex;align-items:center;justify-content:space-between;gap:10px;width:100%;text-align:start}
+.update-channel-trigger::after{content:'▾'}
+.update-channel-options{position:absolute;inset:calc(100% + 4px) 0 auto;z-index:2;
+  display:grid;gap:2px;padding:4px;max-height:min(18rem,50vh);overflow:auto;border:1px solid var(--line);
+  border-radius:var(--r-sm);background:var(--surface-2)}
+.update-channel-option{display:block;width:100%;padding:8px 12px;text-align:start;color:var(--fg);
+  background:transparent;border:0;border-radius:var(--r-sm);font:inherit;cursor:pointer}
+.update-channel-option:hover:not(:disabled){background:var(--surface)}
+.update-channel-option[aria-pressed=true]{font-weight:700}
+.update-channel-option:disabled{color:var(--dim);cursor:default}
+.update-channel-option:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+.update-lxc-action{display:flex;align-items:center;flex-wrap:wrap;gap:16px;min-width:0;margin-inline-start:auto}
+.update-lxc-action .btn{white-space:nowrap}
+.update-lxc-action :is(.btn,#up-lxc-installing)[hidden]{display:none}
+#up-lxc-installing{display:inline-flex;align-items:center;gap:6px}
+.update-install-dialog{color:var(--fg);background:var(--surface);border:1px solid var(--line);
+  border-radius:var(--r-md);padding:20px;max-width:min(360px,calc(100% - 32px));width:100%;margin:auto}
+.update-install-dialog::backdrop{background:rgba(0,0,0,.6)}
+.update-install-dialog h2{display:flex;align-items:center;gap:12px;margin:0;font-size:20px}
+.update-progress-dots{display:inline-block;inline-size:1.3em;text-align:start}
+.update-progress-dots::after{content:'...'}
+@media(prefers-reduced-motion:no-preference){
+  .update-progress-dots::after{animation:update-progress-dots 1.5s step-end infinite}
+}
+@keyframes update-progress-dots{0%{content:'.'}33.333%{content:'..'}66.667%{content:'...'}}
+.update-install-dialog .btn{margin-top:16px}
+.update-install-dialog [hidden]{display:none}
+.update-install-dialog [data-switch-note]{margin:8px 0 0;overflow-wrap:anywhere}
+.update-install-actions{display:flex;justify-content:flex-end;gap:8px}
+.update-install-actions .btn{margin-top:12px}
+:is(.update-head,.status-connections-head) h2{margin:0;font-size:24px;line-height:1.2;overflow-wrap:anywhere}
+.card .update-head p.help{margin:6px 0 0;line-height:1.45}
+#up-update-actions{grid-column:1/-1}
+#up-update-heading{display:flex;align-items:baseline;flex-wrap:wrap;gap:4px 12px}
+.update-restart-note{color:var(--fg-2);font-size:.8125rem}
+.update-install-spinner{align-self:center}
+#up-update-actions:has(#up-apply:not(:disabled)),
+.update-head:has(#update-heading[data-installing]) #up-update-actions{grid-area:1/2;align-self:center;justify-content:flex-end;margin-top:0}
+#up-poll-msg:not(:empty){grid-column:1/-1}
+.update-heading-group{display:grid;gap:6px;min-width:0}
+#up-msg:empty,#up-lxc-status:empty,#up-lxc-result:empty,#up-channel-saved:empty{display:none}
+#up-channel-saved{color:var(--ok);white-space:nowrap}
+.update-heading-group:has([data-primary-error]:not(:empty))>div:is(#up-msg,#up-poll-msg,#up-lxc-status):not([data-primary-error]){display:none}
+.update-heading-group:has(:is(#up-msg,#up-poll-msg,#up-lxc-status,#up-lxc-result)>h2) #up-update-heading{display:none}
+#up-lxc-status p{margin:0;overflow-wrap:anywhere}
+.update-heading-group #up-poll-msg:not(:empty){margin:0}
+.update-heading-group #up-poll-msg:empty{display:none}
+#up-poll-msg p{margin:0;overflow-wrap:anywhere}
+#up-update-actions{justify-self:end;margin-top:4px}
+#up-poll-msg:not(:empty){margin-top:4px}
+.update-check-row{display:flex;align-items:center;align-self:center;justify-content:flex-end;gap:10px;min-width:0;max-width:100%}
+.update-head>.update-check-row{grid-area:1/2}
+.update-head:has(#up-apply:not(:disabled),#update-heading[data-installing]) .update-check-row,
+.update-check-row:has(#up-lxc-update:not([hidden])) :is(#up-check-indicator,#up-check-button),
+#up-lxc-update[hidden]{display:none}
+.update-check-row .btn{white-space:nowrap}
+#up-lxc-section h4{margin-bottom:10px}
+.update-check-label{color:var(--fg-2);font:inherit;font-size:12px;font-weight:400;white-space:nowrap}
+.update-check-label.detail{white-space:normal;overflow-wrap:anywhere}
+@media(max-width:380px){
+  .update-check-row{gap:6px}
+  .update-check-row .btn{padding-inline:12px}
+}
+@container (max-width:30rem){
+  :is(.update-head,.status-connections-head){row-gap:8px}
+  .update-head>.update-heading-group,.status-connections-head>h2{grid-column:1/-1}
+  .update-head>.update-check-row,
+  .update-head:has(#up-apply:not(:disabled),#update-heading[data-installing]) #up-update-actions{grid-area:2/2}
+  :is(#up-advanced-toggle,#status-advanced-toggle,#health-advanced-toggle){grid-area:2/3}
+}
+@container (max-width:18rem){
+  .update-head{grid-template-columns:minmax(0,1fr)}
+  .update-head>.update-check-row,
+  .update-head:has(#up-apply:not(:disabled),#update-heading[data-installing]) #up-update-actions{grid-area:2/1;justify-content:flex-end}
+  :is(#up-advanced-toggle,#health-advanced-toggle){grid-area:3/1;justify-self:end}
+}
+#up-update-actions:empty{display:none}
+#up-plugin-msg{position:relative}
+.update-check-row .btn,.update-advanced-controls .btn,#up-lxc-check{flex-shrink:0}
+#up-plugin-status-slot:empty,#up-plugin-status-slot:has(#up-plugin-msg:empty),#up-release-message:empty,#up-pr-catalogue-message:empty,#up-pr-inspection-message:empty{display:none}
+.update-advanced-controls [role=status]{min-width:0;overflow-wrap:anywhere}
+.update-advanced-controls [role=status] p,#up-plugin-msg p p{margin:0}
+.update-check-status-text{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+#up-lxc-check-status .update-check-status,#up-plugin-msg .update-check-status{display:flex;align-items:center;gap:6px;margin:0;line-height:1.25;overflow-wrap:anywhere}
+.update-check-icon{flex:none;width:1em;height:1em;text-align:center;font-size:14px;font-weight:700;line-height:1}
+.update-check-icon[data-state="current"]{color:var(--ok)}
+.update-check-icon[data-state="available"]{color:var(--info)}
+.update-check-icon[data-state="warning"]{color:var(--warn)}
+#up-plugin-msg .update-check-icon[data-state="info"]{color:var(--warn)}
+.update-check-icon[data-state="checking"]{
+  box-sizing:border-box;border:2px solid var(--warn);border-right-color:transparent;border-radius:50%;
+  animation:update-check-spin .8s linear infinite
+}
+@keyframes update-check-spin{to{transform:rotate(360deg)}}
+@media(prefers-reduced-motion:reduce){.update-check-icon[data-state="checking"]{animation:none}}
+#up-msg:empty:empty,#up-plugin-msg:empty,#up-advanced-message:empty{display:none}
+.update-action-error{color:var(--warn)}
+:is(.update-comparison,.status-metrics,.status-playback-metrics){display:grid;grid-template-columns:repeat(4,minmax(0,1fr));margin-top:12px;border:1px solid var(--line);border-radius:var(--r-sm);background:var(--surface-2)}
+:is(.update-comparison,.status-metrics,.status-playback-metrics)>div{display:grid;align-content:start;gap:3px;padding:8px 12px;overflow-wrap:anywhere}
+:is(.update-comparison,.status-metrics,.status-playback-metrics)>div+div{border-left:1px solid var(--line)}
+:is(.update-comparison,.status-metrics,.status-playback-metrics)>div>span{font-size:11px;line-height:1.25;color:var(--fg-2)}
+:is(.update-comparison,.status-metrics,.status-playback-metrics) :is(strong,b){min-width:0;font-size:14px;line-height:1.25}
+
+/* System → Status */
+.status-overview h3,.status-connections h3{margin-bottom:8px}
+.status-overview .status-metrics{margin:8px 0}
+@media(min-width:621px){
+  .status-overview .status-metrics{grid-template-columns:repeat(3,minmax(0,1fr))}
+  .status-metrics>div:nth-child(3n+1){border-left:0}
+  .status-metrics>div:nth-child(n+4){border-top:1px solid var(--line)}
+}
+.status-overview p.help{margin:0 0 8px}
+.status-overview p.help:last-child{margin-bottom:0}
+.status-connections{container-type:inline-size}
+.status-connections table{display:table;width:100%;table-layout:fixed}
+.status-connections td{padding:7px 8px;vertical-align:top;overflow-wrap:anywhere}
+.status-connections td:nth-child(1){width:32%}
+.status-connections td:nth-child(2){width:21%;white-space:nowrap;overflow-wrap:normal}
+@container(max-width:36rem){
+  .status-connections table,.status-connections tbody{display:block;width:100%}
+  .status-connections tr{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:3px 8px;padding:6px 0}
+  .status-connections tr+tr{border-top:1px solid var(--line)}
+  .status-connections td:nth-child(n){width:auto;min-width:0;padding:0;border:0}
+  .status-connections td:nth-child(2){text-align:end}
+  .status-connections td:nth-child(3){grid-column:1/-1}
+}
+.status-connections-head{margin-bottom:8px}
+.status-advanced>.status-section{margin:0;border:0;
+  border-radius:0;background:transparent;box-shadow:none;overflow-wrap:anywhere}
+.status-section h4{margin:12px 0 6px}
+.status-platform-list{display:grid;gap:4px;margin:0;padding:0;list-style:none}
+.status-platform-list li{overflow-wrap:anywhere}
+.status-platform-list li span{color:var(--fg-2)}
+.status-section .status-pairing-heading{margin-top:12px;padding-top:12px;border-top:1px solid var(--line)}
+@media(max-width:480px) and (orientation:portrait){
+  .status-section .status-pairing-heading{margin-top:8px;padding-top:8px}
+}
+
+.status-section .status-playback-metrics{margin:0 0 8px}
+.status-section label+input{margin-bottom:8px}
+.status-section .testline:not(:empty){margin-top:8px}
+.status-section .row{flex-wrap:wrap;gap:8px}
+.status-section .testline:empty{display:none}
+.status-section .row :is(button,select,input){min-width:0;max-width:100%}
+.status-section .row button{white-space:normal}
+.status-action-group{display:grid}
+.status-action-group+.status-action-group{margin-top:12px}
+.status-action-group h4{margin:0 0 4px}
+.status-action-group>.row select{width:auto}
+.status-export-select:focus{border-color:var(--line);box-shadow:var(--edge)}
+.status-export-select:focus-visible{outline:1px solid var(--accent-line);outline-offset:2px}
+.btn.ghost.status-export-select[data-selection-complete]{background:var(--surface);border-color:var(--line);box-shadow:var(--edge);outline-color:var(--line)}
+.status-webhook-form{display:flex;flex-wrap:wrap;gap:8px 12px;align-items:end;margin:0 0 10px}
+.status-webhook-form>div:first-child{flex:0 1 27rem;min-width:0;width:100%}
+.status-webhook-form label{display:block;margin:0 0 4px}
+.status-webhook-form #ggr-base{margin:0}
+
+
+@media(max-width:480px) and (orientation:portrait){
+  #page .status-connections,#page .status-overview{padding-block:10px;margin-bottom:8px}
+  .status-connections-head{margin-bottom:4px}
+  .status-connections p.help{margin-bottom:6px}
+  .status-connections td{padding-block:5px}
+  .status-overview .status-metrics{margin-block:6px}
+  .status-metrics>div{padding-block:5px}
+  .status-section h4{margin-block:8px 4px}
+  .status-section .row{row-gap:5px}
+  .status-section #ggr-base{margin:0 0 5px}
+  .status-section .row:has(#ggr-build){margin-bottom:6px}
+
+}
+.update-comparison.has-build-dates{grid-template-columns:repeat(4,minmax(0,1fr))}
+.update-comparison .update-build-revision{white-space:nowrap;font-size:.85em}
+.update-comparison .update-build-clock{white-space:nowrap}
+@media(max-width:420px){.update-comparison .update-build-separator{visibility:hidden}}
+.update-comparison .update-newer{color:var(--warn)}
+.update-install time{display:inline-block}
+.card p.update-install{margin:8px 0 0;padding-inline-start:13px;line-height:1.4;overflow-wrap:anywhere}
+#page p.help.update-install{font-size:12px}
+@media(max-width:370px){#page p.help.update-install{font-size:11px}}
+#page:has(>:is(.update-overview,.status-connections)){max-width:1200px}
+.update-installation-card{container-type:inline-size}
+@media(min-width:821px){.update-installation-card{padding-bottom:10px}}
+.update-settings{display:table;width:100%;table-layout:fixed}
+.update-settings th,.update-settings td{padding:.55rem .75rem;line-height:1.4;vertical-align:middle;overflow-wrap:anywhere}
+.update-settings thead th:first-child{width:31%}
+.update-settings thead th:nth-child(2){width:14%}
+.update-settings tr>:nth-child(2){text-align:center}
+.update-settings tbody th{font-size:.8125rem;font-weight:550;color:var(--fg);text-transform:none;letter-spacing:normal;background:transparent}
+.update-settings tbody td:last-child{color:var(--fg-2)}
+.update-settings tbody tr:hover td{background:transparent}
+.update-settings tbody tr:last-child>*{border-bottom:0}
+.update-package-mobile,.update-pause-mobile{display:none}
+@container (max-width:34rem){
+  .update-settings tr>:nth-child(3){display:none}
+  .update-package-mobile,.update-pause-mobile{display:block;margin-top:4px;font-weight:400}
+  .update-settings thead th:first-child{width:auto}
+  .update-settings thead th:nth-child(2){width:28%}
+  .update-settings th,.update-settings td{padding-inline:.5rem}
+  .update-settings tbody td:nth-child(2){color:var(--fg)}
+}
+#page :is(.update-advanced,.status-advanced){margin:0 0 16px;padding:0;background:var(--surface);border-color:var(--line)}
+#page :is(.update-advanced,.status-advanced)[hidden]{display:none}
+#page :is(.update-advanced,.status-advanced)>h3{margin:0;padding:13px 18px}
+:is(.update-advanced-section,.status-advanced>.status-section){border-top:1px solid var(--line);padding:14px 18px}
+:is(.update-advanced-section,.status-section) h3{margin-bottom:6px}
+.card :is(.update-advanced-section,.status-section) p.help,.update-plugins>p.help{margin:0 0 10px}
+.card .status-section p.help{max-width:none;text-wrap:pretty}
+#up-advanced-message:not(:empty){margin:0 0 8px}
+#up-advanced-message p{margin:0}
+.update-release-pages{display:flex;align-items:center;justify-content:flex-start;flex-wrap:wrap;gap:8px;margin-top:8px}
+:is(#up-releases-range,#up-pr-range){color:var(--fg-2);font-variant-numeric:tabular-nums;white-space:nowrap}
+.update-advanced [hidden]{display:none}
+.update-advanced-controls{display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:8px}
+.update-advanced-feedback{min-width:0;overflow-wrap:anywhere}
+.update-advanced-feedback [role=status]:not(:empty){margin:0 0 8px}
+.update-advanced-feedback p{margin:0}
+.update-advanced select,.update-advanced code{max-width:100%;overflow-wrap:anywhere}
+.update-advanced-controls select{min-width:0;max-width:100%}
+.update-advanced-controls input{width:8rem;max-width:100%}
+.update-pr-lookup{display:grid;gap:6px;margin-block:12px 8px}
+.update-pr-lookup .update-advanced-controls{margin:0}
+#up-pr-inspection-message{min-width:0;padding-block:6px;overflow-wrap:anywhere}
+#up-pr-inspection-message p{margin:0}
+.update-advanced-result{overflow-wrap:anywhere}
+.update-advanced-result:not(:empty){margin-top:10px}
+.update-result-box{background:var(--surface-2);border:1px solid var(--line);border-radius:var(--r-sm);padding:8px 12px;margin:8px 0;min-width:0}
+.update-result-box:empty{display:none}
+#up-release-box{margin:8px 0}
+#up-pr-catalogue-message .update-check-icon:not([data-state]){color:var(--warn)}
+.update-pr-table tbody{cursor:default}
+.update-pr-table th:last-child{width:42%}
+:is(#up-release-list,#up-pr-choices) .update-expanded-row td{padding:0 0 8px}
+:is(#up-release-list,#up-pr-choices) .update-expanded-row .update-plugin-details-box{max-width:none;margin:0;text-align:start}
+.update-pr-table .update-pr-card{margin:0;background:transparent;border:0;padding:0}
+.update-pr-card{display:grid;grid-template-columns:minmax(0,1fr);gap:6px;padding:12px}
+.update-pr-card h4{margin:0 0 4px}
+.update-pr-card ul{padding-inline-start:1.4em}
+.update-pr-install{padding-block-start:8px}
+.update-pr-install summary.btn{display:inline-flex;align-items:center;gap:6px;max-width:100%}
+.update-pr-confirmation{display:grid;justify-items:start;gap:8px;margin-block-start:10px}
+.update-pr-confirmation .update-advanced-controls{margin:0}
+.update-action-status{min-width:0;flex:1 1 10rem;overflow-wrap:anywhere}
+.update-action-status:empty{display:none}
+.update-status-inline{display:flex;align-items:center;gap:6px}
+.update-status-inline p{margin:0}
+#up-lxc-retry-message{margin:8px 0 0;align-items:baseline;color:var(--warn)}
+.update-plugin-header #up-plugin-msg .update-check-status{justify-content:flex-end}
+.update-release-items,.update-pr-checks{padding-inline-start:20px;margin:8px 0}
+.update-release-items li,.update-pr-checks li{margin:4px 0}
+.update-pr-details{margin:8px 0}
+.update-pr-details summary{cursor:pointer}
+.update-plugin-header{display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:8px}
+.update-plugin-header .update-check-row{margin-inline-start:auto}
+.update-plugin-header #up-plugin-status-slot{text-align:end}
+#up-plugin-progress:empty{display:none}
+.update-plugin-header h3{margin:0;min-width:0}
+.update-plugin-header .btn{flex:none;white-space:nowrap}
+.update-plugin-header #up-plugin-status-slot{min-width:0;overflow-wrap:anywhere}
+.update-plugin-header #up-plugin-msg p{margin:0}
+.update-plugins{container-type:inline-size}
+#up-plugin-progress .update-check-icon{display:inline-block;vertical-align:middle}
+:is(#up-check-indicator,#up-plugin-progress) .update-check-icon[data-state="checking"]{border-color:currentColor;border-right-color:transparent}
+.update-plugin-table th:last-child{width:42%}
+.update-plugin-table tbody tr:hover td{background:transparent}
+.update-plugin-table :is(th,td):not(:first-child){text-align:center}
+.update-plugin-table td{vertical-align:middle;overflow-wrap:anywhere}
+.update-plugin-details-box{max-width:26rem;margin:8px auto 0;padding:10px 12px;background:var(--surface-2);border:1px solid var(--line);border-radius:var(--r-sm);text-align:start}
+.update-heading-group:has(#up-msg>:not(.update-check-status-text),#up-poll-msg:not(:empty),#up-lxc-status:not(:empty)) #up-lxc-result{display:none}
+.update-plugin-details-list{display:grid;gap:8px;margin:0}
+.update-plugin-details-list dt{color:var(--fg-2);font-size:.8rem}
+.update-plugin-details-list dd{margin:2px 0 0;overflow-wrap:anywhere}
+@media(max-width:620px){
+  .update-plugin-table table,.update-plugin-table tbody{display:block;width:100%}
+}
+.update-plugin-table{min-width:0}
+.update-plugin-table table{table-layout:fixed;width:100%}
+.update-plugin-status,.update-release-channel{font-size:.875rem}
+.update-release-clock{white-space:nowrap}
+#up-release-list .update-plugin-details-box :is(.update-release-items,.help){margin:0 0 8px}
+.update-plugin-version-label{display:inline-block;max-width:100%}
+.update-plugin-status-label{display:inline-flex;align-items:center;gap:5px}
+
+/* The plugin card adapts to its own width, including split-screen windows. */
+@container (max-width:42rem){
+  .update-plugins .update-plugin-table :is(table,tbody){display:block;width:100%}
+  .update-plugins .update-plugin-table thead{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+  .update-plugins .update-plugin-table tbody tr{
+    display:grid;grid-template-columns:minmax(0,1fr) minmax(0,max-content) auto;gap:2px 12px;
+    align-items:center;padding:8px 0
+  }
+  .update-plugins .update-plugin-table tbody tr:not(:last-child){border-bottom:1px solid var(--line)}
+  .update-plugins .update-plugin-table tbody td{display:block;min-width:0;padding:2px 0;border:0;text-align:start}
+  .update-plugins .update-plugin-table tbody td[data-label]::before{content:attr(data-label) ": ";color:var(--fg-2)}
+  .update-plugins .update-plugin-table tbody td:nth-child(2){grid-column:1;grid-row:2}
+  .update-plugins .update-plugin-table tbody td.update-plugin-status{grid-column:2;grid-row:1/3;text-align:end}
+  .update-plugins .update-plugin-status-label{max-width:100%;transform:none}
+  .update-plugins .update-plugin-table td.update-plugin-details-cell{grid-column:3;grid-row:1/3;text-align:end}
+  .update-plugins .update-plugin-table td.update-plugin-details-cell:has(.update-plugin-details-box:not([hidden])){
+    grid-column:1/-1;grid-row:3
+  }
+  .update-plugins .update-plugin-details-box{max-width:none;margin-inline:0}
+}
+@container (max-width:25rem){
+  .update-plugins .update-plugin-table tbody tr{grid-template-columns:minmax(0,1fr) auto}
+  .update-plugins .update-plugin-table tbody td:nth-child(-n+2){grid-column:1/-1}
+  .update-plugins .update-plugin-table tbody td.update-plugin-status{grid-column:1;grid-row:3;text-align:start}
+  .update-plugins .update-plugin-table td.update-plugin-details-cell{grid-column:2;grid-row:3}
+  .update-plugins .update-plugin-table td.update-plugin-details-cell:has(.update-plugin-details-box:not([hidden])){grid-row:4}
+}
+body:has(#chat-dock-fab-wrap:not([hidden])) #page:has(.update-overview){
+  padding-block-end:max(138px,calc(120px + env(safe-area-inset-bottom)))
+}
+@media(min-width:621px){
+  .update-plugin-status-heading>span{display:inline-block}
+  :is(.update-plugin-status-heading>span,.update-plugin-status-label){
+    max-width:min(100%,var(--update-plugin-status-width,100%));
+    transform:translateX(var(--update-plugin-status-offset,0px))
+  }
+  #up-release-list :is(thead,tbody){display:block}
+  #up-release-list thead{background:var(--surface-2);border-radius:var(--r-sm) var(--r-sm) 0 0}
+  #up-release-list thead th{background:transparent}
+  #up-release-list :is(th,td){border-bottom:0}
+  #up-release-list tbody tr:has(~ tr:not([hidden])){border-bottom:1px solid var(--line-soft)}
+  #up-release-list tr:not(.update-expanded-row){
+    display:grid;grid-template-columns:minmax(0,max-content) minmax(4px,1fr) minmax(0,max-content) minmax(4px,1fr) minmax(0,max-content) 42%;
+    align-items:center;padding-inline:12px 0
+  }
+  #up-release-list tr:not(.update-expanded-row)>:nth-child(1){grid-column:1}
+  #up-release-list tr:not(.update-expanded-row)>:nth-child(2){grid-column:3}
+  #up-release-list tr:not(.update-expanded-row)>:nth-child(3){grid-column:5}
+  #up-release-list tr:not(.update-expanded-row)>:nth-child(4){grid-column:6;width:auto}
+  #up-release-list tr:not(.update-expanded-row)>:nth-child(-n+3){padding-inline:0;text-align:start}
+  #up-release-list .update-expanded-row:not([hidden]),#up-release-list .update-expanded-row td{display:block}
+}
+@media(max-width:620px){
+  .update-plugin-table thead{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+  .update-plugin-table tbody tr{display:grid;grid-template-columns:minmax(0,1fr);padding:8px 0}
+  .update-plugin-table tbody tr:not(:last-child){border-bottom:1px solid var(--line)}
+  .update-plugin-table .update-expanded-row[hidden]{display:none}
+  .update-plugin-table tbody td{display:block;padding:2px 0;border:0}
+  .update-plugin-table tbody td:not(.update-plugin-details-cell){text-align:start}
+  .update-plugin-table tr:not(:has(.update-plugin-details-box:not([hidden]))) :is(.update-plugin-status,.update-release-channel){text-align:center}
+  .update-plugin-table td[data-label]::before{content:attr(data-label) ": ";color:var(--fg-2)}
+}
+@media(max-width:620px){
+  .update-comparison,.update-comparison.has-build-dates,.status-metrics,.status-playback-metrics{grid-template-columns:repeat(2,minmax(0,1fr))}
+  :is(.update-comparison,.status-metrics,.status-playback-metrics)>div:nth-child(odd){border-left:0}
+  :is(.update-comparison,.status-metrics,.status-playback-metrics)>div:nth-child(n+3){border-top:1px solid var(--line)}
+  #page :is(.update-advanced,.status-advanced)>h3,#page :is(.update-advanced-section,.status-advanced>.status-section){padding-block:12px}
+  .update-pr-table .update-plugin-details-cell{text-align:center}
+}
+
+@media(max-width:540px){
+  #page :is(.update-advanced,.status-advanced)>h3,#page :is(.update-advanced-section,.status-advanced>.status-section){padding-inline:14px}
+}
+
+#main,.page,.card,.panels>*{min-width:0}
+.library-platform-choice select{min-height:40px;max-width:100%;margin-bottom:8px}
+.library-platforms{max-width:100%}
+.library-filters{margin-bottom:10px}
+.library-filters>summary,.library-count-explainer>summary{cursor:pointer;min-height:36px;display:flex;align-items:center;gap:8px;color:var(--dim)}
+.library-filters>summary::before,.library-count-explainer>summary::before{content:'▸'}
+.library-filters[open]>summary::before,.library-count-explainer[open]>summary::before{content:'▾'}
+@media(max-width:700px){
+ .library-platform-choice select{width:100%;font-size:16px}
+ .library-platforms{flex-wrap:nowrap!important;overflow-x:auto;padding-bottom:8px;scrollbar-width:thin;overscroll-behavior-x:contain}
+ .library-platforms>button{flex:0 0 auto;white-space:nowrap}
+ .library-filters>summary{min-height:44px}
+ .library-filter-fields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}
+ .library-filter-fields select{width:100%;min-width:0}
+ .library-filter-fields>.help{grid-column:1/-1}
+ #lib-grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+ #lib-grid .nm{white-space:normal;overflow-wrap:anywhere;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+}
+
+@media(max-width:820px){
+  table,#page>table{display:block;max-width:100%;overflow-x:auto;overscroll-behavior-x:contain}
+  th,td{min-width:90px;overflow-wrap:anywhere}
+  .rowact{flex-wrap:wrap}
+  .card h3{flex-wrap:wrap}
+  .row>*{max-width:100%;min-width:0}
+  input,select,textarea{max-width:100%}
+}
+@media(max-width:700px){
+  #top{flex-wrap:wrap}
+  #top h1{min-width:0;white-space:normal;overflow-wrap:anywhere;flex:1}
+  #page .help{overflow-wrap:anywhere}
+  #top #search{flex:1 1 100%;width:100%;margin-left:0}
+  button,.btn,.mini,.tab,.navlinks .nav,.navhead{min-height:44px}
+  input:not([type=checkbox]):not([type=radio]),select{min-height:44px;font-size:16px}
+  #sidebar-close{width:44px;height:44px;top:8px;right:8px}
+  .modal{padding:16px 10px;padding-bottom:max(16px,env(safe-area-inset-bottom))}
+  .modal .box{padding:18px 14px;max-height:calc(100dvh - 32px);overflow:auto}
+  .page{padding-bottom:max(36px,env(safe-area-inset-bottom))}
+  .grid{grid-template-columns:repeat(auto-fill,minmax(130px,1fr))}
+}
+
+/* The version comparison reads as one card per version on a phone. A
+   horizontally scrolling eight-column table hid the actions off-screen. */
+.vtable td.vact{min-width:14rem}
+.vtable td.vact .mini{white-space:nowrap}
+.vtable tr[aria-current=true]{background:var(--accent-soft,rgba(142,174,210,.10))}
+ul.vcand{list-style:none;margin:0 0 10px;padding:0}
+ul.vcand li{padding:8px 0;border-bottom:1px solid var(--line-soft)}
+@media(max-width:700px){
+  table.vtable,table.vtable tbody,table.vtable tr,table.vtable td{display:block;max-width:100%;overflow:visible}
+  table.vtable thead{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+  table.vtable tr{border:1px solid var(--line);border-radius:var(--r-sm);margin:0 0 12px;padding:4px 0}
+  table.vtable tr[aria-current=true]{border-color:var(--accent-line);box-shadow:inset 3px 0 0 var(--accent)}
+  table.vtable td{border:0;padding:6px 12px;min-width:0;display:grid;grid-template-columns:7rem minmax(0,1fr);gap:8px;white-space:normal}
+  table.vtable td::before{content:attr(data-label);color:var(--dim);font-size:11px;text-transform:uppercase;letter-spacing:.04em;padding-top:2px}
+  table.vtable td.vfile{display:block}
+  table.vtable td.vfile::before,table.vtable td.vact::before{content:none}
+  table.vtable td.vact{display:flex;flex-wrap:wrap;gap:8px;padding-top:10px;white-space:normal}
+  table.vtable td.vact .mini{white-space:normal;flex:1 1 9rem;display:inline-flex;align-items:center;justify-content:center;text-align:center}
+  #game-recovery .row>*{flex:1 1 9rem;text-align:center}
+  table.vtable .mini,#game-recovery .btn,#game-recovery .mini{min-height:44px}
+}
+
+/* ---- readability pass ------------------------------------------------------
+   Larger type and controls, steady gaps between a button and its text, and a
+   close button on every notice. Overrides only: the rules above stay the
+   source of colour and layout. */
+body{font-size:15px;line-height:1.6}
+.help,#page .help,#page p.help{font-size:13.5px;line-height:1.65}
+#navwrap a.nav{font-size:14px}
+#page .chip{font-size:13px;padding:5px 12px}
+th{font-size:12px;letter-spacing:.03em}
+td{font-size:14px}
+#top h1{font-size:19px}
+.btn{padding:10px 18px;font-size:14px;min-height:38px;line-height:1.3}
+.mini{padding:6px 14px;font-size:13px;min-height:32px;line-height:1.3}
+.row .mini,.rowact .mini,td .mini{margin-left:0}
+.row{gap:12px}
+.rowact{gap:8px}
+.pill{font-size:12.5px}
+input:not([type]),input[type=text],input[type=number],input[type=password],
+input[type=search],input[type=url],input[type=email],select,textarea{
+  font-size:14px;padding:10px 13px;min-height:38px}
+.panel-note{font-size:13.5px;line-height:1.6;padding:12px 44px 12px 14px;position:relative}
+.panel-note .note-x{position:absolute;top:8px;right:8px;width:28px;height:28px;
+  display:flex;align-items:center;justify-content:center;border:0;border-radius:6px;
+  background:transparent;color:var(--dim);font-size:18px;line-height:1;cursor:pointer}
+.panel-note .note-x:hover{background:var(--surface-2);color:var(--fg)}
+/* The rail's footer never covers the navigation: it scrolls inside a
+   shorter box, and the nav above it keeps its own scroll. */
+#railfoot{max-height:34vh;max-height:34dvh;overflow-y:auto}
+#page p.help.clamp{display:-webkit-box;-webkit-line-clamp:2;line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+#page .help-more{border:0;background:none;padding:0;margin:-6px 0 12px;color:var(--accent-text);font-size:12.5px;cursor:pointer}
+#notes-restore,#chat-fab-restore{display:block;margin:10px 0 0;padding:0;border:0;background:none;
+  color:var(--accent-text);font-size:12.5px;cursor:pointer;text-align:left}
+#notes-restore[hidden],#chat-fab-restore[hidden]{display:none}
+/* ---- progressive disclosure & Simple / Advanced UI mode -------------------- */
+details.adv{margin:14px 0;padding:10px 14px;background:var(--surface-2);
+  border:1px solid var(--line-soft);border-radius:var(--r-md)}
+details.adv>summary{cursor:pointer;font-weight:600;font-size:13.5px;
+  color:var(--fg-2);list-style:none;display:flex;align-items:center;gap:8px}
+details.adv>summary::-webkit-details-marker{display:none}
+details.adv>summary::before{content:'▸';color:var(--accent-text);font-size:13px}
+details.adv[open]>summary{margin-bottom:12px;padding-bottom:8px;
+  border-bottom:1px solid var(--line-soft);color:var(--fg)}
+details.adv[open]>summary::before{content:'▾'}
+.proof-bar{margin:12px 0;padding:12px 14px;background:var(--surface-2);
+  border:1px solid var(--line-soft);border-radius:var(--r-md)}
+.proof-pill{display:inline-flex;align-items:center;gap:6px;padding:4px 10px;
+  border-radius:999px;font-size:12.5px;background:var(--bg);
+  border:1px solid var(--line);color:var(--dim)}
+.proof-pill.ok{border-color:color-mix(in srgb,var(--ok) 55%,var(--line));color:var(--fg)}
+.best-match{margin:12px 0;padding:14px 16px;background:var(--surface-2);
+  border:1px solid color-mix(in srgb,var(--ok) 55%,var(--line));
+  border-left:4px solid var(--ok);border-radius:var(--r-md)}
+#ui-mode-toggle{white-space:nowrap;font-size:12.5px;padding:6px 12px;min-height:34px}
+:root[data-ui-mode="advanced"] #ui-mode-toggle{border-color:var(--accent-line);color:var(--accent-text)}
+#cmd-trigger{white-space:nowrap;font-size:12.5px;padding:6px 12px;min-height:34px;display:inline-flex;align-items:center;gap:6px}
+#cmd-trigger kbd{font:600 10.5px/1 ui-monospace,Menlo,monospace;padding:2px 5px;border-radius:4px;
+  background:var(--surface-2);border:1px solid var(--line);color:var(--dim)}
+.cmd-modal{position:fixed;inset:0;z-index:120;background:rgba(8,10,16,.66);
+  -webkit-backdrop-filter:blur(8px);backdrop-filter:blur(8px);
+  display:flex;align-items:flex-start;justify-content:center;padding:12vh 16px 24px}
+.cmd-box{width:100%;max-width:560px;background:var(--surface);border:1px solid var(--line);
+  border-radius:var(--r-lg);box-shadow:0 24px 64px rgba(0,0,0,.48);overflow:hidden}
+.cmd-head{display:flex;align-items:center;gap:10px;padding:12px 16px;border-bottom:1px solid var(--line-soft)}
+.cmd-head input{flex:1;background:transparent;border:0;outline:none;color:var(--fg);font-size:15px;min-height:32px;padding:0}
+.cmd-list{max-height:52vh;overflow-y:auto;padding:6px}
+.cmd-item{width:100%;display:flex;align-items:center;justify-content:space-between;gap:12px;
+  text-align:left;padding:10px 12px;border:0;border-radius:var(--r-sm);background:transparent;
+  color:var(--fg);cursor:pointer;font-size:13.5px;transition:background var(--t)}
+.cmd-item:hover,.cmd-item.on{background:var(--accent-soft);color:var(--accent-text)}
+.cmd-item small{color:var(--dim);font-size:11.5px}
+.cmd-foot{display:flex;justify-content:space-between;padding:8px 14px;border-top:1px solid var(--line-soft);
+  color:var(--dim);font-size:11.5px;background:var(--surface-2)}
+/* ---- custom background wallpapers & textures ------------------------------- */
+#bg-layer{position:fixed;inset:0;z-index:0;pointer-events:none;
+  opacity:var(--bg-opacity,.22);filter:blur(var(--bg-blur,0px));
+  background-image:var(--bg-img,none);background-size:var(--bg-size,cover);
+  background-repeat:var(--bg-repeat,no-repeat);background-position:var(--bg-pos,center);
+  transition:opacity .2s ease}
+:root[data-bg-preset="grid"] #bg-layer{
+  background-image:var(--bg-img,none),linear-gradient(var(--line) 1px,transparent 1px),linear-gradient(90deg,var(--line) 1px,transparent 1px);
+  background-size:var(--bg-size,cover),28px 28px,28px 28px;
+  background-repeat:var(--bg-repeat,no-repeat),repeat,repeat}
+:root[data-bg-preset="dots"] #bg-layer{
+  background-image:var(--bg-img,none),radial-gradient(var(--dim) 1px,transparent 1px);
+  background-size:var(--bg-size,cover),20px 20px;
+  background-repeat:var(--bg-repeat,no-repeat),repeat}
+:root[data-bg-preset="scanlines"] #bg-layer{
+  background-image:var(--bg-img,none),repeating-linear-gradient(0deg,rgba(0,0,0,.35) 0px,rgba(0,0,0,.35) 1px,transparent 1px,transparent 4px);
+  background-size:var(--bg-size,cover),100% 4px;
+  background-repeat:var(--bg-repeat,no-repeat),repeat}
+:root[data-bg-preset="mesh"] #bg-layer{
+  background-image:var(--bg-img,none),radial-gradient(900px 520px at 18% 0%,var(--accent-soft),transparent 65%),radial-gradient(760px 520px at 90% 95%,var(--accent-softer),transparent 65%);
+  background-size:var(--bg-size,cover),100% 100%,100% 100%;
+  background-repeat:var(--bg-repeat,no-repeat),no-repeat,no-repeat}
+:root[data-bg-active="1"] #main{position:relative;z-index:1}
+:root[data-bg-active="1"] .card{background:color-mix(in srgb,var(--surface) 88%,transparent);
+  -webkit-backdrop-filter:blur(12px);backdrop-filter:blur(12px)}
+.bg-ctrl{display:flex;flex-direction:column;gap:6px;margin-top:4px}
+.bg-ctrl select,.bg-ctrl input[type=url]{width:100%;font-size:12px;padding:6px 8px;min-height:30px;
+  background:var(--bg);color:var(--fg);border:1px solid var(--line);border-radius:var(--r-sm)}
+.bg-range{display:flex;align-items:center;gap:8px;font-size:11.5px;color:var(--dim)}
+.bg-range span{width:48px}
+.bg-range input{flex:1;min-height:20px;padding:0;accent-color:var(--accent)}
+/* ---- global floating AI chat dock ------------------------------------------ */
+#chat-dock-fab-wrap{position:fixed;right:22px;bottom:78px;z-index:95;
+  display:inline-flex;align-items:center;border-radius:999px;
+  background:var(--accent);color:var(--accent-ink);
+  box-shadow:0 10px 30px rgba(0,0,0,.38);transition:transform var(--t),filter var(--t);
+  touch-action:none;user-select:none}
+#chat-dock-fab-wrap[hidden]{display:none}
+#chat-dock-fab-wrap:hover{transform:translateY(-2px);filter:brightness(1.06)}
+#chat-dock-fab-wrap.dragging{transform:none;transition:none;cursor:grabbing;opacity:.92}
+#chat-dock-fab{display:inline-flex;align-items:center;gap:7px;padding:10px 12px 10px 15px;
+  border-radius:999px 0 0 999px;background:transparent;color:inherit;border:0;
+  font-weight:650;font-size:13.5px;cursor:grab}
+#chat-dock-fab-wrap.dragging #chat-dock-fab{cursor:grabbing}
+#chat-dock-fab-hide{display:inline-flex;align-items:center;justify-content:center;
+  padding:10px 12px 10px 8px;border:0;border-left:1px solid color-mix(in srgb,var(--accent-ink) 20%,transparent);
+  border-radius:0 999px 999px 0;background:transparent;color:inherit;font-size:15px;
+  line-height:1;font-weight:700;cursor:pointer;opacity:.75}
+#chat-dock-fab-hide:hover{opacity:1;background:color-mix(in srgb,var(--accent-ink) 12%,transparent)}
+#chat-dock{position:fixed;right:22px;bottom:22px;z-index:96;width:min(410px,calc(100vw - 24px));
+  height:min(580px,calc(100dvh - 44px));display:flex;flex-direction:column;
+  background:color-mix(in srgb,var(--surface) 95%,transparent);
+  -webkit-backdrop-filter:blur(16px);backdrop-filter:blur(16px);
+  border:1px solid var(--line);border-radius:var(--r-lg);box-shadow:0 24px 64px rgba(0,0,0,.5);overflow:hidden}
+#chat-dock.min{height:auto}
+#chat-dock.min .cd-body,#chat-dock.min .cd-foot{display:none}
+.cd-head{display:flex;align-items:center;gap:8px;padding:11px 14px;border-bottom:1px solid var(--line-soft);
+  background:var(--surface-2)}
+.cd-head b{font-size:13.5px;flex:1}
+.cd-body{flex:1;overflow-y:auto;padding:12px;display:flex;flex-direction:column;gap:8px}
+.cd-foot{display:flex;gap:8px;padding:10px 12px;border-top:1px solid var(--line-soft);background:var(--surface-2)}
+.cd-foot textarea{flex:1;min-height:38px;max-height:110px;padding:8px 10px;font-size:13px;resize:none}
+.cd-msg{max-width:92%;padding:8px 11px;border-radius:10px;font-size:13px;line-height:1.45;white-space:pre-wrap;overflow-wrap:anywhere}
+.cd-msg.user{align-self:flex-end;background:var(--accent);color:var(--accent-ink)}
+.cd-msg.bot{align-self:flex-start;background:var(--bg);border:1px solid var(--line-soft);color:var(--fg)}
+.cd-msg.bot.md{white-space:normal}
+.cd-msg.bot.md p{margin:0 0 6px}
+.cd-chips{display:flex;flex-wrap:wrap;gap:6px;margin-top:4px}
+@media(max-width:700px){
+  #chat-dock-fab-wrap{right:14px;bottom:max(76px,calc(env(safe-area-inset-bottom) + 64px))}
+  #chat-dock{right:12px;bottom:max(12px,env(safe-area-inset-bottom))}
+}
+
+.rail-community.nav{margin:8px 10px 4px;padding:7px 10px;font-size:12px;border:1px solid var(--line);
+  gap:7px;color:var(--accent-text);background:var(--accent-soft)}
+.rail-community-note{margin:4px 10px 8px;font-size:11px;color:var(--dim);line-height:1.4}
+.rail-community-note a{color:var(--accent-text)}
+#release-announcement{margin:auto;width:min(480px,calc(100% - 32px));padding:24px;
+  color:var(--fg);background:var(--surface);border:1px solid var(--line);border-radius:var(--r-lg)}
+#release-announcement::backdrop{background:rgba(0,0,0,.66)}
+#release-announcement li,#release-announcement p{margin:8px 0}
+#release-announcement ul{padding-left:20px}
+#release-announcement .row{gap:8px;margin-top:16px;flex-wrap:wrap}
+
+:root[data-theme-font="rounded"] body{font-family:ui-rounded,"SF Pro Rounded",
+  "Nunito","Varela Round","Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif}
+:root[data-theme-font="serif"] body{font-family:ui-serif,"Iowan Old Style",
+  "Palatino Linotype",Palatino,"Book Antiqua",Georgia,"Noto Serif",serif}
+:root[data-theme-font="mono"] body{font-family:ui-monospace,"Cascadia Mono",
+  "SF Mono",Menlo,Consolas,"DejaVu Sans Mono","Roboto Mono",monospace;
+  letter-spacing:-.01em}
+:root[data-theme-font="mono"] #brand{letter-spacing:-.04em}
+
+/* Bevelled: the raised and sunken edges of a classic desktop, made from white
+   and black mixed into whatever the surface is, so it works on any colours. */
+:root[data-theme-style="bevel"]{
+  --bevel-hi:color-mix(in srgb,#fff 55%,transparent);
+  --bevel-lo:color-mix(in srgb,#000 45%,transparent);
+  --bevel-up:inset 1px 1px 0 var(--bevel-hi),inset -1px -1px 0 var(--bevel-lo);
+  --bevel-down:inset 1px 1px 0 var(--bevel-lo),inset -1px -1px 0 var(--bevel-hi)}
+:root[data-theme-style="bevel"] :is(.card,.pcard,.btn,.btn.ghost,.mini,.thm,
+  .nav.on,#rail){box-shadow:var(--bevel-up)}
+:root[data-theme-style="bevel"] :is(.btn,.btn.ghost,.mini,.thm):active,
+:root[data-theme-style="bevel"] .thm[aria-pressed="true"],
+:root[data-theme-style="bevel"] :is(input:not([type=color]):not([type=range]):not([type=checkbox]):not([type=radio]),
+  select,textarea){box-shadow:var(--bevel-down)}
+:root[data-theme-style="bevel"] .btn:active{transform:none}
+:root[data-theme-style="bevel"] .pcard:hover{transform:none;box-shadow:var(--bevel-up)}
+
+/* Frosted glass: panels let a little of the background through, blurred.
+   Without backdrop-filter, or with reduced transparency, they stay solid. */
+@supports ((-webkit-backdrop-filter:blur(1px)) or (backdrop-filter:blur(1px))){
+  :root[data-theme-style="glass"] :is(.card,.pcard,#rail){
+    background:color-mix(in srgb,var(--surface) 80%,transparent);
+    -webkit-backdrop-filter:blur(16px) saturate(140%);
+    backdrop-filter:blur(16px) saturate(140%)}
+  :root[data-theme-style="glass"] #rail{
+    background:color-mix(in srgb,var(--rail) 78%,transparent)}
+  :root[data-theme-style="glass"] .card{border-color:color-mix(in srgb,var(--fg) 12%,transparent)}
+}
+:root[data-theme-style="glass"] .card{box-shadow:var(--shadow-2),inset 0 1px 0 color-mix(in srgb,#fff 8%,transparent)}
+
+/* Neon: the accent glows on the things you press and the page you are on. */
+:root[data-theme-style="neon"] .btn:where(:not(.ghost):not(.danger)){
+  box-shadow:0 0 0 1px var(--accent),0 0 16px -2px color-mix(in srgb,var(--accent) 70%,transparent)}
+:root[data-theme-style="neon"] .nav.on{box-shadow:inset 0 0 0 1px var(--accent-line),
+  0 0 14px -4px color-mix(in srgb,var(--accent) 60%,transparent)}
+:root[data-theme-style="neon"] :is(.card,.pcard){
+  border-color:color-mix(in srgb,var(--accent) 30%,var(--line));
+  box-shadow:0 0 22px -10px color-mix(in srgb,var(--accent) 55%,transparent)}
+:root[data-theme-style="neon"] #brand span{
+  text-shadow:0 0 10px color-mix(in srgb,var(--accent) 65%,transparent)}
+
+/* Textures are painted on the page background itself, under everything, so
+   they show between cards and never behind text. */
+:root[data-theme-texture="glow"] body{background-image:
+  radial-gradient(1100px 640px at 12% -8%,color-mix(in srgb,var(--accent) 22%,transparent),transparent 62%),
+  radial-gradient(900px 620px at 108% 108%,color-mix(in srgb,var(--info) 18%,transparent),transparent 60%);
+  background-attachment:fixed}
+:root[data-theme-texture="grid"] body{background-image:
+  linear-gradient(color-mix(in srgb,var(--accent) 9%,transparent) 1px,transparent 1px),
+  linear-gradient(90deg,color-mix(in srgb,var(--accent) 9%,transparent) 1px,transparent 1px),
+  linear-gradient(to top,color-mix(in srgb,var(--accent) 14%,transparent),transparent 45%);
+  background-size:32px 32px,32px 32px,100% 100%;background-attachment:fixed}
+:root[data-theme-texture="dots"] body{background-image:
+  radial-gradient(color-mix(in srgb,var(--dim) 35%,transparent) 1px,transparent 1.6px);
+  background-size:18px 18px;background-attachment:fixed}
+:root[data-theme-texture="scanlines"] body{background-image:
+  repeating-linear-gradient(0deg,rgba(0,0,0,.2) 0 1px,transparent 1px 3px);
+  background-attachment:fixed}
+@media (pointer:coarse){
+  :root:not([data-theme-texture="none"]) body{background-attachment:scroll}
+}
+@media (prefers-contrast:more){
+  :root:not([data-theme-texture="none"]) body{background-image:none}
+  :root[data-theme-style="glass"] :is(.card,.pcard,#rail){background:var(--surface);
+    -webkit-backdrop-filter:none;backdrop-filter:none}
+  :root[data-theme-style="glass"] #rail{background:var(--rail)}
+}
+@media (prefers-reduced-transparency:reduce){
+  :root[data-theme-style="glass"] :is(.card,.pcard,#rail){background:var(--surface);
+    -webkit-backdrop-filter:none;backdrop-filter:none}
+  :root[data-theme-style="glass"] #rail{background:var(--rail)}
+}
+
+/* The gallery's little previews show the same look and font. */
+.theme-prev[data-font="rounded"]{font-family:ui-rounded,"SF Pro Rounded","Nunito","Segoe UI",sans-serif}
+.theme-prev[data-font="serif"]{font-family:ui-serif,"Iowan Old Style","Palatino Linotype",Georgia,serif}
+.theme-prev[data-font="mono"]{font-family:ui-monospace,Menlo,Consolas,monospace}
+.tp-card span.tp-aa{background:none;height:auto;width:auto;opacity:1;border-radius:0;
+  color:var(--tp-fg);font-size:13px;font-weight:700;line-height:1}
+.theme-prev[data-style="bevel"] .tp-card,.theme-prev[data-style="bevel"] .tp-rail{
+  box-shadow:inset 1px 1px 0 rgba(255,255,255,.5),inset -1px -1px 0 rgba(0,0,0,.45)}
+.theme-prev[data-style="glass"] .tp-card{background:color-mix(in srgb,var(--tp-surface) 78%,transparent)}
+.theme-prev[data-style="neon"] .tp-row em{box-shadow:0 0 8px var(--tp-accent)}
+.theme-prev[data-texture="glow"] .tp-main{background:
+  radial-gradient(circle at 15% 0%,color-mix(in srgb,var(--tp-accent) 30%,transparent),transparent 70%),
+  radial-gradient(circle at 100% 100%,color-mix(in srgb,var(--tp-info) 26%,transparent),transparent 65%)}
+.theme-prev[data-texture="grid"] .tp-main{background:
+  linear-gradient(color-mix(in srgb,var(--tp-accent) 14%,transparent) 1px,transparent 1px) 0 0/12px 12px,
+  linear-gradient(90deg,color-mix(in srgb,var(--tp-accent) 14%,transparent) 1px,transparent 1px) 0 0/12px 12px}
+.theme-prev[data-texture="dots"] .tp-main{background:
+  radial-gradient(color-mix(in srgb,var(--tp-dim) 50%,transparent) 1px,transparent 1.5px) 0 0/9px 9px}
+.theme-prev[data-texture="scanlines"] .tp-main{background:
+  repeating-linear-gradient(0deg,rgba(0,0,0,.25) 0 1px,transparent 1px 3px)}
+.theme-tags{display:flex;gap:5px;flex-wrap:wrap}
+.theme-tags span{font-size:10.5px;color:var(--dim);border:1px solid var(--line-soft);
+  border-radius:var(--r-pill);padding:1px 7px}
+.theme-filter{display:flex;gap:6px;flex-wrap:wrap;margin:0 0 12px}
+.theme-filter button[aria-pressed="true"]{border-color:var(--accent-line);color:var(--accent-text);
+  background:var(--accent-soft)}
+.theme-share textarea{width:100%;font-family:ui-monospace,Menlo,Consolas,monospace;font-size:12px}
+.theme-steps{margin:6px 0 10px 18px;line-height:1.7;color:var(--fg-2);font-size:13px}
+
+#main{margin:0!important;width:100%!important} body{margin:0} #page{margin:0 auto} 
+#preview-controls{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:0 0 14px;color:var(--dim);font-size:12px} #preview-controls select{max-width:100%;min-width:0} #preview-note{margin-bottom:8px} 
+#page .health-finding-footer>.health-actions.health-actions-multiple{flex:1 1 100%;flex-direction:row;justify-content:flex-end;align-items:center;min-width:0}
+#page .health-actions-multiple>.btn{min-width:0;max-width:100%;white-space:normal;overflow-wrap:anywhere}
+#page .health-actions-multiple:has(>.btn:nth-child(2):last-child){flex-wrap:nowrap}
+#page .health-finding-footer:has(>.health-actions-multiple)>.health-technical{flex:1 1 100%}
+#page .health-finding-footer>.health-actions>.btn{max-inline-size:100%;white-space:normal;overflow-wrap:anywhere}
+#page .health-finding-footer.health-finding-paired{display:grid;grid-template-columns:minmax(0,1fr) fit-content(55%);align-items:center;gap:0 12px}
+#page .health-finding-paired>.health-technical{grid-column:1;grid-row:1;min-width:0}
+#page .health-finding-paired>.health-actions{grid-column:2;grid-row:1;justify-self:end;min-width:0;max-inline-size:100%}
+#page .health-finding-paired>.health-technical-content{grid-column:1/-1;grid-row:2;display:none;margin:0;max-width:none;min-width:0;overflow-wrap:anywhere}
+#page .health-finding-paired:has(>.health-technical[open])>.health-technical-content{display:block}
+#page .health-finding-paired>.fix-result{grid-column:1/-1;grid-row:3;margin-top:8px}
+</style></head><body><div id="main"><div class="page" id="page-shell"><div id="health-preview"><p id="preview-note" class="help">Preview · Sample data · Actions shown for layout only</p><div id="page"><section class="card update-overview health-overview" aria-labelledby="health-title">
+    <div class="update-head">
+      <div class="update-heading-group"><h2 id="health-title">System Health</h2>
+        <div id="health-summary" role="status"><div class="health-feedback" data-state="failed"><span class="update-check-icon" data-state="warning" aria-hidden="true">⚠</span><span>15 Problems, 32 Warnings, 6 Notes</span></div><div class="health-report-meta"><span>14 checks completed in 0.4 s</span><span>Last checked: 12/14/2026 9:30 PM</span><span>Backup: <span id="health-backup-age">Today</span></span></div></div></div>
+      <div class="update-check-row"><button class="btn ghost" type="button" id="health-recheck" aria-disabled="true">Check Again</button></div>
+      <button class="btn ghost" type="button" id="health-advanced-toggle" aria-expanded="true" aria-controls="health-advanced-card" aria-disabled="true">Hide Advanced</button>
+    </div>
+    <div id="health-report-feedback" role="status"></div>
+    <div class="help health-result" id="health-action-result" role="status"></div>
+  </section>
+    <section class="card health-finding" id="health-findings" aria-label="Health findings"><article data-review-case="20-1" class="health-finding" data-sev="error" data-finding="jobs:scheduler-dead">
+    <h3><span class="health-finding-title">Background Tasks</span></h3>
+    <div class="health-finding-status" data-state="error">
+      <span class="update-check-icon" data-state="warning" role="img" aria-label="Problem">⚠</span><span>Stopped</span>
+    </div>
+    
+    <p>The scheduler stopped. Automatic searches, imports and other scheduled tasks will not run.</p>
+    <p>Restart ROMarr. If this happens again, download the support bundle, review it, and share it in the ROMarr Discord.</p>
+    </article><article data-review-case="30-2" class="health-finding" data-sev="error" data-finding="config:url:download_clients:example">
+    <h3><span class="health-finding-title">Download Client</span></h3>
+    <div class="health-finding-status" data-state="error">
+      <span class="update-check-icon" data-state="warning" role="img" aria-label="Problem">⚠</span><span>Invalid Address</span>
+    </div>
+    <p class="help health-affected">Affected: Download Client 1: qBittorrent</p>
+    <p>The address example.invalid must start with http:// or https:// and include a host.</p>
+    <p>Correct the address under Settings → Download Clients.</p>
+    </article><article data-review-case="30-3" class="health-finding" data-sev="error" data-finding="config:url:indexers:example">
+    <h3><span class="health-finding-title">Indexer</span></h3>
+    <div class="health-finding-status" data-state="error">
+      <span class="update-check-icon" data-state="warning" role="img" aria-label="Problem">⚠</span><span>Invalid Address</span>
+    </div>
+    <p class="help health-affected">Affected: Indexer 1: Prowlarr</p>
+    <p>The address example.invalid must start with http:// or https:// and include a host.</p>
+    <p>Correct the address under Settings → Indexers.</p>
+    </article><section class="health-finding-group" aria-label="Library"><h3><span class="health-finding-title">Library</span></h3><article data-review-case="30-1" class="health-finding" data-sev="error" data-finding="config:url:libraries:example" aria-label="Invalid Address">
+    
+    <div class="health-finding-status" data-state="error">
+      <span class="update-check-icon" data-state="warning" role="img" aria-label="Problem">⚠</span><span>Invalid Address</span>
+    </div>
+    <p class="help health-affected">Affected: Library 1: RomM</p>
+    <p>The address example.invalid must start with http:// or https:// and include a host.</p>
+    <p>Correct the address under Settings → Libraries.</p>
+    </article><article data-review-case="31-1" class="health-finding" data-sev="warning" data-finding="config:duplicate:libraries:example" aria-label="Duplicate Entries">
+    
+    <div class="health-finding-status" data-state="warning">
+      <span class="update-check-icon" data-state="warning" role="img" aria-label="Warning">⚠</span><span>Duplicate Entries</span>
+    </div>
+    <p class="help health-affected">Affected: Library 1: RomM; Library 2: RomM</p>
+    <p>Two entries share an ID, so saving one can overwrite the other.</p>
+    <p>Review both library entries. Remove the duplicate and add it again if needed.</p>
+    </article></section><section class="health-finding-group" aria-label="Library Storage"><h3><span class="health-finding-title">Library Storage</span></h3><article data-review-case="25-1" class="health-finding" data-sev="error" data-finding="disk:example-plugin" aria-label="Low Disk Space">
+    
+    <div class="health-finding-status" data-state="error">
+      <span class="update-check-icon" data-state="warning" role="img" aria-label="Problem">⚠</span><span>Low Disk Space</span>
+    </div>
+    
+    <p>Only 0.5 GB of 100 GB is free on the drive used by Library storage. Downloads or imports may fail if it fills up.</p>
+    <p>Free up space or move the folder to a drive with more space.</p>
+    </article><article data-review-case="28-1" class="health-finding" data-sev="error" data-finding="permission:example-plugin" aria-label="Write Access Denied">
+    
+    <div class="health-finding-status" data-state="error">
+      <span class="update-check-icon" data-state="warning" role="img" aria-label="Problem">⚠</span><span>Write Access Denied</span>
+    </div>
+    
+    <p>ROMarr could not create, write, or remove a test file in Library storage.</p>
+    <p>Check that the ROMarr account has write access and that the drive or share is mounted read/write.</p>
+    <div class="health-finding-footer"><details class="health-technical"><summary>Technical Details</summary><p class="help"><code>/library/games (Permission denied)</code></p></details>
+      </div></article><article data-review-case="26-1" class="health-finding" data-sev="error" data-finding="permission:read:example-plugin" aria-label="Read Access Denied">
+    
+    <div class="health-finding-status" data-state="error">
+      <span class="update-check-icon" data-state="warning" role="img" aria-label="Problem">⚠</span><span>Read Access Denied</span>
+    </div>
+    
+    <p>ROMarr does not have permission to list files in Library storage.</p>
+    <p>Give the ROMarr account permission to read and access this folder and its parent folders.</p>
+    <div class="health-finding-footer"><details class="health-technical"><summary>Technical Details</summary><p class="help"><code>/library/games</code></p></details>
+      </div></article><article data-review-case="27-1" class="health-finding" data-sev="warning" data-finding="storage:read-check:example-plugin" aria-label="Read Check Failed">
+    
+    <div class="health-finding-status" data-state="warning">
+      <span class="update-check-icon" data-state="warning" role="img" aria-label="Warning">⚠</span><span>Read Check Failed</span>
+    </div>
+    
+    <p>ROMarr could not open the folder to check its contents.</p>
+    <p>Check that the folder exists and that the drive or share is mounted.</p>
+    <div class="health-finding-footer"><details class="health-technical"><summary>Technical Details</summary><p class="help"><code>/library/games</code></p></details>
+      </div></article><article data-review-case="29-1" class="health-finding" data-sev="warning" data-finding="storage:write-check:example-plugin" aria-label="Write Check Failed">
+    
+    <div class="health-finding-status" data-state="warning">
+      <span class="update-check-icon" data-state="warning" role="img" aria-label="Warning">⚠</span><span>Write Check Failed</span>
+    </div>
+    
+    <p>ROMarr could not complete a test write in Library storage.</p>
+    <p>Check the folder, available disk space, and the drive or share connection.</p>
+    <div class="health-finding-footer"><details class="health-technical"><summary>Technical Details</summary><p class="help"><code>/library/games (Permission denied)</code></p></details>
+      </div></article></section><section class="health-finding-group" aria-label="Prowlarr"><h3><span class="health-finding-title">Prowlarr</span></h3><article data-review-case="03-2" class="health-finding" data-sev="error" data-finding="credentials:indexer:example" aria-label="Authentication Failed">
+    
+    <div class="health-finding-status" data-state="error">
+      <span class="update-check-icon" data-state="warning" role="img" aria-label="Problem">⚠</span><span>Authentication Failed</span>
+    </div>
+    
+    <p>ROMarr can reach Prowlarr, but the sign-in or access was refused.</p>
+    <p>Check the credentials and access permissions under Settings → Indexers, then test the connection again.</p>
+    <div class="health-finding-footer"><details class="health-technical"><summary>Technical Details</summary><p class="help"><code>HTTP 401: Unauthorized</code></p></details>
+      </div></article><article data-review-case="04-2" class="health-finding" data-sev="error" data-finding="unreachable:indexer:example" aria-label="Connection Failed">
+    
+    <div class="health-finding-status" data-state="error">
+      <span class="update-check-icon" data-state="warning" role="img" aria-label="Problem">⚠</span><span>Connection Failed</span>
+    </div>
+    
+    <p>ROMarr could not connect to Prowlarr.</p>
+    <p>Check that Prowlarr is running and that ROMarr can reach its address under Settings → Indexers.</p>
+    <div class="health-finding-footer health-finding-paired"><details class="health-technical"><summary aria-controls="health-finding-detail-11">Technical Details</summary></details><div class="health-actions"><button type="button" aria-disabled="true" class="btn ghost" data-fix="retest-indexer:example"
+      data-destructive="0" data-confirm="">Test Again</button></div><p id="health-finding-detail-11" class="help health-technical-content"><code>HTTP 503</code></p>
+      <div class="fix-result" role="status"></div></div></article><article data-review-case="07-1" class="health-finding" data-sev="warning" data-finding="config:prowlarr-key" aria-label="API Key Missing">
+    
+    <div class="health-finding-status" data-state="warning">
+      <span class="update-check-icon" data-state="warning" role="img" aria-label="Warning">⚠</span><span>API Key Missing</span>
+    </div>
+    
+    <p>ROMarr needs the Prowlarr API key to search for games.</p>
+    <p>Copy the API key from Prowlarr (Settings → General) into ROMarr’s Indexers settings.</p>
+    </article></section><section class="health-finding-group" aria-label="qBittorrent"><h3><span class="health-finding-title">qBittorrent</span></h3><article data-review-case="03-1" class="health-finding" data-sev="error" data-finding="credentials:client:example-b" aria-label="Authentication Failed">
+    
+    <div class="health-finding-status" data-state="error">
+      <span class="update-check-icon" data-state="warning" role="img" aria-label="Problem">⚠</span><span>Authentication Failed</span>
+    </div>
+    <p class="help health-affected">Affected: Download Client 2: qBittorrent</p>
+    <p>ROMarr can reach qBittorrent, but the sign-in or access was refused.</p>
+    <p>Check the credentials and access permissions under Settings → Download Clients, then test the connection again.</p>
+    <div class="health-finding-footer health-finding-paired"><details class="health-technical"><summary aria-controls="health-finding-detail-4">Technical Details</summary></details><div class="health-actions"><button type="button" aria-disabled="true" class="btn ghost" data-fix="retest-client:example-b"
+      data-destructive="0" data-confirm="">Test Again</button></div><p id="health-finding-detail-4" class="help health-technical-content"><code>HTTP 401: Unauthorized</code></p>
+      <div class="fix-result" role="status"></div></div></article><article data-review-case="04-1" class="health-finding" data-sev="error" data-finding="unreachable:client:example" aria-label="Connection Failed">
+    
+    <div class="health-finding-status" data-state="error">
+      <span class="update-check-icon" data-state="warning" role="img" aria-label="Problem">⚠</span><span>Connection Failed</span>
+    </div>
+    <p class="help health-affected">Affected: Download Client 1: qBittorrent</p>
+    
+    <p>Check that qBittorrent is running and that ROMarr can reach its address under Settings → Download Clients.</p>
+    <div class="health-finding-footer health-finding-paired"><details class="health-technical"><summary aria-controls="health-finding-detail-10">Technical Details</summary></details><div class="health-actions"><button type="button" aria-disabled="true" class="btn ghost" data-fix="retest-client:example"
+      data-destructive="0" data-confirm="">Test Again</button></div><p id="health-finding-detail-10" class="help health-technical-content"><code>Connection refused</code></p>
+      <div class="fix-result" role="status"></div></div></article><article data-review-case="05-1" class="health-finding" data-sev="error" data-finding="version:client:example" aria-label="Update Required">
+    
+    <div class="health-finding-status" data-state="error">
+      <span class="update-check-icon" data-state="warning" role="img" aria-label="Problem">⚠</span><span>Update Required</span>
+    </div>
+    <p class="help health-affected">Affected: Download Client 1: qBittorrent</p>
+    <p>qBittorrent is running 4.0.4. ROMarr requires 4.1.0 or newer.</p>
+    <p>Update qBittorrent to 4.1.0 or newer, then test the connection again.</p>
+    </article></section><section class="health-finding-group" aria-label="ROMarr Update"><h3><span class="health-finding-title">ROMarr Update</span></h3><article data-review-case="36-1" class="health-finding" data-sev="error" data-finding="update:needs-recovery" aria-label="Recovery Required">
+    
+    <div class="health-finding-status" data-state="error">
+      <span class="update-check-icon" data-state="warning" role="img" aria-label="Problem">⚠</span><span>Recovery Required</span>
+    </div>
+    
+    <p>The previous update did not finish. ROMarr is blocking further updates until the installation is checked.</p>
+    <p>Review the log on the Update page. If the installation is healthy, back up your settings before releasing the lock.</p>
+    <div class="health-finding-footer"><div class="health-actions health-actions-multiple"><button type="button" aria-disabled="true" class="btn ghost" data-fix="create-backup"
+      data-destructive="0" data-confirm="">Back Up</button> <button type="button" aria-disabled="true" class="btn ghost" data-fix="release-update-lock"
+      data-destructive="1" data-confirm="Release the update lock after a failed update? Only do this once you have read the update log.">Release Lock</button></div><details class="health-technical"><summary>Technical Details</summary><p class="help"><code>Previous update stopped</code></p></details>
+      <div class="fix-result" role="status"></div></div></article><article data-review-case="35-1" class="health-finding" data-sev="error" data-finding="update:stale-lock" aria-label="Update Blocked">
+    
+    <div class="health-finding-status" data-state="error">
+      <span class="update-check-icon" data-state="warning" role="img" aria-label="Problem">⚠</span><span>Update Blocked</span>
+    </div>
+    
+    <p>A previous update left an empty lock behind. No update is running, but new updates are blocked.</p>
+    <p>Clear the stale lock to allow updates again.</p>
+    <div class="health-finding-footer"><div class="health-actions"><button type="button" aria-disabled="true" class="btn ghost" data-fix="clear-update-lock"
+      data-destructive="0" data-confirm="">Clear Lock</button></div>
+      <div class="fix-result" role="status"></div></div></article><article data-review-case="38-1" class="health-finding" data-sev="warning" data-finding="update:last-failed" aria-label="Last Update Failed">
+    
+    <div class="health-finding-status" data-state="warning">
+      <span class="update-check-icon" data-state="warning" role="img" aria-label="Warning">⚠</span><span>Last Update Failed</span>
+    </div>
+    
+    <p>The last update log reports that recovery was required. ROMarr may still be running the old version or a partially restored version.</p>
+    <p>Review the log on the Update page before trying another update.</p>
+    </article><article data-review-case="37-1" class="health-finding" data-sev="warning" data-finding="update:lock-unknown" aria-label="Status Unknown">
+    
+    <div class="health-finding-status" data-state="warning">
+      <span class="update-check-icon" data-state="warning" role="img" aria-label="Warning">⚠</span><span>Status Unknown</span>
+    </div>
+    
+    <p>ROMarr found an update lock but could not confirm whether its update service is still running. The lock has not been changed.</p>
+    <p>Check the update service on the host, then run the health check again.</p>
+    </article><article data-review-case="34-1" class="health-finding" data-sev="warning" data-finding="update:tools" aria-label="Tools Missing">
+    
+    <div class="health-finding-status" data-state="warning">
+      <span class="update-check-icon" data-state="warning" role="img" aria-label="Warning">⚠</span><span>Tools Missing</span>
+    </div>
+    
+    <p>The following tools are missing: git, systemctl. ROMarr cannot install updates from the Update page.</p>
+    <p>Install the missing tools or update ROMarr manually.</p>
+    </article><article data-review-case="33-1" class="health-finding" data-sev="info" data-finding="update:unknown-install" aria-label="Manual Updates">
+    
+    <div class="health-finding-status" data-state="info">
+      <span class="update-check-icon" data-state="info" role="img" aria-label="Note">ⓘ</span><span>Manual Updates</span>
+    </div>
+    
+    <p>Installation type not detected. ROMarr can check for new versions, but cannot install them from the Update page.</p>
+    <p>Update ROMarr using the method you originally installed it with.</p>
+    </article></section><article data-review-case="06-1" class="health-finding" data-sev="error" data-finding="path-missing:library:example">
+    <h3><span class="health-finding-title">RomM Library Folder</span></h3>
+    <div class="health-finding-status" data-state="error">
+      <span class="update-check-icon" data-state="warning" role="img" aria-label="Problem">⚠</span><span>Path Not Found</span>
+    </div>
+    
+    <p>ROMarr cannot find the folder it uses to import games.</p>
+    <p>Check that the drive or share is mounted and the path under Settings → Libraries is correct.</p>
+    <div class="health-finding-footer"><details class="health-technical"><summary>Technical Details</summary><p class="help"><code>/library/games</code></p></details>
+      </div></article><section class="health-finding-group" aria-label="Archive Extraction"><h3><span class="health-finding-title">Archive Extraction</span></h3><article data-review-case="13-1" class="health-finding" data-sev="warning" data-finding="tool:bsdtar" aria-label="Tool Missing">
+    
+    <div class="health-finding-status" data-state="warning">
+      <span class="update-check-icon" data-state="warning" role="img" aria-label="Warning">⚠</span><span>Tool Missing</span>
+    </div>
+    
+    <p>ROMarr could not find its archive tool. Some 7z or RAR downloads may fail to import.</p>
+    <p>Install libarchive-tools on Linux or check that the Windows tar tool is available.</p>
+    </article><article data-review-case="14-1" class="health-finding" data-sev="warning" data-finding="tool:rar-blocked" aria-label="Reader Missing">
+    
+    <div class="health-finding-status" data-state="warning">
+      <span class="update-check-icon" data-state="warning" role="img" aria-label="Warning">⚠</span><span>Reader Missing</span>
+    </div>
+    
+    <p>One or more RAR downloads could not be imported because a compatible archive reader is missing.</p>
+    <p>Install 7-Zip with RAR support or unar, then retry the failed imports in Queue.</p>
+    <div class="health-finding-footer"><details class="health-technical"><summary>Technical Details</summary><p class="help"><code>Archive reader unavailable</code></p></details>
+      </div></article></section><section class="health-finding-group" aria-label="Check for Updates"><h3><span class="health-finding-title">Check for Updates</span></h3><article data-review-case="21-1" class="health-finding" data-sev="warning" data-finding="job-failed:CheckUpdates" aria-label="Last Run Failed">
+    
+    <div class="health-finding-status" data-state="warning">
+      <span class="update-check-icon" data-state="warning" role="img" aria-label="Warning">⚠</span><span>Last Run Failed</span>
+    </div>
+    
+    <p>The task did not complete on its last run.</p>
+    <p>Run the task again. If it fails, check Technical Details for the error.</p>
+    <div class="health-finding-footer health-finding-paired"><details class="health-technical"><summary aria-controls="health-finding-detail-26">Technical Details</summary></details><div class="health-actions"><button type="button" aria-disabled="true" class="btn ghost" data-fix="retry-task:Example"
+      data-destructive="0" data-confirm="">Run Now</button></div><p id="health-finding-detail-26" class="help health-technical-content"><code>Connection timed out</code></p>
+      <div class="fix-result" role="status"></div></div></article><article data-review-case="22-1" class="health-finding" data-sev="warning" data-finding="job-stalled:CheckUpdates" aria-label="Run Overdue">
+    
+    <div class="health-finding-status" data-state="warning">
+      <span class="update-check-icon" data-state="warning" role="img" aria-label="Warning">⚠</span><span>Run Overdue</span>
+    </div>
+    
+    <p>This task should run every 15 minutes. It last ran 4 hours ago.</p>
+    <p>Run the task again. If it still does not run on schedule, restart ROMarr.</p>
+    </article></section><article data-review-case="10-1" class="health-finding" data-sev="warning" data-finding="unreachable:clamav">
+    <h3><span class="health-finding-title">ClamAV</span></h3>
+    <div class="health-finding-status" data-state="warning">
+      <span class="update-check-icon" data-state="warning" role="img" aria-label="Warning">⚠</span><span>Connection Failed</span>
+    </div>
+    
+    <p>Downloads waiting for a virus scan cannot be imported until ClamAV responds.</p>
+    <p>Check that ClamAV is running and verify its address under Settings → General.</p>
+    <div class="health-finding-footer"><details class="health-technical"><summary>Technical Details</summary><p class="help"><code>Connection refused</code></p></details>
+      </div></article><article data-review-case="01-2" class="health-finding" data-sev="warning" data-finding="slow:disk">
+    <h3><span class="health-finding-title">Disk Space</span></h3>
+    <div class="health-finding-status" data-state="warning">
+      <span class="update-check-icon" data-state="warning" role="img" aria-label="Warning">⚠</span><span>Check Timed Out</span>
+    </div>
+    
+    <p>The free disk space check did not finish within 25 seconds.</p>
+    <p>Check that the drive or share is available, then check again.</p>
+    </article><article data-review-case="01-1" class="health-finding" data-sev="warning" data-finding="slow:clients">
+    <h3><span class="health-finding-title">Download Clients</span></h3>
+    <div class="health-finding-status" data-state="warning">
+      <span class="update-check-icon" data-state="warning" role="img" aria-label="Warning">⚠</span><span>Check Timed Out</span>
+    </div>
+    
+    <p>The download clients check did not finish within 25 seconds.</p>
+    <p>Check the service and its network connection, then check again.</p>
+    </article><section class="health-finding-group" aria-label="Download Queue"><h3><span class="health-finding-title">Download Queue</span></h3><article data-review-case="32-1" class="health-finding" data-sev="warning" data-finding="config:stall-timeout" aria-label="Invalid Timeout">
+    
+    <div class="health-finding-status" data-state="warning">
+      <span class="update-check-icon" data-state="warning" role="img" aria-label="Warning">⚠</span><span>Invalid Timeout</span>
+    </div>
+    
+    <p>A negative timeout disables automatic cleanup of stalled downloads.</p>
+    <p>Set the timeout to a positive number of minutes under Settings → Media Management.</p>
+    </article><article data-review-case="23-1" class="health-finding" data-sev="warning" data-finding="queue:stalled" aria-label="3 Stalled Downloads">
+    
+    <div class="health-finding-status" data-state="warning">
+      <span class="update-check-icon" data-state="warning" role="img" aria-label="Warning">⚠</span><span>3 Stalled Downloads</span>
+    </div>
+    
+    <p>These downloads have made no progress for more than 60 minutes and are not transferring or complete.</p>
+    <p>Retire the stalled downloads and let ROMarr look for another release.</p>
+    <div class="health-finding-footer health-finding-paired"><details class="health-technical"><summary aria-controls="health-finding-detail-33">Technical Details</summary></details><div class="health-actions"><button type="button" aria-disabled="true" class="btn ghost" data-fix="retry-task:FailedDownloads"
+      data-destructive="0" data-confirm="">Retry Downloads</button></div><p id="health-finding-detail-33" class="help health-technical-content"><code>Example Game A, Example Game B, Example Game C</code></p>
+      <div class="fix-result" role="status"></div></div></article><article data-review-case="24-1" class="health-finding" data-sev="info" data-finding="queue:failures" aria-label="5 Failed Downloads">
+    
+    <div class="health-finding-status" data-state="info">
+      <span class="update-check-icon" data-state="info" role="img" aria-label="Note">ⓘ</span><span>5 Failed Downloads</span>
+    </div>
+    
+    <p>Several downloads failed. There may be a problem with the download client, indexer, or releases.</p>
+    <p>Check the download clients and review the failed downloads in History.</p>
+    </article></section><article data-review-case="25-2" class="health-finding" data-sev="warning" data-finding="disk:example-plugin">
+    <h3><span class="health-finding-title">Download Storage</span></h3>
+    <div class="health-finding-status" data-state="warning">
+      <span class="update-check-icon" data-state="warning" role="img" aria-label="Warning">⚠</span><span>Low Disk Space</span>
+    </div>
+    
+    <p>Only 2.0 GB of 100 GB is free on the drive used by Download storage. Downloads or imports may fail if it fills up.</p>
+    <p>Free up space or move the folder to a drive with more space.</p>
+    </article><article data-review-case="09-1" class="health-finding" data-sev="warning" data-finding="unreachable:ggrequestz">
+    <h3><span class="health-finding-title">GG Requestz</span></h3>
+    <div class="health-finding-status" data-state="warning">
+      <span class="update-check-icon" data-state="warning" role="img" aria-label="Warning">⚠</span><span>Connection Failed</span>
+    </div>
+    
+    <p>ROMarr could not reach GG Requestz. Game requests may not be available.</p>
+    <p>Check that GG Requestz is running and verify its address under Settings → Connections.</p>
+    <div class="health-finding-footer"><details class="health-technical"><summary>Technical Details</summary><p class="help"><code>http://ggrequestz.example</code></p></details>
+      </div></article><article data-review-case="12-1" class="health-finding" data-sev="warning" data-finding="credentials:metadata:example">
+    <h3><span class="health-finding-title">IGDB</span></h3>
+    <div class="health-finding-status" data-state="warning">
+      <span class="update-check-icon" data-state="warning" role="img" aria-label="Warning">⚠</span><span>Credentials Missing</span>
+    </div>
+    
+    <p>IGDB: API key is required. ROMarr cannot get metadata or cover art from this provider.</p>
+    <p>Enter the required credentials under Settings → Metadata, or disable the provider if you do not use it.</p>
+    <div class="health-finding-footer"><div class="health-actions"><button type="button" aria-disabled="true" class="btn ghost" data-fix="retest-metadata:example"
+      data-destructive="0" data-confirm="">Test Again</button></div>
+      <div class="fix-result" role="status"></div></div></article><article data-review-case="17-1" class="health-finding" data-sev="warning" data-finding="plugins:unreadable">
+    <h3><span class="health-finding-title">Installed Plugins</span></h3>
+    <div class="health-finding-status" data-state="warning">
+      <span class="update-check-icon" data-state="warning" role="img" aria-label="Warning">⚠</span><span>List Unavailable</span>
+    </div>
+    
+    <p>ROMarr could not read the list of installed plugins.</p>
+    <p>Check again. If it keeps failing, reinstall the Hub from the Plugins page.</p>
+    <div class="health-finding-footer"><details class="health-technical"><summary>Technical Details</summary><p class="help"><code>RuntimeError</code></p></details>
+      </div></article><article data-review-case="39-1" class="health-finding" data-sev="warning" data-finding="orphans:unmapped">
+    <h3><span class="health-finding-title">Library Folders</span></h3>
+    <div class="health-finding-status" data-state="warning">
+      <span class="update-check-icon" data-state="warning" role="img" aria-label="Warning">⚠</span><span>2 Unmapped Folders</span>
+    </div>
+    
+    <p>These folders do not match a platform ROMarr recognizes. Games in them may not appear in scans, upgrades, or RomM.</p>
+    <p>Rename the folders to match their platforms, or map them under Platform Folder Overrides in Settings → Media Management.</p>
+    <div class="health-finding-footer"><details class="health-technical"><summary>Technical Details</summary><p class="help"><code>/library/unknown-platform
+/library/misc</code></p></details>
+      </div></article><article data-review-case="44-1" class="health-finding" data-sev="warning" data-finding="check-failed:metadata">
+    <h3><span class="health-finding-title">Metadata</span></h3>
+    <div class="health-finding-status" data-state="warning">
+      <span class="update-check-icon" data-state="warning" role="img" aria-label="Warning">⚠</span><span>Check Failed</span>
+    </div>
+    
+    <p>ROMarr could not complete this health check, so the result for this area is unknown.</p>
+    <p>Check again. If it keeps failing, download the support bundle, review it, and share it in the ROMarr Discord.</p>
+    <div class="health-finding-footer"><details class="health-technical"><summary>Technical Details</summary><p class="help"><code>RuntimeError</code></p></details>
+      </div></article><article data-review-case="11-1" class="health-finding" data-sev="warning" data-finding="config:metadata:example">
+    <h3><span class="health-finding-title">Metadata: example</span></h3>
+    <div class="health-finding-status" data-state="warning">
+      <span class="update-check-icon" data-state="warning" role="img" aria-label="Warning">⚠</span><span>Unsupported Provider</span>
+    </div>
+    <p class="help health-affected">Affected: Metadata Provider 1: example</p>
+    <p>ROMarr does not recognize this provider, so it is skipped when looking up game details and cover art.</p>
+    <p>Remove the unsupported provider under Settings → Metadata.</p>
+    </article><article data-review-case="18-1" class="health-finding" data-sev="warning" data-finding="plugins:catalogue">
+    <h3><span class="health-finding-title">Plugin Catalogue</span></h3>
+    <div class="health-finding-status" data-state="warning">
+      <span class="update-check-icon" data-state="warning" role="img" aria-label="Warning">⚠</span><span>Unavailable</span>
+    </div>
+    
+    <p>ROMarr could not load the plugin catalogue. Plugin installs and updates may not work.</p>
+    <p>Check that the Hub is installed on the Plugins page, then try again.</p>
+    <div class="health-finding-footer"><details class="health-technical"><summary>Technical Details</summary><p class="help"><code>Connection timed out</code></p></details>
+      </div></article><article data-review-case="16-1" class="health-finding" data-sev="warning" data-finding="plugins:unconfined">
+    <h3><span class="health-finding-title">Plugin Sandbox</span></h3>
+    <div class="health-finding-status" data-state="warning">
+      <span class="update-check-icon" data-state="warning" role="img" aria-label="Warning">⚠</span><span>Unavailable</span>
+    </div>
+    
+    <p>Plugins are running without the Hub sandbox, so they have access outside their normal restrictions.</p>
+    <p>On Linux, install pyseccomp to enable the sandbox. Review installed plugins if the warning remains.</p>
+    <div class="health-finding-footer"><details class="health-technical"><summary>Technical Details</summary><p class="help"><code>Sandbox unavailable</code></p></details>
+      </div></article><article data-review-case="19-1" class="health-finding" data-sev="warning" data-finding="plugin:example-plugin">
+    <h3><span class="health-finding-title">Plugin: example-plugin</span></h3>
+    <div class="health-finding-status" data-state="warning">
+      <span class="update-check-icon" data-state="warning" role="img" aria-label="Warning">⚠</span><span>Plugin Failed</span>
+    </div>
+    
+    <p>The installed plugin reported an error. Features that depend on it may not work.</p>
+    <p>Open Plugins and update or reinstall the affected plugin. Remove it if you no longer use it.</p>
+    <div class="health-finding-footer"><details class="health-technical"><summary>Technical Details</summary><p class="help"><code>Plugin could not start</code></p></details>
+      </div></article><section class="health-finding-group" aria-label="RomM"><h3><span class="health-finding-title">RomM</span></h3><article data-review-case="03-3" class="health-finding" data-sev="warning" data-finding="credentials:library:example" aria-label="Authentication Failed">
+    
+    <div class="health-finding-status" data-state="warning">
+      <span class="update-check-icon" data-state="warning" role="img" aria-label="Warning">⚠</span><span>Authentication Failed</span>
+    </div>
+    
+    <p>ROMarr can reach RomM, but the sign-in or access was refused.</p>
+    <p>Check the credentials and access permissions under Settings → Libraries, then test the connection again.</p>
+    <div class="health-finding-footer"><details class="health-technical"><summary>Technical Details</summary><p class="help"><code>HTTP 401: Unauthorized</code></p></details>
+      </div></article><article data-review-case="41-1" class="health-finding" data-sev="warning" data-finding="romm-version:example" aria-label="Update Required">
+    
+    <div class="health-finding-status" data-state="warning">
+      <span class="update-check-icon" data-state="warning" role="img" aria-label="Warning">⚠</span><span>Update Required</span>
+    </div>
+    
+    <p>ROMarr requires RomM 4.0.0 or newer. This older version may not pick up newly imported games until its next scheduled scan.</p>
+    <p>Update RomM to 4.2.0 or newer.</p>
+    <div class="health-finding-footer"><details class="health-technical"><summary>Technical Details</summary><p class="help"><code>3.8.0</code></p></details>
+      </div></article><article data-review-case="42-1" class="health-finding" data-sev="warning" data-finding="romm-version:example" aria-label="Compatibility Issue">
+    
+    <div class="health-finding-status" data-state="warning">
+      <span class="update-check-icon" data-state="warning" role="img" aria-label="Warning">⚠</span><span>Compatibility Issue</span>
+    </div>
+    
+    <p>ROMarr’s compatibility checks failed with RomM 4.3.0. Some features that use RomM may not work.</p>
+    <p>Use RomM 4.2.0 if available, or update ROMarr when it supports this version.</p>
+    <div class="health-finding-footer"><details class="health-technical"><summary>Technical Details</summary><p class="help"><code>4.3.0</code></p></details>
+      </div></article><article data-review-case="04-3" class="health-finding" data-sev="warning" data-finding="unreachable:library:example" aria-label="Connection Failed">
+    
+    <div class="health-finding-status" data-state="warning">
+      <span class="update-check-icon" data-state="warning" role="img" aria-label="Warning">⚠</span><span>Connection Failed</span>
+    </div>
+    
+    <p>ROMarr could not connect to RomM.</p>
+    <p>Check that RomM is running and that ROMarr can reach its address under Settings → Libraries.</p>
+    <div class="health-finding-footer health-finding-paired"><details class="health-technical"><summary aria-controls="health-finding-detail-41">Technical Details</summary></details><div class="health-actions"><button type="button" aria-disabled="true" class="btn ghost" data-fix="retest-library:example"
+      data-destructive="0" data-confirm="">Test Again</button></div><p id="health-finding-detail-41" class="help health-technical-content"><code>Connection refused</code></p>
+      <div class="fix-result" role="status"></div></div></article><article data-review-case="43-1" class="health-finding" data-sev="info" data-finding="romm-version:example" aria-label="Version Not Tested">
+    
+    <div class="health-finding-status" data-state="info">
+      <span class="update-check-icon" data-state="info" role="img" aria-label="Note">ⓘ</span><span>Version Not Tested</span>
+    </div>
+    
+    <p>RomM 4.4.0 is a newer release ROMarr has not tested yet. The last tested stable version is 4.2.0.</p>
+    <p>No action is needed unless you run into a RomM-related issue.</p>
+    <div class="health-finding-footer"><details class="health-technical"><summary>Technical Details</summary><p class="help"><code>4.4.0</code></p></details>
+      </div></article><article data-review-case="43-2" class="health-finding" data-sev="info" data-finding="romm-version:example" aria-label="Version Not Tested">
+    
+    <div class="health-finding-status" data-state="info">
+      <span class="update-check-icon" data-state="info" role="img" aria-label="Note">ⓘ</span><span>Version Not Tested</span>
+    </div>
+    
+    <p>RomM 4.4.0-beta is a pre-release ROMarr has not tested yet. The last tested stable version is 4.2.0.</p>
+    <p>No action is needed unless you run into a RomM-related issue.</p>
+    <div class="health-finding-footer"><details class="health-technical"><summary>Technical Details</summary><p class="help"><code>4.4.0-beta</code></p></details>
+      </div></article></section><section class="health-finding-group" aria-label="Search Sources"><h3><span class="health-finding-title">Search Sources</span></h3><article data-review-case="02-1" class="health-finding" data-sev="warning" data-finding="check-failed:indexers" aria-label="Check Failed">
+    
+    <div class="health-finding-status" data-state="warning">
+      <span class="update-check-icon" data-state="warning" role="img" aria-label="Warning">⚠</span><span>Check Failed</span>
+    </div>
+    
+    <p>ROMarr could not complete this check.</p>
+    <p>Check again. If it keeps failing, download the support bundle, review it, and share it in the ROMarr Discord.</p>
+    <div class="health-finding-footer"><details class="health-technical"><summary>Technical Details</summary><p class="help"><code>Connection reset</code></p></details>
+      </div></article><article data-review-case="08-1" class="health-finding" data-sev="info" data-finding="config:no-search-source" aria-label="Not Configured">
+    
+    <div class="health-finding-status" data-state="info">
+      <span class="update-check-icon" data-state="info" role="img" aria-label="Note">ⓘ</span><span>Not Configured</span>
+    </div>
+    
+    <p>ROMarr can import games manually, but it cannot search for downloads without a search source.</p>
+    <p>Add Prowlarr or an indexer under Settings → Indexers.</p>
+    </article></section><article data-review-case="40-1" class="health-finding" data-sev="warning" data-finding="orphans:staging">
+    <h3><span class="health-finding-title">Temporary Files</span></h3>
+    <div class="health-finding-status" data-state="warning">
+      <span class="update-check-icon" data-state="warning" role="img" aria-label="Warning">⚠</span><span>1 Interrupted Import</span>
+    </div>
+    
+    <p>An interrupted import left temporary files behind. These files take up space and were not added to the library.</p>
+    <p>Once you confirm no import is running, delete only the temporary folders listed in Technical Details.</p>
+    <div class="health-finding-footer"><details class="health-technical"><summary>Technical Details</summary><p class="help"><code>/library/.romarr-import-example (8 h old)</code></p></details>
+      </div></article><article data-review-case="15-1" class="health-finding" data-sev="info" data-finding="tool:chdman">
+    <h3><span class="health-finding-title">CHD Conversion</span></h3>
+    <div class="health-finding-status" data-state="info">
+      <span class="update-check-icon" data-state="info" role="img" aria-label="Note">ⓘ</span><span>Tool Missing</span>
+    </div>
+    
+    <p>ROMarr needs chdman or the Compressatorium plugin to extract or convert CHD disc images.</p>
+    <p>Install chdman or configure the Compressatorium plugin if you work with CHD files.</p>
+    </article></section>
+    <section class="card status-advanced health-advanced" id="health-advanced-card" aria-labelledby="health-advanced-heading">
+      <h3 id="health-advanced-heading">Advanced Options</h3>
+      <div class="card status-section"><div class="health-scan-head"><h3>Backup and Support</h3><button class="btn ghost" type="button" data-fix="create-backup" aria-label="Back Up Settings" aria-disabled="true">Back Up</button></div>
+        <div class="health-support-row">
+          <div class="health-support-label"><b>Settings Backup</b><span>Last backup: <span id="health-backup-row-age">Today</span></span></div>
+          <span class="help fix-result" role="status"></span>
+        </div>
+        <div class="health-support-row">
+          <div class="health-support-label"><b>Support Bundle</b></div>
+          <button class="btn ghost" type="button" id="health-support-download" aria-label="Download Support Bundle" aria-disabled="true">Download</button>
+          <div class="health-result" id="health-support-result" role="status"></div>
+        </div>
+        <details class="health-support-detail"><summary>What is in the support bundle?</summary>
+          <p class="help">Need help troubleshooting ROMarr? Download the support bundle and share it on <a href="https://discord.gg/ywNFceuAd" target="_blank" rel="noopener noreferrer">Discord</a> or attach it to a <a href="https://github.com/BlizzHacker/romarr/issues/new" target="_blank" rel="noopener noreferrer">GitHub issue</a> if requested. It includes your health report, system status, settings, tasks, queue and recent logs. Sensitive information is automatically hidden, but check the file before sharing it.</p>
+        </details>
+      </div>
+      <div class="card status-section"><div class="health-scan-head"><h3>Library Doctor</h3><button class="btn ghost" type="button" id="run-library-doctor" aria-label="Scan Library Doctor" aria-disabled="true">Scan</button></div>
+        <p class="help">Find disc issues, empty files, possible duplicates and compression savings.</p>
+        <div id="doctor-out" class="health-result" role="status"><div class="status-metrics doctor-summary">
+      <div><b style="color:var(--ok)">100/100</b><span>Health Score</span></div>
+      <div><b>2,468</b><span>Files Checked</span></div>
+    </div>
+    <div class="status-metrics doctor-issues">
+      <div><b style="color:var(--ok)">0</b><span>Broken Cue Sheets</span></div>
+      <div><b style="color:var(--ok)">0</b><span>Empty Files</span></div>
+      <div><b style="color:var(--ok)">0</b><span>Duplicate Groups</span></div>
+    </div><div class="health-report-meta" style="justify-content:flex-end;text-align:right;margin-top:4px"><span>Last scanned: 12/14/2026 9:29 PM</span></div>
+    
+    <details class="doctor-compression">
+      <summary class="doctor-compression-row"><span class="doctor-compression-value"><b>~18 GiB</b><span>Estimated compression savings</span><span>67 discs · CHD or RVZ</span></span><span class="btn ghost"><span class="doctor-compression-show">Review Compression</span><span class="doctor-compression-hide">Hide Compression</span></span></summary>
+      <div class="doctor-eligible">
+        <div class="doctor-eligible-title">Discs That Can Be Compressed (2 of 67)</div>
+        <ul class="health-detail-list"><li><div class="health-detail-info"><b>Example Game.cue</b><span>/library/playstation</span></div><b class="health-detail-value">~338 MiB</b></li><li><div class="health-detail-info"><b>Example Game.iso</b><span>/library/gamecube</span></div><b class="health-detail-value">~596 MiB</b></li></ul>
+        <a class="doctor-open-conversion" aria-disabled="true">Go to Conversion</a>
+      </div>
+    </details>
+    <details hidden><summary>Disc Set Issues (0)</summary><p class="help">None found.</p></details><details class="health-coverage-errors" hidden><summary>Scan Issues (0)</summary><p class="help">None found.</p></details><details style="margin-top:8px" hidden><summary>Possible Duplicates (0)</summary><p class="help">None found.</p></details><details hidden><summary>Empty Files (0)</summary><p class="help">None found.</p></details><details class="doctor-detail"><summary>Library Folders (2)</summary><ul class="health-detail-list"><li><div class="health-detail-info"><b>/library/playstation</b><span>Files checked</span></div><b class="health-detail-value">2,467</b></li><li><div class="health-detail-info"><b>/library/gamecube</b><span>Files checked</span></div><b class="health-detail-value">1</b></li></ul></details></div>
+      </div>
+      <div class="card status-section"><div class="health-scan-head"><h3>Revision Upgrades</h3><button class="btn ghost" type="button" id="run-rev-upgrades" aria-label="Scan Revision Upgrades" aria-disabled="true">Scan</button></div>
+        <p class="help">Find possible retail upgrades for demos, betas and other non-retail games.</p>
+        <div id="upgrades-out" class="health-result" role="status"><div class="status-metrics revision-summary">
+      <div><b>460</b><span>Games Checked</span></div>
+      <div><b style="color:var(--warn)">2</b><span>Potential Upgrades</span></div>
+    </div><div class="health-report-meta" style="justify-content:flex-end;text-align:right;margin-top:4px"><span>Last scanned: 12/14/2026 9:28 PM</span></div><ul class="health-revision-list"><li><div class="health-revision-game"><b>Example Game With a Long Title</b><span>PlayStation</span></div><span class="health-revision-transition"><span class="pill queued">Demo</span> → <span class="pill">Retail</span></span></li><li><div class="health-revision-game"><b>Another Game</b><span>GameCube</span></div><span class="health-revision-transition"><span class="pill queued">Beta</span> → <span class="pill">Retail</span></span></li></ul></div>
+      </div>
+    </section></div></div></div></div></body></html>
