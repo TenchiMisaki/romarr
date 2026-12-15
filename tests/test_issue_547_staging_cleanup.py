@@ -133,3 +133,55 @@ def test_health_does_not_remove_staging_directory_with_release_name(tmp_path):
     found = orphan_folders(service)
     assert unpublished.read_bytes() == b"unpublished"
     assert found["staging"][0]["released"] is False
+
+def test_completed_stage_retains_classification_when_parent_removal_fails(tmp_path, monkeypatch):
+    from romarr.library import remove_released_staging
+    stage = tmp_path / ".romarr-import-finished"
+    stage.mkdir()
+    (stage / ".nfs000001").write_bytes(b"x")
+    original = Path.rmdir
+
+    def blocked(self):
+        if self == stage:
+            raise PermissionError()
+        return original(self)
+
+    monkeypatch.setattr(Path, "rmdir", blocked)
+    assert not remove_released_staging(stage)
+    assert only_releasing_files(stage)
+    monkeypatch.setattr(Path, "rmdir", original)
+    assert remove_released_staging(stage)
+
+
+def test_health_does_not_clean_external_linked_roms(tmp_path, monkeypatch):
+    from romarr.health import orphan_folders
+    from types import SimpleNamespace
+    root = tmp_path / "roms"
+    platform = root / "gba"
+    platform.mkdir(parents=True)
+    external = tmp_path / "other"
+    external.mkdir()
+    stage = external / ".romarr-import-external"
+    stage.mkdir()
+    (stage / ".nfs000001").write_bytes(b"x")
+    old = time.time() - 7 * 3600
+    os.utime(stage, (old, old))
+    # A mocked listing models the junction/symlink without requiring privileges
+    # to create a real directory link on every platform.
+    from romarr import health
+    original_listing = health._listing
+    original_resolve = Path.resolve
+    linked = platform / "roms"
+
+    def listing(path, limit):
+        return original_listing(external if path == linked else path, limit)
+
+    def resolved(self, *args, **kwargs):
+        return external if self == linked else original_resolve(self, *args, **kwargs)
+
+    monkeypatch.setattr(health, "_listing", listing)
+    monkeypatch.setattr(Path, "resolve", resolved)
+    service = SimpleNamespace(game_libraries=[({"path": str(root)}, None)],
+                              library_root=lambda cfg: Path(cfg["path"]))
+    result = orphan_folders(service)
+    assert stage.exists() and result["staging"][0]["released"]

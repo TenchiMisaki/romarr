@@ -345,10 +345,11 @@ def _check_libraries(service, probes) -> list[dict]:
 def _search_context(service) -> dict:
     from . import hub
     configured = service.store.list_items("indexers")
+    available = any(cfg.get("enable", True) and cfg.get("url") for cfg in configured)
     main_url = str(service.store.settings.get("_prowlarr_url") or "")
     has_key = bool(getattr(getattr(service.prowlarr, "_config", None), "api_key", ""))
-    has_hub = not configured and not main_url and hub.available() and bool(hub.searchable_plugins())
-    return {"configured": configured, "main_url": main_url, "has_key": has_key, "has_hub": has_hub}
+    has_hub = not available and not main_url and hub.available() and bool(hub.searchable_plugins())
+    return {"configured": configured, "available": available, "main_url": main_url, "has_key": has_key, "has_hub": has_hub}
 
 
 def _check_search_sources(service, probes) -> list[dict]:
@@ -369,7 +370,7 @@ def _check_search_sources(service, probes) -> list[dict]:
         name = "Prowlarr" if ident == "prowlarr" else str(cfg.get("name") or cfg.get("type") or "An indexer")
         out.append(_service_finding("indexer", ident, name, str(result.get("message") or "")))
     if context and _value(probes, "indexers") is not None and not results:
-        if not context["configured"] and not main_url and not context["has_hub"]:
+        if not context["available"] and not main_url and not context["has_hub"]:
             out.append(finding(
                 "config:no-search-source", "config", "info", "Nothing is set up to search with",
                 "ROMarr can import games manually, but it cannot search for downloads without a search source.",
@@ -605,8 +606,8 @@ def _check_queue(service, probes) -> list[dict]:
     if stalled:
         out.append(finding(
             "queue:stalled", "queue", "warning", f"{len(stalled)} download(s) have stalled",
-            f"These downloads have made no progress for more than {_stall_minutes(service)} minutes and are not transferring or complete.",
-            "Retire the stalled downloads and let ROMarr look for another release.",
+            "These grabs exceeded the stall timeout during the check, and their clients no longer report them as active or complete.",
+            "Retry Downloads checks the whole queue, retires and blocklists failed releases, and looks for eligible replacements.",
             fixes_=[action("retry-task:FailedDownloads", "Retire dead downloads and re-grab")],
             detail=", ".join(stalled[:3])))
     if failed >= 5:
@@ -980,7 +981,12 @@ def orphan_folders(service, *, now: float | None = None) -> dict:
                         # to the importer; only random one-use stages are safe
                         # for background cleanup here.
                         from .repack_unpack import STAGING_PREFIX
-                        if (releasing and not child.name.startswith(STAGING_PREFIX)
+                        try:
+                            inside_root = (not sub.is_symlink()
+                                           and sub.resolve().is_relative_to(root.resolve()))
+                        except (OSError, RuntimeError):
+                            inside_root = False
+                        if (releasing and inside_root and not child.name.startswith(STAGING_PREFIX)
                                 and remove_released_staging(Path(child.path))):
                             continue
                         staging.append({"path": str(Path(child.path)),
@@ -1210,6 +1216,7 @@ def build_report(service, *, deadline: float = PROBE_DEADLINE_SECONDS) -> dict:
 def _backup_state(service) -> dict:
     age = fixes.backup_age_seconds(service)
     return {"exists": age is not None,
+            "observed_at": datetime.now(timezone.utc).isoformat(timespec="milliseconds"),
             "age_seconds": None if age is None else int(age),
             "fresh": age is not None and age <= fixes.BACKUP_MAX_AGE_SECONDS}
 

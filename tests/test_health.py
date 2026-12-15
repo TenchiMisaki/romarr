@@ -1400,3 +1400,50 @@ def test_report_marks_backup_and_ordinary_repairs_independently(service):
             assert result["backup_pending"] is backup
         finally:
             guard.release()
+
+def test_health_audit_rejects_empty_non_list_fixes():
+    from romarr.health_logging import _valid_report
+    finding = {"title": "Fixture", "severity": "warning"}
+    assert _valid_report({"status": "warning", "findings": [finding]})
+    assert _valid_report({"status": "warning", "findings": [{**finding, "fixes": []}]})
+    for invalid in ("", None, {}, False):
+        assert not _valid_report({"status": "warning", "findings": [{**finding, "fixes": invalid}]})
+
+
+def test_disabled_or_unaddressed_indexers_do_not_hide_missing_search(service, monkeypatch):
+    service.store.settings["indexers"] = [
+        {"id": "disabled", "enable": False, "url": "https://fixture.invalid"},
+        {"id": "unaddressed", "enable": True}]
+    monkeypatch.setattr("romarr.hub.available", lambda: False)
+    assert "config:no-search-source" in ids(health.build_report(service))
+    monkeypatch.setattr("romarr.hub.available", lambda: True)
+    monkeypatch.setattr("romarr.hub.searchable_plugins", lambda: ["fixture"])
+    assert "config:no-search-source" not in ids(health.build_report(service))
+
+
+def test_backup_retention_continues_when_a_candidate_disappears(service, monkeypatch):
+    folder = health_fixes.backup_dir(service)
+    folder.mkdir()
+    stale = folder / "romarr-stale.json.bak"
+    vanished = folder / "romarr-vanished.json.bak"
+    stale.touch()
+    vanished.touch()
+    original = health_fixes._backup_mtime
+    calls = 0
+
+    def mtime(path):
+        nonlocal calls
+        if path == vanished:
+            calls += 1
+            if calls == 2:
+                vanished.unlink()
+                raise FileNotFoundError()
+            return original(path) + 1
+        return original(path)
+
+    monkeypatch.setattr(health_fixes, "_backup_mtime", mtime)
+    monkeypatch.setattr(health_fixes, "BACKUPS_KEPT", 1)
+    Path(service.store.path).write_text("{}")
+    result = health_fixes.create_backup(service)
+    assert result["ok"] and not result["retention_warning"]
+    assert not stale.exists() and not vanished.exists()

@@ -180,7 +180,11 @@ def _root_spans(text: str, real: str):
         if not folder:
             continue
         flags = re.I if re.match(r"^[A-Za-z]:", folder) else 0
-        pattern = re.compile(re.escape(folder) + r"(?=[\\/]|$|[\s\"'<>,;)])", flags)
+        # Punctuation after a complete path is a boundary, except a dot
+        # followed by a filename suffix (e.g. /roms.bak).
+        delimiter = r"[\s\"'<>,;:)\]}=]"
+        right = rf"(?=[\\/]|$|{delimiter}|\.(?=$|{delimiter}))"
+        pattern = re.compile(r"(?<![\w.\\/-])" + re.escape(folder) + right, flags)
         yield from (match.span() for match in pattern.finditer(text))
 
 

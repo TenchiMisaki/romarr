@@ -139,8 +139,11 @@ def create_backup(service, _arg: str = "") -> dict:
                         continue
                 candidates.sort(key=lambda item: item[:2], reverse=True)
                 for _, _, stale in candidates[BACKUPS_KEPT:]:
-                    _backup_mtime(stale)
-                    stale.unlink(missing_ok=True)
+                    try:
+                        _backup_mtime(stale)
+                        stale.unlink(missing_ok=True)
+                    except FileNotFoundError:
+                        continue
             except OSError:
                 retention_warning = " Older backups could not be removed. Check the backup folder permissions."
     except OSError as exc:

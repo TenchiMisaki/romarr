@@ -414,3 +414,19 @@ def test_doctor_invalid_track_path_does_not_abort_scan(tmp_path):
     assert result["broken_cues"][0]["missing_tracks"] == ["missing.bin"]
     assert result["duplicate_detection_complete"] is False
     assert result["coverage_errors"] == [{"path": str(cue), "reason": "ValueError"}]
+
+def test_doctor_reports_nonfile_track_targets_as_broken(tmp_path):
+    (tmp_path / "tracks").write_text("file")
+    (tmp_path / "directory.bin").mkdir()
+    (tmp_path / "Game.cue").write_text('FILE "tracks/disc.bin" BINARY\nFILE "directory.bin" BINARY\n')
+    result = scan_library_health(tmp_path)
+    assert result["broken_cues"][0]["missing_tracks"] == ["tracks/disc.bin", "directory.bin"]
+    assert result["files_skipped"] == 0
+
+
+def test_single_missing_library_root_has_top_level_partial_flag(tmp_path):
+    from types import SimpleNamespace
+    from romarr.library_doctor import scan_configured_libraries
+    missing = tmp_path / "missing"
+    result = scan_configured_libraries(SimpleNamespace(library=missing, game_libraries=[]))
+    assert not result["ok"] and result["partial"] is True and result["roots"][0]["partial"]

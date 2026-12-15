@@ -15051,6 +15051,7 @@ RENDER.health=async()=>{
     </div>
     <div id="health-report-feedback" role="status"></div>
     <div class="help health-result" id="health-action-result" role="status"></div>
+    <div class="help health-result" id="health-inline-backup-result" role="status"></div>
   </section>
     <section class="card health-finding" id="health-findings" aria-label="Health findings" hidden></section>
     <section class="card status-advanced health-advanced" id="health-advanced-card" aria-labelledby="health-advanced-heading" hidden>
@@ -15080,15 +15081,15 @@ RENDER.health=async()=>{
     </section>`;
   bindAdvancedToggle('health',current);
   const summary=$('#health-summary'),findings=$('#health-findings'),reportFeedback=$('#health-report-feedback');
-  const recheck=$('#health-recheck'),actionResult=$('#health-action-result');
+  const recheck=$('#health-recheck'),actionResult=$('#health-action-result'),inlineBackupResult=$('#health-inline-backup-result');
   // A route change must not make an outstanding repair available a second time.
   const newLane=()=>({pending:null,needsReport:false,generation:0});
   const repairState=RENDER._healthRepairState||(RENDER._healthRepairState={ordinary:newLane(),backup:newLane(),lastBackup:null});
   const {ordinary,backup}=repairState;
   const laneFor=btn=>btn.dataset.fix==='create-backup'?backup:ordinary;
   const fixBusy=()=>Boolean(ordinary.pending||backup.pending);
-  let reportBusy=false,supportBusy=false;
-  const blocked=lane=>reportBusy||Boolean(lane.pending)||lane.needsReport;
+  let reportBusy=false,supportBusy=false,refreshQueued=false;
+  const blocked=lane=>reportBusy||Boolean(lane.pending)||lane.needsReport||(lane===ordinary&&refreshQueued);
   let backupTimestamp=null,backupAgeTimer=null;
   const updateBackupAge=()=>{
     if(!current()){
@@ -15139,14 +15140,15 @@ RENDER.health=async()=>{
     for(const btn of fixButtons())btn.onclick=async()=>{
       const lane=laneFor(btn);
       if(!current()||blocked(lane))return;
-      const out=(btn.dataset.feedbackTarget==='health-backup-result'
-        ?$('#health-backup-result')
-        :btn.parentElement?.querySelector('.fix-result')||btn.parentElement?.parentElement?.querySelector('.fix-result'))||actionResult;
+      const out=lane===backup
+        ?(btn.dataset.feedbackTarget==='health-backup-result'?$('#health-backup-result'):inlineBackupResult)
+        :(btn.parentElement?.querySelector('.fix-result')||btn.parentElement?.parentElement?.querySelector('.fix-result'))||actionResult;
       const destructive=btn.dataset.destructive==='1';
       if(destructive&&!window.confirm((btn.dataset.confirm||'Run this repair?')
           +'\n\nIt cannot be undone automatically and needs a settings backup '
           +'less than a day old.'))return;
       if(lane===ordinary)actionResult.textContent='';
+      else{inlineBackupResult.textContent='';$('#health-backup-result').textContent='';}
       paint(out,'checking','Working…');
       const pending=request('/api/v1/health/fix',{method:'POST',
         headers:{'content-type':'application/json'},
@@ -15161,7 +15163,7 @@ RENDER.health=async()=>{
       if(!current())return;
       if(unconfirmed){
         out.textContent='';
-        paint(lane===backup?$('#health-backup-result'):actionResult,'warning','Unknown',detail||t('Invalid server response. Check again before retrying.'));
+        paint(lane===backup?out:actionResult,'warning','Unknown',detail||t('Invalid server response. Check again before retrying.'));
         syncControls();return;
       }
       const message=typeof res?.message==='string'?res.message:t('Done.');
@@ -15196,10 +15198,11 @@ RENDER.health=async()=>{
     summary.innerHTML=statusMarkup('checking','Checking…','',false);
     reportFeedback.textContent='';
     const {body:r,detail}=await request('/api/v1/health/report');
+    const receivedAt=Date.now();
     const remaining=1000-(Date.now()-scanStarted);
     if(remaining>0)await new Promise(resolve=>setTimeout(resolve,remaining));
     if(!current())return;
-    if(!r||!Array.isArray(r.findings)||!r.findings.every(f=>f&&typeof f.title==='string'&&['error','warning','info'].includes(f.severity)&&(!f.fixes||Array.isArray(f.fixes)&&f.fixes.every(x=>x&&typeof x.id==='string'&&typeof x.label==='string')))||!['ok','warning','error'].includes(r.status)||!Number.isFinite(r.took_seconds)||r.took_seconds<0){
+    if(!r||!Array.isArray(r.findings)||!r.findings.every(f=>f&&typeof f.title==='string'&&['error','warning','info'].includes(f.severity)&&(!('fixes' in f)||Array.isArray(f.fixes)&&f.fixes.every(x=>x&&typeof x.id==='string'&&typeof x.label==='string')))||!['ok','warning','error'].includes(r.status)||!Number.isFinite(r.took_seconds)||r.took_seconds<0){
       summary.innerHTML=statusMarkup('failed','Health Check Failed','',false)+reportMeta(t('Checks: Unavailable'),t('Unknown'));
       reportFeedback.innerHTML=feedbackDetails('failed','Health Check Failed',detail||t('Invalid health report.'));
       findings.innerHTML='';
@@ -15209,13 +15212,15 @@ RENDER.health=async()=>{
     }else{
       const b=r.backup||{};
       const newerBackup=repairState.lastBackup!==null&&repairState.lastBackup>=scanStarted;
-      backupTimestamp=newerBackup?repairState.lastBackup:b.exists===true&&Number.isFinite(b.age_seconds)&&b.age_seconds>=0?Date.now()-b.age_seconds*1000:null;
-      const backupAgeText=newerBackup?age(Math.max(0,(Date.now()-backupTimestamp)/1000)):b.exists===true?age(b.age_seconds):b.exists===false?t('None yet'):t('Unknown');
+      const observed=Date.parse(b.observed_at),generated=Date.parse(r.generated_at);
+      const probeDelay=Number.isFinite(observed)&&Number.isFinite(generated)?Math.max(0,generated-observed):0;
+      backupTimestamp=newerBackup?repairState.lastBackup:b.exists===true&&Number.isFinite(b.age_seconds)&&b.age_seconds>=0?receivedAt-b.age_seconds*1000-probeDelay:null;
+      const backupAgeText=backupTimestamp!==null?age(Math.max(0,(Date.now()-backupTimestamp)/1000)):b.exists===false?t('None yet'):t('Unknown');
       $('#health-backup-row-age').textContent=backupAgeText;
       // A fresh report is required before repeating a repair with an unknown outcome.
       for(const [lane,generation,pending,out] of [
         [ordinary,ordinaryGeneration,r.nonbackup_repair_pending??r.repair_pending,actionResult],
-        [backup,backupGeneration,r.backup_pending,$('#health-backup-result')]
+        [backup,backupGeneration,r.backup_pending,inlineBackupResult]
       ]){
         if(lane.pending||lane.generation!==generation)continue;
         if(lane.needsReport)paint(out,'warning','Unknown');
@@ -15231,7 +15236,13 @@ RENDER.health=async()=>{
       findings.innerHTML=r.findings.length?groupedFindings(r.findings):'';
       findings.hidden=!r.findings.length;
     }
-    bindFixes();reportBusy=false;syncControls();
+    bindFixes();reportBusy=false;
+    if(refreshQueued){
+      refreshQueued=false;
+      await refreshReport();
+      return;
+    }
+    syncControls();
     // Keep the approved hidden-button loading state, but restore keyboard focus
     // when the operator has not moved to another control in the meantime.
     if(restoreFocus&&(document.activeElement===document.body||document.activeElement===recheck))
@@ -15262,7 +15273,7 @@ RENDER.health=async()=>{
       paint(out,'failed','Library Scan Failed',t('Invalid library scan response.'));return;
     }
     const s=d.summary||{};
-    const truncBanner=d.truncated?`<p class="help warn" style="margin:0 0 8px">Stopped after ${esc(fmt(d.total_files))} files (limit ${esc(fmt(d.max_files||d.total_files))}); this score covers only part of the library. Increase the scan limit to check the full library.</p>`:'';
+    const truncBanner=d.truncated?`<p class="help warn" style="margin:0 0 8px">Stopped after ${esc(fmt(d.total_files))} files (limit ${esc(fmt(d.max_files||d.total_files))}); this score covers only part of the library. Increase the scan limit to check more files.</p>`:'';
     const score=Number(d.health_score);
     const checked=d.files_checked??d.total_files;
     const partial=Boolean(d.partial||d.truncated);
@@ -15279,7 +15290,8 @@ RENDER.health=async()=>{
     const dupLabel=dupShown<dupTotal?`${fmt(dupShown)} ${t('of')} ${fmt(dupTotal)}`:fmt(dupShown);
     const dupMore=dupTotal>dupShown?`<p class="help">Showing ${esc(fmt(Math.min(50,dupGroups.length)))} of ${esc(fmt(s.duplicate_groups||dupGroups.length))} duplicate groups.</p>`:'';
     const dupHtml=dupGroups.length?`<details style="margin-top:8px"><summary>${esc(t('Possible Duplicates'))} (${esc(dupLabel)})</summary><ul>${dupGroups.slice(0,50).map(g=>`<li><b>${esc(g.platform)}</b> — ${esc(g.title)} (${esc(fmt(g.count))} files, ~${esc(fmtBytes(g.reclaimable_bytes||0))}): ${g.files.map(f=>`<code>${esc(f)}</code>`).join(', ')}</li>`).join('')}</ul>${dupMore}</details>`:'';
-    const coverage=partial&&!d.truncated?'<p class="help warn">Some files or folders could not be checked. The score is partial.</p>':'';
+    const inaccessible=Boolean(d.files_skipped||d.directory_errors||(d.coverage_errors||[]).some(e=>e.reason!=='File limit reached')||(d.roots||[]).some(r=>!r.ok&&r.error!=='File limit reached'));
+    const coverage=partial&&(!d.truncated||inaccessible)?'<p class="help warn">Some files or folders could not be checked. The score is partial.</p>':'';
     const detailRow=(name,sub,value)=>`<li><div class="health-detail-info"><b>${esc(name)}</b><span>${esc(sub)}</span></div><b class="health-detail-value">${esc(value)}</b></li>`;
     const coverageLabel=reason=>{
       const raw=String(reason||'');
@@ -15367,13 +15379,17 @@ RENDER.health=async()=>{
   bindFixes();syncControls();
   // A previous route may still own a request. Do not block the other lane
   // while waiting; synchronize controls as soon as that request settles.
-  for(const [lane,out] of [[ordinary,actionResult],[backup,$('#health-backup-result')]]){
+  for(const [lane,out] of [[ordinary,actionResult],[backup,inlineBackupResult]]){
     if(lane.needsReport)paint(out,'warning','Unknown');
-    if(lane.pending)lane.pending.then(()=>{
+    if(lane.pending)lane.pending.then(({body:res})=>{
       if(!current())return;
       if(lane.needsReport)paint(out,'warning','Unknown');
       syncControls();
-      if(!reportBusy&&!lane.needsReport&&lane===ordinary)refreshReport();
+      if(lane===ordinary&&res?.ok===true){
+        if(reportBusy)refreshQueued=true;
+        else refreshReport();
+        syncControls();
+      }
       if(lane===backup&&repairState.lastBackup!==null){
         backupTimestamp=repairState.lastBackup;updateBackupAge();
       }

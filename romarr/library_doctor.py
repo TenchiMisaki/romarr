@@ -297,8 +297,9 @@ def scan_library_health(root: Path, *, max_files: int | None = None,
                 track_error = fname in invalid_refs
                 for trk in descriptors.get(fname, []):
                     try:
-                        (cur_dir / trk).stat()
-                    except FileNotFoundError:
+                        if not stat.S_ISREG((cur_dir / trk).stat().st_mode):
+                            missing.append(trk)
+                    except (FileNotFoundError, NotADirectoryError):
                         missing.append(trk)
                     except (OSError, ValueError) as exc:
                         coverage_error(cur_dir / trk, exc)
@@ -457,6 +458,8 @@ def scan_configured_libraries(service, *, max_files: int | None = None) -> dict:
     limit = configured_max_files(max_files)
     if len(roots) == 1 and not unavailable:
         report = scan_library_health(roots[0], max_files=limit)
+        if not report["ok"]:
+            report["partial"] = True
         report["roots"] = [{"path": str(roots[0]), "ok": report["ok"],
                             "partial": report.get("partial", not report["ok"]),
                             "files_checked": report.get("files_checked", 0),

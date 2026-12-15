@@ -48,7 +48,7 @@ function fixture({reports=[base],doctor,revision,repair,confirm=true,translate={
     for(const match of html.matchAll(/<button[^>]*data-fix="([^"]+)"([^>]*)>/g)){
       const b=node(match[1]),result=node('result');
       b.dataset={fix:match[1],destructive:match[2].match(/data-destructive="([^"]+)"/)?.[1],
-        confirm:match[2].match(/data-confirm="([^"]+)"/)?.[1]};
+        confirm:match[2].match(/data-confirm="([^"]+)"/)?.[1],feedbackTarget:match[2].match(/data-feedback-target="([^"]+)"/)?.[1]};
       b.parentElement={querySelector:()=>result};b.result=result;
       buttons.set(group+':'+match[1],b);
     }
@@ -180,6 +180,46 @@ async function main(){
     ordinary.resolve({ok:false,message:'Still unavailable'});await p;
     assert(!normal.disabled&&!top.disabled);
   });
+  await test('inline backup retains separate visible result during ordinary repair',async()=>{
+    const ordinary=deferred(),backup=deferred();
+    const issue={...base,findings:[finding({fixes:[action('release-update-lock',true),action('create-backup')]})]};
+    const f=fixture({reports:[issue,base],repair:id=>id==='create-backup'?backup.promise:ordinary.promise});
+    await f.render();
+    const p=f.buttons.get('findings:release-update-lock').onclick();
+    const b=f.buttons.get('findings:create-backup').onclick();
+    ordinary.resolve({ok:true,message:'Lock released.'});await p;
+    backup.resolve({ok:true,message:'Backup saved.',retention_warning:true});await b;
+    assert(f.get('health-action-result').textContent.includes('Lock released.'));
+    assert(f.get('health-inline-backup-result').textContent.includes('Backup Saved'));
+    const timed=fixture({reports:[issue],repair:{}});await timed.render();
+    await timed.buttons.get('findings:create-backup').onclick();
+    assert(timed.get('health-inline-backup-result').textContent.includes('Unknown'));
+    assert(timed.buttons.get('findings:create-backup').disabled);
+    assert(!timed.buttons.get('findings:release-update-lock').disabled);
+  });
+  await test('repair finishing during navigation queues a second report',async()=>{
+    const ordinary=deferred(),stale=deferred();
+    const issue={...base,findings:[finding({fixes:[action('release-update-lock',true)]})]};
+    const f=fixture({reports:[issue,stale.promise,base],repair:ordinary.promise});
+    await f.render();
+    const p=f.buttons.get('findings:release-update-lock').onclick();
+    f.ctx.pageVersion=2;
+    const returning=f.render();
+    ordinary.resolve({ok:true,message:'Lock released.'});await p;
+    stale.resolve(issue);await returning;
+    assert.equal(f.calls.filter(c=>c.url.endsWith('/health/report')).length,3);
+    assert(!f.buttons.has('findings:release-update-lock'));
+  });
+  await test('backup age includes report probe time',async()=>{
+    const f=fixture({reports:[{...base,generated_at:'2026-12-14T21:30:20Z',backup:{exists:true,age_seconds:55,observed_at:'2026-12-14T21:30:00Z'}}]});
+    await f.render();assert.equal(f.get('health-backup-age').textContent,'1 min ago');
+  });
+  await test('Doctor distinguishes file cap from access problems',async()=>{
+    const f=fixture({doctor:{ok:true,total_files:2,files_checked:2,health_score:100,summary:{},partial:true,truncated:true,roots:[{path:'/missing',ok:false,error:'PermissionError'}]}});
+    await f.render();await f.click('run-library-doctor');const html=f.get('doctor-out').innerHTML;
+    assert(html.includes('Increase the scan limit to check more files.'));
+    assert(html.includes('Some files or folders could not be checked.'));
+  });
   await test('invalid report duration is rejected',async()=>{
     for(const took_seconds of ['unknown',-1,null]){
       const f=fixture({reports:[{...base,took_seconds}]});
@@ -218,8 +258,8 @@ async function main(){
     await other.onclick();d.resolve({ok:true,message:'Settings backup created. Original key required.',backup:'backup.json',encrypted:true});await pending;
     assert.equal(f.get('health-backup-age').textContent,'Just now');
     assert.equal(f.get('health-backup-row-age').textContent,'Just now');
-    assert(top.result.textContent.includes('Backup Saved'));
-    assert(top.result.textContent.includes('Original key required.'));
+    assert(f.get('health-backup-result').textContent.includes('Backup Saved'));
+    assert(f.get('health-backup-result').textContent.includes('Original key required.'));
     assert.equal(f.calls.filter(c=>c.url.endsWith('/health/fix')).length,1);
     assert.deepEqual(f.calls.at(-1).body,{id:'create-backup',confirm:false});
     assert(!top.disabled&&!other.disabled);
@@ -229,7 +269,7 @@ async function main(){
   await test('failed repair retains server refusal and backup age',async()=>{
     const f=fixture({repair:{ok:false,message:'No persisted state.'}});await f.render();
     const b=f.buttons.get('header:create-backup');await b.onclick();
-    assert(b.result.textContent.includes('Backup Failed'));assert(b.result.textContent.includes('No persisted state.'));assert.equal(f.get('health-backup-age').textContent,'None yet');
+    assert(f.get('health-backup-result').textContent.includes('Backup Failed'));assert(f.get('health-backup-result').textContent.includes('No persisted state.'));assert.equal(f.get('health-backup-age').textContent,'None yet');
     assert.equal(f.get('health-backup-row-age').textContent,'None yet');
   });
   await test('canceled destructive action sends no request',async()=>{
@@ -349,8 +389,8 @@ async function main(){
   await test('rejected action retains HTTP detail',async()=>{
     const f=fixture({repair:{httpStatus:403,error:'Forbidden'}});await f.render();
     const btn=f.buttons.get('header:create-backup');await btn.onclick();
-    assert(btn.result.innerHTML.includes('Backup Failed'));
-    assert(btn.result.innerHTML.includes('HTTP 403: Forbidden'));
+    assert(f.get('health-backup-result').innerHTML.includes('Backup Failed'));
+    assert(f.get('health-backup-result').innerHTML.includes('HTTP 403: Forbidden'));
     const refused=fixture({reports:[{...base,findings:[finding({fixes:[action('release-update-lock',true)]})]}],
       repair:{ok:false,message:'Make a backup first.',needs_backup:true}});
     await refused.render();const lock=refused.buttons.get('findings:release-update-lock');await lock.onclick();
@@ -399,7 +439,7 @@ async function main(){
     await f.render();const markup=f.get('health-findings').innerHTML;
     for(const value of ['Indexer &lt;X&gt;','Authentication Failed','Credentials refused','Check your key','Unfamiliar issue','Preserve explanation','Preserve action'])assert(markup.includes(value),value);
   });
-  assert.equal(passed,process.argv[2]?1:22,'unknown or missing test case');
+  assert.equal(passed,process.argv[2]?1:27,'unknown or missing test case');
   console.log(passed+' passed');
 }
 main().catch(e=>{console.error(e);process.exitCode=1;});

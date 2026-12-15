@@ -1586,6 +1586,7 @@ def platform_dir(library_root: Path, platform: "Platform | str", *,
 #: and other FUSE layers (`.fuse_hidden*`), Samba (`.smbdelete*`). They vanish
 #: on their own once the server lets go (#547).
 RELEASING_PREFIXES = (".nfs", ".fuse_hidden", ".smbdelete")
+_RELEASE_CLEANUP_MARKER = ".romarr-release-cleanup"
 
 
 def only_releasing_files(folder: Path) -> bool:
@@ -1605,7 +1606,8 @@ def _releasing_files(folder: Path) -> list[Path]:
     with os.scandir(folder) as entries:
         paths = []
         for entry in entries:
-            if not entry.name.startswith(RELEASING_PREFIXES) or not entry.is_file(follow_symlinks=False):
+            if (entry.name != _RELEASE_CLEANUP_MARKER and not entry.name.startswith(RELEASING_PREFIXES)
+                    or not entry.is_file(follow_symlinks=False)):
                 return []
             paths.append(Path(entry.path))
     return paths
@@ -1621,7 +1623,14 @@ def remove_released_staging(folder: Path) -> bool:
             if not stat.S_ISDIR(folder.lstat().st_mode) or not stat.S_ISREG(path.lstat().st_mode):
                 return False
             path.unlink()
-        folder.rmdir()  # refuse any newly created entry
+        try:
+            folder.rmdir()  # refuse any newly created entry
+        except OSError:
+            # If only the parent directory is unwritable, retain the completed
+            # classification for a later scan. Never label a nonempty stage.
+            if stat.S_ISDIR(folder.lstat().st_mode) and not any(folder.iterdir()):
+                (folder / _RELEASE_CLEANUP_MARKER).touch(exist_ok=False)
+            return False
         return True
     except OSError:
         return False

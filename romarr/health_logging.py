@@ -34,7 +34,7 @@ def _valid_report(p):
     return p.get("status") in ("ok", "warning", "error") and isinstance(p.get("findings"), list) and all(
         isinstance(f, dict) and isinstance(f.get("title"), str)
         and f.get("severity") in ("error", "warning", "info")
-        and (not f.get("fixes") or isinstance(f["fixes"], list) and all(
+        and ("fixes" not in f or isinstance(f["fixes"], list) and all(
             isinstance(x, dict) and isinstance(x.get("id"), str) and isinstance(x.get("label"), str)
             for x in f["fixes"])) for f in p["findings"])
 
