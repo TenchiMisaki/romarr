@@ -451,6 +451,21 @@ async function main(){
     await refused.render();const lock=refused.buttons.get('findings:release-update-lock');await lock.onclick();
     assert.match(lock.result.innerHTML,/<p class="help health-feedback-hint">Make a backup first\.<\/p>/);
     assert(!btn.disabled);
+    // A definitive backup-required refusal ends the first attempt; a new
+    // confirmed attempt after saving a backup must use a new server ID.
+    const issue={...base,findings:[finding({fixes:[action('release-update-lock',true)]})]};
+    let attempts=0;
+    const retry=fixture({reports:[issue,base],repair:id=>id==='create-backup'
+      ?{ok:true,message:'Saved',backup_saved_at:Date.now()/1000}
+      :++attempts===1?{ok:false,needs_backup:true,message:'Make a backup first.'}
+      :{ok:true,message:'Released.'}});
+    await retry.render();
+    await retry.buttons.get('findings:release-update-lock').onclick();
+    await retry.buttons.get('header:create-backup').onclick();
+    await retry.buttons.get('findings:release-update-lock').onclick();
+    const releases=retry.calls.filter(c=>c.body?.id==='release-update-lock');
+    assert.equal(releases.length,2);assert.notEqual(releases[0].body.request_id,releases[1].body.request_id);
+    assert.equal(retry.calls.filter(c=>c.url.endsWith('/health/attempt')).length,3);
   });
   await test('finding status and optional context preserve actionability',async()=>{
     const f=fixture({reports:[{...base,status:'error',findings:[

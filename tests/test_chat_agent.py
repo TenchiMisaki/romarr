@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import ClassVar
 
@@ -536,3 +537,50 @@ def test_discord_chat_runs_plugin_search_but_never_write_tools(service, provider
     assert not service.calls
     assert chat_agent.load_history(service, chat_agent.user_key(identity))
     assert not chat_agent.load_history(service, chat_agent.user_key("owner"))
+
+
+def test_stalled_doctor_chat_scan_releases_session_and_bounds_workers(service, provider, monkeypatch):
+    from romarr import library_doctor
+
+    configure(service, provider)
+    entered, release = threading.Event(), threading.Event()
+    calls = []
+    slot = threading.BoundedSemaphore(1)
+    monkeypatch.setattr(chat_agent, "_doctor_chat_slot", slot)
+    monkeypatch.setattr(chat_agent, "DOCTOR_CHAT_WAIT_SECONDS", 0.05)
+
+    def slow_scan(_service, *, max_files=None):
+        calls.append(max_files)
+        entered.set()
+        assert release.wait(10)
+        return {"ok": True}
+
+    monkeypatch.setattr(library_doctor, "scan_configured_libraries", slow_scan)
+    tool = next(t for t in chat_agent.tools() if t["name"] == "library_doctor_scan")
+    FakeProvider.script["/api/chat"] = [
+        ollama_tool("library_doctor_scan", {}), ollama_text("Storage is not responding.")]
+    try:
+        events = run(chat_agent.chat(service, "owner", "Run Library Doctor"))
+        assert entered.is_set()
+        failed = next(e for e in events if e["type"] == "tool_result")
+        assert not failed["ok"] and "timed out" in failed["result"]
+        assert events[-1]["type"] == "done"
+        # The first scan is still blocked but the actual user's next chat
+        # turn can finish; no worker is created for a duplicate scan.
+        again = run(chat_agent.chat(service, "owner", "Are you there?"))
+        assert again[-1]["type"] == "done"
+        ok, result = chat_agent.execute(service, tool, {}, "owner")
+        assert not ok and "still running" in result
+        assert len(calls) == 1
+        ok, result = chat_agent.execute(service, tool, {}, "owner", deadline=time.monotonic()-1)
+        assert not ok and "deadline" in result
+        assert len(calls) == 1
+    finally:
+        release.set()
+        # Wait for the actual worker to release the slot, not merely the
+        # timed-out caller. Blocking here is bounded and test-only.
+        assert slot.acquire(timeout=3)
+        slot.release()
+    monkeypatch.setattr(library_doctor, "scan_configured_libraries",
+                        lambda _service, **kwargs: {"ok": True})
+    assert chat_agent.execute(service, tool, {}, "owner")[0]

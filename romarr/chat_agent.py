@@ -42,6 +42,7 @@ import tempfile
 import threading
 import time
 from collections.abc import Callable, Iterator
+from concurrent.futures import Future
 from pathlib import Path
 
 from . import chat_providers as providers
@@ -59,6 +60,7 @@ MAX_MESSAGE = 4000
 MAX_HISTORY = 60
 MAX_RESULT_CHARS = 6000
 RUN_SECONDS = 300
+DOCTOR_CHAT_WAIT_SECONDS = 30
 CONFIRM_SECONDS = 600
 
 SYSTEM_PROMPT = (
@@ -102,6 +104,7 @@ _user_locks: dict[str, threading.Lock] = {}
 _pending: dict[str, dict] = {}
 _found: dict[str, dict[str, dict]] = {}
 _no_native: set[tuple[str, str, str]] = set()
+_doctor_chat_slot = threading.BoundedSemaphore(1)
 
 
 # -- configuration -------------------------------------------------------------
@@ -516,10 +519,45 @@ def _add_unofficial_catalog(service, args, user):
     return {"ok": False, "error": "Catalog preset registration unavailable"}
 
 
-def _library_doctor_scan(service, args, user):
+def _library_doctor_scan(service, args, user, *, deadline=None):
     from .library_doctor import scan_configured_libraries
+
+    # Directory I/O (especially a stalled NAS) cannot be interrupted safely
+    # in Python. Keep at most one chat-initiated scan alive until it actually
+    # exits, and never hold the user's chat session waiting indefinitely.
+    wait = DOCTOR_CHAT_WAIT_SECONDS
+    if deadline is not None:
+        wait = min(wait, deadline - time.monotonic())
+    if wait <= 0:
+        raise ValueError("The chat reply deadline has been reached.")
+    slot = _doctor_chat_slot
+    if not slot.acquire(blocking=False):
+        raise ValueError("A Library Doctor chat scan is still running. Try again later.")
+    future = Future()
     max_files = args.get("max_files")
-    rep = scan_configured_libraries(service, max_files=max_files)
+
+    def scan():
+        try:
+            try:
+                rep = scan_configured_libraries(service, max_files=max_files)
+            finally:
+                slot.release()
+        except Exception as exc:
+            future.set_exception(exc)
+        else:
+            future.set_result(rep)
+
+    try:
+        threading.Thread(target=scan, daemon=True, name="chat-library-doctor").start()
+    except Exception:
+        slot.release()
+        raise
+    if deadline is not None:
+        wait = max(0, min(wait, deadline - time.monotonic()))
+    try:
+        rep = future.result(timeout=wait)
+    except TimeoutError:
+        raise ValueError("Library Doctor scan timed out. Check the library storage and try again.") from None
     return {
         "ok": rep.get("ok"),
         "error": rep.get("error"),
@@ -964,10 +1002,12 @@ def _bounded(data) -> str:
     return text if len(text) <= MAX_RESULT_CHARS else text[:MAX_RESULT_CHARS] + " ...[truncated]"
 
 
-def execute(service, tool: dict, args: dict, user: str) -> tuple[bool, str]:
+def execute(service, tool: dict, args: dict, user: str, *, deadline=None) -> tuple[bool, str]:
     """Run one tool; return (ok, bounded JSON text). Never raises."""
     try:
-        return True, _bounded(tool["run"](service, args, user))
+        result = (tool["run"](service, args, user, deadline=deadline)
+                  if tool["name"] == "library_doctor_scan" else tool["run"](service, args, user))
+        return True, _bounded(result)
     except ValueError as err:
         return False, _bounded({"error": str(err)[:300]})
     except Exception as err:  # noqa: BLE001 - the model gets a plain failure, the log the detail
@@ -1089,7 +1129,7 @@ def _pending_event(pid: str, tool: dict, args: dict) -> dict:
             "summary": summary, "destructive": tool["confirm"] == "destructive"}
 
 
-def _run_calls(service, user, calls, defs, messages):
+def _run_calls(service, user, calls, defs, messages, *, deadline=None):
     """Execute tool calls in order; stop at the first one that needs a confirm."""
     for index, call in enumerate(calls):
         tool, args = defs.get(call["name"]), None
@@ -1113,7 +1153,7 @@ def _run_calls(service, user, calls, defs, messages):
                 yield _pending_event(pid, tool, args)
                 return True
             if args is not None:
-                ok, text = execute(service, tool, args, user)
+                ok, text = execute(service, tool, args, user, deadline=deadline)
         messages.append({"role": "tool", "tool_call_id": call["id"], "name": call["name"], "content": text})
         yield {"type": "tool_result", "id": call["id"], "name": call["name"], "ok": ok, "result": text}
     return False
@@ -1185,7 +1225,7 @@ def _loop(service, user: str, cfg: dict, messages: list[dict], *,
             messages.append({"role": "assistant", "content": text.strip() or "(no reply)"})
             return
         messages.append({"role": "assistant", "content": text, "tool_calls": calls})
-        waiting = yield from _run_calls(service, user, calls, defs, messages)
+        waiting = yield from _run_calls(service, user, calls, defs, messages, deadline=deadline)
         if waiting:
             return
     yield {"type": "error", "message": f"Stopped after {cfg['max_steps']} steps; ask a narrower question "

@@ -980,8 +980,8 @@ def orphan_folders(service, *, now: float | None = None) -> dict:
                         # A folder holding only `.nfs*` / `.fuse_hidden*`
                         # leftovers is a finished import whose staged copy
                         # the filesystem was still releasing (#547). Those
-                        # bytes were published, so remove it quietly rather
-                        # than report an interrupted import.
+                        # bytes were published. Clean them only with native
+                        # deletion guarantees; otherwise report pending release.
                         from .library import only_releasing_files, remove_released_staging, staging_is_active
                         if staging_is_active(stage_stat):
                             continue
@@ -990,8 +990,8 @@ def orphan_folders(service, *, now: float | None = None) -> dict:
                             continue
                         # Repack stages have stable names and may be claimed by
                         # a new unpack after the ownership snapshot. Leave them
-                        # to the importer; only random one-use stages are safe
-                        # for background cleanup here.
+                        # to the importer. Only random one-use stages can be
+                        # considered for guarded native background cleanup.
                         from .repack_unpack import STAGING_PREFIX
                         if (releasing and not child.name.startswith(STAGING_PREFIX)
                                 and remove_released_staging(Path(child.path),

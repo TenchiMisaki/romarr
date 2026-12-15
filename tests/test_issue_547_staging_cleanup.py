@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import shutil
+import threading
 import time
 from pathlib import Path
 
@@ -66,7 +67,7 @@ def test_only_releasing_files(tmp_path):
     assert remove_staging(folder)
 
 
-def test_health_removes_a_staging_folder_holding_only_released_files(tmp_path):
+def test_health_classifies_released_stages_and_cleans_only_with_native_handles(tmp_path):
     from romarr.health import orphan_folders
 
     root = tmp_path / "roms"
@@ -88,8 +89,13 @@ def test_health_removes_a_staging_folder_holding_only_released_files(tmp_path):
             return Path(cfg["path"])
 
     found = orphan_folders(Service())
-    assert [Path(r["path"]).name for r in found["staging"]] == [".romarr-import-stopped"]
-    assert not done.exists()
+    if os.name == "nt":
+        assert [Path(r["path"]).name for r in found["staging"]] == [".romarr-import-stopped"]
+        assert not done.exists()
+    else:
+        by_name = {Path(r["path"]).name: r["released"] for r in found["staging"]}
+        assert by_name == {".romarr-import-done": True, ".romarr-import-stopped": False}
+        assert (done / ".fuse_hidden0001").read_bytes() == b"x"
 
 
 def test_health_leaves_reusable_unpack_stages_to_the_importer(tmp_path):
@@ -148,7 +154,13 @@ def test_completed_stage_retains_classification_when_parent_removal_fails(tmp_pa
     assert not remove_released_staging(stage)
     assert only_releasing_files(stage)
     monkeypatch.setattr(library, "_remove_empty_release_stage", original)
-    assert remove_released_staging(stage)
+    if os.name == "nt":
+        assert remove_released_staging(stage)
+        assert not stage.exists()
+    else:
+        assert not remove_released_staging(stage)
+        assert (stage / ".nfs000001").read_bytes() == b"x"
+        assert not (stage / ".romarr-release-cleanup").exists()
 
 
 def test_health_does_not_clean_external_linked_roms(tmp_path, monkeypatch):
@@ -226,8 +238,13 @@ def test_release_cleanup_pins_parent_and_stage_during_enumeration(tmp_path, monk
         assert not result
         assert (stage / ".nfs-replacement").read_bytes() == b"replacement"
         assert (previous / stage.name / placeholder.name).read_bytes() == b"original"
-    else:
+    elif os.name == "nt":
         assert result and not stage.exists()
+    else:
+        # POSIX does not even enumerate entries for automatic deletion when
+        # exclusive mutation control cannot be proved.
+        assert not result
+        assert placeholder.read_bytes() == b"original"
 
 def test_health_never_reclaims_active_random_import_stage(tmp_path):
     from types import SimpleNamespace
@@ -246,3 +263,39 @@ def test_health_never_reclaims_active_random_import_stage(tmp_path):
         assert not library.remove_released_staging(stage)
         assert orphan_folders(service)["staging"] == []
         assert placeholder.read_bytes() == b"owned"
+
+
+def test_stalled_release_cleanup_does_not_block_imports_or_duplicate_claims(tmp_path, monkeypatch):
+    stage = tmp_path / ".romarr-import-finished"
+    stage.mkdir()
+    (stage / ".nfs-pending").write_bytes(b"pending")
+    entered, release, admitted = threading.Event(), threading.Event(), threading.Event()
+    completed = []
+
+    def slow_cleanup(folder, *, expected):
+        entered.set()
+        assert release.wait(10)
+        return True
+
+    def independent_import():
+        with staging_dir(tmp_path):
+            admitted.set()
+
+    monkeypatch.setattr(library, "_remove_released_staging", slow_cleanup)
+    cleanup = threading.Thread(target=lambda: completed.append(library.remove_released_staging(stage)))
+    importer = threading.Thread(target=independent_import)
+    cleanup.start()
+    try:
+        assert entered.wait(3)
+        importer.start()
+        assert admitted.wait(3), "cleanup of one share blocked an unrelated import"
+        assert not library.remove_released_staging(stage)
+    finally:
+        release.set()
+        cleanup.join(5)
+        if importer.ident is not None:
+            importer.join(5)
+    assert completed == [True]
+    assert not cleanup.is_alive() and not importer.is_alive()
+    # The claim is released even when the prior cleanup has finished.
+    assert library.remove_released_staging(stage)

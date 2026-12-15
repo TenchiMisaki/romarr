@@ -1591,6 +1591,7 @@ _RELEASE_CLEANUP_MARKER = ".romarr-release-cleanup"
 # Track active stages through their final cleanup, not merely until publish.
 _active_staging_lock = threading.Lock()
 _active_staging_ids = set()
+_cleanup_staging_ids = set()
 
 
 def staging_is_active(observation) -> bool:
@@ -1632,8 +1633,7 @@ def _release_stage_entries(location):
             if (entry.name != _RELEASE_CLEANUP_MARKER
                     and not entry.name.startswith(RELEASING_PREFIXES)):
                 return {}
-            observation = (entry.stat(follow_symlinks=False) if isinstance(location, int)
-                           else Path(entry.path).lstat())
+            observation = Path(entry.path).lstat()
             if (not stat.S_ISREG(observation.st_mode)
                     or getattr(observation, "st_file_attributes", 0) & 0x400):
                 return {}
@@ -1641,17 +1641,14 @@ def _release_stage_entries(location):
         return snapshot
 
 
-def _remove_empty_release_stage(folder, parent, handle, windows):
-    """Remove the empty stage relative to its pinned parent or native handle."""
-    if windows:
-        from .file_reports import _windows_discard_handle
-        _windows_discard_handle(handle)
-    else:
-        os.rmdir(folder.name, dir_fd=parent)
+def _remove_empty_release_stage(handle):
+    """Delete the exact empty directory represented by its native handle."""
+    from .file_reports import _windows_discard_handle
+    _windows_discard_handle(handle)
 
 
 def remove_released_staging(folder: Path, *, expected=None) -> bool:
-    """Refuse active one-use imports and serialize cleanup with ownership admission."""
+    """Claim one inactive stage; never hold the registry lock during filesystem I/O."""
     try:
         observation = Path(folder).lstat()
     except OSError:
@@ -1660,17 +1657,25 @@ def remove_released_staging(folder: Path, *, expected=None) -> bool:
     if expected is not None and identity != expected:
         return False
     with _active_staging_lock:
-        if identity in _active_staging_ids:
+        if identity in _active_staging_ids or identity in _cleanup_staging_ids:
             return False
+        _cleanup_staging_ids.add(identity)
+    try:
         return _remove_released_staging(folder, expected=identity)
+    finally:
+        with _active_staging_lock:
+            _cleanup_staging_ids.discard(identity)
 
 
 def _remove_released_staging(folder: Path, *, expected) -> bool:
-    """Remove only release placeholders from the originally observed directory.
+    """Delete release placeholders only when native handles deny replacement.
 
-    Pin the parent chain and the stage before doing any mutation. Where native
-    bindings cannot be established, leave the completed stage for later.
+    POSIX dirfds pin a directory but not the target entry of unlink/rmdir.
+    A shared filesystem may have other writers; don't assume exclusivity.
+    Leave residue for the filesystem/operator instead of deleting by name.
     """
+    if os.name != "nt":
+        return False
     from .file_reports import (_PinnedLibrary, _windows_relative_open, _windows_binding_id,
                                _windows_handle, _windows_discard_handle)
 
@@ -1678,83 +1683,65 @@ def _remove_released_staging(folder: Path, *, expected) -> bool:
     try:
         observed = folder.lstat()
         identity = (observed.st_dev, observed.st_ino)
-        if not stat.S_ISDIR(observed.st_mode) or (expected is not None and identity != expected):
+        if not stat.S_ISDIR(observed.st_mode) or identity != expected:
             return False
         with _PinnedLibrary(folder.parent) as pins, ExitStack() as stack:
+            if not pins.windows:
+                return False
             parent = pins.root_fd
-            if pins.windows:
-                # The native delete-capable handle denies directory replacement
-                # until closed, and removes that same directory, not a new path.
-                import ctypes
-                from ctypes import wintypes
-                handle = _windows_relative_open(parent, folder.name, True, deleting=True)
-                close = ctypes.WinDLL("kernel32", use_last_error=True).CloseHandle
-                close.argtypes = [wintypes.HANDLE]
-                stack.callback(close, handle)
-                _windows_binding_id(handle)
-                location = folder
-            else:
-                handle = os.open(folder.name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW,
-                                 dir_fd=parent)
-                stack.callback(os.close, handle)
-                if (os.fstat(handle).st_dev, os.fstat(handle).st_ino) != identity:
-                    return False
-                location = handle
+            # The native delete-capable handle denies directory replacement
+            # until closed, and removes that same directory, not a new path.
+            import ctypes
+            from ctypes import wintypes
+            handle = _windows_relative_open(parent, folder.name, True, deleting=True)
+            close = ctypes.WinDLL("kernel32", use_last_error=True).CloseHandle
+            close.argtypes = [wintypes.HANDLE]
+            stack.callback(close, handle)
+            _windows_binding_id(handle)
 
             def validate():
                 pins.validate()
-                current = (folder.lstat() if pins.windows else
-                           os.stat(folder.name, dir_fd=parent, follow_symlinks=False))
+                current = folder.lstat()
                 if (not stat.S_ISDIR(current.st_mode) or
                         (current.st_dev, current.st_ino) != identity or
                         getattr(current, "st_file_attributes", 0) & 0x400):
                     raise ValueError("The staging directory changed")
 
             validate()
-            entries = _release_stage_entries(location)
+            entries = _release_stage_entries(folder)
             if not entries:
                 return False
             for name, entry_id in entries.items():
                 validate()
-                current = ((folder / name).lstat() if pins.windows else
-                           os.stat(name, dir_fd=handle, follow_symlinks=False))
+                current = (folder / name).lstat()
                 if (not stat.S_ISREG(current.st_mode) or
                         (current.st_dev, current.st_ino) != entry_id or
                         getattr(current, "st_file_attributes", 0) & 0x400):
                     return False
-                if pins.windows:
-                    # Open the child relative to the pinned stage, denying
-                    # replacement, and delete that handle rather than its path.
-                    child = _windows_handle(folder / name, False, parent=handle, deleting=True)
-                    try:
-                        bound = (folder / name).lstat()
-                        if (bound.st_dev, bound.st_ino) != entry_id:
-                            return False
-                        validate()
-                        _windows_discard_handle(child)
-                    finally:
-                        close(child)
-                else:
-                    os.unlink(name, dir_fd=handle)
+                # Open the child relative to the pinned stage, denying
+                # replacement, and delete that handle rather than its path.
+                child = _windows_handle(folder / name, False, parent=handle, deleting=True)
+                try:
+                    bound = (folder / name).lstat()
+                    if (bound.st_dev, bound.st_ino) != entry_id:
+                        return False
+                    validate()
+                    _windows_discard_handle(child)
+                finally:
+                    close(child)
             validate()
             try:
-                _remove_empty_release_stage(folder, parent, handle, pins.windows)
+                _remove_empty_release_stage(handle)
             except OSError:
                 # Preserve the classification only if the very same stage is
                 # empty; never create a marker in a replacement directory.
                 validate()
-                with os.scandir(location) as remaining:
+                with os.scandir(folder) as remaining:
                     if next(remaining, None) is not None:
                         return False
                 validate()
-                if pins.windows:
-                    with (folder / _RELEASE_CLEANUP_MARKER).open("xb"):
-                        pass
-                else:
-                    marker = os.open(_RELEASE_CLEANUP_MARKER,
-                                     os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
-                                     0o600, dir_fd=handle)
-                    os.close(marker)
+                with (folder / _RELEASE_CLEANUP_MARKER).open("xb"):
+                    pass
                 return False
             return True
     except (OSError, ValueError):
@@ -1793,10 +1780,15 @@ def staging_dir(target_dir: Path):
     Like `tempfile.TemporaryDirectory`, except that a cleanup failure is
     logged rather than raised, so it cannot be mistaken for a failed import.
     """
+    # A fresh random stage has no files and cannot be a stale released stage.
+    # Register before yielding it to the importer, without holding a global
+    # lock during a possibly stalled mkdir or stat on a network share.
+    path = tempfile.mkdtemp(prefix=".romarr-import-", dir=target_dir)
+    observation = Path(path).lstat()
+    identity = (observation.st_dev, observation.st_ino)
     with _active_staging_lock:
-        path = tempfile.mkdtemp(prefix=".romarr-import-", dir=target_dir)
-        observation = Path(path).lstat()
-        identity = (observation.st_dev, observation.st_ino)
+        if identity in _cleanup_staging_ids:
+            raise RuntimeError("A new staging directory is already claimed for cleanup")
         _active_staging_ids.add(identity)
     try:
         yield path
