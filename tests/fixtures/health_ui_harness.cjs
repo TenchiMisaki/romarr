@@ -229,6 +229,16 @@ async function main(){
     await f.buttons.get('findings:retry-task:FailedDownloads').onclick();
     const ids=f.calls.filter(c=>c.url.endsWith('/health/fix')).map(c=>c.body.request_id);
     assert.equal(ids.length,3);assert.equal(ids[0],ids[1]);assert.notEqual(ids[1],ids[2]);
+    assert(Math.abs(Date.now()-parseInt(ids[0].slice(0,12),16))<10000);
+    let n=0;
+    const expired=fixture({clock:true,reports:[issue,issue],repair:()=>++n===1?{}:{ok:false,message:'Expired request'}});
+    await expired.render();await expired.buttons.get('findings:retry-task:FailedDownloads').onclick();
+    expired.tick(3601000);
+    await expired.click('health-recheck');await expired.buttons.get('findings:retry-task:FailedDownloads').onclick();
+    await expired.buttons.get('findings:retry-task:FailedDownloads').onclick();
+    const replay=expired.calls.filter(c=>c.url.endsWith('/health/fix')).map(c=>c.body.request_id);
+    assert.equal(replay[0],replay[1]);assert.notEqual(replay[1],replay[2]);
+    assert(parseInt(replay[2].slice(0,12),16)-parseInt(replay[0].slice(0,12),16)>=3601000);
   });
   await test('refused backup during navigation does not restore old timestamp',async()=>{
     const held=deferred();let requests=0;
@@ -509,10 +519,11 @@ async function main(){
     assert.equal(f.get('health-backup-row-age').textContent,'10 min ago');
   });
   await test('partial duplicate counts are scoped to scanned folders',async()=>{
-    for(const [complete,count,label,value] of [[false,0,'Duplicate Groups','Unavailable'],[false,1,'Duplicate Groups (scanned)','1'],[true,1,'Duplicate Groups','1']]){
-      const f=fixture({doctor:{ok:true,total_files:2,files_checked:2,health_score:100,duplicate_detection_complete:complete,partial:!complete,summary:{duplicate_groups:count}}});
+    for(const [complete,count,label,value] of [[false,0,'Duplicate Groups','Unavailable'],[false,1,'Duplicate Groups','Unavailable'],[true,1,'Duplicate Groups','1']]){
+      const f=fixture({doctor:{ok:true,total_files:2,files_checked:2,health_score:100,duplicate_detection_complete:complete,partial:!complete,summary:{duplicate_groups:count,duplicate_reclaimable_bytes:count*100},duplicate_groups:count?[{title:'Example',platform:'psx',count:2,files:['a','b'],reclaimable_bytes:100}]:[]}});
       await f.render();await f.click('run-library-doctor');
       assert(f.get('doctor-out').innerHTML.includes('>'+value+'</b><span>'+label+'</span>'));
+      if(!complete)assert(!f.get('doctor-out').innerHTML.includes('Possible duplicate savings'));
     }
   });
   assert.equal(passed,process.argv[2]?1:34,'unknown or missing test case');

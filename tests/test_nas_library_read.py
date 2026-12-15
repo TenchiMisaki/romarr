@@ -252,3 +252,15 @@ def test_complete_shelf_remains_visible_until_the_next_complete_scan(tmp_path):
     service._publish_if_current(generation, old[:1], "", partial=False)
     assert service._library_cache[0] == old[:1]
     assert service._library_cache[2] == ""
+
+def test_successful_capped_refresh_replaces_old_complete_shelf(tmp_path):
+    service = ROMarr({"ROMARR_DATA": str(tmp_path / "state.json")})
+    generation = getattr(service, "_library_generation", 0)
+    old = [Game(id="1", name="Old", platform="snes")]
+    capped = [Game(id="2", name="New", platform="snes")]
+    service._publish_if_current(generation, old, "", partial=False)
+    service._publish_if_current(generation, capped, "", partial=True)
+    assert service._library_cache[0] == old
+    service._publish_if_current(generation, capped, "", partial=True, terminal_success=True)
+    assert service._library_cache[0] == capped
+    assert service._library_partial

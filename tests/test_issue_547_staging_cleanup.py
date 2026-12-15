@@ -139,17 +139,15 @@ def test_completed_stage_retains_classification_when_parent_removal_fails(tmp_pa
     stage = tmp_path / ".romarr-import-finished"
     stage.mkdir()
     (stage / ".nfs000001").write_bytes(b"x")
-    original = Path.rmdir
+    original = library._remove_empty_release_stage
 
-    def blocked(self):
-        if self == stage:
-            raise PermissionError()
-        return original(self)
+    def blocked(*args):
+        raise PermissionError()
 
-    monkeypatch.setattr(Path, "rmdir", blocked)
+    monkeypatch.setattr(library, "_remove_empty_release_stage", blocked)
     assert not remove_released_staging(stage)
     assert only_releasing_files(stage)
-    monkeypatch.setattr(Path, "rmdir", original)
+    monkeypatch.setattr(library, "_remove_empty_release_stage", original)
     assert remove_released_staging(stage)
 
 
@@ -185,3 +183,48 @@ def test_health_does_not_clean_external_linked_roms(tmp_path, monkeypatch):
                               library_root=lambda cfg: Path(cfg["path"]))
     result = orphan_folders(service)
     assert stage.exists() and result["staging"] == []
+
+def test_release_cleanup_refuses_replaced_stage(tmp_path):
+    stage = tmp_path / ".romarr-import-finished"
+    stage.mkdir()
+    (stage / ".nfs-old").write_bytes(b"original")
+    observed = stage.lstat()
+    previous = tmp_path / "previous"
+    stage.rename(previous)
+    stage.mkdir()
+    replacement = stage / ".nfs-new"
+    replacement.write_bytes(b"replacement")
+    assert not library.remove_released_staging(stage, expected=(observed.st_dev, observed.st_ino))
+    assert replacement.read_bytes() == b"replacement"
+    assert (previous / ".nfs-old").read_bytes() == b"original"
+
+
+def test_release_cleanup_pins_parent_and_stage_during_enumeration(tmp_path, monkeypatch):
+    parent = tmp_path / "parent"
+    stage = parent / ".romarr-import-finished"
+    stage.mkdir(parents=True)
+    placeholder = stage / ".nfs-original"
+    placeholder.write_bytes(b"original")
+    previous = tmp_path / "previous"
+    scan = library._release_stage_entries
+
+    def replace_after_snapshot(location):
+        result = scan(location)
+        try:
+            parent.rename(previous)
+        except OSError:
+            # Native Windows pins actively deny the rename.
+            assert os.name == "nt"
+            return result
+        stage.mkdir(parents=True)
+        (stage / ".nfs-replacement").write_bytes(b"replacement")
+        return result
+
+    monkeypatch.setattr(library, "_release_stage_entries", replace_after_snapshot)
+    result = library.remove_released_staging(stage)
+    if previous.exists():
+        assert not result
+        assert (stage / ".nfs-replacement").read_bytes() == b"replacement"
+        assert (previous / stage.name / placeholder.name).read_bytes() == b"original"
+    else:
+        assert result and not stage.exists()

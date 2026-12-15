@@ -392,8 +392,8 @@ DESCRIPTIONS: dict[str, tuple[str, str]] = {
     "/api/v1/health/fix": ("POST", "Run one Health fix by id. Safe fixes (re-test, "
         "retry a task, back up, clear a provably stale update lock) run at once; "
         "destructive ones need confirm=true and a settings backup under a day old. "
-        "An optional 32-character lowercase hexadecimal request_id identifies an attempt; "
-        "repeat the same ID after an uncertain outcome to replay its result for up to one hour on the running server. "
+        "An optional 32-character lowercase hexadecimal request_id identifies an attempt (12 hex digits of Unix milliseconds followed by 20 random hex digits); "
+        "repeat the same ID after an uncertain outcome to replay its result for up to one hour on the running server. Unknown IDs must be within five minutes of the server clock; expired replays are refused. "
         "Successful backups include backup_saved_at (Unix seconds), retained on replay."),
     "/api/v1/health/support-bundle": ("GET", "Download a redacted support bundle (zip): "
         "report, status, settings, tasks, queue and logs with secrets, URL credentials "

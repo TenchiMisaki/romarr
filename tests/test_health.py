@@ -1457,7 +1457,7 @@ def test_http_delayed_duplicate_repair_replays_the_same_attempt(served, monkeypa
         return {"ok": True, "message": "Sweep completed"}
 
     monkeypatch.setattr(health, "apply_fix", fake_operation)
-    body = {"id": "retry-task:FailedDownloads", "confirm": False, "request_id": "a" * 32}
+    body = {"id": "retry-task:FailedDownloads", "confirm": False, "request_id": f"{int(time.time() * 1000):012x}" + "a" * 20}
     # The retry arrives first, the original proxy-delayed POST later.
     for _ in range(2):
         status, response, _ = _call(url + "/api/v1/health/fix", method="POST", body=body, key=KEY)
@@ -1467,13 +1467,13 @@ def test_http_delayed_duplicate_repair_replays_the_same_attempt(served, monkeypa
                  body={**body, "id": "create-backup"}, key=KEY)[0] == 409
     assert len(calls) == 1
     assert _call(url + "/api/v1/health/fix", method="POST",
-                 body={**body, "request_id": "b" * 32}, key=KEY)[0] == 200
+                 body={**body, "request_id": f"{int(time.time() * 1000):012x}" + "b" * 20}, key=KEY)[0] == 200
     assert len(calls) == 2
 
 def test_backup_replay_retains_saved_file_timestamp(service):
     Path(service.store.path).write_text('{"example": 1}')
     requests = health_fixes.HealthFixRequests()
-    request_id = "a" * 32
+    request_id = f"{int(time.time() * 1000):012x}" + "a" * 20
     first = requests.run(service, "create-backup", request_id=request_id)
     assert first["ok"]
     saved = health_fixes.backup_dir(service) / first["backup"]
@@ -1481,3 +1481,26 @@ def test_backup_replay_retains_saved_file_timestamp(service):
     replay = requests.run(service, "create-backup", request_id=request_id)
     assert replay == first
     assert list(health_fixes.backup_dir(service).glob("romarr-*.json.bak")) == [saved]
+
+def test_expired_health_repair_id_cannot_start_another_sweep(service, monkeypatch):
+    requests = health_fixes.HealthFixRequests()
+    clock = [time.time()]
+    monotonic = [100.0]
+    monkeypatch.setattr(health_fixes.time, "time", lambda: clock[0])
+    monkeypatch.setattr(health_fixes.time, "monotonic", lambda: monotonic[0])
+    calls = []
+    def sweep(*args, **kwargs):
+        calls.append(args)
+        return {"ok": True, "message": "Done"}
+    request_id = f"{int(clock[0] * 1000):012x}" + "a" * 20
+    assert requests.run(service, "retry-task:FailedDownloads", request_id=request_id, operation=sweep)["ok"]
+    clock[0] += 3599
+    monotonic[0] += 3599
+    assert requests.run(service, "retry-task:FailedDownloads", request_id=request_id, operation=sweep)["ok"]
+    clock[0] += 2
+    monotonic[0] += 2
+    assert not requests.run(service, "retry-task:FailedDownloads", request_id=request_id, operation=sweep)["ok"]
+    assert len(calls) == 1
+    new_id = f"{int(clock[0] * 1000):012x}" + "b" * 20
+    assert requests.run(service, "retry-task:FailedDownloads", request_id=new_id, operation=sweep)["ok"]
+    assert len(calls) == 2

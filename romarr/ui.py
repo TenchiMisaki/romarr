@@ -15156,7 +15156,7 @@ RENDER.health=async()=>{
       // change: a proxy may deliver the first POST after Check Again.
       let requestId=repairState.attempts.get(fixId);
       if(!requestId){
-        requestId=Array.from(crypto.getRandomValues(new Uint8Array(16)),x=>x.toString(16).padStart(2,'0')).join('');
+        requestId=Date.now().toString(16).padStart(12,'0')+Array.from(crypto.getRandomValues(new Uint8Array(10)),x=>x.toString(16).padStart(2,'0')).join('');
         repairState.attempts.set(fixId,requestId);
       }
       const pending=request('/api/v1/health/fix',{method:'POST',
@@ -15353,12 +15353,12 @@ RENDER.health=async()=>{
     <div class="status-metrics doctor-issues">
       ${issue('Broken Cue Sheets',s.broken_cues)}
       ${issue('Empty Files',s.empty_files)}
-      ${d.duplicate_detection_complete===false?(s.duplicate_groups?issue('Duplicate Groups (scanned)',s.duplicate_groups):metric('Duplicate Groups',t('Unavailable'))):issue('Duplicate Groups',s.duplicate_groups)}
+      ${d.duplicate_detection_complete===false?metric('Duplicate Groups',t('Unavailable')):issue('Duplicate Groups',s.duplicate_groups)}
     </div>
-    ${s.duplicate_reclaimable_bytes?`<p class="help health-result">Possible duplicate savings: ~${esc(fmtBytes(s.duplicate_reclaimable_bytes))}.</p>`:''}
+    ${d.duplicate_detection_complete!==false&&s.duplicate_reclaimable_bytes?`<p class="help health-result">Possible duplicate savings: ~${esc(fmtBytes(s.duplicate_reclaimable_bytes))}.</p>`:''}
     ${scannedMeta()}
     ${compressionPanel}
-    ${brokenDetails}${scanDetails}${dupHtml}${emptyDetails}${coverageDetails}`;
+    ${brokenDetails}${scanDetails}${d.duplicate_detection_complete!==false?dupHtml:''}${emptyDetails}${coverageDetails}`;
     }catch(_){if(current())paint(out,'failed','Library Scan Failed',t('Invalid library scan response.'));}
     finally{if(current())docBtn.disabled=false;}
   };

@@ -163,8 +163,40 @@ def _parse_cue_tracks(cue_path: Path, *, strict: bool = False) -> list[str]:
     return tracks
 
 
+def _duplicate_estimates(duplicate_candidates, owned_tracks):
+    """Group only unowned files within one root, after all descriptors are read."""
+    by_platform_title = {}
+    for resolved_file, platform, dedup_key, unit_key, rel, size in duplicate_candidates:
+        if resolved_file in owned_tracks:
+            continue
+        units = by_platform_title.setdefault((platform, dedup_key), {})
+        prev = units.get(unit_key)
+        units[unit_key] = (prev[0], prev[1] + size) if prev else (rel, size)
+
+    duplicate_groups: list[dict] = []
+    duplicate_reclaim_bytes = 0
+    duplicate_group_count = 0
+    for (plat, bt), units in by_platform_title.items():
+        entries = list(units.values())
+        if len(entries) > 1:
+            duplicate_group_count += 1
+            entries_sorted = sorted(entries, key=lambda x: x[1], reverse=True)
+            reclaim = sum(sz for _, sz in entries_sorted[1:])
+            duplicate_reclaim_bytes += reclaim
+            if len(duplicate_groups) < 200:
+                duplicate_groups.append({
+                    "platform": plat,
+                    "title": bt,
+                    "count": len(entries),
+                    "files": [p for p, _ in entries_sorted],
+                    "reclaimable_bytes": reclaim,
+                })
+
+    return duplicate_groups, duplicate_group_count, duplicate_reclaim_bytes
+
+
 def scan_library_health(root: Path, *, max_files: int | None = None,
-                        exclude_roots: tuple[Path, ...] = ()) -> dict:
+                        exclude_roots: tuple[Path, ...] = (), _duplicate_records=None) -> dict:
     """Run a read-only Library Doctor health & storage audit on `root`."""
     base = Path(root)
     try:
@@ -198,11 +230,6 @@ def scan_library_health(root: Path, *, max_files: int | None = None,
     compressible_disc_count = 0
     compressible_bytes = 0
     estimated_savings_bytes = 0
-    # (platform, dedup_key) -> {unit_key: (representative_rel, total_size)}
-    # Files inside the same nested game folder share one unit_key so multi-file
-    # game folders (e.g. .a0/.20 cartridge blocks or multi-track .bin discs)
-    # are never flagged as duplicates of each other.
-    by_platform_title: dict[tuple[str, str], dict[str, tuple[str, int]]] = {}
     # Resolve ownership across the full scanned root, including tracks in a
     # different directory from their descriptor. Candidate collection remains
     # bounded by the same file cap as the scan.
@@ -369,34 +396,15 @@ def scan_library_health(root: Path, *, max_files: int | None = None,
                 "health_score": 0, "partial": True, "directory_errors": directory_errors,
                 "coverage_errors": coverage_errors}
 
-    # Unread descriptors can own apparent duplicate tracks. Do not count
-    # estimated reclaimable bytes when descriptor coverage is incomplete.
-    if duplicate_coverage_complete:
-        for resolved_file, platform, dedup_key, unit_key, rel, size in duplicate_candidates:
-            if resolved_file in owned_tracks:
-                continue
-            units = by_platform_title.setdefault((platform, dedup_key), {})
-            prev = units.get(unit_key)
-            units[unit_key] = (prev[0], prev[1] + size) if prev else (rel, size)
-
-    duplicate_groups: list[dict] = []
-    duplicate_reclaim_bytes = 0
-    duplicate_group_count = 0
-    for (plat, bt), units in by_platform_title.items():
-        entries = list(units.values())
-        if len(entries) > 1:
-            duplicate_group_count += 1
-            entries_sorted = sorted(entries, key=lambda x: x[1], reverse=True)
-            reclaim = sum(sz for _, sz in entries_sorted[1:])
-            duplicate_reclaim_bytes += reclaim
-            if len(duplicate_groups) < 200:
-                duplicate_groups.append({
-                    "platform": plat,
-                    "title": bt,
-                    "count": len(entries),
-                    "files": [p for p, _ in entries_sorted],
-                    "reclaimable_bytes": reclaim,
-                })
+    # A skipped or unvisited directory can contain a descriptor that owns
+    # an apparent duplicate. No storage estimate is safe until coverage is complete.
+    duplicate_coverage_complete = duplicate_coverage_complete and not (
+        truncated or skipped_files or directory_errors)
+    if _duplicate_records is not None:
+        _duplicate_records.append((base, owned_tracks, duplicate_candidates))
+    duplicate_groups, duplicate_group_count, duplicate_reclaim_bytes = (
+        _duplicate_estimates(duplicate_candidates, owned_tracks)
+        if duplicate_coverage_complete and _duplicate_records is None else ([], 0, 0))
 
     # Compute transparent 0-100 health score
     penalty = (
@@ -417,7 +425,7 @@ def scan_library_health(root: Path, *, max_files: int | None = None,
         "directory_errors": directory_errors,
         "partial": truncated or skipped_files > 0 or directory_errors > 0,
         "coverage_errors": coverage_errors,
-        "duplicate_detection_complete": duplicate_coverage_complete and not (truncated or skipped_files or directory_errors),
+        "duplicate_detection_complete": duplicate_coverage_complete,
         "max_files": limit,
         "total_bytes": total_bytes,
         "truncated": truncated,
@@ -478,6 +486,7 @@ def scan_configured_libraries(service, *, max_files: int | None = None) -> dict:
         return report
 
     summaries = list(unavailable)
+    duplicate_records = []
     results = []
     attempted = []
     remaining = limit
@@ -487,7 +496,8 @@ def scan_configured_libraries(service, *, max_files: int | None = None) -> dict:
                               "files_checked": 0, "error": "File limit reached"})
             continue
         children = tuple(other for other in roots if root in other.parents)
-        report = scan_library_health(root, max_files=remaining, exclude_roots=children)
+        report = scan_library_health(root, max_files=remaining, exclude_roots=children,
+                                     _duplicate_records=duplicate_records)
         remaining -= report.get("total_files", 0)
         summaries.append({"path": str(root), "ok": report["ok"],
                           "partial": report.get("partial", not report["ok"]),
@@ -505,6 +515,18 @@ def scan_configured_libraries(service, *, max_files: int | None = None) -> dict:
         return {"ok": False, "error": "No configured library root could be scanned.",
                 "roots": summaries, "partial": True, "health_score": 0,
                 "directory_errors": directory_errors, "coverage_errors": coverage_errors}
+    duplicates_complete = len(results) == len(summaries) and all(
+        report.get("duplicate_detection_complete", False) for _, report in results)
+    if duplicates_complete:
+        # A descriptor in a different configured root can reference this
+        # root's tracks. Share ownership, not game grouping, across roots.
+        owned = set().union(*(tracks for _, tracks, _ in duplicate_records))
+        records = {root: candidates for root, _, candidates in duplicate_records}
+        for root, report in results:
+            groups, count, reclaim = _duplicate_estimates(records[root], owned)
+            report["duplicate_groups"] = groups
+            report["summary"]["duplicate_groups"] = count
+            report["summary"]["duplicate_reclaimable_bytes"] = reclaim
     total = lambda key: sum(report.get(key, 0) for _, report in results)
     summary = {key: sum(report["summary"].get(key, 0) for _, report in results)
                for key in results[0][1]["summary"]}
@@ -517,7 +539,7 @@ def scan_configured_libraries(service, *, max_files: int | None = None) -> dict:
                 "truncated": any(r["truncated"] for _, r in results) or any(
                     r.get("error") == "File limit reached" for r in summaries),
                 "partial": any(r["partial"] for r in summaries),
-                "duplicate_detection_complete": len(results) == len(summaries) and all(r.get("duplicate_detection_complete", False) for _, r in results),
+                "duplicate_detection_complete": duplicates_complete,
                 "directory_errors": directory_errors, "coverage_errors": coverage_errors}
     for key in ("total_files", "total_bytes", "files_checked", "files_skipped"):
         combined[key] = total(key)

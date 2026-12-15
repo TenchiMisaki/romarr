@@ -1613,26 +1613,114 @@ def _releasing_files(folder: Path) -> list[Path]:
     return paths
 
 
-def remove_released_staging(folder: Path) -> bool:
-    """Remove only release placeholders; never recurse into unowned stages."""
+def _release_stage_entries(location):
+    """Snapshot regular placeholder identities through the opened directory."""
+    with os.scandir(location) as entries:
+        snapshot = {}
+        for entry in entries:
+            if (entry.name != _RELEASE_CLEANUP_MARKER
+                    and not entry.name.startswith(RELEASING_PREFIXES)):
+                return {}
+            observation = (entry.stat(follow_symlinks=False) if isinstance(location, int)
+                           else Path(entry.path).lstat())
+            if (not stat.S_ISREG(observation.st_mode)
+                    or getattr(observation, "st_file_attributes", 0) & 0x400):
+                return {}
+            snapshot[entry.name] = (observation.st_dev, observation.st_ino)
+        return snapshot
+
+
+def _remove_empty_release_stage(folder, parent, handle, windows):
+    """Remove the empty stage relative to its pinned parent or native handle."""
+    if windows:
+        from .file_reports import _windows_discard_handle
+        _windows_discard_handle(handle)
+    else:
+        os.rmdir(folder.name, dir_fd=parent)
+
+
+def remove_released_staging(folder: Path, *, expected=None) -> bool:
+    """Remove only release placeholders from the originally observed directory.
+
+    Pin the parent chain and the stage before doing any mutation. Where native
+    bindings cannot be established, leave the completed stage for later.
+    """
+    from .file_reports import _PinnedLibrary, _windows_relative_open, _windows_binding_id
+
+    folder = Path(folder)
     try:
-        paths = _releasing_files(folder)
-        if not paths:
+        observed = folder.lstat()
+        identity = (observed.st_dev, observed.st_ino)
+        if not stat.S_ISDIR(observed.st_mode) or (expected is not None and identity != expected):
             return False
-        for path in paths:
-            if not stat.S_ISDIR(folder.lstat().st_mode) or not stat.S_ISREG(path.lstat().st_mode):
+        with _PinnedLibrary(folder.parent) as pins, ExitStack() as stack:
+            parent = pins.root_fd
+            if pins.windows:
+                # The native delete-capable handle denies directory replacement
+                # until closed, and removes that same directory, not a new path.
+                import ctypes
+                from ctypes import wintypes
+                handle = _windows_relative_open(parent, folder.name, True, deleting=True)
+                close = ctypes.WinDLL("kernel32", use_last_error=True).CloseHandle
+                close.argtypes = [wintypes.HANDLE]
+                stack.callback(close, handle)
+                _windows_binding_id(handle)
+                location = folder
+            else:
+                handle = os.open(folder.name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW,
+                                 dir_fd=parent)
+                stack.callback(os.close, handle)
+                if (os.fstat(handle).st_dev, os.fstat(handle).st_ino) != identity:
+                    return False
+                location = handle
+
+            def validate():
+                pins.validate()
+                current = (folder.lstat() if pins.windows else
+                           os.stat(folder.name, dir_fd=parent, follow_symlinks=False))
+                if (not stat.S_ISDIR(current.st_mode) or
+                        (current.st_dev, current.st_ino) != identity or
+                        getattr(current, "st_file_attributes", 0) & 0x400):
+                    raise ValueError("The staging directory changed")
+
+            validate()
+            entries = _release_stage_entries(location)
+            if not entries:
                 return False
-            path.unlink()
-        try:
-            folder.rmdir()  # refuse any newly created entry
-        except OSError:
-            # If only the parent directory is unwritable, retain the completed
-            # classification for a later scan. Never label a nonempty stage.
-            if stat.S_ISDIR(folder.lstat().st_mode) and not any(folder.iterdir()):
-                (folder / _RELEASE_CLEANUP_MARKER).touch(exist_ok=False)
-            return False
-        return True
-    except OSError:
+            for name, entry_id in entries.items():
+                validate()
+                current = ((folder / name).lstat() if pins.windows else
+                           os.stat(name, dir_fd=handle, follow_symlinks=False))
+                if (not stat.S_ISREG(current.st_mode) or
+                        (current.st_dev, current.st_ino) != entry_id or
+                        getattr(current, "st_file_attributes", 0) & 0x400):
+                    return False
+                if pins.windows:
+                    (folder / name).unlink()
+                else:
+                    os.unlink(name, dir_fd=handle)
+            validate()
+            try:
+                _remove_empty_release_stage(folder, parent, handle, pins.windows)
+            except OSError:
+                # Preserve the classification only if the very same stage is
+                # empty; never create a marker in a replacement directory.
+                validate()
+                with os.scandir(location) as remaining:
+                    if next(remaining, None) is not None:
+                        return False
+                validate()
+                if pins.windows:
+                    with (folder / _RELEASE_CLEANUP_MARKER).open("xb"):
+                        pass
+                else:
+                    marker = os.open(_RELEASE_CLEANUP_MARKER,
+                                     os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+                                     0o600, dir_fd=handle)
+                    os.close(marker)
+                return False
+            return True
+    except (OSError, ValueError):
         return False
 
 

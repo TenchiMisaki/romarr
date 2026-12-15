@@ -392,7 +392,8 @@ def test_doctor_duplicate_coverage_incomplete_after_root_limit(tmp_path):
     service = SimpleNamespace(library=a, game_libraries=[
         ({"path": a}, None), ({"path": b}, None)], library_root=lambda cfg: cfg["path"])
     result = scan_configured_libraries(service, max_files=2)
-    assert result["summary"]["duplicate_groups"] == 1
+    assert result["summary"]["duplicate_groups"] == 0
+    assert result["summary"]["duplicate_reclaimable_bytes"] == 0
     assert result["duplicate_detection_complete"] is False
 
 
@@ -469,3 +470,40 @@ def test_doctor_excludes_tracks_owned_by_descriptor_in_another_directory(tmp_pat
     assert result["duplicate_detection_complete"]
     assert result["summary"]["duplicate_groups"] == 0
     assert result["summary"]["duplicate_reclaimable_bytes"] == 0
+
+def test_doctor_omits_savings_if_file_cap_leaves_descendant_unvisited(tmp_path, monkeypatch):
+    import os
+    plat = tmp_path / "psx"
+    sets = plat / "sets"
+    sets.mkdir(parents=True)
+    names = ["Game (USA).bin", "Game (Europe).bin", "note.txt"]
+    for name in names:
+        (plat / name).write_bytes(b"x")
+    (sets / "Game.cue").write_text('FILE "../Game (USA).bin" BINARY\n')
+    monkeypatch.setattr(os, "walk", lambda *a, **k: iter([
+        (str(tmp_path), ["psx"], []), (str(plat), ["sets"], names),
+        (str(sets), [], ["Game.cue"])]))
+    result = scan_library_health(tmp_path, max_files=2)
+    assert result["truncated"] and not result["duplicate_detection_complete"]
+    assert result["summary"]["duplicate_reclaimable_bytes"] == 0
+    assert result["duplicate_groups"] == []
+
+
+def test_doctor_respects_cross_root_descriptor_ownership(tmp_path):
+    from types import SimpleNamespace
+    from romarr.library_doctor import scan_configured_libraries
+    plat = tmp_path / "games" / "psx"
+    child = plat / "sets"
+    child.mkdir(parents=True)
+    (plat / "Game (USA).bin").write_bytes(b"x")
+    (plat / "Game (Europe).bin").write_bytes(b"y")
+    (child / "Game.cue").write_text('FILE "../Game (USA).bin" BINARY\n')
+    root = plat.parent
+    for roots in ([root, child], [child, root]):
+        service = SimpleNamespace(library=root, game_libraries=[
+            ({"path": path}, None) for path in roots], library_root=lambda cfg: cfg["path"])
+        result = scan_configured_libraries(service)
+        assert result["files_checked"] == 3
+        assert not result["broken_cues"] and result["duplicate_detection_complete"]
+        assert result["summary"]["duplicate_groups"] == 0
+        assert result["summary"]["duplicate_reclaimable_bytes"] == 0

@@ -1754,7 +1754,8 @@ class ROMarr:
                 if not ok:
                     self._count_split["partial"] = True
                 self._publish_if_current(generation, shelf, "; ".join(failures),
-                                         partial=not ok or self._library_scan["limit_reached"])
+                                         partial=not ok or self._library_scan["limit_reached"],
+                                         terminal_success=ok)
                 complete = ok and not self._library_scan["limit_reached"]
                 with self._library_snapshot_lock:
                     if generation == getattr(self, "_library_generation", 0):
@@ -9051,14 +9052,14 @@ class ROMarr:
         }
 
     def _publish_if_current(self, generation: int, shelf: list, error: str, *,
-                            partial: bool) -> None:
+                            partial: bool, terminal_success: bool = False) -> None:
         """Publish a refresh pass only if the library configuration is unchanged."""
         with self._library_snapshot_lock:
             if generation != getattr(self, "_library_generation", 0):
                 log.info("library refresh finished for a configuration that has since changed; not published")
                 return
             cached, at, _ = self._library_cache
-            if partial and cached is not None and not getattr(self, "_library_partial", True):
+            if partial and not terminal_success and cached is not None and not getattr(self, "_library_partial", True):
                 # Keep the completed catalogue readable during an incomplete refresh.
                 if error:
                     self._library_cache = (cached, at, error)

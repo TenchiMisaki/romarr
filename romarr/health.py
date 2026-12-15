@@ -31,6 +31,7 @@ import copy
 import errno
 import logging
 import os
+import stat
 import re
 import shutil
 import sys
@@ -967,7 +968,11 @@ def orphan_folders(service, *, now: float | None = None) -> dict:
                         try:
                             if not child.is_dir(follow_symlinks=False):
                                 continue
-                            age = now - child.stat(follow_symlinks=False).st_mtime
+                            stage_stat = Path(child.path).lstat()
+                            if (not stat.S_ISDIR(stage_stat.st_mode)
+                                    or getattr(stage_stat, "st_file_attributes", 0) & 0x400):
+                                continue
+                            age = now - stage_stat.st_mtime
                         except OSError:
                             continue
                         if age < STALE_STAGING_SECONDS:
@@ -987,7 +992,8 @@ def orphan_folders(service, *, now: float | None = None) -> dict:
                         # for background cleanup here.
                         from .repack_unpack import STAGING_PREFIX
                         if (releasing and not child.name.startswith(STAGING_PREFIX)
-                                and remove_released_staging(Path(child.path))):
+                                and remove_released_staging(Path(child.path),
+                                    expected=(stage_stat.st_dev, stage_stat.st_ino))):
                             continue
                         staging.append({"path": str(Path(child.path)),
                                         "hours": int(age // 3600), "released": releasing})

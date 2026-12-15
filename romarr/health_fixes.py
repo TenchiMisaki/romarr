@@ -441,6 +441,7 @@ class HealthFixRequests:
     """Replay a browser attempt instead of running a delayed duplicate POST.
 
     Keep completed attempts for one hour, bounded per running HTTP service.
+    New IDs carry their creation timestamp so pruned replays cannot run again.
     Never evict an unexpired attempt to make room for a new one.
     """
 
@@ -467,6 +468,12 @@ class HealthFixRequests:
                 if result is None:
                     return refusal("A Health repair is already running. Try again when it finishes.", busy=True)
                 return dict(result)
+            # The browser embeds Unix milliseconds in the first 12 hex digits.
+            # Reject old IDs even after their bounded cached results expire.
+            created = int(request_id[:12], 16) / 1000
+            age = time.time() - created
+            if abs(age) > 300:
+                return refusal("This Health repair request expired or its clock is incorrect. Check again before starting a new action.")
             if len(self._attempts) >= 512:
                 return refusal("Too many recent Health repairs. Try again later.", busy=True)
             self._attempts[request_id] = (identity, None, 0)
