@@ -623,7 +623,8 @@ def _wait_health_logs():
     """Synchronize asynchronous diagnostic delivery without arbitrary sleeps."""
     from romarr import health_logging
     done = threading.Event()
-    health_logging._LOG_QUEUE.put(done.set, timeout=5)
+    if not health_logging._enqueue(done.set):
+        health_logging._LOG_QUEUE.put(done.set, timeout=5)
     assert done.wait(5), "Health diagnostic delivery did not drain"
 
 
@@ -1623,6 +1624,7 @@ def test_health_download_paths_follow_import_mapping(service, tmp_path):
     assert health._watched_paths(service) == paths
     report = health.build_report(service)
     assert "config:remote-path-mappings" in ids(report)
+    assert "storage:mapping:download-folder-3" in ids(report)
     assert not {"failed:storage", "failed:disk"} & ids(report)
     service.store.settings["remote_path_mappings"] = [None]
     paths = health._watched_paths(service)
@@ -1869,3 +1871,21 @@ def test_stalled_health_log_does_not_block_http_or_grow_queue(served, monkeypatc
         release.set()
         worker.join(5)
         _wait_health_logs()
+
+
+
+def test_health_report_uses_end_of_scan_activity(service, monkeypatch):
+    """A repair completing during probes must not leave its lane disabled."""
+    pending = [True, True]
+    original = health.run_probes
+
+    def probes(*args):
+        result = original(*args)
+        pending[:] = [False, False]
+        return result
+
+    monkeypatch.setattr(health_fixes, "repair_activity", lambda: tuple(pending))
+    monkeypatch.setattr(health, "run_probes", probes)
+    report = health.build_report(service)
+    assert not report["repair_pending"]
+    assert not report["backup_pending"] and not report["nonbackup_repair_pending"]

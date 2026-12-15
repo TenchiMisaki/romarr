@@ -567,6 +567,7 @@ def test_revision_identity_strips_supported_platform_extensions():
     for extension in (".gg", ".pce", ".ws", ".wsc", ".ngp", ".a26", ".32x", ".pbp", ".wbfs", ".adf", ".d64"):
         assert _revision_identity("Game (USA) (Rev 1)" + extension) == _revision_identity("Game (USA) (Rev 2).zip")
     assert _revision_identity("Game (Europe).gg") != _revision_identity("Game (USA).zip")
+    assert _revision_identity("Game (USA) (Rev 1).z64.zip") == _revision_identity("Game (USA).z64")
 
 
 def test_failed_doctor_report_marks_duplicate_coverage_incomplete(tmp_path):
@@ -601,12 +602,13 @@ def test_hardlinked_duplicates_do_not_estimate_reclaimable_bytes(tmp_path):
     assert result["summary"]["duplicate_reclaimable_bytes"] == 0
 
 
-def test_revision_availability_reports_real_search_outage(tmp_path):
+def test_revision_availability_reports_real_search_outage(tmp_path, monkeypatch):
     import time
     from types import SimpleNamespace
     from romarr.app import ROMarr
     from romarr.revision_upgrades import find_cached_game_upgrades
 
+    monkeypatch.setattr(ROMarr, "_refresh_counts", lambda *_: None)
     service = ROMarr({"ROMARR_DATA": str(tmp_path / "state.json")})
     game = SimpleNamespace(id="10", file_name="Game (USA) (Rev 1).sfc", platform="snes")
     service._library_cache = ([game], time.monotonic(), "")
@@ -674,3 +676,23 @@ def test_doctor_lossy_descriptor_encoding_disables_duplicate_estimates(tmp_path)
     cue = tmp_path / "valid.cue"
     cue.write_bytes('FILE "café.bin" BINARY'.encode("utf-8-sig"))
     assert _parse_cue_tracks(cue, strict=True) == ["café.bin"]
+
+
+
+def test_doctor_reports_empty_unparseable_descriptors(tmp_path):
+    for name in ("empty.cue", "empty.gdi", "empty.m3u", "empty.rom"):
+        (tmp_path / name).touch()
+    report = scan_library_health(tmp_path)
+    assert set(report["empty_files"]) == {"empty.cue", "empty.gdi", "empty.m3u", "empty.rom"}
+    assert not report["duplicate_detection_complete"]
+
+
+def test_doctor_does_not_scan_disabled_saved_roots(tmp_path):
+    from types import SimpleNamespace
+    from romarr.library_doctor import scan_configured_libraries
+    (tmp_path / "game.rom").touch()
+    svc = SimpleNamespace(library=tmp_path, game_libraries=[],
+                          store=SimpleNamespace(list_items=lambda _: [{"path": tmp_path, "enable": False}]))
+    result = scan_configured_libraries(svc)
+    assert result["ok"] is False and result["roots"] == []
+    assert "no enabled" in result["error"]

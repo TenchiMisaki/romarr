@@ -300,6 +300,7 @@ def scan_library_health(root: Path, *, max_files: int | None = None,
             duplicate_coverage_complete = False
         descriptors: dict[str, list[str]] = {}
         unreadable: set[str] = set()
+        empty_descriptors: set[str] = set()
         invalid_refs: set[str] = set()
         for fname in batch:
             parser = parsers.get(Path(fname).suffix.lower())
@@ -310,6 +311,8 @@ def scan_library_health(root: Path, *, max_files: int | None = None,
                 descriptor_stat = descriptor.stat()
                 if not stat.S_ISREG(descriptor_stat.st_mode):
                     raise OSError("Not a regular disc descriptor")
+                if descriptor_stat.st_size == 0:
+                    empty_descriptors.add(fname)
                 if descriptor_stat.st_size > MAX_DESCRIPTOR_BYTES or track_budget[0] <= 0:
                     raise OverflowError("Descriptor coverage limit reached")
                 refs = parser(descriptor, strict=True)
@@ -347,6 +350,8 @@ def scan_library_health(root: Path, *, max_files: int | None = None,
             total_files += 1
             fpath = cur_dir / fname
             if fname in unreadable:
+                if fname in empty_descriptors:
+                    empty_files.append(str(fpath.relative_to(base)))
                 skipped_files += 1
                 continue
             try:
@@ -512,6 +517,9 @@ def scan_configured_libraries(service, *, max_files: int | None = None) -> dict:
                 continue
             if candidate not in roots:
                 roots.append(candidate)
+    if not roots and not unavailable and configs:
+        return {"ok": False, "error": "There are no enabled library folders to scan.",
+                "roots": [], "partial": True, "health_score": 0, "duplicate_detection_complete": False}
     if not roots and not unavailable:
         fallback = Path(service.library)
         try:

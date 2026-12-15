@@ -718,6 +718,8 @@ def _watched_paths(service, *, rejected=None) -> dict[str, Path]:
                     # mapping could have been intended for it.
                     prefixes = [entry["remote"].rstrip("/\\") for entry in valid]
                     if not any(raw == prefix or raw.startswith((prefix + "/", prefix + "\\")) for prefix in prefixes):
+                        if rejected is not None:
+                            rejected.append(n)
                         continue
                 paths[f"download folder {n}"] = _mapped_probe_path(raw, valid)
             except (OSError, RuntimeError, ValueError):
@@ -1279,7 +1281,6 @@ def _annotate_affected_instances(cache, findings: list[dict]) -> None:
 def build_report(service, *, deadline: float = PROBE_DEADLINE_SECONDS) -> dict:
     """Run every check and return the report."""
     started = time.monotonic()
-    ordinary_pending, backup_pending = fixes.repair_activity()
     probes = run_probes(service, deadline)
     found: list[dict] = []
     for name, check in CHECKS:
@@ -1301,9 +1302,7 @@ def build_report(service, *, deadline: float = PROBE_DEADLINE_SECONDS) -> dict:
     counts = {s: sum(1 for f in found if f["severity"] == s) for s in SEVERITIES}
     status = "error" if counts["error"] else "warning" if counts["warning"] else "ok"
     from .version import VERSION
-    ordinary_now, backup_now = fixes.repair_activity()
-    ordinary_pending = ordinary_pending or ordinary_now
-    backup_pending = backup_pending or backup_now
+    ordinary_pending, backup_pending = fixes.repair_activity()
     return {
         "status": status,
         "summary": _summary(status, counts),

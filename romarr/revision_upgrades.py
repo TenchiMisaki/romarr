@@ -219,8 +219,11 @@ def _revision_identity(name: str) -> str:
     """Conservative like-for-like key; keep region, language, disc and variant tags."""
     title = re.split(r"[\\/]", str(name or ""))[-1].strip()
     from .platforms import all_extensions
-    stem, dot, extension = title.rpartition(".")
-    if dot and ("." + extension.casefold()) in (all_extensions() | {".zip", ".7z", ".rar", ".bin", ".img", ".rom"}):
+    extensions = all_extensions() | {".zip", ".7z", ".rar", ".bin", ".img", ".rom"}
+    while True:
+        stem, dot, extension = title.rpartition(".")
+        if not dot or ("." + extension.casefold()) not in extensions:
+            break
         title = stem
     for pattern in (re.compile(r"\[b\d*\]|\(bad\b[^)]*\)", re.IGNORECASE), _DEMO_RE, _PROTO_RE, _BETA_RE, _UNL_RE,
                     _REV_NUM_RE, _REV_ALPHA_RE, _VER_RE):

@@ -87,7 +87,10 @@ function fixture({reports=[base],doctor,revision,repair,attempt,confirm=true,tra
     else if(url.endsWith('/doctor/scan'))value=doctor;
     else if(url.endsWith('/upgrades/revisions'))value=revision;
     else if(url.endsWith('/health/attempt'))value=attempt??{ok:true,request_id:require('node:crypto').randomUUID().replaceAll('-','')};
-    else if(url.endsWith('/health/fix'))value=typeof repair==='function'?repair(JSON.parse(options.body).id):repair;
+    else if(url.endsWith('/health/fix')){
+      if(options?.method!=='POST')throw new Error('Health repairs require POST');
+      value=typeof repair==='function'?repair(JSON.parse(options.body).id):repair;
+    }
     if(value instanceof Error)throw value;
     return value;
   };
