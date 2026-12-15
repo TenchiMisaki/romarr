@@ -32,7 +32,7 @@ import sys
 import threading
 import zipfile
 from pathlib import Path
-from urllib.parse import parse_qsl, unquote, urlsplit
+from urllib.parse import unquote, unquote_plus, urlsplit
 
 log = logging.getLogger(__name__)
 
@@ -122,9 +122,6 @@ def scrub_text(text: str, *, roots: dict | None = None,
     known from the configuration, removed verbatim. Safe to run twice.
     """
     out = str(text)
-    for value in sorted({str(v) for v in literals if v and len(str(v)) >= 4},
-                        key=len, reverse=True):
-        out = out.replace(value, REDACTED)
     out = _URL_CREDENTIALS.sub(lambda m: f"{m.group('scheme')}{REDACTED}@", out)
     out = _SCHEME_TOKEN.sub(
         lambda m: f"{m.group('scheme')} {REDACTED}", out)
@@ -132,6 +129,9 @@ def scrub_text(text: str, *, roots: dict | None = None,
     out = _JWT.sub(REDACTED, out)
     out = _VENDOR_TOKENS.sub(REDACTED, out)
     out = _HEX_KEY.sub(REDACTED, out)
+    for value in sorted({str(v) for v in literals if v and len(str(v)) >= 4},
+                        key=len, reverse=True):
+        out = out.replace(value, REDACTED)
     out = _EMAIL.sub("<email>", out)
     for real, placeholder in sorted((roots or {}).items(),
                                     key=lambda kv: len(kv[0]), reverse=True):
@@ -202,7 +202,10 @@ def _collect_secrets(value, found: set) -> None:
         try:
             parts = urlsplit(value)
             credentials = [parts.username, parts.password]
-            credentials.extend(v for k, v in parse_qsl(parts.query) if is_secret_key(k))
+            for field in parts.query.split("&"):
+                key, separator, raw = field.partition("=")
+                if separator and is_secret_key(unquote_plus(key)):
+                    credentials.extend((raw, unquote_plus(raw)))
             for credential in credentials:
                 if credential and len(credential) >= 4:
                     found.update((credential, unquote(credential)))

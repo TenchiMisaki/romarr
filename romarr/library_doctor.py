@@ -185,6 +185,8 @@ def scan_library_health(root: Path, *, max_files: int | None = None,
     directory_errors = 0
     coverage_errors: list[dict] = []
     truncated = False
+    root_enumerated = False
+    duplicate_coverage_complete = True
     empty_files: list[str] = []
     broken_cues: list[dict] = []
     compressible_files: list[dict] = []
@@ -210,6 +212,7 @@ def scan_library_health(root: Path, *, max_files: int | None = None,
     parsers = {".cue": _parse_cue_tracks, ".gdi": _parse_gdi_tracks, ".m3u": _parse_m3u_tracks}
     excluded = set(exclude_roots)
     for dirpath, dirnames, filenames in os.walk(base, onerror=walk_error):
+        root_enumerated = True
         # A separately configured child root gets its own platform context.
         for name in list(dirnames):
             folder = Path(dirpath) / name
@@ -224,6 +227,8 @@ def scan_library_health(root: Path, *, max_files: int | None = None,
 
         # Honor the global file cap even during descriptor pre-reading.
         batch = filenames[:max(0, limit - total_files)]
+        if any(Path(name).suffix.lower() in parsers for name in filenames[len(batch):]):
+            duplicate_coverage_complete = False
         owned_tracks: set[str] = set()
         descriptors: dict[str, list[str]] = {}
         unreadable: set[str] = set()
@@ -238,6 +243,7 @@ def scan_library_health(root: Path, *, max_files: int | None = None,
                     owned_tracks.add(os.path.normcase(str((cur_dir / trk).resolve())))
             except (OSError, RuntimeError) as exc:
                 unreadable.add(fname)
+                duplicate_coverage_complete = False
                 coverage_error(cur_dir / fname, exc)
 
         for fname in batch:
@@ -325,6 +331,16 @@ def scan_library_health(root: Path, *, max_files: int | None = None,
             truncated = True
             break
 
+    if not root_enumerated and directory_errors:
+        return {"ok": False, "error": f"Library path could not be listed: {base}",
+                "health_score": 0, "partial": True, "directory_errors": directory_errors,
+                "coverage_errors": coverage_errors}
+
+    # Unread descriptors can own apparent duplicate tracks. Do not count
+    # estimated reclaimable bytes when descriptor coverage is incomplete.
+    if not duplicate_coverage_complete:
+        by_platform_title.clear()
+
     duplicate_groups: list[dict] = []
     duplicate_reclaim_bytes = 0
     duplicate_group_count = 0
@@ -410,7 +426,8 @@ def scan_configured_libraries(service, *, max_files: int | None = None) -> dict:
         report = scan_library_health(roots[0], max_files=limit)
         report["roots"] = [{"path": str(roots[0]), "ok": report["ok"],
                             "partial": report.get("partial", not report["ok"]),
-                            "files_checked": report.get("files_checked", 0)}]
+                            "files_checked": report.get("files_checked", 0),
+                            **({"error": report["error"]} if not report["ok"] else {})}]
         return report
 
     summaries = []

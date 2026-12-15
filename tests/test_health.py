@@ -1148,3 +1148,43 @@ def test_health_audit_log_failure_does_not_replace_operation_result(service, mon
     monkeypatch.setattr(audit, "_emit", broken)
     monkeypatch.setattr(health_logging.log, "warning", broken)
     audit.record("/api/v1/health/fix", 200, {"ok": True})
+
+
+def test_health_rejects_overlapping_repairs(service, monkeypatch):
+    started, release = threading.Event(), threading.Event()
+    results = []
+
+    def slow(*args):
+        started.set()
+        assert release.wait(5)
+        return {"ok": True, "message": "done"}
+
+    monkeypatch.setitem(health_fixes.HANDLERS, "retest-client", slow)
+    thread = threading.Thread(target=lambda: results.append(
+        health.apply_fix(service, "retest-client:one")))
+    thread.start()
+    try:
+        assert started.wait(2)
+        result = health.apply_fix(service, "retest-client:one")
+        assert not result["ok"] and result["busy"]
+    finally:
+        release.set()
+        thread.join(5)
+    assert results == [{"ok": True, "message": "done"}]
+
+
+def test_health_audit_scrubs_bare_indexer_credentials(served, monkeypatch):
+    service, url = served
+    credential = "fixture-private-indexer-key-928"
+    service.store.settings["indexers"] = [
+        {"id": "fixture", "name": "Fixture", "type": "torznab",
+         "url": f"https://fixture.invalid/api?apikey={credential}"}]
+    monkeypatch.setattr(service, "test_indexer", lambda cfg: {
+        "ok": False, "message": f"Connection refused: {credential} apikey={credential}"})
+    status, _, _ = _call(url + "/api/v1/health/fix", method="POST",
+                          body={"id": "retest-indexer:fixture"}, key=KEY)
+    assert status == 409
+    records = [r["message"] for r in service.logring.tail(limit=1000)["items"]
+               if r["name"] == "romarr.health_logging"]
+    assert any("Connection refused" in msg for msg in records)
+    assert all(credential not in msg for msg in records)

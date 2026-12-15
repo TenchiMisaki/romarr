@@ -243,3 +243,14 @@ def test_url_only_credentials_are_removed_from_bare_log_values(service):
     service.logring.add("WARNING", "romarr.test", f"Request failed with {token} and {password}")
     for text in _members(sb.build_bundle(service)).values():
         assert token not in text and password not in text
+
+
+def test_encoded_url_secrets_and_overlapping_credential_labels_are_removed(service):
+    raw, decoded, labelled = "fixture%2Fencoded%2Btoken", "fixture/encoded+token", "temporary-credential-123"
+    service.store.settings["indexers"] = [
+        {"id": "url-only", "url": f"https://apikey:fixture-password@fixture.invalid/api?token={raw}"}]
+    service.logring.add("WARNING", "romarr.test",
+                        f"upstream rejected {raw} and {decoded}; apikey={labelled}")
+    for entry in _members(sb.build_bundle(service)).values():
+        assert raw not in entry and decoded not in entry and labelled not in entry
+        assert "fixture-password" not in entry

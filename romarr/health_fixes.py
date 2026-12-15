@@ -42,6 +42,7 @@ STALE_LOCK_SECONDS = 600
 BACKUP_MAX_AGE_SECONDS = 24 * 3600
 BACKUPS_KEPT = 10
 _backup_guard = threading.Lock()
+_fix_guard = threading.Lock()
 
 #: Fix kinds that need `confirm` and a fresh backup.
 DESTRUCTIVE = frozenset({"release-update-lock"})
@@ -370,6 +371,8 @@ def _retry_task(service, arg: str) -> dict:
     else:
         result = service.run_command(arg)
     if str(result.get("error", "")).startswith("unknown command"):
+        if arg in {"UpdateCheck", "PluginUpdateCheck"}:
+            return refusal("The update check is not available through Health.")
         described = service.scheduler.run_now(arg)
         if described is None:
             return refusal("That task does not exist.")
@@ -410,8 +413,14 @@ def apply_fix(service, fix_id: str, *, confirm: bool = False) -> dict:
             return refusal("Make a backup first (less than a day old). Use "
                            "\"Back up settings\" on this page, then confirm again.",
                            needs_backup=True)
+    # The HTTP client can time out or reopen the page while a repair still
+    # runs. Serialize Health repairs on the server, not just in the UI.
+    if not _fix_guard.acquire(blocking=False):
+        return refusal("A Health repair is already running. Try again when it finishes.", busy=True)
     try:
         return handler(service, arg)
     except Exception as exc:  # noqa: BLE001 - a fix must answer, not crash the page
         log.warning("health fix %s failed: %s", kind, exc.__class__.__name__)
         return refusal(f"The fix failed ({exc.__class__.__name__}).")
+    finally:
+        _fix_guard.release()

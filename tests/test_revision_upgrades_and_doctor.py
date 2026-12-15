@@ -269,3 +269,46 @@ def test_revision_availability_refuses_stale_or_ambiguous_owned_games_without_se
     service._library_cache = ([game, game], time.monotonic(), "")
     assert not find_cached_game_upgrades(service, "10")["ok"]
     assert calls == []
+
+
+def test_doctor_omits_duplicates_when_descriptor_is_outside_file_cap(tmp_path, monkeypatch):
+    import os
+    names = ["Game (USA).bin", "Game (Europe).bin", "Game.cue"]
+    for name in names[:2]:
+        (tmp_path / name).write_bytes(b"track")
+    (tmp_path / names[2]).write_text('FILE "Game (Europe).bin" BINARY\n')
+    monkeypatch.setattr(os, "walk", lambda *a, **k: iter([(str(tmp_path), [], names)]))
+    limited = scan_library_health(tmp_path, max_files=2)
+    assert limited["partial"] and limited["files_checked"] == 2
+    assert limited["duplicate_groups"] == []
+    assert limited["summary"]["duplicate_reclaimable_bytes"] == 0
+    full = scan_library_health(tmp_path, max_files=3)
+    assert not full["partial"] and full["duplicate_groups"] == []
+
+
+def test_doctor_unlistable_root_fails_but_empty_root_passes(tmp_path, monkeypatch):
+    import errno
+    import os
+    from types import SimpleNamespace
+    from romarr.library_doctor import scan_configured_libraries
+
+    blocked, empty = tmp_path / "blocked", tmp_path / "empty"
+    blocked.mkdir()
+    empty.mkdir()
+    original = os.walk
+
+    def walk(root, *args, **kwargs):
+        if root == blocked:
+            kwargs["onerror"](PermissionError(errno.EACCES, "denied", str(root)))
+            return
+        yield from original(root, *args, **kwargs)
+
+    monkeypatch.setattr(os, "walk", walk)
+    assert not scan_library_health(blocked)["ok"]
+    assert scan_library_health(empty)["ok"]
+    service = SimpleNamespace(library=blocked, game_libraries=[
+        ({"path": blocked}, None), ({"path": empty}, None)],
+        library_root=lambda cfg: cfg["path"])
+    mixed = scan_configured_libraries(service)
+    assert mixed["ok"] and mixed["partial"]
+    assert [root["ok"] for root in mixed["roots"]] == [False, True]
