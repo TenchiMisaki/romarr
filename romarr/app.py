@@ -164,6 +164,7 @@ LIST_SECRETS = ("api_key", "openxbl_key", "npsso", "itchio_key",
                 "epic_code", "epic_refresh", "ea_token",
                 "battlenet_cookie", "battlenet_json", "humble_cookie")
 from .scheduler import RetryJobSoon, Scheduler, next_search_due
+from .selection import SearchResults as _SearchResults
 from .selection import (Release, best_release, clean_group_name, infer_platform,
                         judge, protocol_rank, score,
                         collection_content_kind, collection_content_refusal,
@@ -586,15 +587,6 @@ class _PortalCookieJar:
     profile: _PortalProfileScope
     session: requests.Session
     expires_at: float
-
-
-class _SearchResults(list):
-    """Carry request-local source coverage without changing list consumers."""
-
-    def __init__(self, items=(), *, successful_queries=0, failed_queries=0):
-        super().__init__(items)
-        self.successful_queries = successful_queries
-        self.failed_queries = failed_queries
 
 
 class ROMarr:
@@ -3548,8 +3540,8 @@ class ROMarr:
             return _SearchResults(failed_queries=1)
         if err:
             log.warning("rom hub search warning: %s", err)
-            if not rows:
-                return _SearchResults(failed_queries=1)
+        successes = getattr(rows, "successful_queries", int(not err or bool(rows)))
+        failures = getattr(rows, "failed_queries", int(bool(err)))
         # Magnet-bearing rows get their plugin's `torrent` capability run
         # over them first -- host-gated, tracker-augmented. One grouped pass,
         # never one subprocess per row; see hub.resolve_torrents.
@@ -3626,7 +3618,7 @@ class ROMarr:
                 indexer=f"hub:{row.get('plugin') or 'plugin'}",
                 info_url=str(row.get("url") or ""),
             ))
-        return _SearchResults(out, successful_queries=1, failed_queries=int(bool(err)))
+        return _SearchResults(out, successful_queries=successes, failed_queries=failures)
 
     def _search_releases(self, game: str, platform) -> list:
         """Find releases for a game, favouring recall over a tidy query.
@@ -3678,13 +3670,13 @@ class ROMarr:
                             client._session = sessions.enter_context(requests.Session())
                         if isinstance(client, Prowlarr) and source is prowlarr:
                             client._privacy = privacy
-                        found = list(client.search(term) or [])
-                        releases.extend(found)
-                        # An unconfigured Prowlarr returns an empty list without
-                        # contacting a source. Preserve its normal call path.
-                        if configured or found:
-                            releases.successful_queries += 1
-                        record_timing(label, int((time.monotonic() - t0) * 1000), len(found))
+                        found = client.search(term)
+                        # Empty result lists can still carry explicit coverage;
+                        # never discard their metadata via a truthiness fallback.
+                        releases.successful_queries += getattr(found, "successful_queries", int(configured or bool(found)))
+                        releases.failed_queries += getattr(found, "failed_queries", 0)
+                        releases.extend(found or ())
+                        record_timing(label, int((time.monotonic() - t0) * 1000), len(found or ()))
                     except Exception as err:
                         releases.failed_queries += 1
                         record_timing(label, int((time.monotonic() - t0) * 1000), 0)

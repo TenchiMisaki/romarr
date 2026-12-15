@@ -258,3 +258,20 @@ def test_library_credential_change_invalidates_snapshot(tmp_path, monkeypatch):
     assert svc._library_cache[0] is None
     svc._publish_if_current(generation, shelf, "", partial=False)
     assert svc._library_cache[0] is None
+
+
+def test_library_final_publish_rechecks_generation_after_build(tmp_path, monkeypatch):
+    from romarr.app import ROMarr
+    from romarr.libraries import Game
+    monkeypatch.setattr(ROMarr, "_refresh_counts", lambda self: None)
+    svc = ROMarr({"ROMARR_DATA": str(tmp_path / "romarr.json")})
+    generation = getattr(svc, "_library_generation", 0)
+    original = svc._player_tally
+    def invalidate(snapshot):
+        with svc._library_snapshot_lock:
+            svc._library_generation = generation + 1
+            svc._library_cache = (None, 0.0, "")
+        return original(snapshot)
+    monkeypatch.setattr(svc, "_player_tally", invalidate)
+    svc._publish_library([Game(id="old", name="Before", platform="snes")], "", partial=False, generation=generation)
+    assert svc._library_cache[0] is None

@@ -103,3 +103,28 @@ def test_interactive_search_keeps_both_archive_sources(dispatch, tmp_path, platf
     if platform:
         assert resolve(platform).slug == "genesis-slash-megadrive"
     assert dispatch[0]["platform"] == ("genesis" if platform else None)
+
+
+def test_hub_no_eligible_source_is_not_success(dispatch, monkeypatch, tmp_path):
+    plugin = types.SimpleNamespace(slug="repacks", enabled=True,
+                                   manifest=types.SimpleNamespace(capabilities=("search",)))
+    monkeypatch.setattr(hub, "_inspect_registry", lambda registry: ({"repacks": plugin}, []))
+    monkeypatch.setattr(hub, "searchable_plugins", lambda: ["repacks"])
+    monkeypatch.setattr(ROMarr, "_refresh_counts", lambda self: None)
+    service = ROMarr({"ROMARR_DATA": str(tmp_path / "state.json")})
+    service.clients = [types.SimpleNamespace(protocol="hub", configured=True)]
+    result = service.search("Fixture", "snes")
+    assert not result["source_search_available"] and not result["source_search_incomplete"]
+    assert not dispatch
+
+
+def test_hub_empty_success_and_failed_plugin_have_distinct_coverage(dispatch, monkeypatch):
+    import rom_hub.dispatcher
+    def search_all(group, **kw):
+        return types.SimpleNamespace(results=[], statuses=[
+            types.SimpleNamespace(slug=p.slug, ok=p.slug != "archive-org", error="fixture")
+            for p in group])
+    monkeypatch.setattr(rom_hub.dispatcher, "search_all", search_all)
+    rows, err = hub.search("Fixture", platform="snes")
+    assert rows == [] and rows.successful_queries == 1 and rows.failed_queries == 1
+    assert err

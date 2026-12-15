@@ -32,7 +32,7 @@ from urllib.parse import (
 import requests
 
 from .release_guards import is_nzb_link, published_iso
-from .selection import CONSOLE_CATEGORIES, PC_GAME_CATEGORIES, Release
+from .selection import CONSOLE_CATEGORIES, PC_GAME_CATEGORIES, Release, SearchResults
 
 log = logging.getLogger(__name__)
 
@@ -414,16 +414,19 @@ class Prowlarr:
         # timeout and its results were lost, for little time saved (82s
         # against 93s on a 54-indexer install). In sequence each takes ~30s.
         rows = self._search_rows(term, SEARCH_CATEGORIES, limit)
+        failed = 0
         try:
             other = self._search_rows(term, OTHER_SEARCH_CATEGORIES, limit)
         except Exception as err:  # noqa: BLE001 - best effort; never costs the game results
             log.warning("prowlarr Other-category search failed: %s", err.__class__.__name__)
             other = []
+            failed = 1
         seen = {str(r.get("guid") or r.get("downloadUrl") or r.get("title")) for r in rows}
         rows += [r for r in other
                  if str(r.get("guid") or r.get("downloadUrl") or r.get("title")) not in seen]
         privacy = self._private_ids()
-        return [self._to_release(row, privacy) for row in rows]
+        return SearchResults((self._to_release(row, privacy) for row in rows),
+                             successful_queries=2-failed, failed_queries=failed)
 
     def _search_rows(self, term: str, categories, limit: int) -> list[dict]:
         indexer_ids = list(self._config.indexer_ids) if self._config.indexer_ids else None
@@ -435,7 +438,9 @@ class Prowlarr:
         )
         response.raise_for_status()
         body = response.json()
-        return body if isinstance(body, list) else []
+        if not isinstance(body, list):
+            raise ValueError("Invalid Prowlarr search response")
+        return body
 
     def is_prowlarr_download_url(self, url: str) -> bool:
         """Whether a result URL points back to this configured Prowlarr host.
@@ -753,14 +758,17 @@ class Torznab:
             root = ET.fromstring(body)
         except ET.ParseError as err:
             log.warning("%s returned unparseable xml: %s", self._config.name, err)
-            return []
+            return SearchResults(failed_queries=1)
+        if (root.tag.rsplit("}", 1)[-1] != "rss" or
+                not any(child.tag.rsplit("}", 1)[-1] == "channel" for child in root)):
+            return SearchResults(failed_queries=1)
 
         out = []
         for item in root.iter():
             if not item.tag.endswith("item"):
                 continue
             out.append(self._item_to_release(item))
-        return [r for r in out if r.title]
+        return SearchResults((r for r in out if r.title), successful_queries=1)
 
     def _item_to_release(self, item) -> Release:
         def text(tag: str) -> str:
@@ -894,13 +902,15 @@ class TorrentRss:
     def search(self, term: str, *, limit: int = 100) -> list[Release]:
         wanted = [w for w in _normalise_words(term) if len(w) > 2]
         out = []
-        for release in self.parse(self._body()):
+        parsed = self.parse(self._body())
+        for release in parsed:
             haystack = " ".join(_normalise_words(release.title))
             if all(w in haystack for w in wanted):
                 out.append(release)
             if len(out) >= limit:
                 break
-        return out
+        return SearchResults(out, successful_queries=getattr(parsed, "successful_queries", 1),
+                             failed_queries=getattr(parsed, "failed_queries", 0))
 
     def parse(self, body: str) -> list[Release]:
         import xml.etree.ElementTree as ET
@@ -909,7 +919,9 @@ class TorrentRss:
             root = ET.fromstring(body or "")
         except ET.ParseError:
             log.warning("%s returned a feed that is not XML", self.name)
-            return []
+            return SearchResults(failed_queries=1)
+        if root.tag != "rss" or root.find("channel") is None:
+            return SearchResults(failed_queries=1)
 
         out = []
         for item in root.iter("item"):
@@ -937,7 +949,7 @@ class TorrentRss:
                 indexer=self.name, private=True,
                 published=published_iso(item.findtext("pubDate")),
             ))
-        return out
+        return SearchResults(out, successful_queries=1)
 
 
 @dataclass
@@ -986,12 +998,14 @@ class TorrentPotato:
         return True
 
     def search(self, term: str, *, limit: int = 100) -> list[Release]:
-        return self.parse(self._get(t="search", q=term))[:limit]
+        parsed = self.parse(self._get(t="search", q=term))
+        return SearchResults(parsed[:limit], successful_queries=getattr(parsed, "successful_queries", 1),
+                             failed_queries=getattr(parsed, "failed_queries", 0))
 
     def parse(self, body) -> list[Release]:
         rows = (body or {}).get("results") if isinstance(body, dict) else None
         if not isinstance(rows, list):
-            return []
+            return SearchResults(failed_queries=1)
         out = []
         for row in rows:
             if not isinstance(row, dict):
@@ -1012,7 +1026,7 @@ class TorrentPotato:
                 download_url=link, protocol="torrent",
                 indexer=self.name, private=self._config.private,
             ))
-        return out
+        return SearchResults(out, successful_queries=1)
 
 
 def _normalise_words(text: str) -> list[str]:

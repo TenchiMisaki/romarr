@@ -250,3 +250,31 @@ def test_a_private_tracker_password_is_never_returned_to_a_browser():
                                "api_key": "realkey", "private": True})
     assert redacted["api_key"] != "realkey"
     assert redacted["name"] == "RetroWithin"
+
+
+def test_source_coverage_distinguishes_empty_feed_from_error_page(monkeypatch, tmp_path):
+    from romarr.app import ROMarr
+    monkeypatch.setattr(ROMarr, "_refresh_counts", lambda self: None)
+    service = ROMarr({"ROMARR_DATA": str(tmp_path / "settings.json")})
+    source = torznab()
+    service.indexers = [source]
+    monkeypatch.setattr("romarr.hub.searchable_plugins", lambda: [])
+    monkeypatch.setattr(source, "_get", lambda **kw: "<html>Not a feed</html>")
+    result = service.search("Fixture", "snes")
+    assert not result["source_search_available"] and result["source_search_incomplete"]
+    monkeypatch.setattr(source, "_get", lambda **kw: "<rss><channel/></rss>")
+    result = service.search("Fixture", "snes")
+    assert result["source_search_available"] and not result["source_search_incomplete"]
+
+
+def test_prowlarr_partial_query_coverage(monkeypatch):
+    from romarr.indexers import OTHER_SEARCH_CATEGORIES
+    client = Prowlarr(ProwlarrConfig(base_url="http://fixture.invalid", api_key="fixture"))
+    def rows(term, categories, limit):
+        if categories == OTHER_SEARCH_CATEGORIES:
+            raise OSError("Fixture Other outage")
+        return []
+    monkeypatch.setattr(client, "_search_rows", rows)
+    monkeypatch.setattr(client, "_private_ids", lambda: {})
+    result = client.search("Fixture")
+    assert result == [] and result.successful_queries == 1 and result.failed_queries == 1

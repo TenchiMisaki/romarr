@@ -24,6 +24,15 @@ from .game_packages import (BASE, DLC, PACKAGE_PLATFORMS, UPDATE, describe_parts
 
 log = logging.getLogger(__name__)
 
+class SearchResults(list):
+    """List-compatible results with coverage belonging to this query only."""
+
+    def __init__(self, items=(), *, successful_queries=0, failed_queries=0):
+        super().__init__(items)
+        self.successful_queries = successful_queries
+        self.failed_queries = failed_queries
+
+
 # Newznab/Torznab categories. 1000-1999 is Console, 4000-4999 is PC; only the
 # console range and the PC-games sub-range are of interest here.
 CONSOLE_CATEGORIES = range(1000, 2000)

@@ -25,6 +25,7 @@ import time
 from pathlib import Path
 from .libraries import initial_library_kind, lite_install
 from .platforms import resolve, same_machine
+from .selection import SearchResults
 
 log = logging.getLogger(__name__)
 
@@ -1573,7 +1574,7 @@ def search(query: str, platform: str | None = None, limit: int = 25,
         from rom_hub.broker.fetcher import HttpxFetcher
         from rom_hub.dispatcher import search_all
     except Exception as exc:
-        return [], f"ROM Hub is not installed: {exc}"
+        return SearchResults(failed_queries=1), f"ROM Hub is not installed: {exc}"
     try:
         healthy, _ = _inspect_registry(_registry)
         plugins = [p for p in healthy.values()
@@ -1583,9 +1584,10 @@ def search(query: str, platform: str | None = None, limit: int = 25,
                    and "search" in (getattr(p.manifest, "capabilities", ())
                                     or ())]
     except Exception as exc:
-        return [], f"could not read the plugin registry: {exc}"
+        return SearchResults(failed_queries=1), f"could not read the plugin registry: {exc}"
     if not plugins:
-        return [], ""
+        return SearchResults(), ""
+    successful_queries = failed_queries = 0
     # The fetcher gets the same budget as the call. Its own default (30s) is
     # shorter than some sources need -- MiNERVA measured 21-25s per query
     # live, and a ReadTimeout inside the plugin surfaced as a plugin failure
@@ -1606,6 +1608,7 @@ def search(query: str, platform: str | None = None, limit: int = 25,
         # Never silently downgrade a configured but invalid account to
         # anonymous access. Other plugins should still return their results.
         auth_error = "Archive.org authentication: " + ia["error"]
+        failed_queries += sum(p.slug == "archive-org" for p in plugins)
         plugins = [p for p in plugins if p.slug != "archive-org"]
     if ia["configured"]:
         batches = [
@@ -1624,6 +1627,7 @@ def search(query: str, platform: str | None = None, limit: int = 25,
             fetcher = _build_fetcher(HttpxFetcher, timeout=max(60.0, timeout), transport=transport)
         except Exception as exc:
             auth_error = f"Archive.org authentication setup failed: {type(exc).__name__}: {exc}"
+            failed_queries += len(group)
             continue
         try:
             outcome = search_all(group, fetcher=fetcher, query=query,
@@ -1632,10 +1636,22 @@ def search(query: str, platform: str | None = None, limit: int = 25,
                                  allow_unsandboxed=_unsandboxed())
         except Exception as exc:
             auth_error = f"ROM Hub search failed: {type(exc).__name__}: {exc}"
+            failed_queries += len(group)
             continue
         finally:
             fetcher.close()
-        for source in getattr(outcome, "statuses", []):
+        statuses = {source.slug: source for source in getattr(outcome, "statuses", [])}
+        for plugin in group:
+            status = statuses.get(plugin.slug)
+            if status is not None and status.ok:
+                successful_queries += 1
+            elif status is None and any((getattr(row, "plugin", None) or
+                                        (row.get("plugin") if isinstance(row, dict) else None)) == plugin.slug
+                                       for row in outcome.results):
+                successful_queries += 1
+            else:
+                failed_queries += 1
+        for source in statuses.values():
             if source.slug == "archive-org" and not source.ok:
                 auth_error = f"Archive.org search failed: {source.error}"
             elif only is not None and source.slug == only and not source.ok:
@@ -1680,7 +1696,7 @@ def search(query: str, platform: str | None = None, limit: int = 25,
     rows = []
     for plugin_slug, p_rows in by_plugin.items():
         rows.extend(p_rows[:limit])
-    return rows, auth_error
+    return SearchResults(rows, successful_queries=successful_queries, failed_queries=failed_queries), auth_error
 
 
 def resolve_torrents(rows: list[dict]) -> list[dict]:
