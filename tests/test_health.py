@@ -1447,3 +1447,25 @@ def test_backup_retention_continues_when_a_candidate_disappears(service, monkeyp
     result = health_fixes.create_backup(service)
     assert result["ok"] and not result["retention_warning"]
     assert not stale.exists() and not vanished.exists()
+
+def test_http_delayed_duplicate_repair_replays_the_same_attempt(served, monkeypatch):
+    service, url = served
+    calls = []
+
+    def fake_operation(service, fix_id, *, confirm=False):
+        calls.append((fix_id, confirm))
+        return {"ok": True, "message": "Sweep completed"}
+
+    monkeypatch.setattr(health, "apply_fix", fake_operation)
+    body = {"id": "retry-task:FailedDownloads", "confirm": False, "request_id": "a" * 32}
+    # The retry arrives first, the original proxy-delayed POST later.
+    for _ in range(2):
+        status, response, _ = _call(url + "/api/v1/health/fix", method="POST", body=body, key=KEY)
+        assert status == 200 and json.loads(response)["message"] == "Sweep completed"
+    assert calls == [("retry-task:FailedDownloads", False)]
+    assert _call(url + "/api/v1/health/fix", method="POST",
+                 body={**body, "id": "create-backup"}, key=KEY)[0] == 409
+    assert len(calls) == 1
+    assert _call(url + "/api/v1/health/fix", method="POST",
+                 body={**body, "request_id": "b" * 32}, key=KEY)[0] == 200
+    assert len(calls) == 2

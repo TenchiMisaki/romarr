@@ -90,6 +90,7 @@ from . import soundtracks as soundtracks_mod
 from . import hub  # ROM Hub bridge -- the Cartridge plugin layer
 from . import health, support_bundle  # Health page, redacted support bundle
 from .health_logging import HealthAudit, OPERATIONS as HEALTH_OPERATIONS
+from .health_fixes import HealthFixRequests
 from . import plugin_dashboard  # per-plugin dashboard (settings, how-to, try it)
 from .discord_bot import DiscordBot
 from . import clamav, scanners, nup, mdm
@@ -15641,6 +15642,7 @@ def _accepts_gzip(header_value: str | None) -> bool:
 def make_handler(service: ROMarr):
     """Build the HTTP request handler class bound to `service`."""
     health_audit = HealthAudit(service)
+    health_fix_requests = HealthFixRequests()
     class Handler(BaseHTTPRequestHandler):
         """HTTP handler serving the ROMarr UI and REST API endpoints."""
         server_version = "ROMarr"
@@ -20557,8 +20559,9 @@ def make_handler(service: ROMarr):
                     return self._json(400, {"error": "id is required"})
                 self._health_action = fix_id.partition(":")[0]
                 self._health_target = health_audit.target_for(fix_id)
-                result = health.apply_fix(
-                    service, fix_id, confirm=body.get("confirm") is True)
+                result = health_fix_requests.run(
+                    service, fix_id, confirm=body.get("confirm") is True,
+                    request_id=body.get("request_id"), operation=health.apply_fix)
                 return self._json(200 if result.get("ok") else 409, result)
             if route.path == "/api/v1/command":
                 name = (body.get("name") or "").strip()

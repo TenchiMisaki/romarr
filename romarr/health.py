@@ -954,6 +954,11 @@ def orphan_folders(service, *, now: float | None = None) -> dict:
                 continue
             if low in known or resolve(name) is not None:
                 for sub in (Path(entry.path), Path(entry.path) / "roms"):
+                    try:
+                        if sub.is_symlink() or not sub.resolve().is_relative_to(root.resolve()):
+                            continue
+                    except (OSError, RuntimeError):
+                        continue
                     for child in _listing(sub, ORPHAN_SCAN_LIMIT):
                         if not child.name.startswith(".romarr-import-"):
                             continue
@@ -981,12 +986,7 @@ def orphan_folders(service, *, now: float | None = None) -> dict:
                         # to the importer; only random one-use stages are safe
                         # for background cleanup here.
                         from .repack_unpack import STAGING_PREFIX
-                        try:
-                            inside_root = (not sub.is_symlink()
-                                           and sub.resolve().is_relative_to(root.resolve()))
-                        except (OSError, RuntimeError):
-                            inside_root = False
-                        if (releasing and inside_root and not child.name.startswith(STAGING_PREFIX)
+                        if (releasing and not child.name.startswith(STAGING_PREFIX)
                                 and remove_released_staging(Path(child.path))):
                             continue
                         staging.append({"path": str(Path(child.path)),

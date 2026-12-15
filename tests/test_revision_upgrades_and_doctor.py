@@ -430,3 +430,42 @@ def test_single_missing_library_root_has_top_level_partial_flag(tmp_path):
     missing = tmp_path / "missing"
     result = scan_configured_libraries(SimpleNamespace(library=missing, game_libraries=[]))
     assert not result["ok"] and result["partial"] is True and result["roots"][0]["partial"]
+
+def test_doctor_does_not_open_nonregular_descriptors(tmp_path, monkeypatch):
+    from pathlib import Path
+    from types import SimpleNamespace
+    import stat
+    for name in ("not-regular.cue", "not-regular.gdi", "not-regular.m3u"):
+        (tmp_path / name).write_text("fixture")
+    (tmp_path / "Good.rom").write_bytes(b"x")
+    original_stat = Path.stat
+    original_read = Path.read_text
+
+    def fake_stat(self, *args, **kwargs):
+        if self.name.startswith("not-regular"):
+            return SimpleNamespace(st_mode=stat.S_IFIFO)
+        return original_stat(self, *args, **kwargs)
+
+    def safe_read(self, *args, **kwargs):
+        assert not self.name.startswith("not-regular"), "nonregular descriptor was opened"
+        return original_read(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "stat", fake_stat)
+    monkeypatch.setattr(Path, "read_text", safe_read)
+    result = scan_library_health(tmp_path)
+    assert result["ok"] and result["files_skipped"] == 3 and result["files_checked"] == 1
+    assert not result["duplicate_detection_complete"]
+
+
+def test_doctor_excludes_tracks_owned_by_descriptor_in_another_directory(tmp_path):
+    platform = tmp_path / "psx"
+    sets = platform / "sets"
+    sets.mkdir(parents=True)
+    (platform / "Game (USA).bin").write_bytes(b"x")
+    (platform / "Game (Europe).bin").write_bytes(b"y")
+    (sets / "Game.cue").write_text('FILE "../Game (USA).bin" BINARY\nFILE "../Game (Europe).bin" BINARY\n')
+    result = scan_library_health(tmp_path)
+    assert result["ok"] and not result["broken_cues"]
+    assert result["duplicate_detection_complete"]
+    assert result["summary"]["duplicate_groups"] == 0
+    assert result["summary"]["duplicate_reclaimable_bytes"] == 0

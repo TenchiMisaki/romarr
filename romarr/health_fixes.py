@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -433,6 +434,54 @@ def repair_activity() -> tuple[bool, bool]:
 
 def repair_pending() -> bool:
     return any(repair_activity())
+
+
+class HealthFixRequests:
+    """Replay a browser attempt instead of running a delayed duplicate POST.
+
+    Keep completed attempts for one hour, bounded per running HTTP service.
+    Never evict an unexpired attempt to make room for a new one.
+    """
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._attempts = {}
+
+    def run(self, service, fix_id, *, confirm=False, request_id=None, operation=None):
+        operation = operation or apply_fix
+        if request_id is None:
+            return operation(service, fix_id, confirm=confirm)
+        if not isinstance(request_id, str) or not re.fullmatch(r"[0-9a-f]{32}", request_id):
+            return refusal("Invalid Health repair request ID.")
+        identity = (fix_id, confirm)
+        now = time.monotonic()
+        with self._lock:
+            for key, (_, result, expires) in list(self._attempts.items()):
+                if result is not None and expires <= now:
+                    del self._attempts[key]
+            if request_id in self._attempts:
+                previous, result, _ = self._attempts[request_id]
+                if previous != identity:
+                    return refusal("This Health repair request ID belongs to another action.")
+                if result is None:
+                    return refusal("A Health repair is already running. Try again when it finishes.", busy=True)
+                return dict(result)
+            if len(self._attempts) >= 512:
+                return refusal("Too many recent Health repairs. Try again later.", busy=True)
+            self._attempts[request_id] = (identity, None, 0)
+        try:
+            result = operation(service, fix_id, confirm=confirm)
+        except Exception:
+            # A handler that escaped unexpectedly may already have changed
+            # state. Cache the refusal rather than executing it a second time.
+            result = refusal("The Health repair outcome is unknown. Check again.")
+        with self._lock:
+            if result.get("busy") is True:
+                # This new request never entered the operation guard.
+                del self._attempts[request_id]
+            else:
+                self._attempts[request_id] = (identity, dict(result), time.monotonic() + 3600)
+        return result
 
 
 def apply_fix(service, fix_id: str, *, confirm: bool = False) -> dict:

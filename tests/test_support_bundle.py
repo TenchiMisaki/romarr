@@ -271,7 +271,8 @@ def test_path_and_credential_spans_are_combined_before_redaction():
     """A bare URL username can also occur inside a configured folder."""
     folder = r"C:\Users\runneradmin\AppData\Local\Temp\private-downloads"
     roots = {folder: "<downloads>", r"C:\Users\runneradmin": "<home>"}
-    for path in (folder, folder.replace("\\", "/"), folder.upper()):
+    for path in (folder, folder.replace("\\", "/"), folder.upper(),
+                 r"C:\Users/runneradmin\AppData/Local\Temp/private-downloads"):
         assert sb.scrub_text(path + "/Game.zip", roots=roots,
                              literals=["admin"]) == "<downloads>/Game.zip"
     assert sb.scrub_text(r"C:\Users\runneradmin\other", literals=["admin"]) == r"C:\Users\<user>\other"

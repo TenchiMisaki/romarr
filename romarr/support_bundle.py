@@ -179,12 +179,18 @@ def _root_spans(text: str, real: str):
         folder = variant.rstrip("/\\")
         if not folder:
             continue
-        flags = re.I if re.match(r"^[A-Za-z]:", folder) else 0
+        flags = re.I if re.match(r"^[A-Za-z]:|^[\\\\/]{2}", folder) else 0
         # Punctuation after a complete path is a boundary, except a dot
         # followed by a filename suffix (e.g. /roms.bak).
         delimiter = r"[\s\"'<>,;:)\]}=]"
         right = rf"(?=[\\/]|$|{delimiter}|\.(?=$|{delimiter}))"
-        pattern = re.compile(r"(?<![\w.\\/-])" + re.escape(folder) + right, flags)
+        # Windows logs may mix slash styles within a single absolute path.
+        if flags:
+            escaped = r"[\\/]".join(re.escape(part) for part in re.split(r"[\\/]", folder))
+        else:
+            escaped = re.escape(folder)
+        left = r"(?:(?<![\w.\\/-])|(?<=file://)|(?<=file:///))"
+        pattern = re.compile(left + escaped + right, flags)
         yield from (match.span() for match in pattern.finditer(text))
 
 

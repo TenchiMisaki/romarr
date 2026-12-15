@@ -184,4 +184,4 @@ def test_health_does_not_clean_external_linked_roms(tmp_path, monkeypatch):
     service = SimpleNamespace(game_libraries=[({"path": str(root)}, None)],
                               library_root=lambda cfg: Path(cfg["path"]))
     result = orphan_folders(service)
-    assert stage.exists() and result["staging"][0]["released"]
+    assert stage.exists() and result["staging"] == []

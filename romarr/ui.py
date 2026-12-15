@@ -15084,7 +15084,7 @@ RENDER.health=async()=>{
   const recheck=$('#health-recheck'),actionResult=$('#health-action-result'),inlineBackupResult=$('#health-inline-backup-result');
   // A route change must not make an outstanding repair available a second time.
   const newLane=()=>({pending:null,needsReport:false,generation:0});
-  const repairState=RENDER._healthRepairState||(RENDER._healthRepairState={ordinary:newLane(),backup:newLane(),lastBackup:null});
+  const repairState=RENDER._healthRepairState||(RENDER._healthRepairState={ordinary:newLane(),backup:newLane(),lastBackup:null,attempts:new Map()});
   const {ordinary,backup}=repairState;
   const laneFor=btn=>btn.dataset.fix==='create-backup'?backup:ordinary;
   const fixBusy=()=>Boolean(ordinary.pending||backup.pending);
@@ -15150,15 +15150,24 @@ RENDER.health=async()=>{
       if(lane===ordinary)actionResult.textContent='';
       else{inlineBackupResult.textContent='';$('#health-backup-result').textContent='';}
       paint(out,'checking','Working…');
+      const fixId=btn.dataset.fix;
+      // Reuse the same attempt after an unknown response, even across a route
+      // change: a proxy may deliver the first POST after Check Again.
+      let requestId=repairState.attempts.get(fixId);
+      if(!requestId){
+        requestId=Array.from(crypto.getRandomValues(new Uint8Array(16)),x=>x.toString(16).padStart(2,'0')).join('');
+        repairState.attempts.set(fixId,requestId);
+      }
       const pending=request('/api/v1/health/fix',{method:'POST',
         headers:{'content-type':'application/json'},
-        body:JSON.stringify({id:btn.dataset.fix,confirm:destructive})});
+        body:JSON.stringify({id:fixId,confirm:destructive,request_id:requestId})});
       lane.pending=pending;lane.generation++;syncControls();
       const {body:res,detail,unknown,backupHint,busy}=await pending;
       const unconfirmed=unknown||Boolean(res&&typeof res.ok!=='boolean');
       const ok=res?.ok===true;
       lane.pending=null;lane.generation++;
       lane.needsReport=unconfirmed||busy===true||res?.busy===true;
+      if(!lane.needsReport)repairState.attempts.delete(fixId);
       if(ok&&lane===backup)repairState.lastBackup=Date.now();
       if(!current())return;
       if(unconfirmed){
@@ -15211,7 +15220,7 @@ RENDER.health=async()=>{
       $('#health-backup-row-age').textContent=t('Unknown');
     }else{
       const b=r.backup||{};
-      const newerBackup=repairState.lastBackup!==null&&repairState.lastBackup>=scanStarted;
+      const newerBackup=repairState.lastBackup!==null&&backup.generation!==backupGeneration&&repairState.lastBackup>=scanStarted;
       const observed=Date.parse(b.observed_at),generated=Date.parse(r.generated_at);
       const probeDelay=Number.isFinite(observed)&&Number.isFinite(generated)?Math.max(0,generated-observed):0;
       backupTimestamp=newerBackup?repairState.lastBackup:b.exists===true&&Number.isFinite(b.age_seconds)&&b.age_seconds>=0?receivedAt-b.age_seconds*1000-probeDelay:null;
@@ -15390,7 +15399,7 @@ RENDER.health=async()=>{
         else refreshReport();
         syncControls();
       }
-      if(lane===backup&&repairState.lastBackup!==null){
+      if(lane===backup&&res?.ok===true&&repairState.lastBackup!==null){
         backupTimestamp=repairState.lastBackup;updateBackupAge();
       }
     });

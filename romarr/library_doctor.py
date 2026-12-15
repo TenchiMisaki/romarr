@@ -203,6 +203,11 @@ def scan_library_health(root: Path, *, max_files: int | None = None,
     # game folders (e.g. .a0/.20 cartridge blocks or multi-track .bin discs)
     # are never flagged as duplicates of each other.
     by_platform_title: dict[tuple[str, str], dict[str, tuple[str, int]]] = {}
+    # Resolve ownership across the full scanned root, including tracks in a
+    # different directory from their descriptor. Candidate collection remains
+    # bounded by the same file cap as the scan.
+    owned_tracks: set[str] = set()
+    duplicate_candidates: list[tuple[str, str, str, str, str, int]] = []
 
     def coverage_error(path, exc, *, directory=False):
         nonlocal directory_errors
@@ -234,7 +239,6 @@ def scan_library_health(root: Path, *, max_files: int | None = None,
         batch = filenames[:max(0, limit - total_files)]
         if any(Path(name).suffix.lower() in parsers for name in filenames[len(batch):]):
             duplicate_coverage_complete = False
-        owned_tracks: set[str] = set()
         descriptors: dict[str, list[str]] = {}
         unreadable: set[str] = set()
         invalid_refs: set[str] = set()
@@ -243,7 +247,10 @@ def scan_library_health(root: Path, *, max_files: int | None = None,
             if parser is None:
                 continue
             try:
-                refs = parser(cur_dir / fname, strict=True)
+                descriptor = cur_dir / fname
+                if not stat.S_ISREG(descriptor.stat().st_mode):
+                    raise OSError("Not a regular disc descriptor")
+                refs = parser(descriptor, strict=True)
             except (OSError, RuntimeError, ValueError) as exc:
                 unreadable.add(fname)
                 duplicate_coverage_complete = False
@@ -281,6 +288,10 @@ def scan_library_health(root: Path, *, max_files: int | None = None,
             except OSError as exc:
                 skipped_files += 1
                 coverage_error(fpath, exc)
+                continue
+            if not stat.S_ISREG(st.st_mode):
+                skipped_files += 1
+                coverage_error(fpath, OSError("Not a regular file"))
                 continue
             size = int(st.st_size)
             files_checked += 1
@@ -326,10 +337,10 @@ def scan_library_health(root: Path, *, max_files: int | None = None,
 
             if ext not in (".cue", ".gdi", ".m3u", ".txt", ".nfo", ".xml", ".png", ".jpg", ".jpeg", ".webp", ".json"):
                 try:
-                    if os.path.normcase(str(fpath.resolve())) in owned_tracks:
-                        continue
-                except OSError:
-                    pass
+                    resolved_file = os.path.normcase(str(fpath.resolve()))
+                except (OSError, RuntimeError, ValueError):
+                    duplicate_coverage_complete = False
+                    continue
                 subparts_lower = {part.lower() for part in rel_dir.parts[1:]}
                 is_extra_folder = bool(subparts_lower & {
                     "update", "updates", "dlc", "dlcs", "patch", "patches", "extras", "translations",
@@ -346,14 +357,9 @@ def scan_library_health(root: Path, *, max_files: int | None = None,
                 if not (is_extra_folder or is_arcade_chd or is_multifile_pc_dir or is_switch_extra_tag):
                     dedup_key = _doctor_dedup_key(fname)
                     if dedup_key:
-                        units = by_platform_title.setdefault((platform, dedup_key), {})
                         is_structure_b_roms = len(rel_dir.parts) == 2 and rel_dir.parts[1].lower() == "roms"
                         unit_key = f"dir:{rel_dir}" if (len(rel_dir.parts) >= 2 and not is_structure_b_roms) else f"file:{rel}"
-                        prev = units.get(unit_key)
-                        if prev is None:
-                            units[unit_key] = (rel, size)
-                        else:
-                            units[unit_key] = (prev[0], prev[1] + size)
+                        duplicate_candidates.append((resolved_file, platform, dedup_key, unit_key, rel, size))
         if len(batch) < len(filenames):
             truncated = True
             break
@@ -365,8 +371,13 @@ def scan_library_health(root: Path, *, max_files: int | None = None,
 
     # Unread descriptors can own apparent duplicate tracks. Do not count
     # estimated reclaimable bytes when descriptor coverage is incomplete.
-    if not duplicate_coverage_complete:
-        by_platform_title.clear()
+    if duplicate_coverage_complete:
+        for resolved_file, platform, dedup_key, unit_key, rel, size in duplicate_candidates:
+            if resolved_file in owned_tracks:
+                continue
+            units = by_platform_title.setdefault((platform, dedup_key), {})
+            prev = units.get(unit_key)
+            units[unit_key] = (prev[0], prev[1] + size) if prev else (rel, size)
 
     duplicate_groups: list[dict] = []
     duplicate_reclaim_bytes = 0

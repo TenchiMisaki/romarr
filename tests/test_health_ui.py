@@ -19,6 +19,8 @@ pytestmark = pytest.mark.skipif(shutil.which("node") is None, reason="node is no
     "repair finishing during navigation queues a second report",
     "backup age includes report probe time",
     "Doctor distinguishes file cap from access problems",
+    "uncertain repair reuses attempt ID after a fresh report",
+    "refused backup during navigation does not restore old timestamp",
     "invalid report duration is rejected",
     "report severity and escaping",
     "healthy report and failed report recovery retain tools",

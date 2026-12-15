@@ -74,7 +74,7 @@ function fixture({reports=[base],doctor,revision,repair,confirm=true,translate={
   };
   let mode='simple',clockOffset=0,interval=null;
   class TestDate extends Date { static now(){return Date.now()+clockOffset;} }
-  const ctx={ROMTHEME:{uiMode:()=>mode,setUiMode:value=>{mode=value;}},RENDER:{},activePage:'health',pageVersion:1,$:sel=>nodes.get(sel)||null,
+  const ctx={crypto:require('node:crypto').webcrypto,ROMTHEME:{uiMode:()=>mode,setUiMode:value=>{mode=value;}},RENDER:{},activePage:'health',pageVersion:1,$:sel=>nodes.get(sel)||null,
     document:{querySelectorAll:()=>[...buttons.values()]},window:{confirm:()=>confirm},
     j,fetch,esc,setTimeout:(fn,ms)=>setTimeout(fn,shortDeadline&&ms>=30000?5:ms),clearTimeout,AbortController,fmtDateTime:s=>s,t:k=>translate[k]||k,fmt:n=>Number(n||0).toLocaleString('en-US'),fmtBytes:n=>n+' B'};
   if(clock){ctx.Date=TestDate;ctx.window.setInterval=fn=>{interval=fn;return 1;};ctx.window.clearInterval=()=>{interval=null;};}
@@ -220,6 +220,27 @@ async function main(){
     assert(html.includes('Increase the scan limit to check more files.'));
     assert(html.includes('Some files or folders could not be checked.'));
   });
+  await test('uncertain repair reuses attempt ID after a fresh report',async()=>{
+    const issue={...base,findings:[finding({fixes:[action('retry-task:FailedDownloads')]})]};
+    let requests=0;
+    const f=fixture({reports:[issue,issue,issue],repair:()=>++requests===1?{}:{ok:false,message:'Refused'}});
+    await f.render();await f.buttons.get('findings:retry-task:FailedDownloads').onclick();
+    await f.click('health-recheck');await f.buttons.get('findings:retry-task:FailedDownloads').onclick();
+    await f.buttons.get('findings:retry-task:FailedDownloads').onclick();
+    const ids=f.calls.filter(c=>c.url.endsWith('/health/fix')).map(c=>c.body.request_id);
+    assert.equal(ids.length,3);assert.equal(ids[0],ids[1]);assert.notEqual(ids[1],ids[2]);
+  });
+  await test('refused backup during navigation does not restore old timestamp',async()=>{
+    const held=deferred();let requests=0;
+    const f=fixture({reports:[base,base],repair:()=>++requests===1?{ok:true,message:'Saved'}:held.promise});
+    await f.render();await f.buttons.get('header:create-backup').onclick();
+    const p=f.buttons.get('header:create-backup').onclick();
+    f.ctx.pageVersion=2;await f.render();
+    assert.equal(f.get('health-backup-row-age').textContent,'None yet');
+    held.resolve({ok:false,message:'Refused'});await p;
+    assert.equal(f.get('health-backup-row-age').textContent,'None yet');
+    assert.equal(f.get('health-backup-age').textContent,'None yet');
+  });
   await test('invalid report duration is rejected',async()=>{
     for(const took_seconds of ['unknown',-1,null]){
       const f=fixture({reports:[{...base,took_seconds}]});
@@ -261,7 +282,9 @@ async function main(){
     assert(f.get('health-backup-result').textContent.includes('Backup Saved'));
     assert(f.get('health-backup-result').textContent.includes('Original key required.'));
     assert.equal(f.calls.filter(c=>c.url.endsWith('/health/fix')).length,1);
-    assert.deepEqual(f.calls.at(-1).body,{id:'create-backup',confirm:false});
+    assert.equal(f.calls.at(-1).body.id,'create-backup');
+    assert.equal(f.calls.at(-1).body.confirm,false);
+    assert.match(f.calls.at(-1).body.request_id,/^[0-9a-f]{32}$/);
     assert(!top.disabled&&!other.disabled);
     f.tick(120000);assert.equal(f.get('health-backup-age').textContent,'2 min ago');
     assert.equal(f.get('health-backup-row-age').textContent,'2 min ago');
@@ -439,7 +462,7 @@ async function main(){
     await f.render();const markup=f.get('health-findings').innerHTML;
     for(const value of ['Indexer &lt;X&gt;','Authentication Failed','Credentials refused','Check your key','Unfamiliar issue','Preserve explanation','Preserve action'])assert(markup.includes(value),value);
   });
-  assert.equal(passed,process.argv[2]?1:27,'unknown or missing test case');
+  assert.equal(passed,process.argv[2]?1:29,'unknown or missing test case');
   console.log(passed+' passed');
 }
 main().catch(e=>{console.error(e);process.exitCode=1;});
