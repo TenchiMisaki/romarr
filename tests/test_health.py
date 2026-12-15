@@ -1275,17 +1275,19 @@ def test_published_backup_survives_retention_failure(service, monkeypatch):
 
 def test_blocked_affected_config_read_obeys_shared_deadline(service, monkeypatch):
     release = threading.Event()
-    original = service.store.list_items
+    entered = threading.Event()
+    original = health._affected_configs
 
-    def blocking(key):
-        if threading.current_thread().name == "health-affected_configs":
-            release.wait(5)
-        return original(key)
+    def blocking(target):
+        entered.set()
+        release.wait(5)
+        return original(target)
 
-    monkeypatch.setattr(service.store, "list_items", blocking)
+    monkeypatch.setattr(health, "_affected_configs", blocking)
     start = time.monotonic()
     try:
         report = health.build_report(service, deadline=0.2)
+        assert entered.wait(1)
         assert report["checks_run"] == len(health.CHECKS)
         assert time.monotonic() - start < 2
     finally:
@@ -1709,3 +1711,31 @@ def test_missing_probe_file_does_not_mean_parent_is_missing(service, monkeypatch
     monkeypatch.setattr(health, "_write_probe", lambda _: FileNotFoundError())
     findings = {row["id"] for row in health._storage_findings(service)}
     assert findings == {"storage:write-check:library-1", "storage:missing:library-2"}
+
+
+def test_backup_age_remains_available_during_retention(service, monkeypatch):
+    Path(service.store.path).write_text("{}")
+    assert health_fixes.create_backup(service)["ok"]
+    monkeypatch.setattr(health_fixes, "BACKUPS_KEPT", 1)
+    entered, release = threading.Event(), threading.Event()
+    original = Path.unlink
+    result = []
+
+    def blocked(self, *args, **kwargs):
+        if self.suffix == ".bak":
+            entered.set()
+            assert release.wait(5)
+        return original(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "unlink", blocked)
+    worker = threading.Thread(target=lambda: result.append(health_fixes.create_backup(service)))
+    worker.start()
+    try:
+        assert entered.wait(3)
+        start = time.monotonic()
+        assert health_fixes.backup_age_seconds(service) is not None
+        assert time.monotonic() - start < 2
+    finally:
+        release.set()
+        worker.join(5)
+    assert not worker.is_alive() and result[0]["ok"]

@@ -561,7 +561,7 @@ def test_stalled_doctor_chat_scan_releases_session_and_bounds_workers(service, p
         ollama_tool("library_doctor_scan", {}), ollama_text("Storage is not responding.")]
     try:
         events = run(chat_agent.chat(service, "owner", "Run Library Doctor"))
-        assert entered.is_set()
+        assert entered.wait(3)
         failed = next(e for e in events if e["type"] == "tool_result")
         assert not failed["ok"] and "timed out" in failed["result"]
         assert events[-1]["type"] == "done"
@@ -581,7 +581,9 @@ def test_stalled_doctor_chat_scan_releases_session_and_bounds_workers(service, p
         # timed-out caller. Blocking here is bounded and test-only.
         assert slot.acquire(timeout=3)
         slot.release()
-    assert chat_agent.execute(service, tool, {}, chat_agent.user_key("owner"))[0]
+    import json
+    recovery = json.loads(failed["result"])["scan_id"]
+    assert chat_agent.execute(service, tool, {"scan_id": recovery}, chat_agent.user_key("owner"))[0]
     assert len(calls) == 1
 
 
@@ -610,14 +612,30 @@ def test_timed_out_chat_doctor_results_survive_other_scan(service, monkeypatch):
     tool = next(t for t in chat_agent.tools() if t["name"] == "library_doctor_scan")
     user = chat_agent.user_key("owner")
     try:
-        ok, _ = chat_agent.execute(service, tool, {"max_files": 100}, user)
+        import json
+        ok, timed_out = chat_agent.execute(service, tool, {"max_files": 100}, user)
         assert not ok
+        recovery = json.loads(timed_out)["scan_id"]
     finally:
         release.set()
         assert slot.acquire(timeout=2)
         slot.release()
     monkeypatch.setattr(chat_agent, "DOCTOR_CHAT_WAIT_SECONDS", 2)
     assert chat_agent.execute(service, tool, {"max_files": 200}, user)[0]
-    ok, result = chat_agent.execute(service, tool, {"max_files": 100}, user)
+    # An ordinary request is fresh; only the same user with the explicit ID
+    # can retrieve the older observation.
+    assert chat_agent.execute(service, tool, {"max_files": 100}, user)[0]
+    assert not chat_agent.execute(service, tool, {"max_files": 100, "scan_id": recovery}, "other")[0]
+    ok, result = chat_agent.execute(service, tool, {"max_files": 100, "scan_id": recovery}, user)
     assert ok and '"max_files": 100' in result
-    assert calls == [100, 200]
+    assert calls == [100, 200, 100]
+
+
+def test_doctor_summary_precedes_bounded_root_examples():
+    import json
+    roots = [{"path": "p" * 500, "ok": False, "error": "e" * 500} for _ in range(100)]
+    report = chat_agent._doctor_chat_report({"ok": True, "roots": roots, "summary": {"empty_files": 3}})
+    assert report["root_count"] == 100 and report["roots_omitted"] == 95
+    assert len(report["roots"]) == 5
+    assert len(json.dumps(report)) < chat_agent.MAX_RESULT_CHARS
+    assert json.dumps(report).index('"summary"') < json.dumps(report).index('"roots"')

@@ -1032,25 +1032,15 @@ def orphan_folders(service, *, now: float | None = None) -> dict:
                             continue
                         if age < STALE_STAGING_SECONDS:
                             continue
-                        # A folder holding only `.nfs*` / `.fuse_hidden*`
-                        # leftovers is a finished import whose staged copy
-                        # the filesystem was still releasing (#547). Those
-                        # bytes were published. Clean them only with native
-                        # deletion guarantees; otherwise report pending release.
-                        from .library import only_releasing_files, remove_released_staging, staging_is_active
+                        # An inactive folder may contain real payloads whose names
+                        # resemble release placeholders. Neither the name nor age
+                        # proves publication, even with exclusive deletion handles.
+                        # Health is read-only for orphan stages on every platform.
+                        from .library import only_releasing_files, staging_is_active
                         if staging_is_active(stage_stat):
                             continue
                         releasing = only_releasing_files(Path(child.path))
                         if callable(owned) and str(Path(child.path)) in owned():
-                            continue
-                        # Repack stages have stable names and may be claimed by
-                        # a new unpack after the ownership snapshot. Leave them
-                        # to the importer. Only random one-use stages can be
-                        # considered for guarded native background cleanup.
-                        from .repack_unpack import STAGING_PREFIX
-                        if (releasing and not child.name.startswith(STAGING_PREFIX)
-                                and remove_released_staging(Path(child.path),
-                                    expected=(stage_stat.st_dev, stage_stat.st_ino))):
                             continue
                         # An empty stage may be a completed import whose final
                         # directory removal failed, or an interrupted setup. No
@@ -1081,9 +1071,9 @@ def _check_orphans(service, _probes) -> list[dict]:
     released = [row for row in found["staging"] if row.get("released")]
     if released:
         out.append(finding(
-            "orphans:released-staging", "disk", "info", "Completed import cleanup is pending",
-            "The remaining files are filesystem release placeholders, not unpublished games.",
-            "Allow the filesystem to release them; do not delete published library files.",
+            "orphans:released-staging", "disk", "info", "Import cleanup may be pending",
+            "The files look like filesystem release placeholders, but ROMarr cannot confirm that the import finished.",
+            "Check that the games were imported and allow the filesystem to release the files before removing anything.",
             detail="\n".join(row["path"] for row in released[:ORPHAN_LIST_LIMIT])))
     if unmapped:
         shown = unmapped[:ORPHAN_LIST_LIMIT]

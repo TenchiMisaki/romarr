@@ -44,6 +44,7 @@ STALE_LOCK_SECONDS = 600
 BACKUP_MAX_AGE_SECONDS = 24 * 3600
 BACKUPS_KEPT = 10
 _backup_guard = threading.Lock()
+_backup_retention_guard = threading.Lock()
 _fix_guard = threading.Lock()
 _backup_fix_guard = threading.Lock()
 
@@ -142,10 +143,12 @@ def create_backup(service, _arg: str = "") -> dict:
         os.utime(tmp, None)
         saved_at = _backup_mtime(Path(tmp))
         os.chmod(tmp, 0o600)
-        with _backup_guard:
-            os.replace(tmp, target)
-            tmp = None
-            published_at = time.time()
+        # Serialize backup writers while allowing age checks during retention.
+        with _backup_retention_guard:
+            with _backup_guard:
+                os.replace(tmp, target)
+                tmp = None
+                published_at = time.time()
             try:
                 candidates = []
                 for path in target_dir.glob("romarr-*.json.bak"):

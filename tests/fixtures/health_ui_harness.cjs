@@ -49,15 +49,32 @@ function fixture({reports=[base],doctor,revision,repair,attempt,confirm=true,tra
     // only nodes present in the renderer output and share one across its buttons.
     const parts=group==='findings'?[...html.matchAll(/<article[\s\S]*?<\/article>/g)].map(m=>m[0]):[html];
     for(const part of parts){
-      const result=group==='findings'&&/<div class="fix-result" role="status"><\/div>/.test(part)?node('result'):null;
-      const footer={querySelector:selector=>selector==='.fix-result'?result:null};
-      const actions={querySelector:()=>null,parentElement:footer};
-      for(const match of part.matchAll(/<button[^>]*data-fix="([^"]+)"([^>]*)>/g)){
-        const b=node(match[1]);
-        b.dataset={fix:match[1],destructive:match[2].match(/data-destructive="([^"]+)"/)?.[1],
-          confirm:match[2].match(/data-confirm="([^"]+)"/)?.[1],feedbackTarget:match[2].match(/data-feedback-target="([^"]+)"/)?.[1]};
-        b.parentElement=actions;b.result=result;
-        buttons.set(group+':'+match[1],b);
+      const stack=[], pending=[];
+      for(const match of part.matchAll(/<div\b[^>]*>|<\/div>|<button\b[^>]*data-fix="[^"]+"[^>]*>/g)){
+        const tag=match[0];
+        if(tag==='</div>'){stack.pop();continue;}
+        if(tag.startsWith('<div')){
+          const classes=(tag.match(/class="([^"]+)"/)?.[1]||'').split(' ');
+          const parent=stack.at(-1)||null;
+          const entry={classes,parentElement:parent,result:null,querySelector(selector){return selector==='.fix-result'?this.result:null;}};
+          if(classes.includes('fix-result')&&parent&&/role="status"/.test(tag))parent.result=node('result');
+          stack.push(entry);continue;
+        }
+        const id=tag.match(/data-fix="([^"]+)"/)[1], b=node(id);
+        b.dataset={fix:id,destructive:tag.match(/data-destructive="([^"]+)"/)?.[1],
+          confirm:tag.match(/data-confirm="([^"]+)"/)?.[1],feedbackTarget:tag.match(/data-feedback-target="([^"]+)"/)?.[1]};
+        b.parentElement=stack.at(-1)||null;
+        pending.push(b);
+        buttons.set(group+':'+id,b);
+      }
+      for(const b of pending){
+        const parent=b.parentElement, footer=parent?.parentElement;
+        b.result=parent?.querySelector('.fix-result')||footer?.querySelector('.fix-result')||null;
+        if(group==='findings'){
+          assert(parent?.classes.includes('health-actions'),'fix button outside actions');
+          assert(footer?.classes.includes('health-finding-footer'),'actions outside finding footer');
+          assert(footer.result,'feedback is not a sibling in the footer');
+        }
       }
     }
   }
@@ -86,7 +103,7 @@ function fixture({reports=[base],doctor,revision,repair,attempt,confirm=true,tra
   let mode='simple',clockOffset=0,interval=null;
   class TestDate extends Date { static now(){return Date.now()+clockOffset;} }
   const ctx={I18N:{language},crypto:require('node:crypto').webcrypto,ROMTHEME:{uiMode:()=>mode,setUiMode:value=>{mode=value;}},RENDER:{},activePage:'health',pageVersion:1,$:sel=>nodes.get(sel)||null,
-    document:{querySelectorAll:()=>[...buttons.values()]},window:{confirm:message=>typeof confirm==='function'?confirm(message):confirm},
+    document:{querySelectorAll:selector=>selector==='#page [data-fix]'?[...buttons.values()]:[]},window:{confirm:message=>typeof confirm==='function'?confirm(message):confirm},
     j,fetch,esc,setTimeout:(fn,ms)=>{deadlines.push(ms);return setTimeout(fn,shortDeadline&&ms>=30000?5:ms);},clearTimeout,AbortController,fmtDateTime:s=>s,t:k=>translate[k]||k,fmt:n=>Number(n||0).toLocaleString('en-US'),fmtBytes:n=>n+' B'};
   if(clock){ctx.Date=TestDate;ctx.window.setInterval=fn=>{interval=fn;return 1;};ctx.window.clearInterval=()=>{interval=null;};}
   vm.createContext(ctx);

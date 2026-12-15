@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import os
 import shutil
-import threading
 import time
 from pathlib import Path
 
@@ -67,7 +66,7 @@ def test_only_releasing_files(tmp_path):
     assert remove_staging(folder)
 
 
-def test_health_classifies_released_stages_and_cleans_only_with_native_handles(tmp_path):
+def test_health_classifies_possible_released_stages_without_deleting(tmp_path):
     from romarr.health import orphan_folders
 
     root = tmp_path / "roms"
@@ -89,13 +88,9 @@ def test_health_classifies_released_stages_and_cleans_only_with_native_handles(t
             return Path(cfg["path"])
 
     found = orphan_folders(Service())
-    if os.name == "nt":
-        assert [Path(r["path"]).name for r in found["staging"]] == [".romarr-import-stopped"]
-        assert not done.exists()
-    else:
-        by_name = {Path(r["path"]).name: r["released"] for r in found["staging"]}
-        assert by_name == {".romarr-import-done": True, ".romarr-import-stopped": False}
-        assert (done / ".fuse_hidden0001").read_bytes() == b"x"
+    by_name = {Path(r["path"]).name: r["released"] for r in found["staging"]}
+    assert by_name == {".romarr-import-done": True, ".romarr-import-stopped": False}
+    assert (done / ".fuse_hidden0001").read_bytes() == b"x"
 
 
 def test_health_leaves_reusable_unpack_stages_to_the_importer(tmp_path):
@@ -140,27 +135,22 @@ def test_health_does_not_remove_staging_directory_with_release_name(tmp_path):
     assert unpublished.read_bytes() == b"unpublished"
     assert found["staging"][0]["released"] is False
 
-def test_completed_stage_retains_classification_when_parent_removal_fails(tmp_path, monkeypatch):
-    from romarr.library import remove_released_staging
-    stage = tmp_path / ".romarr-import-finished"
-    stage.mkdir()
-    (stage / ".nfs000001").write_bytes(b"x")
-    original = library._remove_empty_release_stage
-
-    def blocked(*args):
-        raise PermissionError()
-
-    monkeypatch.setattr(library, "_remove_empty_release_stage", blocked)
-    assert not remove_released_staging(stage)
-    assert only_releasing_files(stage)
-    monkeypatch.setattr(library, "_remove_empty_release_stage", original)
-    if os.name == "nt":
-        assert remove_released_staging(stage)
-        assert not stage.exists()
-    else:
-        assert not remove_released_staging(stage)
-        assert (stage / ".nfs000001").read_bytes() == b"x"
-        assert not (stage / ".romarr-release-cleanup").exists()
+def test_release_like_unpublished_payload_is_preserved(tmp_path):
+    from romarr.health import _check_orphans, orphan_folders
+    from types import SimpleNamespace
+    root = tmp_path / "roms"
+    stage = root / "gba" / ".romarr-import-stopped"
+    stage.mkdir(parents=True)
+    payload = stage / ".smbdelete.sfc"
+    payload.write_bytes(b"unpublished")
+    old = time.time() - 7 * 3600
+    os.utime(stage, (old, old))
+    service = SimpleNamespace(game_libraries=[({"path": str(root)}, None)],
+                              library_root=lambda cfg: Path(cfg["path"]))
+    assert orphan_folders(service)["staging"][0]["released"]
+    findings = _check_orphans(service, {})
+    assert any("cannot confirm" in f["explanation"] for f in findings)
+    assert payload.read_bytes() == b"unpublished"
 
 
 def test_health_does_not_clean_external_linked_roms(tmp_path, monkeypatch):
@@ -196,56 +186,6 @@ def test_health_does_not_clean_external_linked_roms(tmp_path, monkeypatch):
     result = orphan_folders(service)
     assert stage.exists() and result["staging"] == []
 
-def test_release_cleanup_refuses_replaced_stage(tmp_path):
-    stage = tmp_path / ".romarr-import-finished"
-    stage.mkdir()
-    (stage / ".nfs-old").write_bytes(b"original")
-    observed = stage.lstat()
-    previous = tmp_path / "previous"
-    stage.rename(previous)
-    stage.mkdir()
-    replacement = stage / ".nfs-new"
-    replacement.write_bytes(b"replacement")
-    assert not library.remove_released_staging(stage, expected=(observed.st_dev, observed.st_ino))
-    assert replacement.read_bytes() == b"replacement"
-    assert (previous / ".nfs-old").read_bytes() == b"original"
-
-
-def test_release_cleanup_pins_parent_and_stage_during_enumeration(tmp_path, monkeypatch):
-    parent = tmp_path / "parent"
-    stage = parent / ".romarr-import-finished"
-    stage.mkdir(parents=True)
-    placeholder = stage / ".nfs-original"
-    placeholder.write_bytes(b"original")
-    previous = tmp_path / "previous"
-    scan = library._release_stage_entries
-
-    def replace_after_snapshot(location):
-        result = scan(location)
-        try:
-            parent.rename(previous)
-        except OSError:
-            # Native Windows pins actively deny the rename.
-            assert os.name == "nt"
-            return result
-        stage.mkdir(parents=True)
-        (stage / ".nfs-replacement").write_bytes(b"replacement")
-        return result
-
-    monkeypatch.setattr(library, "_release_stage_entries", replace_after_snapshot)
-    result = library.remove_released_staging(stage)
-    if previous.exists():
-        assert not result
-        assert (stage / ".nfs-replacement").read_bytes() == b"replacement"
-        assert (previous / stage.name / placeholder.name).read_bytes() == b"original"
-    elif os.name == "nt":
-        assert result and not stage.exists()
-    else:
-        # POSIX does not even enumerate entries for automatic deletion when
-        # exclusive mutation control cannot be proved.
-        assert not result
-        assert placeholder.read_bytes() == b"original"
-
 def test_health_never_reclaims_active_random_import_stage(tmp_path):
     from types import SimpleNamespace
     from romarr.health import orphan_folders
@@ -260,45 +200,8 @@ def test_health_never_reclaims_active_random_import_stage(tmp_path):
         placeholder.write_bytes(b"owned")
         old = time.time() - 7 * 3600
         os.utime(stage, (old, old))
-        assert not library.remove_released_staging(stage)
         assert orphan_folders(service)["staging"] == []
         assert placeholder.read_bytes() == b"owned"
-
-
-def test_stalled_release_cleanup_does_not_block_imports_or_duplicate_claims(tmp_path, monkeypatch):
-    stage = tmp_path / ".romarr-import-finished"
-    stage.mkdir()
-    (stage / ".nfs-pending").write_bytes(b"pending")
-    entered, release, admitted = threading.Event(), threading.Event(), threading.Event()
-    completed = []
-
-    def slow_cleanup(folder, *, expected):
-        entered.set()
-        assert release.wait(10)
-        return True
-
-    def independent_import():
-        with staging_dir(tmp_path):
-            admitted.set()
-
-    monkeypatch.setattr(library, "_remove_released_staging", slow_cleanup)
-    cleanup = threading.Thread(target=lambda: completed.append(library.remove_released_staging(stage)))
-    importer = threading.Thread(target=independent_import)
-    cleanup.start()
-    try:
-        assert entered.wait(3)
-        importer.start()
-        assert admitted.wait(3), "cleanup of one share blocked an unrelated import"
-        assert not library.remove_released_staging(stage)
-    finally:
-        release.set()
-        cleanup.join(5)
-        if importer.ident is not None:
-            importer.join(5)
-    assert completed == [True]
-    assert not cleanup.is_alive() and not importer.is_alive()
-    # The claim is released even when the prior cleanup has finished.
-    assert library.remove_released_staging(stage)
 
 
 def test_health_does_not_label_empty_stage_as_interrupted_or_delete_it(tmp_path):

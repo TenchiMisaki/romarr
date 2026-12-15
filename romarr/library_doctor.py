@@ -104,10 +104,23 @@ def _doctor_dedup_key(fname: str) -> str:
     return f"{bt}#" + "#".join(extra_tags)
 
 
+def _read_descriptor(path: Path) -> str:
+    # Enforce the byte limit on the opened stream, not just a prior stat:
+    # a descriptor may grow or be replaced between inspection and read.
+    flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
+    with os.fdopen(os.open(path, flags), "rb") as source:
+        if not stat.S_ISREG(os.fstat(source.fileno()).st_mode):
+            raise OSError("Not a regular disc descriptor")
+        raw = source.read(MAX_DESCRIPTOR_BYTES + 1)
+    if len(raw) > MAX_DESCRIPTOR_BYTES:
+        raise OverflowError("Descriptor coverage limit reached")
+    return raw.decode("utf-8", errors="replace")
+
+
 def _parse_gdi_tracks(gdi_path: Path, *, strict: bool = False) -> list[str]:
     tracks: list[str] = []
     try:
-        lines = gdi_path.read_text(encoding="utf-8", errors="replace").splitlines()
+        lines = _read_descriptor(gdi_path).splitlines()
     except OSError:
         if strict:
             raise
@@ -124,7 +137,7 @@ def _parse_gdi_tracks(gdi_path: Path, *, strict: bool = False) -> list[str]:
 def _parse_m3u_tracks(m3u_path: Path, *, strict: bool = False) -> list[str]:
     tracks: list[str] = []
     try:
-        lines = m3u_path.read_text(encoding="utf-8", errors="replace").splitlines()
+        lines = _read_descriptor(m3u_path).splitlines()
     except OSError:
         if strict:
             raise
@@ -151,7 +164,7 @@ _MIN_COMPRESSIBLE_BYTES = 10 * 1024 * 1024  # 10 MiB threshold so tiny cartridge
 def _parse_cue_tracks(cue_path: Path, *, strict: bool = False) -> list[str]:
     tracks: list[str] = []
     try:
-        text = cue_path.read_text(encoding="utf-8", errors="replace")
+        text = _read_descriptor(cue_path)
     except OSError:
         if strict:
             raise
@@ -375,7 +388,7 @@ def scan_library_health(root: Path, *, max_files: int | None = None,
                         "estimated_savings_bytes": saved,
                     })
 
-            if ext not in (".cue", ".gdi", ".m3u", ".txt", ".nfo", ".xml", ".png", ".jpg", ".jpeg", ".webp", ".json"):
+            if st.st_nlink == 1 and not fpath.is_symlink() and ext not in (".cue", ".gdi", ".m3u", ".txt", ".nfo", ".xml", ".png", ".jpg", ".jpeg", ".webp", ".json"):
                 try:
                     resolved_file = os.path.normcase(str(fpath.resolve()))
                 except (OSError, RuntimeError, ValueError) as exc:

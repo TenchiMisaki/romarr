@@ -440,7 +440,8 @@ def test_doctor_does_not_open_nonregular_descriptors(tmp_path, monkeypatch):
         (tmp_path / name).write_text("fixture")
     (tmp_path / "Good.rom").write_bytes(b"x")
     original_stat = Path.stat
-    original_read = Path.read_text
+    from romarr import library_doctor
+    original_read = library_doctor._read_descriptor
 
     def fake_stat(self, *args, **kwargs):
         if self.name.startswith("not-regular"):
@@ -452,7 +453,7 @@ def test_doctor_does_not_open_nonregular_descriptors(tmp_path, monkeypatch):
         return original_read(self, *args, **kwargs)
 
     monkeypatch.setattr(Path, "stat", fake_stat)
-    monkeypatch.setattr(Path, "read_text", safe_read)
+    monkeypatch.setattr(library_doctor, "_read_descriptor", safe_read)
     result = scan_library_health(tmp_path)
     assert result["ok"] and result["files_skipped"] == 3 and result["files_checked"] == 1
     assert not result["duplicate_detection_complete"]
@@ -571,3 +572,49 @@ def test_revision_identity_strips_supported_platform_extensions():
 def test_failed_doctor_report_marks_duplicate_coverage_incomplete(tmp_path):
     report = scan_library_health(tmp_path / "missing")
     assert report["ok"] is False and report["duplicate_detection_complete"] is False
+
+
+def test_descriptor_growth_after_stat_is_bounded(tmp_path, monkeypatch):
+    from romarr import library_doctor
+    path = tmp_path / "Game.cue"
+    path.write_text("short")
+    monkeypatch.setattr(library_doctor, "MAX_DESCRIPTOR_BYTES", 32)
+    original = library_doctor._parse_cue_tracks
+
+    def grow(descriptor, *, strict=False):
+        descriptor.write_text("x" * 64)
+        return original(descriptor, strict=strict)
+
+    monkeypatch.setattr(library_doctor, "_parse_cue_tracks", grow)
+    result = scan_library_health(tmp_path)
+    assert result["files_skipped"] == 1
+    assert result["duplicate_detection_complete"] is False
+
+
+def test_hardlinked_duplicates_do_not_estimate_reclaimable_bytes(tmp_path):
+    import os
+    first = tmp_path / "Game (USA).sfc"
+    first.write_bytes(b"same")
+    os.link(first, tmp_path / "Game (Europe).sfc")
+    result = scan_library_health(tmp_path)
+    assert result["files_checked"] == 2
+    assert result["summary"]["duplicate_reclaimable_bytes"] == 0
+
+
+def test_revision_availability_reports_real_search_outage(tmp_path):
+    import time
+    from types import SimpleNamespace
+    from romarr.app import ROMarr
+    from romarr.revision_upgrades import find_cached_game_upgrades
+
+    service = ROMarr({"ROMARR_DATA": str(tmp_path / "state.json")})
+    game = SimpleNamespace(id="10", file_name="Game (USA) (Rev 1).sfc", platform="snes")
+    service._library_cache = ([game], time.monotonic(), "")
+    service._library_partial = False
+
+    def offline(_term):
+        raise TimeoutError("fixture")
+    service.prowlarr = SimpleNamespace(search=offline)
+    service.indexers = []
+    report = find_cached_game_upgrades(service, "10")
+    assert not report["ok"] and "could not be completed" in report["error"]

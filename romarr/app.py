@@ -588,6 +588,15 @@ class _PortalCookieJar:
     expires_at: float
 
 
+class _SearchResults(list):
+    """Carry request-local source coverage without changing list consumers."""
+
+    def __init__(self, items=(), *, successful_queries=0, failed_queries=0):
+        super().__init__(items)
+        self.successful_queries = successful_queries
+        self.failed_queries = failed_queries
+
+
 class ROMarr:
     """The service. Holds config, clients, and the in-flight queue."""
 
@@ -3456,6 +3465,8 @@ class ROMarr:
             # since only cartridge systems are modelled.
             "unknown_platform": platform_name if platform_name and not platform else None,
             "found": len(releases),
+            "source_search_available": getattr(releases, "successful_queries", 1) > 0,
+            "source_search_incomplete": getattr(releases, "failed_queries", 0) > 0,
             "rejected": sum(1 for s, _ in scored if s <= 0),
             "private_found": sum(1 for _, r in scored if r.private),
             "best": asdict(pick) if pick else None,
@@ -3519,7 +3530,7 @@ class ROMarr:
             if self._repacks_search_ready(searchable):
                 ready.append("repacks")
             if not ready:
-                return []
+                return _SearchResults()
             only = ready[0] if len(ready) == 1 else tuple(ready)
         from .selection import Release
         try:
@@ -3528,11 +3539,11 @@ class ROMarr:
                                    **search_options)
         except Exception as exc:
             log.warning("rom hub search failed for %r: %s", game, exc)
-            return []
+            return _SearchResults(failed_queries=1)
         if err:
             log.warning("rom hub search warning: %s", err)
             if not rows:
-                return []
+                return _SearchResults(failed_queries=1)
         # Magnet-bearing rows get their plugin's `torrent` capability run
         # over them first -- host-gated, tracker-augmented. One grouped pass,
         # never one subprocess per row; see hub.resolve_torrents.
@@ -3609,7 +3620,7 @@ class ROMarr:
                 indexer=f"hub:{row.get('plugin') or 'plugin'}",
                 info_url=str(row.get("url") or ""),
             ))
-        return out
+        return _SearchResults(out, successful_queries=1, failed_queries=int(bool(err)))
 
     def _search_releases(self, game: str, platform) -> list:
         """Find releases for a game, favouring recall over a tidy query.
@@ -3648,9 +3659,11 @@ class ROMarr:
 
         def search_term(term):
             """Query all captured indexer sources for one search string."""
-            releases = []
+            releases = _SearchResults()
             with ExitStack() as sessions:
                 for label, source in sources:
+                    if isinstance(source, Prowlarr) and not source._config.base_url:
+                        continue
                     client = source
                     t0 = time.monotonic()
                     try:
@@ -3662,8 +3675,10 @@ class ROMarr:
                             client._privacy = privacy
                         found = list(client.search(term) or [])
                         releases.extend(found)
+                        releases.successful_queries += 1
                         record_timing(label, int((time.monotonic() - t0) * 1000), len(found))
                     except Exception as err:
+                        releases.failed_queries += 1
                         record_timing(label, int((time.monotonic() - t0) * 1000), 0)
                         log.warning("%s search failed for %r: %s", label, term, err)
             return releases
@@ -3671,7 +3686,9 @@ class ROMarr:
         def timed_hub():
             t0 = time.monotonic()
             try:
-                found = list(self._hub_releases(game, platform) or [])
+                found = self._hub_releases(game, platform)
+                if not isinstance(found, _SearchResults):
+                    found = _SearchResults(found or (), successful_queries=1)
             except Exception:
                 record_timing("rom-hub", int((time.monotonic() - t0) * 1000), 0)
                 raise
@@ -3694,13 +3711,16 @@ class ROMarr:
             if platform is not None:
                 searches.insert(1, pool.submit(search_term, f"{game} {platform.name}"))
         seen: set[tuple[str, str]] = set()
-        merged = []
+        merged = _SearchResults()
         for search in searches:
             try:
                 releases = search.result()
             except Exception as err:
+                merged.failed_queries += 1
                 log.warning("release search task failed: %r", err)
                 continue
+            merged.successful_queries += releases.successful_queries
+            merged.failed_queries += releases.failed_queries
             for release in releases:
                 key = (release.title, release.download_url)
                 if key not in seen:

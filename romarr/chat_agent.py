@@ -522,6 +522,12 @@ def _add_unofficial_catalog(service, args, user):
     return {"ok": False, "error": "Catalog preset registration unavailable"}
 
 
+class _DoctorScanTimeout(ValueError):
+    def __init__(self, recovery_id):
+        super().__init__("Library Doctor scan timed out. Use scan_id with the original max_files to retrieve the result.")
+        self.recovery_id = recovery_id
+
+
 def _library_doctor_scan(service, args, user, *, deadline=None):
     from .library_doctor import scan_configured_libraries
 
@@ -536,8 +542,10 @@ def _library_doctor_scan(service, args, user, *, deadline=None):
     slot = _doctor_chat_slot
     from .library_doctor import configured_max_files
     max_files = args.get("max_files")
+    requested_recovery = args.get("scan_id")
+    recovery_id = requested_recovery or secrets.token_hex(16)
     key = (user, getattr(service, "_library_generation", 0), str(getattr(service, "library", "")),
-           configured_max_files(max_files))
+           configured_max_files(max_files), recovery_id)
     def verify_selection():
         if key[1:3] != (getattr(service, "_library_generation", 0), str(getattr(service, "library", ""))):
             raise ValueError("The library configuration changed. Run Library Doctor again.")
@@ -554,8 +562,10 @@ def _library_doctor_scan(service, args, user, *, deadline=None):
                 completed = (old_future.result()[1] if old_future.exception() is None else started)
                 if old_key[1] != key[1] or now - completed > DOCTOR_CHAT_RECOVERY_SECONDS:
                     del records[old_key]
-        previous = records.get(key)
-        if previous is not None:
+        if requested_recovery:
+            previous = records.get(key)
+            if previous is None:
+                raise ValueError("That Library Doctor recovery ID is unavailable. Run a new scan.")
             future = previous[0]
             if not future.done():
                 raise ValueError("A Library Doctor chat scan is still running. Try again later.")
@@ -592,13 +602,14 @@ def _library_doctor_scan(service, args, user, *, deadline=None):
     try:
         rep, _completed_at = future.result(timeout=wait)
     except TimeoutError:
-        if future.done() and future.exception() is not None:
-            # An actual storage TimeoutError is a completed failure.
-            with _doctor_chat_recovery_lock:
-                if records.get(key, (None,))[0] is future:
-                    del records[key]
-            raise
-        raise ValueError("Library Doctor scan timed out. Try again later to retrieve the result.") from None
+        if not future.done():
+            raise _DoctorScanTimeout(recovery_id) from None
+        # Completion raced the wait deadline. Retrieve the real result or
+        # worker exception, not an artificial caller-side timeout.
+        with _doctor_chat_recovery_lock:
+            if records.get(key, (None,))[0] is future:
+                del records[key]
+        rep, _completed_at = future.result()
     except Exception:
         with _doctor_chat_recovery_lock:
             if records.get(key, (None,))[0] is future:
@@ -624,13 +635,18 @@ def _doctor_chat_report(rep):
         "partial": rep.get("partial"),
         "files_checked": rep.get("files_checked"),
         "files_skipped": rep.get("files_skipped"),
-        "roots": rep.get("roots"),
         "health_score": rep.get("health_score"),
         "total_files": rep.get("total_files"),
         "max_files": rep.get("max_files"),
         "truncated": rep.get("truncated"),
         "duplicate_detection_complete": complete,
         "summary": summary,
+        "root_count": len(rep.get("roots") or []),
+        "roots_omitted": max(0, len(rep.get("roots") or []) - 5),
+        "roots": [{**{k: row.get(k) for k in ("ok", "partial", "files_checked")},
+                   "path": str(row.get("path") or "")[:180],
+                   "error": str(row.get("error") or "")[:120]}
+                  for row in (rep.get("roots") or [])[:5]],
         "duplicate_groups": None if not complete else (rep.get("duplicate_groups") or [])[:15],
         "broken_cues": (rep.get("broken_cues") or [])[:15],
     }
@@ -943,7 +959,9 @@ def tools() -> list[dict]:
               {"slug": {"type": "string", "minLength": 1, "maxLength": 64}, "query": _STR, "platform": _OPT},
               ("slug", "query")),
         _tool("library_doctor_scan", "Run a read-only Library Doctor scan (0-100 health score, broken .cue sets, empty files, duplicates, CHD/RVZ savings).", _library_doctor_scan,
-              {"max_files": {"type": "integer", "minimum": 100, "maximum": 500000}}),
+              {"max_files": {"type": "integer", "minimum": 100, "maximum": 500000},
+               "scan_id": {"type": "string", "minLength": 32, "maxLength": 32,
+                               "description": "Only to retrieve a previously timed-out scan; repeat its original max_files."}}),
         _tool("revision_upgrades_scan", "Identify non-retail candidates in the cached library; replacement availability is not checked.", _revision_upgrades_scan),
         _tool("audit_status", "Check the current or last Library Audit progress and results (verified, bad, unknown, unavailable, shared tracks, duplicates).", _audit_status),
         _tool("start_library_audit", "Start a Library Audit for one platform slug (set deep_chd=true to deep-verify CD/GD-ROM CHDs via chdman). User confirms first.", _start_library_audit,
@@ -1069,6 +1087,8 @@ def execute(service, tool: dict, args: dict, user: str, *, deadline=None) -> tup
         result = (tool["run"](service, args, user, deadline=deadline)
                   if tool["name"] == "library_doctor_scan" else tool["run"](service, args, user))
         return True, _bounded(result)
+    except _DoctorScanTimeout as err:
+        return False, _bounded({"error": str(err), "scan_id": err.recovery_id})
     except ValueError as err:
         return False, _bounded({"error": str(err)[:300]})
     except Exception as err:  # noqa: BLE001 - the model gets a plain failure, the log the detail

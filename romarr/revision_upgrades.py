@@ -260,7 +260,8 @@ def find_cached_game_upgrades(service, game_id: str) -> dict:
         result = service.search(owned.base_title, platform.slug)
     except Exception:  # noqa: BLE001 - search failure is not a negative result
         return {"ok": False, "error": "The release search could not be completed."}
-    if not isinstance(result, dict) or result.get("error") or result.get("platform") != platform.slug:
+    if (not isinstance(result, dict) or result.get("error") or
+            result.get("source_search_available") is False or result.get("platform") != platform.slug):
         return {"ok": False, "error": "The release search could not be completed."}
     candidates = []
     for row in result.get("top") or []:
@@ -277,4 +278,5 @@ def find_cached_game_upgrades(service, game_id: str) -> dict:
             "platform": platform.slug, "candidates": candidates,
             "results_examined": len(result.get("top") or []),
             "results_found": result.get("found", 0),
+            "source_search_incomplete": bool(result.get("source_search_incomplete")),
             "payload_verified": False, "exhaustive": False}
