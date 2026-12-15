@@ -196,3 +196,21 @@ def test_obsolete_refresh_cannot_publish_counts_or_scan_status():
     assert service._count_split == unknown
     assert service._library_scan == service._library_reasons == {}
     assert service._library_cache[0] is None
+
+
+def test_failed_refresh_keeps_completed_catalogue_counts():
+    server = Server()
+    service = make_service(server)
+    service._library_cache = ([Game(id="old", name="Old", platform="snes")], time.monotonic(), "")
+    service._library_partial = False
+    service._count_cache = (100, 1)
+    original_split = {"total": 100, "on_disk": 100, "catalogued": 0}
+    service._count_split = dict(original_split)
+    def stream(limit):
+        yield Game(id="new", name="New", platform="snes")
+        raise OSError("fixture")
+    server.iter_games = stream
+    run(service, 1)
+    assert service._count_cache == (100, 1)
+    assert service._count_split == original_split
+    assert service._library_cache[0][0].id == "old"

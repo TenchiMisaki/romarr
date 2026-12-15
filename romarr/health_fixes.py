@@ -499,7 +499,7 @@ class HealthFixRequests:
                 return dict(result)
             issued_until = self._issued.pop(request_id, None)
             if issued_until is None:
-                return refusal("This Health repair request expired. Check again before starting a new action.")
+                return refusal("This Health repair request expired. Check again before starting a new action.", request_expired=True)
             self._attempts[request_id] = (identity, None, 0)
         try:
             result = operation(service, fix_id, confirm=confirm)

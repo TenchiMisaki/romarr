@@ -592,3 +592,31 @@ def test_chat_doctor_partial_duplicates_are_not_zero():
     assert report["summary"]["duplicate_groups"] is None
     assert report["summary"]["duplicate_reclaimable_bytes"] is None
     assert report["duplicate_groups"] is None
+
+
+def test_timed_out_chat_doctor_results_survive_other_scan(service, monkeypatch):
+    from romarr import library_doctor
+    slot = threading.BoundedSemaphore(1)
+    monkeypatch.setattr(chat_agent, "_doctor_chat_slot", slot)
+    monkeypatch.setattr(chat_agent, "DOCTOR_CHAT_WAIT_SECONDS", 0.01)
+    release = threading.Event()
+    calls = []
+    def scan(_, *, max_files=None):
+        calls.append(max_files)
+        if max_files == 100:
+            assert release.wait(5)
+        return {"ok": True, "max_files": max_files, "duplicate_detection_complete": True}
+    monkeypatch.setattr(library_doctor, "scan_configured_libraries", scan)
+    tool = next(t for t in chat_agent.tools() if t["name"] == "library_doctor_scan")
+    user = chat_agent.user_key("owner")
+    try:
+        ok, _ = chat_agent.execute(service, tool, {"max_files": 100}, user)
+        assert not ok
+    finally:
+        release.set()
+        assert slot.acquire(timeout=2)
+        slot.release()
+    assert chat_agent.execute(service, tool, {"max_files": 200}, user)[0]
+    ok, result = chat_agent.execute(service, tool, {"max_files": 100}, user)
+    assert ok and '"max_files": 100' in result
+    assert calls == [100, 200]

@@ -1578,7 +1578,7 @@ class ROMarr:
                     if generation != getattr(self, "_library_generation", 0):
                         return False
                     self._library_scan = dict(scan)
-                    if split is not None:
+                    if split is not None and (self._library_cache[0] is None or getattr(self, "_library_partial", True)):
                         self._count_split = split
                     return True
 
@@ -1774,7 +1774,7 @@ class ROMarr:
                 if current:
                     self._library_reasons = reasons
                     self._library_scan = dict(scan)
-                    if shelf or ok:
+                    if (shelf or ok) and (ok or self._library_cache[0] is None or getattr(self, "_library_partial", True)):
                         if total_unknown:
                             total = None
                         self._count_cache = (total, time.monotonic())

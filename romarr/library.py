@@ -1603,8 +1603,8 @@ def staging_is_active(observation) -> bool:
 
 def only_releasing_files(folder: Path) -> bool:
     """Whether `folder` holds something, and all of it is files the
-    filesystem is still releasing. An empty folder does not count: that is an
-    interrupted import, not a finished one."""
+    filesystem is still releasing. An empty folder is ambiguous: setup may
+    have stopped before writing files, or final directory removal failed."""
     try:
         return bool(_releasing_files(folder))
     except OSError:
@@ -1648,7 +1648,11 @@ def _remove_empty_release_stage(handle):
 
 
 def remove_released_staging(folder: Path, *, expected=None) -> bool:
-    """Claim one inactive stage; never hold the registry lock during filesystem I/O."""
+    """Claim one inactive stage; delete only with native exclusive handles.
+
+    POSIX residue is reported, not automatically removed. Never hold the
+    registry lock during filesystem I/O.
+    """
     try:
         observation = Path(folder).lstat()
     except OSError:

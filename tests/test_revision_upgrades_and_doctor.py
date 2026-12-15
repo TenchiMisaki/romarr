@@ -528,3 +528,46 @@ def test_candidate_resolution_failure_marks_scan_partial(tmp_path, monkeypatch):
     assert result["files_checked"] == 1 and result["partial"]
     assert not result["duplicate_detection_complete"]
     assert result["coverage_errors"] == [{"path": str(candidate), "reason": "PermissionError"}]
+
+
+def test_doctor_zero_remaining_budget_distinguishes_empty_root(tmp_path):
+    from types import SimpleNamespace
+    from romarr.library_doctor import scan_configured_libraries
+    first, second = tmp_path / "first", tmp_path / "second"
+    first.mkdir()
+    second.mkdir()
+    (first / "game.gba").write_bytes(b"a")
+    service = SimpleNamespace(library=first, game_libraries=[({"path": r}, None) for r in (first, second)],
+                              library_root=lambda cfg: cfg["path"])
+    report = scan_configured_libraries(service, max_files=1)
+    assert report["files_checked"] == 1 and not report["truncated"]
+    assert report["duplicate_detection_complete"] and not report["partial"]
+    (second / "game.gba").write_bytes(b"b")
+    assert scan_configured_libraries(service, max_files=1)["truncated"]
+
+
+def test_doctor_track_budget_is_shared_across_roots(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from romarr import library_doctor
+    roots = [tmp_path / "one", tmp_path / "two"]
+    for root in roots:
+        root.mkdir()
+        (root / "list.m3u").write_text("a.bin\nb.bin\n")
+    monkeypatch.setattr(library_doctor, "MAX_TRACK_REFERENCES", 3)
+    service = SimpleNamespace(library=roots[0], game_libraries=[({"path": r}, None) for r in roots],
+                              library_root=lambda cfg: cfg["path"])
+    report = library_doctor.scan_configured_libraries(service)
+    assert report["partial"] and not report["duplicate_detection_complete"]
+    assert any(e["reason"] == "OverflowError" for e in report["coverage_errors"])
+
+
+def test_revision_identity_strips_supported_platform_extensions():
+    from romarr.revision_upgrades import _revision_identity
+    for extension in (".gg", ".pce", ".ws", ".wsc", ".ngp", ".a26", ".32x", ".pbp", ".wbfs", ".adf", ".d64"):
+        assert _revision_identity("Game (USA) (Rev 1)" + extension) == _revision_identity("Game (USA) (Rev 2).zip")
+    assert _revision_identity("Game (Europe).gg") != _revision_identity("Game (USA).zip")
+
+
+def test_failed_doctor_report_marks_duplicate_coverage_incomplete(tmp_path):
+    report = scan_library_health(tmp_path / "missing")
+    assert report["ok"] is False and report["duplicate_detection_complete"] is False

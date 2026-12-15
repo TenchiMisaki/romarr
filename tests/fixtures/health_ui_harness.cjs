@@ -15,7 +15,7 @@ const base = {status:'ok',summary:'Everything ROMarr can check looks healthy.',
 const finding = (over={})=>({id:'x',severity:'error',title:'T',explanation:'E',fix:'F',detail:'',fixes:[],...over});
 const action = (id,destructive=false)=>({id,label:id,destructive,confirm:'Sure?'});
 const deferred=()=>{let resolve;const promise=new Promise(r=>resolve=r);return {promise,resolve};};
-function fixture({reports=[base],doctor,revision,repair,attempt,confirm=true,translate={},shortDeadline=false,clock=false}={}) {
+function fixture({reports=[base],doctor,revision,repair,attempt,confirm=true,translate={},language="en",shortDeadline=false,clock=false}={}) {
   const nodes=new Map(),buttons=new Map(),calls=[],deadlines=[];
   const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
   function node(id) {
@@ -77,7 +77,7 @@ function fixture({reports=[base],doctor,revision,repair,attempt,confirm=true,tra
   };
   let mode='simple',clockOffset=0,interval=null;
   class TestDate extends Date { static now(){return Date.now()+clockOffset;} }
-  const ctx={crypto:require('node:crypto').webcrypto,ROMTHEME:{uiMode:()=>mode,setUiMode:value=>{mode=value;}},RENDER:{},activePage:'health',pageVersion:1,$:sel=>nodes.get(sel)||null,
+  const ctx={I18N:{language},crypto:require('node:crypto').webcrypto,ROMTHEME:{uiMode:()=>mode,setUiMode:value=>{mode=value;}},RENDER:{},activePage:'health',pageVersion:1,$:sel=>nodes.get(sel)||null,
     document:{querySelectorAll:()=>[...buttons.values()]},window:{confirm:message=>typeof confirm==='function'?confirm(message):confirm},
     j,fetch,esc,setTimeout:(fn,ms)=>{deadlines.push(ms);return setTimeout(fn,shortDeadline&&ms>=30000?5:ms);},clearTimeout,AbortController,fmtDateTime:s=>s,t:k=>translate[k]||k,fmt:n=>Number(n||0).toLocaleString('en-US'),fmtBytes:n=>n+' B'};
   if(clock){ctx.Date=TestDate;ctx.window.setInterval=fn=>{interval=fn;return 1;};ctx.window.clearInterval=()=>{interval=null;};}
@@ -279,12 +279,20 @@ async function main(){
   await test('backup age includes report probe time',async()=>{
     const f=fixture({reports:[{...base,generated_at:'2026-12-14T21:30:20Z',backup:{exists:true,age_seconds:55,observed_at:'2026-12-14T21:30:00Z'}}]});
     await f.render();assert.equal(f.get('health-backup-age').textContent,'1 min ago');
+    const french=fixture({language:'fr',reports:[{...base,backup:{exists:true,age_seconds:120}}]});
+    await french.render();
+    assert.equal(french.get('health-backup-age').textContent,new Intl.RelativeTimeFormat('fr',{style:'short',numeric:'always'}).format(-2,'minute'));
   });
   await test('Doctor distinguishes file cap from access problems',async()=>{
     const f=fixture({doctor:{ok:true,total_files:2,files_checked:2,health_score:100,summary:{},partial:true,truncated:true,roots:[{path:'/missing',ok:false,error:'PermissionError'}]}});
     await f.render();await f.click('run-library-doctor');const html=f.get('doctor-out').innerHTML;
     assert(html.includes('Increase the scan limit (ROMARR_DOCTOR_MAX_FILES) to check more files.'));
     assert(html.includes('Some files or folders could not be checked.'));
+    const failed=fixture({doctor:{ok:false,httpStatus:409,error:'No root could be scanned',coverage_errors:[{path:'/fixture',reason:'PermissionError'}]}});
+    await failed.render();await failed.click('run-library-doctor');
+    assert(failed.get('doctor-out').innerHTML.includes('Scan Issues'));
+    assert(failed.get('doctor-out').innerHTML.includes('PermissionError'));
+    assert(!failed.get('doctor-out').innerHTML.includes('Health Score'));
   });
   await test('uncertain repair reuses attempt ID after a fresh report',async()=>{
     const issue={...base,findings:[finding({fixes:[action('retry-task:FailedDownloads')]})]};
@@ -297,11 +305,14 @@ async function main(){
     assert.equal(ids.length,3);assert.equal(ids[0],ids[1]);assert.notEqual(ids[1],ids[2]);
     assert.equal(f.calls.filter(c=>c.url.endsWith("/health/attempt")).length,2);
     let n=0;
-    const expired=fixture({clock:true,reports:[issue,issue],repair:()=>++n===1?{}:{ok:false,message:'Expired request'}});
+    const expired=fixture({clock:true,reports:[issue,issue],repair:()=>++n===1?{}:n===2?{ok:false,message:'Expired request',request_expired:true}:{ok:false,message:'Refused'}});
     await expired.render();await expired.buttons.get('findings:retry-task:FailedDownloads').onclick();
     expired.tick(3601000);
     await expired.click('health-recheck');await expired.buttons.get('findings:retry-task:FailedDownloads').onclick();
+    assert(expired.buttons.get('findings:retry-task:FailedDownloads').disabled);
     await expired.buttons.get('findings:retry-task:FailedDownloads').onclick();
+    assert.equal(n,2);
+    await expired.click('health-recheck');await expired.buttons.get('findings:retry-task:FailedDownloads').onclick();
     const replay=expired.calls.filter(c=>c.url.endsWith('/health/fix')).map(c=>c.body.request_id);
     assert.equal(replay[0],replay[1]);assert.notEqual(replay[1],replay[2]);
     assert.equal(expired.calls.filter(c=>c.url.endsWith('/health/attempt')).length,2);
@@ -415,6 +426,10 @@ async function main(){
     assert(partial.get('upgrades-out').innerHTML.includes('Some library data is missing.'));
     assert(partial.get('upgrades-out').innerHTML.includes('Library data is out of date.'));
     assert(partial.get('upgrades-out').innerHTML.includes('2 games have no filename'));
+    const replaced=fixture({revision:{scanned:0,upgradeable_count:0,opportunities:[],partial:true,snapshot_replaced:true,catalogue_partial:false}});
+    await replaced.render();await replaced.click('run-rev-upgrades');
+    assert(replaced.get('upgrades-out').innerHTML.includes('The library changed during this scan.'));
+    assert(!replaced.get('upgrades-out').innerHTML.includes('Some library data is missing.'));
     {
     }
   });
@@ -613,6 +628,12 @@ async function main(){
     held.resolve({ok:true,message:'Saved',backup_saved_at:saved});await pending;
     assert.equal(f.get('health-backup-age').textContent,'10 min ago');
     assert.equal(f.get('health-backup-row-age').textContent,'10 min ago');
+    const older=deferred(),now=Date.now()/1000;
+    const fresh=fixture({clock:true,reports:[base,{...base,backup:{exists:true,age_seconds:120,saved_at:now-120,observed_at:new Date(now*1000).toISOString()},generated_at:new Date(now*1000).toISOString()}],repair:older.promise});
+    await fresh.render();const replay=fresh.buttons.get('header:create-backup').onclick();
+    fresh.ctx.pageVersion=2;await fresh.render();
+    older.resolve({ok:true,message:'Saved',backup_saved_at:now-600,backup_age_seconds:600});await replay;
+    assert.equal(fresh.get('health-backup-age').textContent,'2 min ago');
   });
   await test('partial duplicate counts are scoped to scanned folders',async()=>{
     for(const [complete,count,label,value] of [[false,0,'Duplicate Groups','Unavailable'],[false,1,'Duplicate Groups','Unavailable'],[true,1,'Duplicate Groups','1']]){

@@ -14924,8 +14924,16 @@ RENDER.health=async()=>{
     if(Object.prototype.hasOwnProperty.call(fixed,id))return named(...fixed[id]);
     return view(title,{error:'Action Required',warning:'Warning',info:'Information'}[f.severity]);
   };
-  const age=s=>!Number.isFinite(s)||s<0?t('Unknown'):s<60?t('Just now'):s<3600?Math.round(s/60)+' min ago'
-    :s<172800?Math.round(s/3600)+' h ago':Math.round(s/86400)+' days ago';
+  const age=s=>{
+    if(!Number.isFinite(s)||s<0)return t('Unknown');
+    if(s<60)return t('Just now');
+    const [amount,unit,suffix]=s<3600?[Math.round(s/60),'minute',' min ago']
+      :s<172800?[Math.round(s/3600),'hour',' h ago']:[Math.round(s/86400),'day',' days ago'];
+    const language=I18N.language||'en';
+    if(language==='en')return amount+suffix;
+    try{return new Intl.RelativeTimeFormat(language,{style:'short',numeric:'always'}).format(-amount,unit);}
+    catch(_){return amount+suffix;}
+  };
   // The Health page shares Update's visual vocabulary, without changing other pages.
   const technical=detail=>typeof detail==='string'&&detail.trim()?'<details class="health-technical"><summary>'+esc(t('Technical Details'))+'</summary><p class="help"><code>'+esc(detail.trim().slice(0,4000))+'</code></p></details>':'';
   const feedbackDetails=(state,text,detail='')=>{
@@ -14968,9 +14976,9 @@ RENDER.health=async()=>{
       const body=await response.json().catch(error=>{if(controller.signal.aborted)throw error;return null;});
       // The operation may have begun before its handler failed. Preserve the
       // server-issued attempt ID even when that outcome arrives as HTTP 409.
-      if(body?.unknown_outcome===true&&options?.method==='POST')
+      if((body?.unknown_outcome===true||body?.request_expired===true)&&options?.method==='POST')
         return {body:null,detail:explain(body,response.status),unknown:true,terminalUnknown:true};
-      if(!response.ok)return {body:null,detail:explain(body,response.status),backupHint:body?.needs_backup===true?explain(body):'',busy:body?.busy===true,definitive:response.status===409&&body?.ok===false&&!body?.busy,unknown:options?.method==='POST'&&response.status>=500};
+      if(!response.ok)return {body:url==='/api/v1/doctor/scan'&&body&&typeof body==='object'?body:null,detail:explain(body,response.status),backupHint:body?.needs_backup===true?explain(body):'',busy:body?.busy===true,definitive:response.status===409&&body?.ok===false&&!body?.busy,unknown:options?.method==='POST'&&response.status>=500};
       if(!body||typeof body!=='object'||Array.isArray(body))return {body:null,detail:t('Invalid server response.'),unknown:options?.method==='POST'};
       return {body,detail:'',definitive:typeof body.ok==='boolean'};
     }catch(_){return {body:null,unknown:options?.method==='POST',detail:t(controller.signal.aborted?(options?.method==='POST'?'The action timed out. Its outcome is unknown. Check again before retrying.':'The request timed out. Try again.'):'The server could not be reached.')};}
@@ -15091,14 +15099,14 @@ RENDER.health=async()=>{
   const recheck=$('#health-recheck'),actionResult=$('#health-action-result'),inlineBackupResult=$('#health-inline-backup-result');
   // A route change must not make an outstanding repair available a second time.
   const newLane=()=>({pending:null,needsReport:false,serverPending:false,generation:0,feedbackTarget:null,lastResult:null});
-  const repairState=RENDER._healthRepairState||(RENDER._healthRepairState={ordinary:newLane(),backup:newLane(),lastBackup:null,lastBackupGeneration:0,attempts:new Map(),terminalAttempts:new Set()});
+  const repairState=RENDER._healthRepairState||(RENDER._healthRepairState={ordinary:newLane(),backup:newLane(),lastBackup:null,lastBackupServer:null,lastBackupGeneration:0,attempts:new Map(),terminalAttempts:new Set()});
   const {ordinary,backup}=repairState;
   const laneFor=btn=>btn.dataset.fix==='create-backup'?backup:ordinary;
   const fixBusy=()=>Boolean(ordinary.pending||backup.pending);
   let reportBusy=false,supportBusy=false,refreshQueued=false;
   const blocked=lane=>reportBusy||Boolean(lane.pending)||lane.needsReport||lane.serverPending||(lane===ordinary&&refreshQueued);
   const laneFeedback=lane=>lane===ordinary?actionResult:lane.feedbackTarget==='health-backup-result'?$('#health-backup-result'):inlineBackupResult;
-  let backupTimestamp=null,backupAgeTimer=null;
+  let backupTimestamp=null,backupServerTimestamp=null,backupAgeTimer=null;
   const updateBackupAge=()=>{
     if(!current()){
       if(backupAgeTimer!==null)window.clearInterval(backupAgeTimer);
@@ -15107,6 +15115,13 @@ RENDER.health=async()=>{
     if(backupTimestamp===null)return;
     for(const id of ['#health-backup-age','#health-backup-row-age']){
       const node=$(id);if(node)node.textContent=age(Math.max(0,(Date.now()-backupTimestamp)/1000));
+    }
+  };
+  const applyBackupResult=()=>{
+    const saved=repairState.lastBackupServer;
+    if(repairState.lastBackup===null||!Number.isFinite(saved))return;
+    if(backupServerTimestamp===null||saved>backupServerTimestamp){
+      backupServerTimestamp=saved;backupTimestamp=repairState.lastBackup;updateBackupAge();
     }
   };
   if(typeof window.setInterval==='function')backupAgeTimer=window.setInterval(updateBackupAge,30000);
@@ -15214,6 +15229,7 @@ RENDER.health=async()=>{
       if(ok&&lane===backup){
         const ageSeconds=res.backup_age_seconds;
         repairState.lastBackup=Number.isFinite(ageSeconds)&&ageSeconds>=0?Date.now()-ageSeconds*1000:null;
+        repairState.lastBackupServer=Number.isFinite(res.backup_saved_at)?res.backup_saved_at:null;
         repairState.lastBackupGeneration=lane.generation;
       }
       if(!current())return;
@@ -15228,7 +15244,7 @@ RENDER.health=async()=>{
         // A successful create-backup response means the server wrote a snapshot.
         // Do not re-run the expensive health report just to update its age.
         if(repairState.lastBackup!==null){
-          backupTimestamp=Math.max(backupTimestamp??0,repairState.lastBackup);updateBackupAge();
+          applyBackupResult();
         }
       }else if(ok){
         // Preserve feedback if the successful repair removes its finding.
@@ -15258,14 +15274,22 @@ RENDER.health=async()=>{
       reportFeedback.innerHTML=feedbackDetails('failed','Health Check Failed',detail||t('Invalid health report.'));
       findings.innerHTML='';
       findings.hidden=true;
-      backupTimestamp=null;
+      backupTimestamp=null;backupServerTimestamp=null;
       $('#health-backup-row-age').textContent=t('Unknown');
     }else{
       const b=r.backup||{};
-      const newerBackup=repairState.lastBackup!==null&&repairState.lastBackupGeneration>backupGeneration;
       const observed=Date.parse(b.observed_at),generated=Date.parse(r.generated_at);
       const probeDelay=Number.isFinite(observed)&&Number.isFinite(generated)?Math.max(0,generated-observed):0;
-      backupTimestamp=newerBackup?repairState.lastBackup:b.exists===true&&Number.isFinite(b.age_seconds)&&b.age_seconds>=0?receivedAt-b.age_seconds*1000-probeDelay:null;
+      const reportHasBackup=b.exists===true&&Number.isFinite(b.age_seconds)&&b.age_seconds>=0;
+      // Both the response timestamp and this observation use the server clock.
+      // A later delivery of an older replay cannot supersede a newer backup.
+      backupServerTimestamp=Number.isFinite(b.saved_at)?b.saved_at:Number.isFinite(observed)?
+        observed/1000-(reportHasBackup?b.age_seconds:0):null;
+      const newerBackup=repairState.lastBackup!==null&&Number.isFinite(repairState.lastBackupServer)&&
+        (backupServerTimestamp!==null?repairState.lastBackupServer>backupServerTimestamp:
+          repairState.lastBackupGeneration>backupGeneration);
+      if(newerBackup)backupServerTimestamp=repairState.lastBackupServer;
+      backupTimestamp=newerBackup?repairState.lastBackup:reportHasBackup?receivedAt-b.age_seconds*1000-probeDelay:null;
       const backupAgeText=backupTimestamp!==null?age(Math.max(0,(Date.now()-backupTimestamp)/1000)):b.exists===false?t('None yet'):t('Unknown');
       $('#health-backup-row-age').textContent=backupAgeText;
       // A fresh report is required before repeating a repair with an unknown outcome.
@@ -15304,6 +15328,18 @@ RENDER.health=async()=>{
       recheck.focus?.();
   };
   recheck.onclick=()=>{if(!fixBusy()) return refreshReport();};
+  const coverageLabel=reason=>{
+      const raw=String(reason||'');
+      if(raw.startsWith('Library path does not exist:'))return t('Library Path Unavailable');
+      const labels={PermissionError:'Access Denied',FileNotFoundError:'Path Not Found',
+        NotADirectoryError:'Folder Unavailable',IsADirectoryError:'Expected a File',
+        TimeoutError:'Access Timed Out',OverflowError:'Scan Limit Reached','File limit reached':'Scan Limit Reached'};
+      return t(Object.prototype.hasOwnProperty.call(labels,raw)?labels[raw]:'Path Not Checked');
+    };
+  const scanIssues=(errors,open=false)=>{
+    const rows=(Array.isArray(errors)?errors:[]).filter(r=>r&&typeof r==='object');
+    return rows.length?`<details class="health-coverage-errors"${open?' open':''}><summary>${esc(t('Scan Issues'))} (${esc(fmt(rows.length))} shown)</summary><ul>${rows.slice(0,200).map(r=>`<li><code>${esc(r.path)}</code> — ${esc(coverageLabel(r.reason))}${r.reason?` <code>${esc(r.reason)}</code>`:''}</li>`).join('')}</ul></details>`:'';
+  };
   const docBtn=$('#run-library-doctor');
   docBtn.onclick=async()=>{
     if(docBtn.disabled||!current())return;
@@ -15315,6 +15351,7 @@ RENDER.health=async()=>{
     if(d?.ok!==true){
       paint(out,'failed','Library Scan Failed',detail||explain(d));
       const failedRoots=(Array.isArray(d?.roots)?d.roots:[]).filter(r=>r&&!r.ok);
+      out.innerHTML+=scanIssues(d?.coverage_errors,true);
       if(failedRoots.length)out.innerHTML+=`<details class="doctor-detail" open><summary>${esc(t('Library Folders'))} (${esc(fmt(failedRoots.length))})</summary><ul>${failedRoots.map(r=>`<li><code>${esc(r.path)}</code> — ${esc(r.error||t('Path Not Checked'))}</li>`).join('')}</ul></details>`;
       return;
     }
@@ -15348,14 +15385,6 @@ RENDER.health=async()=>{
     const inaccessible=Boolean(d.files_skipped||d.directory_errors||(d.coverage_errors||[]).some(e=>e.reason!=='File limit reached')||(d.roots||[]).some(r=>!r.ok&&r.error!=='File limit reached'));
     const coverage=partial&&(!d.truncated||inaccessible)?'<p class="help warn">Some files or folders could not be checked. The score is partial.</p>':'';
     const detailRow=(name,sub,value)=>`<li><div class="health-detail-info"><b>${esc(name)}</b><span>${esc(sub)}</span></div><b class="health-detail-value">${esc(value)}</b></li>`;
-    const coverageLabel=reason=>{
-      const raw=String(reason||'');
-      if(raw.startsWith('Library path does not exist:'))return t('Library Path Unavailable');
-      const labels={PermissionError:'Access Denied',FileNotFoundError:'Path Not Found',
-        NotADirectoryError:'Folder Unavailable',IsADirectoryError:'Expected a File',
-        TimeoutError:'Access Timed Out','File limit reached':'Scan Limit Reached'};
-      return t(Object.prototype.hasOwnProperty.call(labels,raw)?labels[raw]:'Path Not Checked');
-    };
     const roots=(d.roots||[]).map(r=>detailRow(r.path,r.ok?t(r.partial?'Partially Checked':'Files checked'):coverageLabel(r.error),r.ok?fmt(r.files_checked):'—')).join('');
     // Keep the original reason available even if the response only reported it on a root.
     const coverageErrors=[...(d.coverage_errors||[])];
@@ -15381,7 +15410,7 @@ RENDER.health=async()=>{
     const detailList=(label,items,format,extraClass="")=>items?.length?`<details${extraClass?' class="'+esc(extraClass)+'"':''}><summary>${esc(label)} (${esc(fmt(items.length))} shown)</summary><ul>${items.slice(0,200).map(item=>`<li>${format(item)}</li>`).join('')}</ul></details>`:'';
     const brokenDetails=detailList(t('Disc Set Issues'),d.broken_cues,r=>`<code>${esc(r.cue)}</code> — ${esc(t('Missing track files:'))} ${esc((r.missing_tracks||[]).join(', '))}`);
     const emptyDetails=detailList(t('Empty Files'),d.empty_files,r=>`<code>${esc(r)}</code>`);
-    const scanDetails=detailList(t('Scan Issues'),coverageErrors,r=>`<code>${esc(r.path)}</code> — ${esc(coverageLabel(r.reason))}${r.reason?` <code>${esc(r.reason)}</code>`:''}`,'health-coverage-errors');
+    const scanDetails=scanIssues(coverageErrors);
     out.innerHTML=`${truncBanner}${coverage}${emptyNotice}<div class="status-metrics doctor-summary">
       ${scoreMetric}
       ${metric('Files Checked',fmt(checked))}
@@ -15417,7 +15446,7 @@ RENDER.health=async()=>{
         ||u.opportunities.some(o=>!o||typeof o.title!=='string')){
       paint(out,'failed','Revision Scan Failed',detail||explain(u)||t('Invalid revision scan response.'));return;
     }
-    const cacheNotice=(u.partial||u.stale)?`<p class="help warn">${u.partial?'Some library data is missing.':''} ${u.stale?'Library data is out of date.':''} ${u.unclassified_count?esc(fmt(u.unclassified_count))+' games have no filename.':''}</p>`:'';
+    const cacheNotice=(u.partial||u.stale)?`<p class="help warn">${(u.catalogue_partial??(u.partial&&!u.snapshot_replaced))?esc(t('Some library data is missing.')):''} ${u.snapshot_replaced?esc(t('The library changed during this scan. Check again for current results.')):''} ${u.stale?esc(t('Library data is out of date.')):''} ${u.unclassified_count?esc(fmt(u.unclassified_count))+' games have no filename.':''}</p>`:'';
     if(!u.scanned){
       out.innerHTML=cacheNotice+'<p class="help">'+esc(t('No games were available to scan.'))+'</p>';return;
     }
@@ -15447,7 +15476,7 @@ RENDER.health=async()=>{
         syncControls();
       }
       if(lane===backup&&res?.ok===true&&repairState.lastBackup!==null){
-        backupTimestamp=Math.max(backupTimestamp??0,repairState.lastBackup);updateBackupAge();
+        applyBackupResult();
       }
     });
   }

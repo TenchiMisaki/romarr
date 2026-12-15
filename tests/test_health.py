@@ -1504,7 +1504,8 @@ def test_expired_health_repair_id_cannot_start_another_sweep(service, monkeypatc
     assert requests.run(service, "retry-task:FailedDownloads", request_id=request_id, operation=sweep)["ok"]
     clock[0] += 2
     monotonic[0] += 2
-    assert not requests.run(service, "retry-task:FailedDownloads", request_id=request_id, operation=sweep)["ok"]
+    expired = requests.run(service, "retry-task:FailedDownloads", request_id=request_id, operation=sweep)
+    assert not expired["ok"] and expired["request_expired"]
     assert len(calls) == 1
     new_id = requests.issue()["request_id"]
     assert requests.run(service, "retry-task:FailedDownloads", request_id=new_id, operation=sweep)["ok"]
@@ -1608,3 +1609,29 @@ def test_health_audit_deduplicates_each_report_outcome_and_logs_uncertainty(serv
     assert len(lines) == 3
     assert lines[-1].levelno == logging.ERROR and "outcome unknown" in lines[-1].message
     assert "private fixture" not in lines[-1].message
+
+
+def test_missing_library_storage_retained_when_status_unavailable(service, monkeypatch):
+    path = service.library
+    monkeypatch.setattr(health, "_read_probe", lambda _: FileNotFoundError())
+    monkeypatch.setattr(health, "_write_probe", lambda _: FileNotFoundError())
+    monkeypatch.setattr(health, "_watched_paths", lambda _: {"library Fixture": path})
+    storage = health._storage_findings(service)
+    probes = {"storage": {"value": storage}, "libraries": {"timed_out": True}}
+    # Use the actual probe result contract.
+    assert any(f["id"] == "storage:missing:library-Fixture" for f in storage)
+    assert health._check_disk_and_permissions(service, probes) == storage
+    probes["libraries"] = {"value": [{"path": str(path), "path_exists": False}]}
+    assert not health._check_disk_and_permissions(service, probes)
+
+
+def test_indexer_probe_keeps_tested_identity_after_settings_change(service, monkeypatch):
+    service.store.settings["indexers"] = [{"id": "fixture", "name": "Before", "url": "http://example.test"}]
+    def test(_):
+        service.store.settings["indexers"] = [{"id": "fixture", "name": "After", "url": "http://other.test"}]
+        return {"ok": False, "message": "Connection refused"}
+    monkeypatch.setattr(service, "test_indexer", test)
+    result = health._indexer_probes(service)
+    assert result["fixture"]["tested_name"] == "Before"
+    findings = health._check_search_sources(service, {"indexers": {"value": result}})
+    assert any("Before" in f["title"] and "Before" in f["affected"] for f in findings)

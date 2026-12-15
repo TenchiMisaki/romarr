@@ -23,6 +23,8 @@ _DISC_TRACK_RE = re.compile(r"\((?:dis[ck]|track)\s*([0-9ivx]+)\)", re.IGNORECAS
 _PAREN_RE = re.compile(r"\(([^()]+)\)")
 
 DEFAULT_MAX_FILES = 100000
+MAX_TRACK_REFERENCES = 200000
+MAX_DESCRIPTOR_BYTES = 8 * 1024 * 1024
 
 _SAME_RELEASE_REGIONS = frozenset({
     "usa", "us", "u", "europe", "eu", "e", "japan", "jp", "j", "world", "w",
@@ -196,7 +198,8 @@ def _duplicate_estimates(duplicate_candidates, owned_tracks):
 
 
 def scan_library_health(root: Path, *, max_files: int | None = None,
-                        exclude_roots: tuple[Path, ...] = (), _duplicate_records=None) -> dict:
+                        exclude_roots: tuple[Path, ...] = (), _duplicate_records=None,
+                        _file_budget=None, _track_budget=None) -> dict:
     """Run a read-only Library Doctor health & storage audit on `root`."""
     base = Path(root)
     try:
@@ -205,16 +208,17 @@ def scan_library_health(root: Path, *, max_files: int | None = None,
         root_is_directory = False
     except OSError as exc:
         return {"ok": False, "error": f"Library path could not be accessed: {base}",
-                "health_score": 0, "partial": True, "directory_errors": 1,
+                "health_score": 0, "partial": True, "duplicate_detection_complete": False, "directory_errors": 1,
                 "coverage_errors": [{"path": str(base), "reason": type(exc).__name__}]}
     if not root_is_directory:
         return {
             "ok": False,
             "error": f"Library path does not exist: {base}",
-            "health_score": 0,
+            "health_score": 0, "partial": True, "duplicate_detection_complete": False,
         }
 
-    limit = configured_max_files(max_files)
+    limit = configured_max_files(max_files) if _file_budget is None else _file_budget
+    track_budget = [MAX_TRACK_REFERENCES] if _track_budget is None else _track_budget
     total_files = 0
     total_bytes = 0
     files_checked = 0
@@ -277,10 +281,17 @@ def scan_library_health(root: Path, *, max_files: int | None = None,
                 continue
             try:
                 descriptor = cur_dir / fname
-                if not stat.S_ISREG(descriptor.stat().st_mode):
+                descriptor_stat = descriptor.stat()
+                if not stat.S_ISREG(descriptor_stat.st_mode):
                     raise OSError("Not a regular disc descriptor")
+                if descriptor_stat.st_size > MAX_DESCRIPTOR_BYTES or track_budget[0] <= 0:
+                    raise OverflowError("Descriptor coverage limit reached")
                 refs = parser(descriptor, strict=True)
-            except (OSError, RuntimeError, ValueError) as exc:
+                if len(refs) > track_budget[0]:
+                    track_budget[0] = 0
+                    raise OverflowError("Descriptor coverage limit reached")
+                track_budget[0] -= len(refs)
+            except (OSError, RuntimeError, ValueError, OverflowError) as exc:
                 unreadable.add(fname)
                 duplicate_coverage_complete = False
                 coverage_error(cur_dir / fname, exc)
@@ -396,7 +407,7 @@ def scan_library_health(root: Path, *, max_files: int | None = None,
 
     if not root_enumerated and directory_errors:
         return {"ok": False, "error": f"Library path could not be listed: {base}",
-                "health_score": 0, "partial": True, "directory_errors": directory_errors,
+                "health_score": 0, "partial": True, "duplicate_detection_complete": False, "directory_errors": directory_errors,
                 "coverage_errors": coverage_errors}
 
     # A skipped or unvisited directory can contain a descriptor that owns
@@ -493,14 +504,15 @@ def scan_configured_libraries(service, *, max_files: int | None = None) -> dict:
     results = []
     attempted = []
     remaining = limit
+    track_budget = [MAX_TRACK_REFERENCES]
     for root in roots:
-        if remaining <= 0:
+        children = tuple(other for other in roots if root in other.parents)
+        report = scan_library_health(root, exclude_roots=children, _file_budget=remaining,
+                                     _duplicate_records=duplicate_records, _track_budget=track_budget)
+        if remaining == 0 and report.get("truncated") and not report.get("directory_errors"):
             summaries.append({"path": str(root), "ok": False, "partial": True,
                               "files_checked": 0, "error": "File limit reached"})
             continue
-        children = tuple(other for other in roots if root in other.parents)
-        report = scan_library_health(root, max_files=remaining, exclude_roots=children,
-                                     _duplicate_records=duplicate_records)
         remaining -= report.get("total_files", 0)
         summaries.append({"path": str(root), "ok": report["ok"],
                           "partial": report.get("partial", not report["ok"]),
@@ -516,7 +528,7 @@ def scan_configured_libraries(service, *, max_files: int | None = None) -> dict:
     ][:50]
     if not results:
         return {"ok": False, "error": "No configured library root could be scanned.",
-                "roots": summaries, "partial": True, "health_score": 0,
+                "roots": summaries, "partial": True, "health_score": 0, "duplicate_detection_complete": False,
                 "directory_errors": directory_errors, "coverage_errors": coverage_errors}
     duplicates_complete = len(results) == len(summaries) and all(
         report.get("duplicate_detection_complete", False) for _, report in results)
@@ -524,6 +536,7 @@ def scan_configured_libraries(service, *, max_files: int | None = None) -> dict:
         # A descriptor in a different configured root can reference this
         # root's tracks. Share ownership, not game grouping, across roots.
         owned = set().union(*(tracks for _, tracks, _ in duplicate_records))
+        # Retained references across every root share one bounded budget.
         records = {root: candidates for root, _, candidates in duplicate_records}
         for root, report in results:
             groups, count, reclaim = _duplicate_estimates(records[root], owned)

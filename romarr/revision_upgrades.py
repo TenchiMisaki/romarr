@@ -211,14 +211,17 @@ def scan_cached_library(service) -> dict:
     return {**result, "ok": True,
             "cache_state": "partial" if partial or unknown or changed else "stale" if stale else "current",
             "cache_age_seconds": age, "partial": partial or unknown > 0 or changed,
-            "stale": stale, "unclassified_count": unknown, "catalogue_count": len(games),
+            "stale": stale, "snapshot_replaced": changed, "catalogue_partial": partial,
+            "unclassified_count": unknown, "catalogue_count": len(games),
             "availability_checked": False}
 
 def _revision_identity(name: str) -> str:
     """Conservative like-for-like key; keep region, language, disc and variant tags."""
     title = re.split(r"[\\/]", str(name or ""))[-1].strip()
-    title = re.sub(r"\.(?:zip|7z|rar|iso|bin|img|chd|rvz|rom|sfc|smc|nes|gba|gbc|gb|z64|n64|v64|wad|nds|3ds|cia|xci|nsp|nsz|gdi|cue|md|gen|sms)$",
-                   "", title, flags=re.IGNORECASE)
+    from .platforms import all_extensions
+    stem, dot, extension = title.rpartition(".")
+    if dot and ("." + extension.casefold()) in (all_extensions() | {".zip", ".7z", ".rar", ".bin", ".img", ".rom"}):
+        title = stem
     for pattern in (re.compile(r"\[b\d*\]|\(bad\b[^)]*\)", re.IGNORECASE), _DEMO_RE, _PROTO_RE, _BETA_RE, _UNL_RE,
                     _REV_NUM_RE, _REV_ALPHA_RE, _VER_RE):
         title = pattern.sub("", title)

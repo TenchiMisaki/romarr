@@ -111,11 +111,13 @@ def _indexer_probes(service) -> dict:
     results = {}
     main = fixes.prowlarr_config(service)
     if main:
-        results["prowlarr"] = service.test_indexer(main)
-    for cfg in service.store.list_items("indexers"):
+        results["prowlarr"] = {**service.test_indexer(main), "tested_name": "Prowlarr", "affected": ""}
+    for position, cfg in enumerate(service.store.list_items("indexers"), 1):
+        cfg = dict(cfg)
         if cfg.get("enable", True) and cfg.get("url"):
             results[str(cfg.get("id") or cfg.get("name") or cfg.get("url"))] = (
-                service.test_indexer(cfg))
+                {**service.test_indexer(cfg), "tested_name": str(cfg.get("name") or cfg.get("type") or "An indexer"),
+                 "affected": _affected_label("indexers", position, cfg)})
     return results
 
 
@@ -372,9 +374,10 @@ def _check_search_sources(service, probes) -> list[dict]:
     for ident, result in results.items():
         if result.get("ok"):
             continue
-        cfg = next((c for c in context.get("configured", []) if str(c.get("id") or c.get("name") or c.get("url")) == ident), {})
-        name = "Prowlarr" if ident == "prowlarr" else str(cfg.get("name") or cfg.get("type") or "An indexer")
-        out.append(_service_finding("indexer", ident, name, str(result.get("message") or "")))
+        name = str(result.get("tested_name") or ("Prowlarr" if ident == "prowlarr" else "An indexer"))
+        issue = _service_finding("indexer", ident, name, str(result.get("message") or ""))
+        issue["affected"] = result.get("affected", "")
+        out.append(issue)
     if context and _value(probes, "indexers") is not None and not results:
         if not context["available"] and not main_url and not context["has_hub"]:
             out.append(finding(
@@ -743,14 +746,12 @@ def _storage_findings(service) -> list[dict]:
                 "Check that the folder exists and that the drive or share is mounted.",
                 detail=str(path)))
         if isinstance(error, FileNotFoundError) or (isinstance(read_error, FileNotFoundError) and error is not None):
-            # Library status already reports missing configured library paths.
-            if not label.startswith("library "):
-                out.append(finding(
-                    f"storage:missing:{slug}", "config", "error",
-                    f"{label.capitalize()} does not exist",
-                    "ROMarr could not access the configured folder.",
-                    "Check the path and mount, then create the folder if appropriate.",
-                    detail=str(path)))
+            out.append(finding(
+                f"storage:missing:{slug}", "config", "error",
+                f"{label.capitalize()} does not exist",
+                "ROMarr could not access the configured folder.",
+                "Check the path and mount, then create the folder if appropriate.",
+                detail=str(path)))
             continue
         if error is None:
             continue
@@ -776,8 +777,12 @@ def _storage_findings(service) -> list[dict]:
 
 def _check_disk_and_permissions(_service, probes) -> list[dict]:
     """Render the bounded storage check alongside the other health findings."""
+    reported_paths = {str(row.get("path") or "") for row in _value(probes, "libraries") or []
+                      if not row.get("path_exists", True)}
+    storage = [issue for issue in _value(probes, "storage") or []
+               if not (issue["id"].startswith("storage:missing:library-") and issue.get("detail") in reported_paths)]
     return (_probe_problem(probes, "disk", "Free disk space") + (_value(probes, "disk") or [])
-            + _probe_problem(probes, "storage", "Storage folders") + (_value(probes, "storage") or []))
+            + _probe_problem(probes, "storage", "Storage folders") + storage)
 
 
 _URL = re.compile(r"^https?://[^\s/]+", re.I)
@@ -1264,6 +1269,7 @@ def _backup_state(service) -> dict:
     return {"exists": age is not None,
             "observed_at": observed_at,
             "age_seconds": None if age is None else int(age),
+            "saved_at": None if age is None else observed - age,
             "fresh": age is not None and age <= fixes.BACKUP_MAX_AGE_SECONDS}
 
 
