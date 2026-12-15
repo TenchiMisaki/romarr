@@ -616,6 +616,15 @@ def served(service):
     yield service, f"http://127.0.0.1:{httpd.server_address[1]}"
     httpd.shutdown()
     httpd.server_close()
+    _wait_health_logs()
+
+
+def _wait_health_logs():
+    """Synchronize asynchronous diagnostic delivery without arbitrary sleeps."""
+    from romarr import health_logging
+    done = threading.Event()
+    health_logging._LOG_QUEUE.put(done.set, timeout=5)
+    assert done.wait(5), "Health diagnostic delivery did not drain"
 
 
 def _call(url, *, method="GET", body=None, key=None):
@@ -1041,6 +1050,7 @@ def test_health_operation_diagnostics_logs_and_bundle(served, monkeypatch, caplo
     assert _call(url + "/api/v1/upgrades/revisions", key=KEY)[0] == 200
     report = {"status": "ok", "checks_run": 14, "counts": {}, "findings": []}
     assert _call(url + "/api/v1/health/report", key=KEY)[0] == 200
+    _wait_health_logs()
     # The bundle really collects sections and recent logs, including collection failures.
     def fail_status():
         raise RuntimeError(KEY)
@@ -1050,6 +1060,7 @@ def test_health_operation_diagnostics_logs_and_bundle(served, monkeypatch, caplo
     with zipfile.ZipFile(io.BytesIO(data)) as z:
         bundle_log = z.read("logs.txt").decode()
         assert json.loads(z.read("status.json"))["error"] == "RuntimeError: could not be collected"
+    _wait_health_logs()
     rows = json.loads(_call(logurl, key=KEY)[1])["items"]
     records = [r for r in rows if r["seq"] > since and r["name"] in
                ("romarr.health_logging", "romarr.support_bundle")]
@@ -1088,6 +1099,7 @@ def test_health_http_exception_and_rate_limit_diagnostics(served, monkeypatch, c
     with monkeypatch.context() as m:
         m.setattr(service.limiter, "check", lambda *_a: (False, 1))
         assert _call(url + "/api/v1/health/report", key=KEY)[0] == 429
+    _wait_health_logs()
     records = [r for r in service.logring.tail(limit=1000)["items"] if r["name"] == "romarr.health_logging"]
     assert any(r["level"] == "ERROR" and "HTTP 500" in r["message"] and "Unexpected server exception" in r["message"] for r in records)
     assert any("RuntimeError" in r["message"] and "test_health.py:" in r["message"] for r in records)
@@ -1119,6 +1131,7 @@ def test_health_log_shape_validation_and_report_repeat_window(monkeypatch, caplo
     audit.record(report, 200, ok)
     now[0] += health_logging.REPEAT_SECONDS
     audit.record(report, 200, ok)
+    _wait_health_logs()
     records = [r for r in caplog.records if r.name == "romarr.health_logging"]
     for expected in ("Download Client Retest failed", "Invalid health report", "Invalid library scan response",
                      "Invalid revision scan response", "Library Scan completed", "Revision Scan completed"):
@@ -1155,6 +1168,7 @@ def test_health_audit_log_failure_does_not_replace_operation_result(monkeypatch)
     monkeypatch.setattr(audit, "_emit", broken)
     monkeypatch.setattr(health_logging.log, "warning", broken)
     audit.record("/api/v1/health/fix", 200, {"ok": True})
+    _wait_health_logs()
 
 
 def test_health_rejects_overlapping_repairs(service, monkeypatch):
@@ -1218,6 +1232,7 @@ def test_health_audit_scrubs_bare_indexer_credentials(served, monkeypatch):
     status, _, _ = _call(url + "/api/v1/health/fix", method="POST",
                           body={"id": "retest-indexer:fixture"}, key=KEY)
     assert status == 409
+    _wait_health_logs()
     records = [r["message"] for r in service.logring.tail(limit=1000)["items"]
                if r["name"] == "romarr.health_logging"]
     assert any("Search Source Retest failed" in msg for msg in records)
@@ -1575,6 +1590,7 @@ def test_health_http_audit_sink_failure_does_not_change_response(served, monkeyp
     monkeypatch.setattr(health_logging.log, "warning", broken)
     assert _call(url + "/api/v1/health/report", key=KEY)[0] == 200
     assert _call(url + "/api/v1/health/fix", method="POST", body={"id": "not-a-fix"}, key=KEY)[0] == 409
+    _wait_health_logs()
 
 
 def test_backup_probe_records_when_age_is_measured(service, monkeypatch):
@@ -1627,6 +1643,7 @@ def test_health_audit_deduplicates_each_report_outcome_and_logs_uncertainty(capl
         audit.record(path, 200, result)
     audit.record("/api/v1/health/fix", 409,
                  {"unknown_outcome": True, "message": "private fixture"}, action="backup")
+    _wait_health_logs()
     lines = [r for r in caplog.records if r.name == "romarr.health_logging"]
     assert len(lines) == 3
     assert lines[-1].levelno == logging.ERROR and "outcome unknown" in lines[-1].message
@@ -1673,6 +1690,7 @@ def test_health_audit_fingerprints_changed_findings_without_logging_private_data
     for payload in (report("private A", "private B"), report("private B", "private A"),
                     report("private A", "private C"), report("private A", "private C")):
         audit.record("/api/v1/health/report", 200, payload)
+    _wait_health_logs()
     lines = [r.message for r in caplog.records if r.name == "romarr.health_logging"]
     assert len(lines) == 2
     assert all("found warnings" in line and "private" not in line for line in lines)
@@ -1699,9 +1717,12 @@ def test_health_audit_retries_failed_reservation(monkeypatch):
 
     monkeypatch.setattr(health_logging.log, "log", emit)
     audit.record(path, 200, report)
+    _wait_health_logs()
     assert not audit._last
     audit.record(path, 200, report)
     audit.record(path, 200, report)
+    _wait_health_logs()
+    _wait_health_logs()  # The sink may enqueue the newer reservation itself.
     assert len(calls) == 3 and len(audit._last) == 1
 
 
@@ -1781,3 +1802,70 @@ def test_storage_path_dedupe_does_not_match_redacted_home_names(service, monkeyp
     assert len(found) == 1 and "_storage_path" not in found[0]
     probes["libraries"]["value"][0]["path"] = str(path)
     assert not health._check_disk_and_permissions(service, probes)
+
+
+
+def test_backup_publication_does_not_wait_for_a_stalled_observation(service, monkeypatch):
+    """A racing probe retries and observes a backup published while it waited."""
+    Path(service.store.path).write_text("{}")
+    entered, release = threading.Event(), threading.Event()
+    original = health_fixes.latest_backup
+    observations, writes = [], []
+    scanned = []
+
+    def stalled(svc):
+        if not scanned:
+            scanned.append(True)
+            entered.set()
+            assert release.wait(5)
+            return None
+        return original(svc)
+
+    monkeypatch.setattr(health_fixes, "latest_backup", stalled)
+    reader = threading.Thread(target=lambda: observations.append(health_fixes.backup_age_observation(service)))
+    writer = threading.Thread(target=lambda: writes.append(health_fixes.create_backup(service)))
+    reader.start()
+    try:
+        assert entered.wait(3)
+        writer.start()
+        writer.join(3)
+        assert not writer.is_alive() and writes[0]["ok"]
+    finally:
+        release.set()
+        reader.join(5)
+        if writer.ident is not None:
+            writer.join(5)
+    assert not reader.is_alive()
+    assert observations[0][0] is not None
+    assert observations[0][1] >= writes[0]["backup_published_at"]
+
+
+def test_stalled_health_log_does_not_block_http_or_grow_queue(served, monkeypatch):
+    """A blocked diagnostic sink cannot delay a Health response or grow without bound."""
+    from romarr import health_logging
+    _, url = served
+    _wait_health_logs()
+    entered, release = threading.Event(), threading.Event()
+    response = []
+
+    def blocked(*args):
+        entered.set()
+        assert release.wait(10)
+
+    monkeypatch.setattr(health_logging.log, "log", blocked)
+    worker = threading.Thread(target=lambda: response.append(_call(url + "/api/v1/health/report", key=KEY)[0]))
+    worker.start()
+    try:
+        assert entered.wait(5)
+        worker.join(3)
+        assert not worker.is_alive() and response == [200]
+        audit = health_logging.HealthAudit()
+        for _ in range(health_logging._LOG_QUEUE.maxsize + 1):
+            audit.record("/api/v1/health/fix", 200, {"ok": True})
+        assert health_logging._LOG_QUEUE.full()
+        audit.record("/api/v1/health/report", 200, {"status": "ok", "findings": []})
+        assert not audit._last  # A dropped report must not suppress a future poll.
+    finally:
+        release.set()
+        worker.join(5)
+        _wait_health_logs()

@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import queue
 import threading
 import time
 
@@ -26,6 +27,47 @@ ACTIONS = {
     "release-update-lock": "Release Update Lock",
 }
 REPEAT_SECONDS = 300
+
+
+# One bounded daemon for all Health handlers. Drop the newest diagnostic when
+# saturated; never wait for a sink or queue space on a request thread.
+_LOG_QUEUE = queue.Queue(maxsize=128)
+_WORKER_LOCK = threading.Lock()
+_worker = None
+
+
+def _run_log_worker():
+    """Deliver already classified, redacted diagnostics outside HTTP threads."""
+    while True:
+        job = _LOG_QUEUE.get()
+        try:
+            job()
+        except Exception:
+            # A broken logger must not kill delivery of later diagnostics.
+            pass
+        finally:
+            _LOG_QUEUE.task_done()
+
+
+def _enqueue(job):
+    """Return False on saturation; do not wait for queue space."""
+    global _worker
+    with _WORKER_LOCK:
+        if _worker is None or not _worker.is_alive():
+            _worker = threading.Thread(target=_run_log_worker, daemon=True,
+                                       name="romarr-health-log")
+            _worker.start()
+    try:
+        _LOG_QUEUE.put_nowait(job)
+        return True
+    except queue.Full:
+        return False
+
+
+def _diagnostic_unavailable(path, code, error_name):
+    """Emit the fixed fallback diagnostic only on the log worker."""
+    log.warning("Health: %s diagnostic logging unavailable | HTTP %d | exception=%s",
+                OPERATIONS[path], code, error_name)
 
 
 def _count(value):
@@ -82,13 +124,24 @@ class HealthAudit:
                 if key in self._last:
                     return
                 self._last[key] = reservation
-        try:
-            log.log(level, "%s | duration_ms=%d", message, max(0, int(elapsed * 1000)))
-        except Exception:
+        def release():
             if key is not None:
                 with self._lock:
                     if self._last.get(key) is reservation:
                         del self._last[key]
+
+        def deliver():
+            try:
+                log.log(level, "%s | duration_ms=%d", message, max(0, int(elapsed * 1000)))
+            except Exception as exc:
+                release()
+                _diagnostic_unavailable(path, code, type(exc).__name__)
+
+        try:
+            if not _enqueue(deliver):
+                release()
+        except Exception:
+            release()
             raise
 
     def record(self, path, code, payload=None, *, action="", elapsed=0.0, exception=""):
@@ -162,8 +215,8 @@ class HealthAudit:
                        path.endswith("/report") or code in (401, 403, 429), fingerprint)
         except Exception as exc:
             try:
-                log.warning("Health: %s diagnostic logging unavailable | HTTP %d | exception=%s",
-                            OPERATIONS[path], code, type(exc).__name__)
+                name = type(exc).__name__
+                _enqueue(lambda: _diagnostic_unavailable(path, code, name))
             except Exception:
-                # A failed log sink must not replace an operation result.
+                # A failed log queue must not replace an operation result.
                 pass

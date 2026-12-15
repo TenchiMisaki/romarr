@@ -6,6 +6,8 @@ import shutil
 import struct
 import subprocess
 import time
+
+import pytest
 from pathlib import Path
 
 from romarr import chd_header, compressatorium, hub
@@ -177,12 +179,13 @@ def test_664_failed_igir_run_reports_and_cleans_leftover_temps(tmp_path: Path, m
     assert not (out / "Crisis Core.iso.a1b2c3d4").exists()
 
 
-def test_audit_continues_hashing_when_descriptor_ownership_is_unknown(tmp_path, monkeypatch):
+@pytest.mark.parametrize("contents", [b"x" * 65, b"1\n1 0 4 2352 track\xff.bin 0"])
+def test_audit_continues_hashing_when_descriptor_ownership_is_unknown(tmp_path, monkeypatch, contents):
     from romarr import library_doctor
     lib = tmp_path / "library"
     folder = lib / "dc"
     folder.mkdir(parents=True)
-    (folder / "Game.gdi").write_text("x" * 65)
+    (folder / "Game.gdi").write_bytes(contents)
     for name in ("Game A.bin", "Game B.bin"):
         (folder / name).write_bytes(b"same track data")
     monkeypatch.setattr(library_doctor, "MAX_DESCRIPTOR_BYTES", 64)

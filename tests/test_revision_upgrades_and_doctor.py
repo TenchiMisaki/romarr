@@ -635,3 +635,42 @@ def test_malformed_descriptor_does_not_allow_duplicate_savings(tmp_path):
         assert result["duplicate_detection_complete"] is False
         assert result["files_skipped"] == 1
         assert result["duplicate_groups"] == []
+
+
+
+def test_doctor_includes_saved_root_with_unbuilt_backend(tmp_path):
+    """Doctor walks each configured local root, not just live backend instances."""
+    from types import SimpleNamespace
+    from romarr.library_doctor import scan_configured_libraries
+    first, second, ignored = (tmp_path / name for name in ("first", "second", "ignored"))
+    for root in (first, second, ignored):
+        root.mkdir()
+        (root / "game.rom").write_bytes(b"x")
+    active = {"path": first}
+    saved = [active, {"path": second}, {"path": first}, {"path": ignored, "enable": False}]
+    svc = SimpleNamespace(library=first, game_libraries=[(active, object())],
+                          store=SimpleNamespace(list_items=lambda _: saved),
+                          library_root=lambda cfg: cfg["path"])
+    result = scan_configured_libraries(svc)
+    assert result["ok"] and not result["partial"]
+    assert result["files_checked"] == 2 and len(result["roots"]) == 2
+
+
+def test_doctor_lossy_descriptor_encoding_disables_duplicate_estimates(tmp_path):
+    """Invalid UTF-8 is incomplete ownership, not a renamed track."""
+    from romarr.library_doctor import _parse_cue_tracks
+    for name, contents in (
+        ("bad.cue", b'FILE "track\xff.bin" BINARY'),
+        ("bad.gdi", b'1\n1 0 4 2352 track\xff.bin 0'),
+        ("bad.m3u", b'track\xff.bin'),
+    ):
+        root = tmp_path / name
+        root.mkdir()
+        (root / name).write_bytes(contents)
+        (root / "Game (USA).bin").write_bytes(b"x")
+        (root / "Game (Europe).bin").write_bytes(b"x")
+        report = scan_library_health(root)
+        assert not report["duplicate_detection_complete"] and not report["duplicate_groups"]
+    cue = tmp_path / "valid.cue"
+    cue.write_bytes('FILE "café.bin" BINARY'.encode("utf-8-sig"))
+    assert _parse_cue_tracks(cue, strict=True) == ["café.bin"]

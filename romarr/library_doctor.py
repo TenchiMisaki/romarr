@@ -104,7 +104,7 @@ def _doctor_dedup_key(fname: str) -> str:
     return f"{bt}#" + "#".join(extra_tags)
 
 
-def _read_descriptor(path: Path) -> str:
+def _read_descriptor(path: Path, *, strict: bool = False) -> str:
     # Enforce the byte limit on the opened stream, not just a prior stat:
     # a descriptor may grow or be replaced between inspection and read.
     flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
@@ -114,13 +114,13 @@ def _read_descriptor(path: Path) -> str:
         raw = source.read(MAX_DESCRIPTOR_BYTES + 1)
     if len(raw) > MAX_DESCRIPTOR_BYTES:
         raise OverflowError("Descriptor coverage limit reached")
-    return raw.decode("utf-8", errors="replace")
+    return raw.decode("utf-8-sig", errors="strict" if strict else "replace")
 
 
 def _parse_gdi_tracks(gdi_path: Path, *, strict: bool = False) -> list[str]:
     tracks: list[str] = []
     try:
-        lines = _read_descriptor(gdi_path).splitlines()
+        lines = _read_descriptor(gdi_path, strict=strict).splitlines()
     except OSError:
         if strict:
             raise
@@ -145,7 +145,7 @@ def _parse_gdi_tracks(gdi_path: Path, *, strict: bool = False) -> list[str]:
 def _parse_m3u_tracks(m3u_path: Path, *, strict: bool = False) -> list[str]:
     tracks: list[str] = []
     try:
-        lines = _read_descriptor(m3u_path).splitlines()
+        lines = _read_descriptor(m3u_path, strict=strict).splitlines()
     except OSError:
         if strict:
             raise
@@ -172,7 +172,7 @@ _MIN_COMPRESSIBLE_BYTES = 10 * 1024 * 1024  # 10 MiB threshold so tiny cartridge
 def _parse_cue_tracks(cue_path: Path, *, strict: bool = False) -> list[str]:
     tracks: list[str] = []
     try:
-        text = _read_descriptor(cue_path)
+        text = _read_descriptor(cue_path, strict=strict)
     except OSError:
         if strict:
             raise
@@ -493,7 +493,12 @@ def scan_configured_libraries(service, *, max_files: int | None = None) -> dict:
     """
     roots = []
     unavailable = []
-    for index, (cfg, _backend) in enumerate(getattr(service, "game_libraries", []) or [], 1):
+    # Saved configurations are authoritative even if a plugin/backend could
+    # not be constructed. Doctor checks local folders, not backend reachability.
+    list_items = getattr(getattr(service, "store", None), "list_items", None)
+    configs = (list_items("libraries") if callable(list_items) else
+               [cfg for cfg, _ in (getattr(service, "game_libraries", []) or [])])
+    for index, cfg in enumerate(configs, 1):
         if cfg.get("enable", True):
             try:
                 candidate = Path(service.library_root(cfg))

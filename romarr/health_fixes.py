@@ -44,6 +44,7 @@ STALE_LOCK_SECONDS = 600
 BACKUP_MAX_AGE_SECONDS = 24 * 3600
 BACKUPS_KEPT = 10
 _backup_guard = threading.Lock()
+_backup_generation = 0
 _backup_retention_guard = threading.Lock()
 _fix_guard = threading.Lock()
 _backup_fix_guard = threading.Lock()
@@ -96,23 +97,34 @@ def latest_backup(service) -> Path | None:
 
 def backup_age_observation(service) -> tuple[float | None, float, float | None]:
     """Return age, measurement time and unchanged saved mtime from one observation."""
-    # Order the observation with publication, not the staging file's mtime.
-    with _backup_guard:
+    # A slow filesystem observation must never hold the publication lock.
+    # Retry once when a writer publishes during the observation; do not turn
+    # a racing observation into evidence that a newly published backup is absent.
+    for _ in range(2):
+        with _backup_guard:
+            generation = _backup_generation
         newest = latest_backup(service)
         try:
             mtime = _backup_mtime(newest) if newest is not None else None
         except OSError:
             mtime = None
-        observed = time.time()
-    return (None if mtime is None else max(0.0, observed - mtime)), observed, mtime
+        with _backup_guard:
+            if generation == _backup_generation:
+                observed = time.time()
+                return (None if mtime is None else max(0.0, observed - mtime)), observed, mtime
+    raise OSError("Backup publication changed during the observation")
 
 
 def backup_age_seconds(service) -> float | None:
-    return backup_age_observation(service)[0]
+    try:
+        return backup_age_observation(service)[0]
+    except OSError:
+        return None  # Uncertain freshness cannot authorize a destructive repair.
 
 
 def create_backup(service, _arg: str = "") -> dict:
     """Save the current state without including any separate encryption key."""
+    global _backup_generation
     source = Path(service.store.path)
     encrypted = getattr(service.store, "state_crypto", None) is not None
     try:
@@ -148,6 +160,7 @@ def create_backup(service, _arg: str = "") -> dict:
             with _backup_guard:
                 os.replace(tmp, target)
                 tmp = None
+                _backup_generation += 1
                 published_at = time.time()
             try:
                 candidates = []
