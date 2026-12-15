@@ -245,7 +245,16 @@ def quarantine(library: Path, platform_root: Path, candidates: list[dict],
             os.replace(src, dest)
             entry["status"] = "quarantined"
             original_key = platform_root.name + "/" + entry["original"]
-            if _fingerprint(dest)[:4] != fingerprints[original_key][:4]:
+            try:
+                if _fingerprint(dest)[:4] != fingerprints[original_key][:4]:
+                    raise ValueError(f"file changed during quarantine: {entry['original']}")
+                # A library writer can publish a descriptor after the last
+                # ownership walk. Recheck before finalizing the move; restore
+                # without overwriting a path another writer has created.
+                if require_keeper and check_ownership is not None and refresh_ownership is not None:
+                    refresh_ownership()
+                    check_ownership(src, keeper)
+            except (OSError, ValueError):
                 staged = _safe_file(folder, entry["object"])
                 try:
                     original = _safe_parent(platform_root, Path(entry["original"]))
@@ -262,7 +271,7 @@ def quarantine(library: Path, platform_root: Path, candidates: list[dict],
                     staged.unlink()
                     entry["status"] = "pending"
                     _fsync_dir(staged.parent)
-                raise ValueError(f"file changed during quarantine: {entry['original']}")
+                raise
             _fsync_dir(dest.parent)
             _fsync_dir(src.parent)
             _atomic_json(manifest_path, data)

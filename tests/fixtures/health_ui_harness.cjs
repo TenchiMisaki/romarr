@@ -282,6 +282,24 @@ async function main(){
     ordinary.resolve({ok:false,message:'Still unavailable'});await p;
     assert(!normal.disabled&&!top.disabled);
   });
+  await test('connection retest remains available during blocked task',async()=>{
+    const held=deferred();
+    const issue={...base,findings:[finding({fixes:[action('retry-task:ImportCompleted'),action('retest-client:one')]})]};
+    const f=fixture({reports:[issue,issue],repair:id=>id==='retry-task:ImportCompleted'?held.promise:{ok:false,message:'Still unavailable'}});
+    await f.render();
+    const task=f.buttons.get('findings:retry-task:ImportCompleted'),retest=f.buttons.get('findings:retest-client:one');
+    const p=task.onclick();
+    try{
+      assert(task.disabled&&!retest.disabled);
+      await retest.onclick();
+      assert(task.disabled&&!retest.disabled);
+      assert.equal(f.calls.filter(c=>c.body?.id==='retest-client:one').length,1);
+    }finally{held.resolve({ok:false,message:'Task failed'});await p;}
+    const observed=fixture({reports:[{...issue,nonbackup_repair_pending:true,ordinary_repair_pending:true,connection_pending:false}]});
+    await observed.render();
+    assert(observed.buttons.get('findings:retry-task:ImportCompleted').disabled);
+    assert(!observed.buttons.get('findings:retest-client:one').disabled);
+  });
   await test('inline backup retains separate visible result during ordinary repair',async()=>{
     const ordinary=deferred(),backup=deferred();
     const issue={...base,findings:[finding({fixes:[action('release-update-lock',true),action('create-backup')]})]};

@@ -15152,8 +15152,9 @@ RENDER.health=async()=>{
   const repairStorageSlot='romarr-health-attempts-v1';
   const validBackupOrder=value=>value&&typeof value.instance==='string'&&/^[0-9a-f]{32}$/.test(value.instance)&&
     Number.isSafeInteger(value.sequence)&&value.sequence>0;
+  const connectionFix=fixId=>['retest-client','retest-indexer','retest-metadata'].includes(fixId.split(':',1)[0]);
   const restoreRepairState=()=>{
-    const state={ordinary:newLane(),backup:newLane(),lastBackup:null,lastBackupServer:null,lastBackupGeneration:0,backupObservation:null,backupObservationOrder:null,backupObservationGeneration:0,lastBackupOrder:null,attempts:new Map(),dispatchedAttempts:new Set(),terminalAttempts:new Set()};
+    const state={ordinary:newLane(),backup:newLane(),connection:newLane(),lastBackup:null,lastBackupServer:null,lastBackupGeneration:0,backupObservation:null,backupObservationOrder:null,backupObservationGeneration:0,lastBackupOrder:null,attempts:new Map(),dispatchedAttempts:new Set(),terminalAttempts:new Set()};
     try{
       const saved=JSON.parse(sessionStorage.getItem(repairStorageSlot)||'null');
       if(!saved||!Array.isArray(saved.attempts))return state;
@@ -15164,7 +15165,7 @@ RENDER.health=async()=>{
         state.attempts.set(fixId,requestId);
         if(Array.isArray(saved.dispatched)&&saved.dispatched.includes(fixId))state.dispatchedAttempts.add(fixId);
         if(Array.isArray(saved.terminal)&&saved.terminal.includes(fixId))state.terminalAttempts.add(fixId);
-        const lane=fixId==='create-backup'?state.backup:state.ordinary;
+        const lane=fixId==='create-backup'?state.backup:connectionFix(fixId)?state.connection:state.ordinary;
         if(lane===state.backup)lane.feedbackTarget='health-backup-result';
         lane.needsReport=true;
         lane.lastResult={unconfirmed:true,needsReport:true,fixId,detail:''};
@@ -15185,12 +15186,13 @@ RENDER.health=async()=>{
       return true;
     }catch{return false;}
   };
-  const {ordinary,backup}=repairState;
-  const laneFor=btn=>btn.dataset.fix==='create-backup'?backup:ordinary;
-  const fixBusy=()=>Boolean(ordinary.pending||backup.pending);
+  const {ordinary,backup,connection}=repairState;
+  const laneForId=fixId=>fixId==='create-backup'?backup:connectionFix(fixId)?connection:ordinary;
+  const laneFor=btn=>laneForId(btn.dataset.fix);
+  const fixBusy=()=>Boolean(ordinary.pending||backup.pending||connection.pending);
   let reportBusy=false,supportBusy=false,refreshQueued=false;
-  const blocked=lane=>reportBusy||Boolean(lane.pending)||lane.needsReport||lane.serverPending||(lane===ordinary&&refreshQueued);
-  const laneFeedback=lane=>lane===ordinary?actionResult:lane.feedbackTarget==='health-backup-result'?$('#health-backup-result'):inlineBackupResult;
+  const blocked=lane=>reportBusy||Boolean(lane.pending)||lane.needsReport||lane.serverPending||(lane!==backup&&refreshQueued);
+  const laneFeedback=lane=>lane!==backup?actionResult:lane.feedbackTarget==='health-backup-result'?$('#health-backup-result'):inlineBackupResult;
   let backupTimestamp=null,backupAgeStale=false,backupServerTimestamp=repairState.backupObservation,
     backupServerOrder=repairState.backupObservationOrder,backupAgeTimer=null;
   const receiptNewer=(order,cutoffOrder,saved,cutoff,legacyNewer=false)=>{
@@ -15328,7 +15330,7 @@ RENDER.health=async()=>{
       const freshAttempt=!repairState.dispatchedAttempts.has(fixId);
       const backupOrderAtDispatch=backupServerOrder;
       lane.lastResult=null;
-      if(lane===ordinary)actionResult.textContent='';
+      if(lane!==backup)actionResult.textContent='';
       else{inlineBackupResult.textContent='';$('#health-backup-result').textContent='';lane.feedbackTarget=btn.dataset.feedbackTarget;}
       paint(out,'checking','Working…');
       // Reuse the same attempt after an unknown response, even across a route
@@ -15395,7 +15397,8 @@ RENDER.health=async()=>{
         // Preserve feedback if the successful repair removes its finding.
         paint(actionResult,'current',message);
         if(out!==actionResult)out.textContent='';
-        await refreshReport();
+        if(reportBusy)refreshQueued=true;
+        else await refreshReport();
       }
       if(!current())return;
       syncControls();
@@ -15406,7 +15409,7 @@ RENDER.health=async()=>{
     const restoreFocus=document.activeElement===recheck;
     reportBusy=true;syncControls();
     const scanStarted=Date.now();
-    const ordinaryGeneration=ordinary.generation,backupGeneration=backup.generation;
+    const ordinaryGeneration=ordinary.generation,backupGeneration=backup.generation,connectionGeneration=connection.generation;
     summary.innerHTML=statusMarkup('checking','Checking…','',false);
     reportFeedback.textContent='';
     const {body:r,detail}=await request('/api/v1/health/report');
@@ -15454,7 +15457,8 @@ RENDER.health=async()=>{
       $('#health-backup-row-age').textContent=backupAgeText;
       // A fresh report is required before repeating a repair with an unknown outcome.
       for(const [lane,generation,pending] of [
-        [ordinary,ordinaryGeneration,r.nonbackup_repair_pending??r.repair_pending],
+        [ordinary,ordinaryGeneration,r.ordinary_repair_pending??r.nonbackup_repair_pending??r.repair_pending],
+        [connection,connectionGeneration,r.connection_pending??r.nonbackup_repair_pending??r.repair_pending],
         [backup,backupGeneration,r.backup_pending]
       ]){
         if(lane.pending||lane.generation!==generation)continue;
@@ -15467,14 +15471,14 @@ RENDER.health=async()=>{
       }
       // Once a fresh report says a finding is gone and no repair is still
       // running, its retained request ID must not replay if that finding recurs.
-      if(!Boolean(r.nonbackup_repair_pending??r.repair_pending)){
+      {
         const offered=new Set(r.findings.flatMap(f=>
           Array.isArray(f.fixes)?f.fixes.map(fix=>fix.id):[]));
         let retired=false;
         for(const fixId of [...repairState.attempts.keys()]){
           if(fixId==='create-backup'||offered.has(fixId))continue;
-          const lane=fixId==='create-backup'?backup:ordinary;
-          const observedGeneration=lane===backup?backupGeneration:ordinaryGeneration;
+          const lane=laneForId(fixId);
+          const observedGeneration=lane===connection?connectionGeneration:ordinaryGeneration;
           // A report that overlaps this attempt cannot retire its replay ID.
           // Wait for a later fresh report after the lane has fully settled.
           if(lane.pending||lane.generation!==observedGeneration||lane.needsReport||lane.serverPending)continue;
@@ -15494,11 +15498,12 @@ RENDER.health=async()=>{
       summary.innerHTML=statusMarkup(state,heading,'',false)+reportMeta(fmt(r.checks_run)+' '+t('checks completed in')+' '+r.took_seconds+' s',backupAgeText,r.generated_at);
       findings.innerHTML=r.findings.length?groupedFindings(r.findings):'';
       findings.hidden=!r.findings.length;
-      if(ordinary.lastResult&&!ordinary.lastResult.unconfirmed&&ordinary.lastResult.res?.ok!==true&&!ordinary.pending){
-        const prior=fixButtons().find(btn=>btn.dataset.fix===ordinary.lastResult.fixId);
+      for(const lane of [ordinary,connection]){
+        if(!lane.lastResult||lane.lastResult.unconfirmed||lane.lastResult.res?.ok===true||lane.pending)continue;
+        const prior=fixButtons().find(btn=>btn.dataset.fix===lane.lastResult.fixId);
         const priorOut=prior?.parentElement?.querySelector('.fix-result')||
           prior?.parentElement?.parentElement?.querySelector('.fix-result')||actionResult;
-        showRepairResult(priorOut,ordinary.lastResult);
+        showRepairResult(priorOut,lane.lastResult);
       }
     }
     bindFixes();reportBusy=false;
@@ -15660,15 +15665,15 @@ RENDER.health=async()=>{
     finally{if(current())upBtn.disabled=false;}
   };
   bindFixes();syncControls();
-  // A previous route may still own a request. Do not block the other lane
+  // A previous route may still own a request. Do not block the other lanes
   // while waiting; synchronize controls as soon as that request settles.
-  for(const lane of [ordinary,backup]){
+  for(const lane of [ordinary,backup,connection]){
     if(lane.lastResult)showRepairResult(laneFeedback(lane),lane.lastResult);
     if(lane.pending)lane.pending.then(({body:res})=>{
       if(!current())return;
       showRepairResult(laneFeedback(lane),lane.lastResult);
       syncControls();
-      if(lane===ordinary&&res?.ok===true){
+      if(lane!==backup&&res?.ok===true){
         if(reportBusy)refreshQueued=true;
         else refreshReport();
         syncControls();

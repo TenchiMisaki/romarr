@@ -19,6 +19,7 @@ pytestmark = pytest.mark.skipif(shutil.which("node") is None, reason="node is no
     "Doctor has a separate longer deadline",
     "malformed repair and navigation retain repair guard",
     "ordinary repairs and backups have independent guards",
+    "connection retest remains available during blocked task",
     "inline backup retains separate visible result during ordinary repair",
     "repair finishing during navigation queues a second report",
     "backup age includes report probe time",

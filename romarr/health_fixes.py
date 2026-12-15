@@ -50,6 +50,8 @@ _backup_sequence = 0
 _backup_retention_guard = threading.Lock()
 _fix_guard = threading.Lock()
 _backup_fix_guard = threading.Lock()
+_connection_fix_guard = threading.Lock()
+CONNECTION_RETESTS = frozenset({"retest-client", "retest-indexer", "retest-metadata"})
 
 #: Fix kinds that need `confirm` and a fresh backup.
 DESTRUCTIVE = frozenset({"release-update-lock"})
@@ -491,9 +493,9 @@ HANDLERS = {
 }
 
 
-def repair_activity() -> tuple[bool, bool]:
-    """Report ordinary and backup activity independently."""
-    return _fix_guard.locked(), _backup_fix_guard.locked()
+def repair_activity() -> tuple[bool, bool, bool]:
+    """Report ordinary, backup and connection activity independently."""
+    return _fix_guard.locked(), _backup_fix_guard.locked(), _connection_fix_guard.locked()
 
 
 def repair_pending() -> bool:
@@ -580,7 +582,10 @@ def apply_fix(service, fix_id: str, *, confirm: bool = False) -> dict:
     # conflicting repairs serialized, but allow a local atomic backup to finish
     # even if a task is waiting on a remote library. A backup in progress does
     # not satisfy the destructive repair prerequisite until it is published.
-    guard = _backup_fix_guard if kind == "create-backup" else _fix_guard
+    # Connection probes test saved configuration without writing library files.
+    # Never release the mutating task guard while that task is still running.
+    guard = (_backup_fix_guard if kind == "create-backup" else
+             _connection_fix_guard if kind in CONNECTION_RETESTS else _fix_guard)
     if not guard.acquire(blocking=False):
         return refusal("A Health repair is already running. Try again when it finishes.", busy=True)
     try:

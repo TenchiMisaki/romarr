@@ -1228,6 +1228,7 @@ def test_health_backup_is_independent_of_a_blocked_import(service, monkeypatch):
 
     monkeypatch.setattr(service, "run_command", blocked_import)
     Path(service.store.path).write_text("{}")
+    monkeypatch.setitem(health_fixes.HANDLERS, "retest-client", lambda *_: {"ok": True})
     thread = threading.Thread(target=lambda: results.append(
         health.apply_fix(service, "retry-task:ImportCompleted")))
     thread.start()
@@ -1235,6 +1236,8 @@ def test_health_backup_is_independent_of_a_blocked_import(service, monkeypatch):
         assert started.wait(2)
         duplicate = health.apply_fix(service, "retry-task:ImportCompleted")
         assert not duplicate["ok"] and duplicate["busy"]
+        assert health.apply_fix(service, "retest-client:one")["ok"]
+        assert health_fixes._fix_guard.locked()
         backup = health.apply_fix(service, "create-backup")
         assert backup["ok"] and health_fixes.latest_backup(service).read_text() == "{}"
     finally:
@@ -1434,15 +1437,18 @@ def test_mwm_uses_the_same_url_for_validation_and_dispatch():
 
 
 def test_report_marks_backup_and_ordinary_repairs_independently(service):
-    for guard, ordinary, backup in (
-        (health_fixes._fix_guard, True, False),
-        (health_fixes._backup_fix_guard, False, True),
+    for guard, ordinary, backup, connection in (
+        (health_fixes._fix_guard, True, False, False),
+        (health_fixes._backup_fix_guard, False, True, False),
+        (health_fixes._connection_fix_guard, False, False, True),
     ):
         assert guard.acquire(blocking=False)
         try:
             result = health.build_report(service)
             assert result["repair_pending"]
-            assert result["nonbackup_repair_pending"] is ordinary
+            assert result["nonbackup_repair_pending"] is (ordinary or connection)
+            assert result["ordinary_repair_pending"] is ordinary
+            assert result["connection_pending"] is connection
             assert result["backup_pending"] is backup
         finally:
             guard.release()
@@ -1931,12 +1937,12 @@ def test_stalled_health_log_does_not_block_http_or_grow_queue(served, monkeypatc
 
 def test_health_report_uses_end_of_scan_activity(service, monkeypatch):
     """A repair completing during probes must not leave its lane disabled."""
-    pending = [True, True]
+    pending = [True, True, True]
     original = health.run_probes
 
     def probes(*args):
         result = original(*args)
-        pending[:] = [False, False]
+        pending[:] = [False, False, False]
         return result
 
     monkeypatch.setattr(health_fixes, "repair_activity", lambda: tuple(pending))
