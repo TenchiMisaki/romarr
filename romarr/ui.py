@@ -14963,7 +14963,7 @@ RENDER.health=async()=>{
     try{
       const response=await fetch(url,{...options,signal:controller.signal});
       const body=await response.json().catch(error=>{if(controller.signal.aborted)throw error;return null;});
-      if(!response.ok)return {body:null,detail:explain(body,response.status),backupHint:body?.needs_backup===true?explain(body):'',unknown:options?.method==='POST'&&response.status>=500};
+      if(!response.ok)return {body:null,detail:explain(body,response.status),backupHint:body?.needs_backup===true?explain(body):'',busy:body?.busy===true,unknown:options?.method==='POST'&&response.status>=500};
       if(!body||typeof body!=='object'||Array.isArray(body))return {body:null,detail:t('Invalid server response.'),unknown:options?.method==='POST'};
       return {body,detail:''};
     }catch(_){return {body:null,unknown:options?.method==='POST',detail:t(controller.signal.aborted?(options?.method==='POST'?'The action timed out. Its outcome is unknown. Check again before retrying.':'The request timed out. Try again.'):'The server could not be reached.')};}
@@ -15152,11 +15152,11 @@ RENDER.health=async()=>{
         headers:{'content-type':'application/json'},
         body:JSON.stringify({id:btn.dataset.fix,confirm:destructive})});
       lane.pending=pending;lane.generation++;syncControls();
-      const {body:res,detail,unknown,backupHint}=await pending;
+      const {body:res,detail,unknown,backupHint,busy}=await pending;
       const unconfirmed=unknown||Boolean(res&&typeof res.ok!=='boolean');
       const ok=res?.ok===true;
       lane.pending=null;lane.generation++;
-      lane.needsReport=unconfirmed||res?.busy===true;
+      lane.needsReport=unconfirmed||busy===true||res?.busy===true;
       if(ok&&lane===backup)repairState.lastBackup=Date.now();
       if(!current())return;
       if(unconfirmed){

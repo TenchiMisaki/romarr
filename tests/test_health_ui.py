@@ -14,6 +14,7 @@ pytestmark = pytest.mark.skipif(shutil.which("node") is None, reason="node is no
     "health report timeout releases controls and permits retry",
     "unknown repair outcome requires a fresh report before retry",
     "malformed repair and navigation retain repair guard",
+    "ordinary repairs and backups have independent guards",
     "invalid report duration is rejected",
     "report severity and escaping",
     "healthy report and failed report recovery retain tools",
