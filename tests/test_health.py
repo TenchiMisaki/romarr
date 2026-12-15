@@ -260,6 +260,12 @@ def test_optional_rar_reader_only_reported_for_blocked_import(service, monkeypat
     assert "tool:rar-blocked" not in ids(health.build_report(service))  # bsdtar available now
     monkeypatch.setattr(health, "_tool_path", lambda name: "")
     assert by_id(health.build_report(service), "tool:rar-blocked")["severity"] == "warning"
+    # The mixed archive preview needs an optional reader even with bsdtar.
+    monkeypatch.setattr(health, "_tool_path", lambda name: "/usr/bin/bsdtar" if name == "bsdtar" else "")
+    with pytest.raises(library.UnsupportedNestedArchive) as exc:
+        library._open_flat_archive(Path("nested.rar"))
+    row.detail = f"could not preview import: {exc.value}"
+    assert "restart ROMarr" in by_id(health.build_report(service), "tool:rar-blocked")["fix"]
     service.queue = []
     assert "tool:rar-blocked" not in ids(health.build_report(service))
 
@@ -1089,17 +1095,14 @@ def test_health_http_exception_and_rate_limit_diagnostics(served, monkeypatch, c
     assert not any("private-exception-value" in r["message"] or KEY in r["message"] for r in records)
 
 
-def test_health_log_target_shape_validation_and_report_repeat_window(service, monkeypatch, caplog):
+def test_health_log_shape_validation_and_report_repeat_window(monkeypatch, caplog):
     import logging
     from romarr import health_logging
     caplog.set_level(logging.INFO, logger="romarr.health_logging")
-    service.store.settings["download_clients"] = [{"id": "private-id", "name": "Example Client", "type": "qbittorrent"}]
-    audit = health_logging.HealthAudit(service)
-    assert audit.target_for("retest-client:private-id") == "Example Client"
-    assert not audit.target_for("retest-client:arbitrary-input")
+    audit = health_logging.HealthAudit()
     fix = "/api/v1/health/fix"
-    audit.record(fix, 409, {"ok": False, "message": "Connection refused"},
-                 action="retest-client", target=audit.target_for("retest-client:private-id"))
+    audit.record(fix, 409, {"ok": False, "message": "Connection refused: private-id"},
+                 action="retest-client")
     report = "/api/v1/health/report"
     doctor = "/api/v1/doctor/scan"
     revision = "/api/v1/upgrades/revisions"
@@ -1141,14 +1144,14 @@ def test_health_affected_instances_preserve_repair_identity(service, monkeypatch
         assert fix_ids(finding) == {f"retest-client:{ident}"}
 
 
-def test_health_audit_log_failure_does_not_replace_operation_result(service, monkeypatch):
+def test_health_audit_log_failure_does_not_replace_operation_result(monkeypatch):
     """Even a failing fallback log sink must not turn a repair into an HTTP failure."""
     from romarr import health_logging
 
     def broken(*args, **kwargs):
         raise OSError("fixture log sink unavailable")
 
-    audit = health_logging.HealthAudit(service)
+    audit = health_logging.HealthAudit()
     monkeypatch.setattr(audit, "_emit", broken)
     monkeypatch.setattr(health_logging.log, "warning", broken)
     audit.record("/api/v1/health/fix", 200, {"ok": True})
@@ -1483,6 +1486,7 @@ def test_backup_replay_retains_saved_file_timestamp(service):
     assert first["ok"]
     saved = health_fixes.backup_dir(service) / first["backup"]
     assert first["backup_saved_at"] == saved.stat().st_mtime
+    assert first["backup_published_at"] <= health._backup_state(service)["observed_timestamp"]
     replay = requests.run(service, "create-backup", request_id=request_id)
     assert replay == first
     assert list(health_fixes.backup_dir(service).glob("romarr-*.json.bak")) == [saved]
@@ -1580,6 +1584,7 @@ def test_backup_probe_records_when_age_is_measured(service, monkeypatch):
     assert result["age_seconds"] == 34
     assert datetime.fromisoformat(result["observed_at"]).timestamp() == 1234.5
     assert result["saved_at"] == 1200.5
+    assert result["observed_timestamp"] == 1234.5
     monkeypatch.setattr(health_fixes, "time", SimpleNamespace(time=lambda: 1100.0))
     earlier = health._backup_state(service)
     assert earlier["age_seconds"] == 0 and earlier["saved_at"] == 1200.5
@@ -1595,13 +1600,24 @@ def test_health_download_paths_follow_import_mapping(service, tmp_path):
     paths = health._watched_paths(service)
     assert paths["download folder 1"] == tmp_path / "own" / "roms"
     assert paths["download folder 2"] == tmp_path / "shared"
+    service.store.settings["remote_path_mappings"].extend([None, {"remote": None, "local": "/tmp"}])
+    service.store.settings["download_clients"].append({"id": "unmapped", "save_path": "/other"})
+    assert health._watched_paths(service) == paths
+    report = health.build_report(service)
+    assert "config:remote-path-mappings" in ids(report)
+    assert not {"failed:storage", "failed:disk"} & ids(report)
+    service.store.settings["remote_path_mappings"] = [None]
+    paths = health._watched_paths(service)
+    assert paths["the data folder"] == Path(service.store.path).parent
+    assert paths["download folder 1"] == tmp_path / "own" / "roms"
+    assert "download folder 2" not in paths and "download folder 3" not in paths
 
 
-def test_health_audit_deduplicates_each_report_outcome_and_logs_uncertainty(service, caplog):
+def test_health_audit_deduplicates_each_report_outcome_and_logs_uncertainty(caplog):
     import logging
     from romarr import health_logging
     caplog.set_level(logging.INFO, logger="romarr.health_logging")
-    audit = health_logging.HealthAudit(service)
+    audit = health_logging.HealthAudit()
     path = "/api/v1/health/report"
     warning = {"status": "warning", "checks_run": 2, "findings": [{"severity": "warning", "title": "Fixture warning"}]}
     error = {"status": "error", "checks_run": 2, "findings": [{"severity": "error", "title": "Fixture error"}]}
@@ -1616,7 +1632,7 @@ def test_health_audit_deduplicates_each_report_outcome_and_logs_uncertainty(serv
 
 
 def test_missing_library_storage_retained_when_status_unavailable(service, monkeypatch):
-    path = service.library
+    path = service.library / "absent"
     monkeypatch.setattr(health, "_read_probe", lambda _: FileNotFoundError())
     monkeypatch.setattr(health, "_write_probe", lambda _: FileNotFoundError())
     monkeypatch.setattr(health, "_watched_paths", lambda _: {"library Fixture": path})
@@ -1639,3 +1655,57 @@ def test_indexer_probe_keeps_tested_identity_after_settings_change(service, monk
     assert result["fixture"]["tested_name"] == "Before"
     findings = health._check_search_sources(service, {"indexers": {"value": result}})
     assert any("Before" in f["title"] and "Before" in f["affected"] for f in findings)
+
+
+def test_health_audit_fingerprints_changed_findings_without_logging_private_data(caplog):
+    """Same severity with a changed diagnostic is logged; ordering is immaterial."""
+    import logging
+    from romarr import health_logging
+    caplog.set_level(logging.INFO, logger="romarr.health_logging")
+    audit = health_logging.HealthAudit()
+    def report(*names):
+        return {"status": "warning", "findings": [
+            {"id": name, "title": name, "severity": "warning", "detail": "private path"} for name in names]}
+    for payload in (report("private A", "private B"), report("private B", "private A"),
+                    report("private A", "private C"), report("private A", "private C")):
+        audit.record("/api/v1/health/report", 200, payload)
+    lines = [r.message for r in caplog.records if r.name == "romarr.health_logging"]
+    assert len(lines) == 2
+    assert all("found warnings" in line and "private" not in line for line in lines)
+
+
+def test_health_audit_retries_failed_reservation(monkeypatch):
+    """An older failed emission cannot erase a newer successful reservation."""
+    from romarr import health_logging
+    audit = health_logging.HealthAudit()
+    clock = [1.0]
+    monkeypatch.setattr(health_logging.time, "monotonic", lambda: clock[0])
+    report = {"status": "ok", "findings": []}
+    path = "/api/v1/health/report"
+    calls = []
+
+    def emit(*args):
+        calls.append(args)
+        if len(calls) == 1:
+            raise OSError("sink unavailable")
+        if len(calls) == 2:
+            clock[0] += health_logging.REPEAT_SECONDS + 1
+            audit.record(path, 200, report)
+            raise OSError("old emission failed")
+
+    monkeypatch.setattr(health_logging.log, "log", emit)
+    audit.record(path, 200, report)
+    assert not audit._last
+    audit.record(path, 200, report)
+    audit.record(path, 200, report)
+    assert len(calls) == 3 and len(audit._last) == 1
+
+
+def test_missing_probe_file_does_not_mean_parent_is_missing(service, monkeypatch, tmp_path):
+    """A disappearing temp file is a write-check warning, not a missing folder."""
+    paths = {"library 1": tmp_path, "library 2": tmp_path / "absent"}
+    monkeypatch.setattr(health, "_watched_paths", lambda _: paths)
+    monkeypatch.setattr(health, "_read_probe", lambda p: None if p == tmp_path else FileNotFoundError())
+    monkeypatch.setattr(health, "_write_probe", lambda _: FileNotFoundError())
+    findings = {row["id"] for row in health._storage_findings(service)}
+    assert findings == {"storage:write-check:library-1", "storage:missing:library-2"}

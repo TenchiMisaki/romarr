@@ -14907,6 +14907,7 @@ RENDER.health=async()=>{
       'config:prowlarr-key':['Prowlarr','API Key Missing'],
       'config:no-search-source':['Search Sources','Not Configured'],
       'config:stall-timeout':['Download Queue','Invalid Timeout'],
+      'config:remote-path-mappings':['Remote Path Mappings','Invalid Configuration'],
       'tool:bsdtar':['Archive Extraction','Tool Missing'],
       'tool:rar-blocked':['Archive Extraction','Reader Missing'],
       'tool:chdman':['CHD Conversion','Tool Missing'],
@@ -15162,7 +15163,12 @@ RENDER.health=async()=>{
   const showRepairResult=(out,result)=>{
     if(!result)return;
     const {res,detail,unconfirmed,backupHint,fixId}=result;
-    if(unconfirmed){paint(out,'warning','Unknown',detail);return;}
+    if(unconfirmed){
+      out.innerHTML=statusMarkup('warning','Unknown','',false)
+        +(result.needsReport?'<p class="help health-feedback-hint">'+esc(t('Use Check Again before retrying.'))+'</p>':'')
+        +technical(detail);
+      return;
+    }
     const ok=res?.ok===true;
     const message=typeof res?.message==='string'?res.message:t('Done.');
     if(ok&&fixId==='create-backup'){
@@ -15225,11 +15231,12 @@ RENDER.health=async()=>{
       if(definitive&&!lane.needsReport&&!lane.serverPending){
         repairState.attempts.delete(fixId);repairState.terminalAttempts.delete(fixId);
       }
-      lane.lastResult={res,detail:unconfirmed?(detail||t('Invalid server response. Check again before retrying.')):detail,unconfirmed,backupHint,fixId};
+      lane.lastResult={res,detail:unconfirmed?(detail||t('Invalid server response. Check again before retrying.')):detail,unconfirmed,needsReport:unconfirmed,backupHint,fixId};
       if(ok&&lane===backup){
         const ageSeconds=res.backup_age_seconds;
         repairState.lastBackup=Number.isFinite(ageSeconds)&&ageSeconds>=0?Date.now()-ageSeconds*1000:null;
-        repairState.lastBackupServer=Number.isFinite(res.backup_saved_at)?res.backup_saved_at:null;
+        repairState.lastBackupServer=Number.isFinite(res.backup_published_at)?res.backup_published_at:
+          Number.isFinite(res.backup_saved_at)?res.backup_saved_at:null;
         repairState.lastBackupGeneration=lane.generation;
       }
       if(!current())return;
@@ -15281,10 +15288,11 @@ RENDER.health=async()=>{
       const observed=Date.parse(b.observed_at),generated=Date.parse(r.generated_at);
       const probeDelay=Number.isFinite(observed)&&Number.isFinite(generated)?Math.max(0,generated-observed):0;
       const reportHasBackup=b.exists===true&&Number.isFinite(b.age_seconds)&&b.age_seconds>=0;
-      // Both the response timestamp and this observation use the server clock.
-      // A later delivery of an older replay cannot supersede a newer backup.
-      backupServerTimestamp=Number.isFinite(b.saved_at)?b.saved_at:Number.isFinite(observed)?
-        observed/1000-(reportHasBackup?b.age_seconds:0):null;
+      // Compare publication with the actual report observation, not file mtime.
+      // Older servers without the observation timestamp keep the former fallback.
+      backupServerTimestamp=typeof b.exists==='boolean'&&Number.isFinite(b.observed_timestamp)?b.observed_timestamp:
+        Number.isFinite(b.saved_at)?b.saved_at:Number.isFinite(observed)?
+          observed/1000-(reportHasBackup?b.age_seconds:0):null;
       const newerBackup=repairState.lastBackup!==null&&Number.isFinite(repairState.lastBackupServer)&&
         (backupServerTimestamp!==null?repairState.lastBackupServer>backupServerTimestamp:
           repairState.lastBackupGeneration>backupGeneration);
@@ -15299,7 +15307,7 @@ RENDER.health=async()=>{
       ]){
         if(lane.pending||lane.generation!==generation)continue;
         if(lane.needsReport){
-          if(lane.lastResult?.unconfirmed)lane.lastResult={...lane.lastResult,detail:''};
+          if(lane.lastResult?.unconfirmed)lane.lastResult={...lane.lastResult,detail:'',needsReport:false};
           paint(laneFeedback(lane),'warning','Unknown');
         }
         lane.needsReport=false;

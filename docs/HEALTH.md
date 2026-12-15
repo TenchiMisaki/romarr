@@ -15,7 +15,7 @@ The **Health** page (System → Health) answers "what is wrong with this ROMarr,
 | Queue | Downloads stalled longer than the stalled-download timeout; many failed downloads |
 | Disk | Low free space under the data, library, download and decompress folders |
 | Permissions | A folder ROMarr cannot read and write |
-| Configuration | A service address that is not an `http(s)` URL, duplicate ids, a negative stall timeout, a missing library folder |
+| Configuration | A service address that is not an `http(s)` URL, duplicate ids, invalid remote path mappings, a negative stall timeout, a missing library folder |
 | Update path | A stuck update lock, a failed update that needs recovery, missing update tools, an install that cannot update itself |
 | Library folders | Unmapped library folders and completed staging leftovers |
 | RomM compatibility | Unsupported or unrecognized RomM versions |
@@ -39,7 +39,7 @@ Each finding has a severity (`error`, `warning`, `info`), a title, an explanatio
 * `GET /api/v1/doctor/scan`: read-only audit of the distinct configured library roots (or the default root if no library is configured), with a shared file budget, including broken CUE sets, empty files, possible duplicate groups and estimated CHD/RVZ compression savings. Unreadable files, directory errors, skipped linked directories and the file cap make a score partial. The result lists roots, checked and skipped file counts, coverage errors and bounded examples. Duplicate counts and estimated savings are independent of display caps. Duplicate estimates are unavailable until descriptor coverage across all configured roots is complete. For bounded memory, the scan processes up to 200,000 descriptor references across roots and rejects individual descriptors larger than 8 MiB; hitting either limit is recorded as partial, not a zero duplicate count. Copies in separate configured libraries are not grouped together, but descriptors can own tracks in another root. Estimates are not instructions to delete files.
 * `GET /api/v1/upgrades/revisions`: classify owned games in the cached catalogue by release tags and report non-retail candidates (up to 500 returned, 25 displayed). It reports cache freshness, completeness, a replaced snapshot, and unclassified items without filenames. It does not search indexers or verify whether a replacement exists; the separate compare endpoint compares supplied filenames. A failed scan or a scan with no games is not proof that all owned releases are retail.
 
-Health report refreshes leave the independent scan results available. Library Doctor allows up to ten minutes for an explicit scan in the browser; shorter Health report and repair deadlines stay separate. Creating a settings backup updates the displayed backup age without running another full health report. The browser uses server-side saved timestamps and elapsed ages; an older replay cannot replace a newer backup observation.
+Health report refreshes leave the independent scan results available. Library Doctor allows up to ten minutes for an explicit scan in the browser; shorter Health report and repair deadlines stay separate. Creating a settings backup updates the displayed backup age without running another full health report. The browser displays the saved file age and orders backup results using the server-side publication and observation timestamps. A report before publication cannot hide a newly published backup, and an older replay cannot replace a later observation of deletion.
 
 ## One-click fixes
 

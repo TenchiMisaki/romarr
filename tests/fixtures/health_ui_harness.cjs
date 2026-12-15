@@ -45,12 +45,20 @@ function fixture({reports=[base],doctor,revision,repair,attempt,confirm=true,tra
     return n;
   }
   function parseButtons(html,group){
-    for(const match of html.matchAll(/<button[^>]*data-fix="([^"]+)"([^>]*)>/g)){
-      const b=node(match[1]),result=node('result');
-      b.dataset={fix:match[1],destructive:match[2].match(/data-destructive="([^"]+)"/)?.[1],
-        confirm:match[2].match(/data-confirm="([^"]+)"/)?.[1],feedbackTarget:match[2].match(/data-feedback-target="([^"]+)"/)?.[1]};
-      b.parentElement={querySelector:()=>result};b.result=result;
-      buttons.set(group+':'+match[1],b);
+    // A finding's feedback belongs to its footer, beside the actions. Model
+    // only nodes present in the renderer output and share one across its buttons.
+    const parts=group==='findings'?[...html.matchAll(/<article[\s\S]*?<\/article>/g)].map(m=>m[0]):[html];
+    for(const part of parts){
+      const result=group==='findings'&&/<div class="fix-result" role="status"><\/div>/.test(part)?node('result'):null;
+      const footer={querySelector:selector=>selector==='.fix-result'?result:null};
+      const actions={querySelector:()=>null,parentElement:footer};
+      for(const match of part.matchAll(/<button[^>]*data-fix="([^"]+)"([^>]*)>/g)){
+        const b=node(match[1]);
+        b.dataset={fix:match[1],destructive:match[2].match(/data-destructive="([^"]+)"/)?.[1],
+          confirm:match[2].match(/data-confirm="([^"]+)"/)?.[1],feedbackTarget:match[2].match(/data-feedback-target="([^"]+)"/)?.[1]};
+        b.parentElement=actions;b.result=result;
+        buttons.set(group+':'+match[1],b);
+      }
     }
   }
   const page=node('page');nodes.set('#page',page);
@@ -127,6 +135,7 @@ async function main(){
     await button.onclick();
     assert(button.disabled);
     assert(f.get('health-action-result').innerHTML.includes('Unknown'));
+    assert.match(f.get('health-action-result').innerHTML,/<p class="help health-feedback-hint">Use Check Again before retrying\.<\/p>/);
     assert.equal(f.get('health-recheck').disabled,false);
     await button.onclick();
     assert.equal(f.calls.filter(c=>c.url.endsWith('/health/fix')).length,1);
@@ -140,6 +149,7 @@ async function main(){
     assert(!f.buttons.has('findings:release-update-lock'));
     assert(f.get('health-action-result').innerHTML.includes('Unknown'));
     assert(!f.get('health-action-result').innerHTML.includes('Check again before retrying.'));
+    assert(!f.get('health-action-result').innerHTML.includes('Use Check Again before retrying.'));
   });
   await test('server unknown repair outcome preserves the request ID',async()=>{
     const issue={...base,findings:[finding({fixes:[action('retry-task:FailedDownloads')]})]};
@@ -525,7 +535,9 @@ async function main(){
     const refused=fixture({reports:[{...base,findings:[finding({fixes:[action('release-update-lock',true)]})]}],
       repair:{ok:false,message:'Make a backup first.',needs_backup:true}});
     await refused.render();const lock=refused.buttons.get('findings:release-update-lock');await lock.onclick();
+    assert(lock.result,'the renderer must supply a finding feedback node');
     assert.match(lock.result.innerHTML,/<p class="help health-feedback-hint">Make a backup first\.<\/p>/);
+    assert(!refused.get('health-action-result').textContent.includes('Make a backup first'));
     assert(!lock.disabled);
     // A definitive backup-required refusal ends the first attempt; a new
     // confirmed attempt after saving a backup must use a new server ID.
@@ -603,11 +615,14 @@ async function main(){
     const held=deferred(),f=fixture({reports:[base,new Error('offline'),base],repair:held.promise,shortDeadline:true});
     await f.render();await f.buttons.get('header:create-backup').onclick();
     assert(f.get('health-backup-result').textContent.includes('Check again before retrying'));
+    assert.match(f.get('health-backup-result').innerHTML,/<p class="help health-feedback-hint">Use Check Again before retrying\.<\/p>/);
     await f.click('health-recheck');
     assert(f.get('health-backup-result').textContent.includes('Check again before retrying'));
+    assert.match(f.get('health-backup-result').innerHTML,/<p class="help health-feedback-hint">Use Check Again before retrying\.<\/p>/);
     await f.click('health-recheck');
     assert(f.get('health-backup-result').textContent.includes('Unknown'));
     assert(!f.get('health-backup-result').textContent.includes('Check again before retrying'));
+    assert(!f.get('health-backup-result').textContent.includes('Use Check Again before retrying.'));
     assert(!f.get('health-inline-backup-result').textContent.includes('Unknown'));
   });
   await test('another tab repair activity does not display an unknown outcome',async()=>{
@@ -637,6 +652,29 @@ async function main(){
     older.resolve({ok:true,message:'Saved',backup_saved_at:now-600,backup_age_seconds:600});await replay;
     assert.equal(fresh.get('health-backup-age').textContent,'2 min ago');
   });
+  await test('backup publication orders absence observations independently of mtime',async()=>{
+    const now=Date.now()/1000,held=deferred(),deleted=deferred();
+    const before={...base,backup:{exists:false,observed_timestamp:now-1}};
+    const after={...base,backup:{exists:false,observed_timestamp:now+1}};
+    const f=fixture({reports:[before,before,after],repair:()=>held.promise,clock:true});
+    await f.render();const pending=f.buttons.get('header:create-backup').onclick();
+    f.ctx.pageVersion=2;await f.render();
+    assert.equal(f.get('health-backup-age').textContent,'None yet');
+    held.resolve({ok:true,message:'Saved',backup_saved_at:now-600,backup_published_at:now,backup_age_seconds:600});
+    await pending;
+    assert.equal(f.get('health-backup-age').textContent,'10 min ago');
+    assert.equal(f.get('health-backup-row-age').textContent,'10 min ago');
+    await f.click('health-recheck');
+    assert.equal(f.get('health-backup-age').textContent,'None yet');
+    assert.equal(f.get('health-backup-row-age').textContent,'None yet');
+    const replay=fixture({reports:[before,after],repair:deleted.promise,clock:true});
+    await replay.render();const replayed=replay.buttons.get('header:create-backup').onclick();
+    replay.ctx.pageVersion=2;await replay.render();
+    deleted.resolve({ok:true,message:'Saved',backup_saved_at:now-600,backup_published_at:now,backup_age_seconds:600});
+    await replayed;
+    assert.equal(replay.get('health-backup-age').textContent,'None yet');
+    assert.equal(replay.get('health-backup-row-age').textContent,'None yet');
+  });
   await test('partial duplicate counts are scoped to scanned folders',async()=>{
     for(const [complete,count,label,value] of [[false,0,'Duplicate Groups','Unavailable'],[false,1,'Duplicate Groups','Unavailable'],[true,1,'Duplicate Groups','1']]){
       const f=fixture({doctor:{ok:true,total_files:2,files_checked:2,health_score:100,duplicate_detection_complete:complete,partial:!complete,summary:{duplicate_groups:count,duplicate_reclaimable_bytes:count*100},duplicate_groups:count?[{title:'Example',platform:'psx',count:2,files:['a','b'],reclaimable_bytes:100}]:[]}});
@@ -645,7 +683,7 @@ async function main(){
       if(!complete)assert(!f.get('doctor-out').innerHTML.includes('Possible duplicate savings'));
     }
   });
-  assert.equal(passed,process.argv[2]?1:38,'unknown or missing test case');
+  assert.equal(passed,process.argv[2]?1:39,'unknown or missing test case');
   console.log(passed+' passed');
 }
 main().catch(e=>{console.error(e);process.exitCode=1;});

@@ -1,6 +1,8 @@
 """Bounded, redacted operation diagnostics for the Health page."""
 from __future__ import annotations
 
+import hashlib
+import json
 import logging
 import threading
 import time
@@ -62,47 +64,34 @@ def _valid_revision(p):
 
 
 class HealthAudit:
-    def __init__(self, service):
-        self.service = service
+    def __init__(self):
         self._lock = threading.Lock()
         self._last = {}
 
-    def target_for(self, fix_id):
-        """Use configured display names only, never an untrusted raw ID."""
-        kind, _, arg = fix_id.partition(":")
-        try:
-            buckets = {"retest-client": "download_clients", "retest-indexer": "indexers",
-                       "retest-metadata": "metadata_providers"}
-            if kind == "retest-indexer" and arg == "prowlarr":
-                return "Prowlarr"
-            if kind in buckets:
-                row = self.service.store.get_item(buckets[kind], arg)
-            elif kind == "retest-library":
-                row = next((cfg for cfg, _backend in self.service.game_libraries
-                            if str(cfg.get("id")) == arg or arg == "default" and cfg.get("is_default")), None)
-            elif kind == "retry-task":
-                return next((str(job["name"]) for job in self.service.scheduler.status()
-                             if job.get("name") == arg), "")
-            else:
-                return ""
-            return str(row.get("name") or row.get("label") or row.get("type") or "") if isinstance(row, dict) else ""
-        except Exception:
-            return ""
-
-    def _emit(self, path, action, code, level, summary, reason, elapsed, dedupe):
+    def _emit(self, path, action, code, level, summary, reason, elapsed, dedupe, fingerprint=""):
+        """Reserve identical polls while emitting; release only our own failed reservation."""
         message = f"Health: {summary} | HTTP {code}" + (f" | {reason}" if reason else "")
+        key = reservation = None
         if dedupe:
-            key = (path, action if action in ACTIONS else "", code, summary, reason)
+            key = (path, action if action in ACTIONS else "", code, summary, reason, fingerprint)
             now = time.monotonic()
+            reservation = (now, object())
             with self._lock:
-                for expired in [k for k, stamp in self._last.items() if now - stamp >= REPEAT_SECONDS]:
+                for expired in [k for k, (stamp, _) in self._last.items() if now - stamp >= REPEAT_SECONDS]:
                     del self._last[expired]
                 if key in self._last:
                     return
-                self._last[key] = now
-        log.log(level, "%s | duration_ms=%d", message, max(0, int(elapsed * 1000)))
+                self._last[key] = reservation
+        try:
+            log.log(level, "%s | duration_ms=%d", message, max(0, int(elapsed * 1000)))
+        except Exception:
+            if key is not None:
+                with self._lock:
+                    if self._last.get(key) is reservation:
+                        del self._last[key]
+            raise
 
-    def record(self, path, code, payload=None, *, action="", target="", elapsed=0.0, exception=""):
+    def record(self, path, code, payload=None, *, action="", elapsed=0.0, exception=""):
         """Operational outcomes must never alter the underlying HTTP response."""
         if path not in OPERATIONS:
             return
@@ -110,6 +99,7 @@ class HealthAudit:
             payload = payload if isinstance(payload, dict) else {}
             operation = ACTIONS.get(action, OPERATIONS[path]) if path.endswith("/fix") else OPERATIONS[path]
             level, summary, reason = logging.INFO, f"{operation} completed", ""
+            fingerprint = ""
             if path.endswith("/fix") and payload.get("unknown_outcome") is True:
                 level, summary, reason = logging.ERROR, f"{operation} outcome unknown", "Check state before retrying"
             elif code >= 400:
@@ -123,6 +113,11 @@ class HealthAudit:
             elif path.endswith("/report"):
                 status = payload.get("status")
                 findings = [row for row in payload["findings"] if row["severity"] in ("error", "warning")]
+                # The private key identifies changed findings without logging their
+                # names, IDs, paths, details or counts. Ordering alone is irrelevant.
+                identities = sorted((str(row.get("id") or ""), row["severity"], row["title"])
+                                    for row in payload["findings"])
+                fingerprint = hashlib.sha256(json.dumps(identities).encode("utf-8")).hexdigest()
                 errors = sum(row["severity"] == "error" for row in findings)
                 warnings = sum(row["severity"] == "warning" for row in findings)
                 if status == "error" or errors:
@@ -164,7 +159,7 @@ class HealthAudit:
             # Expected report polling is deduplicated; intentional repairs and scans
             # are logged on each request. Access logs still show every HTTP request.
             self._emit(path, action, code, level, summary, reason, elapsed,
-                       path.endswith("/report") or code in (401, 403, 429))
+                       path.endswith("/report") or code in (401, 403, 429), fingerprint)
         except Exception as exc:
             try:
                 log.warning("Health: %s diagnostic logging unavailable | HTTP %d | exception=%s",

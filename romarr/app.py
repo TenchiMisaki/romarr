@@ -15700,7 +15700,7 @@ def _accepts_gzip(header_value: str | None) -> bool:
 
 def make_handler(service: ROMarr):
     """Build the HTTP request handler class bound to `service`."""
-    health_audit = HealthAudit(service)
+    health_audit = HealthAudit()
     health_fix_requests = HealthFixRequests()
     class Handler(BaseHTTPRequestHandler):
         """HTTP handler serving the ROMarr UI and REST API endpoints."""
@@ -15776,7 +15776,6 @@ def make_handler(service: ROMarr):
                 health_audit.record(
                     health_path, code, payload,
                     action=getattr(self, "_health_action", ""),
-                    target=getattr(self, "_health_target", ""),
                     elapsed=time.monotonic() - getattr(self, "_health_started", time.monotonic()),
                     exception=getattr(self, "_health_exception", ""))
 
@@ -16679,7 +16678,6 @@ def make_handler(service: ROMarr):
             path = urlparse(self.path).path
             self._health_started = time.monotonic()
             self._health_action = ""
-            self._health_target = ""
             self._health_exception = ""
             is_upload = path.startswith("/api/v1/manualimport/upload/")
             if is_upload:
@@ -20621,7 +20619,6 @@ def make_handler(service: ROMarr):
                 if not fix_id:
                     return self._json(400, {"error": "id is required"})
                 self._health_action = fix_id.partition(":")[0]
-                self._health_target = health_audit.target_for(fix_id)
                 result = health_fix_requests.run(
                     service, fix_id, confirm=body.get("confirm") is True,
                     request_id=body.get("request_id"), operation=health.apply_fix)

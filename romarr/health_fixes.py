@@ -95,12 +95,14 @@ def latest_backup(service) -> Path | None:
 
 def backup_age_observation(service) -> tuple[float | None, float, float | None]:
     """Return age, measurement time and unchanged saved mtime from one observation."""
-    newest = latest_backup(service)
-    try:
-        mtime = _backup_mtime(newest) if newest is not None else None
-    except OSError:
-        mtime = None
-    observed = time.time()
+    # Order the observation with publication, not the staging file's mtime.
+    with _backup_guard:
+        newest = latest_backup(service)
+        try:
+            mtime = _backup_mtime(newest) if newest is not None else None
+        except OSError:
+            mtime = None
+        observed = time.time()
     return (None if mtime is None else max(0.0, observed - mtime)), observed, mtime
 
 
@@ -143,6 +145,7 @@ def create_backup(service, _arg: str = "") -> dict:
         with _backup_guard:
             os.replace(tmp, target)
             tmp = None
+            published_at = time.time()
             try:
                 candidates = []
                 for path in target_dir.glob("romarr-*.json.bak"):
@@ -171,7 +174,8 @@ def create_backup(service, _arg: str = "") -> dict:
     note = (" This encrypted snapshot requires the original key, which is not included."
             if encrypted else "")
     return {"ok": True, "message": f"Backup saved as {target.name} in the data folder.{note}{retention_warning}",
-            "backup": target.name, "backup_saved_at": saved_at, "encrypted": encrypted,
+            "backup": target.name, "backup_saved_at": saved_at, "backup_published_at": published_at,
+            "encrypted": encrypted,
             "contains_encryption_key": False, "retention_warning": bool(retention_warning)}
 
 

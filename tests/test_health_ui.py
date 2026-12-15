@@ -46,6 +46,7 @@ pytestmark = pytest.mark.skipif(shutil.which("node") is None, reason="node is no
     "advanced backup timeout clears only after a successful recheck",
     "another tab repair activity does not display an unknown outcome",
     "replayed backup uses the saved timestamp",
+    "backup publication orders absence observations independently of mtime",
     "partial duplicate counts are scoped to scanned folders",
 ])
 def test_health_renderer_behaviour(case):

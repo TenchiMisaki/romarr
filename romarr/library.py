@@ -1124,6 +1124,9 @@ def _is_nested_archive_member(name: str) -> bool:
     return not low.endswith("/") and low.endswith(_MIXED_NESTED_SUFFIXES)
 
 
+NESTED_RAR_READER_MISSING = "no RAR tool (7z/unar) is installed"
+
+
 def _open_flat_archive(archive_path: Path) -> _Source:
     """Open a single extracted inner archive without further recursion."""
     suffix = archive_path.suffix.lower()
@@ -1134,7 +1137,7 @@ def _open_flat_archive(archive_path: Path) -> _Source:
         tool = rar_tool()
         if tool is None:
             raise UnsupportedNestedArchive(
-                f"Nested RAR archive {archive_path.name} cannot be read because no RAR tool (7z/unar) is installed"
+                f"Nested RAR archive {archive_path.name} cannot be read because {NESTED_RAR_READER_MISSING}"
             )
         return _RarToolSource(archive_path, tool)
     if is_archive_name(archive_path.name):

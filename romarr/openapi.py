@@ -388,7 +388,8 @@ DESCRIPTIONS: dict[str, tuple[str, str]] = {
         "(unreachable or rejected services, old upstream versions, missing tools, "
         "broken plugins, failed or stalled jobs, stalled downloads, low disk, "
         "permissions, invalid settings, a broken update path), each with a "
-        "plain-language explanation, a recommended fix and any safe one-click fixes."),
+        "plain-language explanation, a recommended fix and any safe one-click fixes. "
+        "Backup observations include the saved file timestamp and observed_timestamp (Unix seconds)."),
     "/api/v1/health/attempt": ("GET", "Reserve a one-use Health repair request ID on the server for five minutes. No repair is executed."),
     "/api/v1/health/fix": ("POST", "Run one Health fix by id. Safe fixes (re-test, "
         "retry a task, back up, clear a provably stale update lock) run at once; "
@@ -396,7 +397,7 @@ DESCRIPTIONS: dict[str, tuple[str, str]] = {
         "An optional 32-character lowercase hexadecimal request_id issued by GET /api/v1/health/attempt identifies an attempt; "
         "repeat the same id, confirm and request_id after an uncertain outcome to replay its result for up to one hour after completion on the running server. A running repair responds busy. Unknown, expired or previous-server IDs are refused. "
         "A failure after dispatch can have unknown_outcome=true; refresh the report and retain the original request ID. "
-        "Successful backups include backup_saved_at (Unix seconds), retained on replay."),
+        "Successful backups include backup_saved_at and backup_published_at (Unix seconds), retained on replay."),
     "/api/v1/health/support-bundle": ("GET", "Download a redacted support bundle (zip): "
         "report, status, settings, tasks, queue and logs with secrets, URL credentials "
         "and personal paths replaced by placeholders."),

@@ -472,8 +472,8 @@ def _check_tools(service, _probes) -> list[dict]:
             "tool:bsdtar", "tools", "warning", "No archive tool for 7z and RAR downloads",
             "ROMarr could not find its archive tool. Some 7z or RAR downloads may fail to import.",
             "Install libarchive-tools on Linux or check that the Windows tar tool is available."))
+    from .library import NESTED_RAR_READER_MISSING, rar_tool
     try:
-        from .library import rar_tool
         rar = rar_tool()
     except Exception:  # noqa: BLE001
         rar = None
@@ -487,7 +487,8 @@ def _check_tools(service, _probes) -> list[dict]:
             if getattr(row, "state", "") != "import-failed" or getattr(row, "release_fault", False):
                 continue
             detail = str(getattr(row, "detail", "") or "")
-            if ("bsdtar reads one part at a time, so it cannot join them. "
+            if (NESTED_RAR_READER_MISSING in detail
+                    or "bsdtar reads one part at a time, so it cannot join them. "
                     "Install 7-Zip with RAR support" in detail
                     or (lacks_bsdtar and "no tool that reads RAR is installed. "
                         "Install libarchive-tools (bsdtar), 7-Zip with RAR support" in detail)):
@@ -663,6 +664,12 @@ def _write_probe(path: Path) -> OSError | None:
     return None
 
 
+def _valid_path_mapping(entry) -> bool:
+    """Accept only configured nonempty remote and local path strings."""
+    return isinstance(entry, dict) and all(isinstance(entry.get(k), str) and entry[k].strip().rstrip("/\\")
+                                           for k in ("remote", "local"))
+
+
 def _watched_paths(service) -> dict[str, Path]:
     """Labelled folders ROMarr must read and write."""
     paths = {"the data folder": Path(service.store.path).parent}
@@ -684,7 +691,16 @@ def _watched_paths(service) -> dict[str, Path]:
                 client = SimpleNamespace(romarr_path_mapping={"remote": row.get("remote_path"),
                                                               "local": row.get("local_path")})
             try:
-                paths[f"download folder {n}"] = map_remote_path(raw, service._path_mappings_for(client, raw), check=False)
+                mappings = service._path_mappings_for(client, raw)
+                valid = [entry for entry in mappings if _valid_path_mapping(entry)]
+                global_maps = service.store.settings.get("remote_path_mappings")
+                if len(valid) != len(mappings) or (global_maps is not None and not isinstance(global_maps, list)):
+                    # Do not test an untranslated remote folder when a malformed
+                    # mapping could have been intended for it.
+                    prefixes = [entry["remote"].rstrip("/\\") for entry in valid]
+                    if not any(raw == prefix or raw.startswith((prefix + "/", prefix + "\\")) for prefix in prefixes):
+                        continue
+                paths[f"download folder {n}"] = map_remote_path(raw, valid, check=False)
             except (OSError, ValueError):
                 # A rejected mapping is not a safe path to probe. The client
                 # configuration check identifies malformed mappings separately.
@@ -745,7 +761,15 @@ def _storage_findings(service) -> list[dict]:
                 "ROMarr could not open the folder to check its contents.",
                 "Check that the folder exists and that the drive or share is mounted.",
                 detail=str(path)))
+        missing = False
         if isinstance(error, FileNotFoundError) or (isinstance(read_error, FileNotFoundError) and error is not None):
+            try:
+                path.stat()
+            except FileNotFoundError:
+                missing = True
+            except OSError:
+                pass
+        if missing:
             out.append(finding(
                 f"storage:missing:{slug}", "config", "error",
                 f"{label.capitalize()} does not exist",
@@ -816,6 +840,12 @@ def _check_config(service, _probes) -> list[dict]:
     # side effect of fetching the health report.
     from . import scanners
     settings = service.store.settings
+    mappings = settings.get("remote_path_mappings")
+    if mappings is not None and (not isinstance(mappings, list) or any(not _valid_path_mapping(entry) for entry in mappings)):
+        out.append(finding(
+            "config:remote-path-mappings", "config", "warning", "Invalid remote path mappings",
+            "One or more remote path mappings could not be used to check download folders.",
+            "Review the remote and local paths under Settings → Media Management."))
     env = getattr(service, "_env", {})
     scanner_problems = (
         ("defender", "Microsoft Defender", settings.get("scanner_defender_enabled")
@@ -1268,6 +1298,7 @@ def _backup_state(service) -> dict:
     observed_at = datetime.fromtimestamp(observed, timezone.utc).isoformat(timespec="milliseconds")
     return {"exists": age is not None,
             "observed_at": observed_at,
+            "observed_timestamp": observed,
             "age_seconds": None if age is None else int(age),
             "saved_at": saved_at,
             "fresh": age is not None and age <= fixes.BACKUP_MAX_AGE_SECONDS}
