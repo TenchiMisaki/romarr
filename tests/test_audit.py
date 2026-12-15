@@ -955,10 +955,14 @@ def test_duplicate_quarantine_reuses_two_platform_ownership_snapshots(
         return actual(root)
 
     monkeypatch.setattr(library_doctor, "audit_disc_ownership", counted)
+    selected = [tmp_path / "lib" / row["file"] for row in (first, second)]
     result = svc.quarantine_duplicates(
         "snes", [{"file": row["file"]} for row in (first, second)])
     assert "error" not in result
     assert calls == [shelf, shelf]
+    assert all(not path.exists() for path in selected)
+    remaining = list(shelf.glob("*.smc"))
+    assert len(remaining) == 1 and remaining[0].read_bytes() == b"identical bytes"
 
 
 @pytest.mark.parametrize("journal_fails", [False, True])

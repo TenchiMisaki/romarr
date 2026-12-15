@@ -603,11 +603,15 @@ def test_timed_out_chat_doctor_results_survive_other_scan(service, monkeypatch):
     monkeypatch.setattr(chat_agent, "DOCTOR_CHAT_WAIT_SECONDS", 0.01)
     release = threading.Event()
     calls = []
+    hundred_file_scans = 0
     def scan(_, *, max_files=None, _selection=None):
+        nonlocal hundred_file_scans
         calls.append(max_files)
         if max_files == 100:
+            hundred_file_scans += 1
             assert release.wait(5)
-        return {"ok": True, "max_files": max_files, "duplicate_detection_complete": True}
+        return {"ok": True, "max_files": max_files, "duplicate_detection_complete": True,
+                "summary": {"empty_files": hundred_file_scans if max_files == 100 else 0}}
     monkeypatch.setattr(library_doctor, "scan_configured_libraries", scan)
     tool = next(t for t in chat_agent.tools() if t["name"] == "library_doctor_scan")
     user = chat_agent.user_key("owner")
@@ -627,7 +631,7 @@ def test_timed_out_chat_doctor_results_survive_other_scan(service, monkeypatch):
     assert chat_agent.execute(service, tool, {"max_files": 100}, user)[0]
     assert not chat_agent.execute(service, tool, {"max_files": 100, "scan_id": recovery}, "other")[0]
     ok, result = chat_agent.execute(service, tool, {"max_files": 100, "scan_id": recovery}, user)
-    assert ok and '"max_files": 100' in result
+    assert ok and '"max_files": 100' in result and '"empty_files": 1' in result
     assert calls == [100, 200, 100]
 
 

@@ -211,22 +211,21 @@ def quarantine(library: Path, platform_root: Path, candidates: list[dict],
         elif relative in (indexed_dumps or {}):
             entry["indexed_dump"] = indexed_dumps[relative]
         entries.append(entry)
-    # The platform-wide ownership walk is expensive. Refresh it once for the
-    # completed selection, then reuse that validated snapshot for the
-    # immediate per-file checks below instead of walking the whole library for
-    # every duplicate.
-    if refresh_ownership is not None:
-        refresh_ownership()
-        for entry in entries:
-            source = _safe_file(platform_root, entry["original"])
-            keeper = _safe_file(platform_root, entry["keeper"])
-            check_ownership(source, keeper)
     data = {"version": 1, "platform": platform_root.name,
             "status": "moving", "entries": entries}
     object_dir.mkdir()
     _fsync_dir(folder)
     _atomic_json(manifest_path, data)
     try:
+        # The platform-wide ownership walk is expensive. Refresh it once after
+        # the durable selection is written, then reuse that snapshot for the
+        # immediate per-file checks below instead of walking for every duplicate.
+        if require_keeper and check_ownership is not None and refresh_ownership is not None:
+            refresh_ownership()
+            for entry in entries:
+                source = _safe_file(platform_root, entry["original"])
+                keeper = _safe_file(platform_root, entry["keeper"])
+                check_ownership(source, keeper)
         for entry in entries:
             src = _safe_file(platform_root, entry["original"])
             dest = folder / entry["object"]

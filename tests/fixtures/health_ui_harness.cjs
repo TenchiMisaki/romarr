@@ -117,8 +117,8 @@ function fixture({reports=[base],doctor,revision,repair,attempt,confirm=true,tra
     get:id=>nodes.get('#'+id),click:id=>nodes.get('#'+id).onclick(),tick:ms=>{clockOffset+=ms;interval?.();}};
 }
 async function main(){
-  let passed=0;
-  async function test(name,fn){if(process.argv[2]&&process.argv[2]!==name)return;await fn();console.log('PASS '+name);passed++;}
+  let passed=0,registered=0;
+  async function test(name,fn){registered++;if(process.argv[2]&&process.argv[2]!==name)return;await fn();console.log('PASS '+name);passed++;}
   await test('shared Advanced control',async()=>{
     const f=fixture();await f.render();
     assert.match(f.page.innerHTML,/class="update-head"/);
@@ -406,6 +406,12 @@ async function main(){
     assert(f.get('run-library-doctor')&&f.get('run-rev-upgrades'));
     await f.click('health-recheck');assert.equal(f.get('health-findings').innerHTML,'');assert.equal(f.get('health-findings').hidden,true);
     assert.equal(f.get('health-backup-row-age').textContent,'None yet');
+    const known=fixture({clock:true,reports:[
+      {...base,backup:{exists:true,age_seconds:120}},
+      new Error('offline'),
+    ]});
+    await known.render();await known.click('health-recheck');
+    assert(known.get('health-backup-row-age').textContent.startsWith('Last known:'));
   });
   await test('backup updates header and blocks duplicate clicks',async()=>{
     const d=deferred();
@@ -531,6 +537,13 @@ async function main(){
     await failed.render();await failed.click('run-library-doctor');
     assert(failed.get('doctor-out').innerHTML.includes('/unavailable'));
     assert(failed.get('doctor-out').innerHTML.includes('PermissionError'));
+    const many=Array.from({length:201},(_,i)=>({path:'/offline/'+i,reason:'PermissionError'}));
+    const capped=fixture({doctor:{ok:true,total_files:201,files_checked:201,health_score:100,
+      summary:{empty_files:201},coverage_errors:many,empty_files:many.map(row=>row.path)}});
+    await capped.render();await capped.click('run-library-doctor');
+    const cappedMarkup=capped.get('doctor-out').innerHTML;
+    assert(cappedMarkup.includes('Scan Issues (200 of 201 shown)'));
+    assert(cappedMarkup.includes('Empty Files (200 of 201 shown)'));
   });
   await test('navigation prevents late scan write',async()=>{
     const d=deferred(),f=fixture({revision:d.promise});await f.render();const pending=f.click('run-rev-upgrades');
@@ -840,7 +853,7 @@ async function main(){
       if(!complete)assert(!f.get('doctor-out').innerHTML.includes('Possible duplicate savings'));
     }
   });
-  assert.equal(passed,process.argv[2]?1:47,'unknown or missing test case');
+  assert.equal(passed,process.argv[2]?1:registered,'unknown or missing test case');
   console.log(passed+' passed');
 }
 main().catch(e=>{console.error(e);process.exitCode=1;});

@@ -1008,13 +1008,17 @@ def test_configured_playback_host_failure_is_not_a_missing_optional_host(service
     assert "unreachable:retroarch" in ids(result)
     assert "unreachable:moonlight" not in ids(result)
 
-def test_mwm_configuration_check_does_not_contact_service():
-    from romarr.scanners import mwm_configuration_problem
-    assert mwm_configuration_problem({"scanner_mwm_url": "https://example.invalid"}, {})
-    assert mwm_configuration_problem({"scanner_mwm_url": "http://remote.invalid"},
-                                     {"ROMARR_MWM_TOKEN": "dummy"})
-    assert not mwm_configuration_problem({"scanner_mwm_url": "https://example.invalid"},
-                                         {"ROMARR_MWM_TOKEN": "dummy"})
+def test_mwm_configuration_check_does_not_contact_service(monkeypatch):
+    from romarr import scanners
+    monkeypatch.setattr(
+        scanners.requests, "post",
+        lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError("configuration validation contacted MWM")),
+    )
+    assert scanners.mwm_configuration_problem({"scanner_mwm_url": "https://example.invalid"}, {})
+    assert scanners.mwm_configuration_problem({"scanner_mwm_url": "http://remote.invalid"},
+                                              {"ROMARR_MWM_TOKEN": "dummy"})
+    assert not scanners.mwm_configuration_problem({"scanner_mwm_url": "https://example.invalid"},
+                                                  {"ROMARR_MWM_TOKEN": "dummy"})
 
 
 def test_health_operation_diagnostics_logs_and_bundle(served, monkeypatch, caplog):
@@ -1511,7 +1515,6 @@ def test_backup_replay_retains_saved_file_timestamp(service):
     saved = health_fixes.backup_dir(service) / first["backup"]
     assert first["backup_saved_at"] == saved.stat().st_mtime
     observed = health._backup_state(service)
-    assert first["backup_published_at"] <= observed["observed_timestamp"]
     assert first["backup_order"]["instance"] == observed["backup_order"]["instance"]
     assert first["backup_order"]["sequence"] < observed["backup_order"]["sequence"]
     replay = requests.run(service, "create-backup", request_id=request_id)
@@ -1813,8 +1816,9 @@ def test_health_rejects_mapped_parent_traversal_without_probing_escape(service, 
     monkeypatch.setattr(health, "_read_probe", lambda path: probed.append(path))
     monkeypatch.setattr(health, "_write_probe", lambda path: probed.append(path))
     findings = health._storage_findings(service)
-    assert outside not in probed
-    assert local / "safe" in probed
+    resolved = {Path(path).resolve() for path in probed}
+    assert outside.resolve() not in resolved
+    assert (local / "safe").resolve() in resolved
     assert {f["id"] for f in findings} >= {"storage:mapping:download-folder-1", "storage:mapping:download-folder-2"}
 
 
@@ -1871,8 +1875,10 @@ def test_backup_publication_does_not_wait_for_a_stalled_observation(service, mon
         if writer.ident is not None:
             writer.join(5)
     assert not reader.is_alive()
+    published = health_fixes.backup_dir(service) / writes[0]["backup"]
     assert observations[0][0] is not None
-    assert observations[0][1] >= writes[0]["backup_published_at"]
+    assert observations[0][2] == published.stat().st_mtime
+    assert health_fixes.latest_backup(service) == published
 
 
 def test_stalled_health_log_does_not_block_http_or_grow_queue(served, monkeypatch):

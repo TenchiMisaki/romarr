@@ -448,8 +448,8 @@ class _PinnedLibrary:
             return False
 
     @contextlib.contextmanager
-    def open(self, location):
-        """Read a regular non-linked final object while its ancestors remain pinned."""
+    def open(self, location, *, deleting=False):
+        """Open a regular non-linked object, requesting rename access only when needed."""
         descriptor, path, name = location
         self.validate()
         if not stat.S_ISREG(self.entry_stat(location).st_mode):
@@ -461,10 +461,10 @@ class _PinnedLibrary:
                 import ctypes
                 import msvcrt
                 from ctypes import wintypes
-                # DELETE access lets the reviewed handle itself be renamed.
-                # Reopening by name after validation could otherwise move a
-                # replacement file placed at that path.
-                handle = _windows_handle(path / name, False, parent=descriptor, deleting=True)
+                # DELETE access is reserved for the transfer source. Plain
+                # review reads must continue to work for read-only files and
+                # handles which do not share delete access.
+                handle = _windows_handle(path / name, False, parent=descriptor, deleting=deleting)
                 try:
                     final = ctypes.WinDLL("kernel32", use_last_error=True).GetFinalPathNameByHandleW
                     final.argtypes = [wintypes.HANDLE, wintypes.LPWSTR, wintypes.DWORD, wintypes.DWORD]
@@ -801,7 +801,7 @@ class FileReports:
             source, destination = (quarantine, original) if restoring else (original, quarantine)
             if pins.exists(destination):
                 raise ValueError("Restore refused: destination exists" if restoring else "Quarantine destination already exists")
-            with pins.open(source) as opened:
+            with pins.open(source, deleting=True) as opened:
                 digest, before = _digest(opened)
                 if digest != report["sha256"]:
                     raise ValueError("File changed since review; scan it again")

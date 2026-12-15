@@ -71,16 +71,20 @@ def test_invalid_legacy_mapping_does_not_block_other_client_reload(tmp_path, mon
         "type": "qbittorrent", "name": "Fixture", "enable": True,
     })
     client = SimpleNamespace(path_mappings=["stale"])
+    global_maps = [{"remote": "/downloads", "local": str(tmp_path / "downloads")}]
     monkeypatch.setattr(svc, "_build_client", lambda _: client)
-    monkeypatch.setattr(
-        svc, "_path_mappings_for",
-        lambda *_: (_ for _ in ()).throw(ValueError("relative mapping")),
-    )
+
+    def mappings(selected=None):
+        if selected is not None:
+            raise ValueError("relative mapping")
+        return global_maps
+
+    monkeypatch.setattr(svc, "_path_mappings_for", mappings)
 
     svc.reload_clients()
 
     assert svc.clients == [client]
-    assert client.path_mappings == []
+    assert client.path_mappings == global_maps
 
 
 # --- #380: Debrid automatic importer reconciles valid cached completions ----

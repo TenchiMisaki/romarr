@@ -15230,9 +15230,15 @@ RENDER.health=async()=>{
   supportBtn.onclick=async()=>{
     if(supportBusy||!current())return;
     supportBusy=true;supportBtn.disabled=true;paint(supportResult,'checking','Preparing…');
+    if(nativeSupport){
+      const a=document.createElement('a');
+      a.href='/api/v1/health/support-bundle';a.download='romarr-support.zip';
+      document.body.append(a);a.click();a.remove();
+      paint(supportResult,'checking','Choose where to save the ZIP.');
+      return;
+    }
     const controller=new AbortController();
     const timeout=setTimeout(()=>controller.abort(),120000);
-    let nativePending=false;
     try{
       const response=await fetch('/api/v1/health/support-bundle',{signal:controller.signal});
       if(!current())return;
@@ -15250,18 +15256,12 @@ RENDER.health=async()=>{
       // Only accept the filename shape returned by the support-bundle endpoint.
       const name=(response.headers.get('content-disposition')||'').match(/romarr-support-\d{8}-\d{6}\.zip/i)?.[0]||'romarr-support.zip';
       const a=document.createElement('a');
-      if(nativeSupport){
-        nativePending=true;
-        a.href='/api/v1/health/support-bundle';a.download=name;document.body.append(a);a.click();a.remove();
-        paint(supportResult,'checking','Choose where to save the ZIP.');
-        return;
-      }
       const url=URL.createObjectURL(blob);
       a.href=url;a.download=name;document.body.append(a);a.click();a.remove();
       setTimeout(()=>URL.revokeObjectURL(url),1000);
       paint(supportResult,'current','Support Bundle Ready');
     }catch(_){if(current())paint(supportResult,'failed','Support Bundle Failed',t(controller.signal.aborted?'The download timed out. Try again.':'The download could not be completed.'));}
-    finally{clearTimeout(timeout);if(current()&&!nativePending){supportBusy=false;supportBtn.disabled=false;}}
+    finally{clearTimeout(timeout);if(current()){supportBusy=false;supportBtn.disabled=false;}}
   };
   const fixButtons=()=>Array.from(document.querySelectorAll('#page [data-fix]'));
   const syncControls=()=>{
@@ -15415,8 +15415,8 @@ RENDER.health=async()=>{
       reportFeedback.innerHTML=feedbackDetails('failed','Health Check Failed',detail||t('Invalid health report.'));
       findings.innerHTML='';
       findings.hidden=true;
-      backupTimestamp=null;
-      $('#health-backup-row-age').textContent=t('Unknown');
+      if(backupTimestamp===null)$('#health-backup-row-age').textContent=t('Unknown');
+      else{backupAgeStale=true;updateBackupAge();}
     }else{
       const b=r.backup||{};
       const observed=Date.parse(b.observed_at),generated=Date.parse(r.generated_at);
@@ -15519,8 +15519,10 @@ RENDER.health=async()=>{
       return t(Object.prototype.hasOwnProperty.call(labels,raw)?labels[raw]:'Path Not Checked');
     };
   const scanIssues=(errors,open=false)=>{
-    const rows=(Array.isArray(errors)?errors:[]).filter(r=>r&&typeof r==='object');
-    return rows.length?`<details class="health-coverage-errors"${open?' open':''}><summary>${esc(t('Scan Issues'))} (${esc(fmt(rows.length))} shown)</summary><ul>${rows.slice(0,200).map(r=>`<li><code>${esc(r.path)}</code> — ${esc(coverageLabel(r.reason))}${r.reason?` <code>${esc(r.reason)}</code>`:''}</li>`).join('')}</ul></details>`:'';
+    const all=(Array.isArray(errors)?errors:[]).filter(r=>r&&typeof r==='object');
+    const rows=all.slice(0,200);
+    const count=all.length>rows.length?`${fmt(rows.length)} ${t('of')} ${fmt(all.length)} shown`:`${fmt(rows.length)} shown`;
+    return rows.length?`<details class="health-coverage-errors"${open?' open':''}><summary>${esc(t('Scan Issues'))} (${esc(count)})</summary><ul>${rows.map(r=>`<li><code>${esc(r.path)}</code> — ${esc(coverageLabel(r.reason))}${r.reason?` <code>${esc(r.reason)}</code>`:''}</li>`).join('')}</ul></details>`:'';
   };
   const docBtn=$('#run-library-doctor');
   docBtn.onclick=async()=>{
@@ -15594,7 +15596,11 @@ RENDER.health=async()=>{
         <a class="doctor-open-conversion" href="#conversion">${esc(t('Go to Conversion'))}</a>
       </div>
     </details>`:s.estimated_compression_savings_bytes?`<div class="doctor-compression"><div class="doctor-compression-row">${savingsValue}</div></div>`:'';
-    const detailList=(label,items,format,extraClass="")=>items?.length?`<details${extraClass?' class="'+esc(extraClass)+'"':''}><summary>${esc(label)} (${esc(fmt(items.length))} shown)</summary><ul>${items.slice(0,200).map(item=>`<li>${format(item)}</li>`).join('')}</ul></details>`:'';
+    const detailList=(label,items,format,extraClass="")=>{
+      const rows=(items||[]).slice(0,200);
+      const count=items?.length>rows.length?`${fmt(rows.length)} ${t('of')} ${fmt(items.length)} shown`:`${fmt(rows.length)} shown`;
+      return rows.length?`<details${extraClass?' class="'+esc(extraClass)+'"':''}><summary>${esc(label)} (${esc(count)})</summary><ul>${rows.map(item=>`<li>${format(item)}</li>`).join('')}</ul></details>`:'';
+    };
     const brokenDetails=detailList(t('Disc Set Issues'),d.broken_cues,r=>`<code>${esc(r.cue)}</code> — ${esc(t('Missing track files:'))} ${esc((r.missing_tracks||[]).join(', '))}${r.missing_track_count>(r.missing_tracks||[]).length?' ('+esc(fmt(r.missing_track_count))+' '+esc(t('total'))+')':''}`);
     const emptyDetails=detailList(t('Empty Files'),d.empty_files,r=>`<code>${esc(r)}</code>`);
     const scanDetails=scanIssues(coverageErrors);

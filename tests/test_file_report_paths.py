@@ -2,6 +2,7 @@
 import contextlib
 import hashlib
 import os
+import stat
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -366,12 +367,27 @@ def test_windows_pinned_read_handle_allows_confined_rename(tmp_path):
         destination = pinned.parent(
             ".romarr-file-quarantine/snes/game.rom", create_quarantine=True,
             create_windows_parents=True)
-        with pinned.open(source) as opened:
+        with pinned.open(source, deleting=True) as opened:
             assert opened.read() == b"reviewed fixture"
             pinned.move(source, destination, opened=opened)
 
     assert not (root / "snes/game.rom").exists()
     assert (root / ".romarr-file-quarantine/snes/game.rom").read_bytes() == b"reviewed fixture"
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Native Windows read-only handle proof")
+def test_windows_pinned_plain_read_accepts_read_only_file(tmp_path):
+    root = tmp_path / "library"
+    file = root / "snes/game.rom"
+    file.parent.mkdir(parents=True)
+    file.write_bytes(b"read-only fixture")
+    file.chmod(stat.S_IREAD)
+    try:
+        with reports._PinnedLibrary(root) as pinned:
+            with pinned.open(pinned.parent("snes/game.rom")) as opened:
+                assert opened.read() == b"read-only fixture"
+    finally:
+        file.chmod(stat.S_IWRITE)
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Native Windows directory-handle rename proof")

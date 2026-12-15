@@ -2727,11 +2727,11 @@ class ROMarr:
                         try:
                             client.path_mappings = self._path_mappings_for(client)
                         except ValueError:
-                            # A legacy relative destination must not prevent the
-                            # remaining configured clients from loading.
+                            # A legacy relative per-client destination must not
+                            # discard otherwise valid install-wide mappings.
                             log.warning("Ignoring invalid path mapping for download client %s",
                                         client.romarr_name or client.romarr_id or type(client).__name__)
-                            client.path_mappings = []
+                            client.path_mappings = self._path_mappings_for()
                     clients.append(client)
             self.clients = clients
 

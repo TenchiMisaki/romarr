@@ -38,6 +38,23 @@ public final class MainActivity extends androidx.activity.ComponentActivity {
  private final java.util.concurrent.ExecutorService worker = java.util.concurrent.Executors.newSingleThreadExecutor();
  @Override public void onCreate(Bundle saved) {
   super.onCreate(saved);
+  if(saved!=null) {
+   String savedOrigin=saved.getString("romarr.origin","");
+   boolean savedLocal=saved.getBoolean("romarr.wantLocal",true);
+   String normalized=httpsOrigin(savedOrigin);
+   if(!savedLocal && !normalized.isEmpty() && sameOrigin(savedOrigin,normalized)) {
+    wantLocal=false;origin=normalized;
+    navigationGeneration=saved.getInt("romarr.navigationGeneration",0);
+    String savedUrl=saved.getString("romarr.support.url","");
+    String savedProfile=httpsOrigin(saved.getString("romarr.support.origin",""));
+    if(!savedProfile.isEmpty() && sameOrigin(savedProfile,origin) && sameOrigin(savedUrl,savedProfile)
+        && "/api/v1/health/support-bundle".equals(Uri.parse(savedUrl).getPath())) {
+     pendingSupportUrl=savedUrl;pendingSupportOrigin=savedProfile;
+     pendingSupportUserAgent=saved.getString("romarr.support.agent","");
+     pendingSupportGeneration=saved.getInt("romarr.support.generation",navigationGeneration);
+    }
+   }
+  }
   androidx.core.view.WindowCompat.setDecorFitsSystemWindows(getWindow(),false);
   LinearLayout layout = new LinearLayout(this); layout.setOrientation(LinearLayout.VERTICAL);
   layout.setBackgroundColor(android.graphics.Color.rgb(18,20,26));
@@ -107,6 +124,7 @@ public final class MainActivity extends androidx.activity.ComponentActivity {
    @Override public void startFileChooser(Intent intent,int request) { startActivityForResult(intent,request); }
   }));
   layout.addView(web,new LinearLayout.LayoutParams(-1,0,1)); setContentView(layout);
+  if(saved!=null) web.restoreState(saved);
   androidx.core.view.WindowInsetsControllerCompat systemBars=new androidx.core.view.WindowInsetsControllerCompat(getWindow(),layout);
   systemBars.setAppearanceLightStatusBars(false);systemBars.setAppearanceLightNavigationBars(false);
   androidx.core.view.ViewCompat.requestApplyInsets(layout);
@@ -492,5 +510,14 @@ public final class MainActivity extends androidx.activity.ComponentActivity {
   catch (Exception e) { message("Could not share this local file."); }
  }
  private void message(String text) { if (!destroyed) new AlertDialog.Builder(this).setMessage(text).setPositiveButton("OK",null).show(); }
+ @Override protected void onSaveInstanceState(Bundle out) {
+  out.putString("romarr.origin",origin);out.putBoolean("romarr.wantLocal",wantLocal);
+  out.putInt("romarr.navigationGeneration",navigationGeneration);
+  out.putString("romarr.support.url",pendingSupportUrl);
+  out.putString("romarr.support.origin",pendingSupportOrigin);
+  out.putString("romarr.support.agent",pendingSupportUserAgent);
+  out.putInt("romarr.support.generation",pendingSupportGeneration);
+  web.saveState(out);super.onSaveInstanceState(out);
+ }
  @Override protected void onDestroy() { destroyed=true; if (lanDiscovery!=null) lanDiscovery.close(); if (dialogs!=null) dialogs.cancelPending(); clearSignIn(); web.stopLoading(); web.destroy(); worker.shutdown(); super.onDestroy(); }
 }
