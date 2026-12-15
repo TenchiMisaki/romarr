@@ -11,6 +11,7 @@ Scans a local ROM directory (read-only, never modifies files) and produces a
 from __future__ import annotations
 
 import os
+import posixpath
 import re
 import stat
 import threading
@@ -197,6 +198,81 @@ def _parse_cue_tracks(cue_path: Path, *, strict: bool = False) -> list[str]:
     if strict and not tracks:
         raise ValueError("Missing CUE file records")
     return tracks
+
+
+def audit_disc_ownership(root: Path) -> tuple[set[str], bool]:
+    """Resolve bounded platform-wide disc ownership for audit/quarantine.
+
+    Import accepts slash or backslash references and case-insensitive names.
+    A descriptor with uncertain ownership must not authorize a file move.
+    """
+    from pathlib import PureWindowsPath
+    owned: set[str] = set()
+    try:
+        resolved_root = root.resolve(strict=True)
+    except (OSError, RuntimeError, ValueError):
+        return owned, False
+    complete = True
+    entries = 0
+    reference_budget = MAX_TRACK_REFERENCES
+    parsers = {".cue": _parse_cue_tracks, ".gdi": _parse_gdi_tracks, ".m3u": _parse_m3u_tracks}
+    descriptors: list[Path] = []
+    by_path: dict[str, list[Path]] = {}
+
+    def incomplete(_error):
+        nonlocal complete
+        complete = False
+
+    for dirpath, dirs, names in os.walk(root, onerror=incomplete):
+        parent = Path(dirpath)
+        for name in list(dirs):
+            folder = parent / name
+            if name.startswith(".romarr-import-"):
+                dirs.remove(name)
+            elif folder.is_symlink() or getattr(folder, "is_junction", lambda: False)():
+                dirs.remove(name)
+                complete = False
+        if entries + len(names) + len(dirs) > 50_000:
+            complete = False
+            break
+        entries += len(names) + len(dirs)
+        for name in names:
+            path = parent / name
+            key = path.relative_to(root).as_posix().replace("\\", "/").casefold()
+            by_path.setdefault(key, []).append(path)
+            if path.suffix.lower() in parsers:
+                descriptors.append(path)
+
+    for descriptor in descriptors:
+        try:
+            refs = parsers[descriptor.suffix.lower()](descriptor, strict=True)
+            if len(refs) > reference_budget:
+                raise OverflowError("Descriptor coverage limit reached")
+            reference_budget -= len(refs)
+            parent = descriptor.parent.relative_to(root).as_posix().replace("\\", "/")
+            for reference in refs:
+                relative = reference.replace("\\", "/")
+                if relative.startswith("/") or PureWindowsPath(reference).drive:
+                    complete = False
+                    continue
+                key = posixpath.normpath(posixpath.join(parent, relative)).casefold()
+                if key == ".." or key.startswith("../"):
+                    complete = False
+                    continue
+                matches = by_path.get(key, [])
+                if len(matches) != 1:
+                    # Import also accepts a same-folder basename fallback;
+                    # never guess ownership if the exact reference is uncertain.
+                    complete = False
+                    continue
+                resolved = matches[0].resolve(strict=True)
+                if not resolved.is_relative_to(resolved_root) or not resolved.is_file():
+                    complete = False
+                    continue
+                owned.add(os.path.normcase(str(resolved)))
+        except (OSError, OverflowError, RuntimeError, ValueError):
+            complete = False
+    return owned, complete
 
 
 def _duplicate_estimates(duplicate_candidates, owned_tracks):

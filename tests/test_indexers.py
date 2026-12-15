@@ -313,3 +313,25 @@ def test_prowlarr_keeps_valid_rows_from_a_partially_malformed_category(monkeypat
     result = client.search("Fixture")
     assert [r.title for r in result] == ["valid Games", "valid Other"]
     assert (result.successful_queries, result.failed_queries) == (1, 1)
+
+@pytest.mark.parametrize("failure", [503, 408, "timeout"])
+def test_prowlarr_game_transport_failure_preserves_other_results(monkeypatch, failure):
+    import requests
+    from romarr.indexers import SEARCH_CATEGORIES, OTHER_SEARCH_CATEGORIES
+    client = Prowlarr(ProwlarrConfig(base_url="http://fixture.invalid", api_key="fixture"))
+    calls = []
+    def rows(term, categories, limit):
+        calls.append(categories)
+        if categories == SEARCH_CATEGORIES:
+            if failure == "timeout":
+                raise requests.Timeout()
+            response = requests.Response()
+            response.status_code = failure
+            raise requests.HTTPError(response=response)
+        return [{"title": "valid Other"}]
+    monkeypatch.setattr(client, "_search_rows", rows)
+    monkeypatch.setattr(client, "_private_ids", lambda: {})
+    result = client.search("Fixture")
+    assert calls == [SEARCH_CATEGORIES, OTHER_SEARCH_CATEGORIES]
+    assert [release.title for release in result] == ["valid Other"]
+    assert (result.successful_queries, result.failed_queries) == (1, 1)

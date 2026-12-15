@@ -163,7 +163,8 @@ class PartialQuarantineError(ValueError):
 
 def quarantine(library: Path, platform_root: Path, candidates: list[dict],
                allowed: list[dict], *, require_keeper: bool = True,
-               indexed_dumps: dict[str, dict] | None = None) -> dict:
+               indexed_dumps: dict[str, dict] | None = None,
+               check_ownership=None) -> dict:
     """Move audited files, rechecking the retained copy for exact duplicates."""
     if not candidates:
         raise ValueError("select at least one file")
@@ -202,7 +203,10 @@ def quarantine(library: Path, platform_root: Path, candidates: list[dict],
             "object": f"{ident}/{uuid.uuid4().hex}",
         }
         if require_keeper:
-            _verify_unchanged(_safe_file(library, keeper_rel), expected)
+            keeper = _safe_file(library, keeper_rel)
+            _verify_unchanged(keeper, expected)
+            if check_ownership is not None:
+                check_ownership(src, keeper)
             entry["keeper"] = Path(keeper_rel).relative_to(platform_root.name).as_posix()
         elif relative in (indexed_dumps or {}):
             entry["indexed_dump"] = indexed_dumps[relative]
@@ -226,7 +230,11 @@ def quarantine(library: Path, platform_root: Path, candidates: list[dict],
                 raise ValueError(f"file changed since audit: {entry['original']}")
             if require_keeper:
                 keeper = _safe_file(platform_root, entry["keeper"])
-                _verify_unchanged(keeper, entry["sha1"])
+                keeper_stamp = _verify_unchanged(keeper, entry["sha1"])
+                if check_ownership is not None:
+                    check_ownership(src, keeper)
+                    if _fingerprint(keeper) != keeper_stamp:
+                        raise ValueError(f"file changed since audit: {entry['keeper']}")
             if _fingerprint(src) != fingerprints[
                     platform_root.name + "/" + entry["original"]]:
                 raise ValueError(f"file changed since audit: {entry['original']}")

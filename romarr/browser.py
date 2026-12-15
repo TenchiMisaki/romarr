@@ -395,7 +395,10 @@ def _keep(download, destination: Path, remote_dir: str, path_mappings) -> Path:
         reported = download.path()
     except Exception:
         reported = os.path.join(remote_dir, name)
-    local = map_remote_path(str(reported), path_mappings)
+    try:
+        local = map_remote_path(str(reported), path_mappings)
+    except ValueError as err:
+        raise Unavailable("The browser reported an unsafe mapped download path") from err
     if not Path(local).exists():
         raise Unavailable(
             f"the browser reported {reported}, which does not exist here -- "

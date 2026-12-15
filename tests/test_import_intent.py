@@ -317,3 +317,25 @@ def test_packages_naming_different_title_ids_still_require_review(tmp_path):
     assert p["requires_review"]
     assert all(i["role"] == "unknown" and not i["selected"] for i in p["items"])
     assert all("different title IDs" in i["evidence"] for i in p["items"])
+
+
+def test_unsafe_windows_mapped_download_does_not_abort_other_imports(tmp_path, monkeypatch):
+    good = tmp_path / "Complete" / "Good.gb"
+    good.parent.mkdir()
+    good.write_bytes(b"x" * 32768)
+    service = ROMarr({"ROMARR_DATA": str(tmp_path / "state.json")})
+    service.queue.extend([QueueItem("Bad", "gb", "Bad", 1, "grabbed"),
+                          QueueItem("Good", "gb", "Good", 1, "grabbed")])
+    rows = [{"name": "Bad", "content_path": r"D:\Downloads\..\Bad.gb"},
+            {"name": "Good", "content_path": r"D:\Downloads\Complete\Good.gb"}]
+    service.clients = [SimpleNamespace(configured=True, completed=lambda: rows)]
+    cfg = {"path": str(tmp_path / "lib")}
+    monkeypatch.setattr(service, "library_for", lambda slug: (cfg, SimpleNamespace(rescan=lambda slug: None)))
+    monkeypatch.setattr(service, "_virus_check", lambda *a, **kw: None)
+    service.store.settings.update(remote_path_mappings=[{"remote": r"D:\Downloads", "local": str(tmp_path)}],
+                                  reconcile_after_import=False)
+    assert "Unsafe relative" in service.queue_import_plan(0, {})["error"]
+    result = service.import_finished()
+    assert [r["ok"] for r in result] == [False, True]
+    assert service.queue[0].state == "import-failed"
+    assert service.queue[1].state == "imported"

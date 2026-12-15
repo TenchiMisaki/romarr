@@ -160,12 +160,21 @@ def test_a_missing_directory_is_not_an_error():
     assert load_backend_plugins("/nonexistent/path/for/sure") == []
 
 
-def test_registered_driver_options_invalidate_catalogue(fake_backend, tmp_path, monkeypatch):
+@pytest.mark.parametrize("padded", [False, True])
+@pytest.mark.parametrize("consumes_options", [False, True])
+def test_registered_driver_options_invalidate_catalogue(fake_backend, tmp_path, monkeypatch, padded, consumes_options):
     from romarr.app import ROMarr
     from romarr.libraries import Game
     monkeypatch.setattr(ROMarr, "_refresh_counts", lambda self: None)
     svc = ROMarr({"ROMARR_DATA": str(tmp_path / "romarr.json")})
-    row = svc.store.put_item("libraries", {"type": fake_backend, "name": "Driver",
+    if consumes_options:
+        def consumes(cfg):
+            cfg.pop("collection", None)
+            cfg.pop("token", None)
+            return _Fake(cfg)
+        monkeypatch.setitem(libraries._REGISTERED, fake_backend, consumes)
+    kind = f" {fake_backend} " if padded else fake_backend
+    row = svc.store.put_item("libraries", {"type": kind, "name": "Driver",
                                           "url": "http://example.invalid", "collection": "first",
                                           "token": "fixture-one"})
     svc.reload_libraries()

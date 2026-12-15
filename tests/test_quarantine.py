@@ -375,3 +375,16 @@ def test_restore_completes_interrupted_batch_with_an_unmoved_entry(tmp_path, mon
     [manifest] = manifests(library)
     assert manifest["status"] == "restored"
     assert duplicate.read_bytes() == remaining.read_bytes() == keeper.read_bytes()
+
+def test_quarantine_rechecks_keeper_after_ownership_scan(tmp_path):
+    library, platform, keeper, duplicate, rows, _ = _fixture(tmp_path)
+    calls = 0
+    def change_during_pre_move_check(source, retained):
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            retained.write_bytes(b"changed during descriptor scan")
+    with pytest.raises(ValueError, match="changed since audit"):
+        quarantine(library, platform, [{"file": rows[0]["file"]}], rows,
+                   check_ownership=change_during_pre_move_check)
+    assert calls == 2 and duplicate.exists() and keeper.exists()

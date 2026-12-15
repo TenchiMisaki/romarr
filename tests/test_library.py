@@ -199,6 +199,14 @@ def test_a_windows_style_remote_path_maps(tmp_path):
     assert map_remote_path("D:\\torrents\\Game", mappings) == Path("/downloads/Game")
 
 
+def test_nested_windows_remote_path_maps_to_native_components():
+    mappings = [{"remote": r"D:\torrents", "local": "/downloads"}]
+    assert map_remote_path(r"D:\torrents\Complete\NES", mappings, check=False) == Path("/downloads/Complete/NES")
+    with pytest.raises(ValueError, match="Unsafe relative"):
+        map_remote_path(r"D:\torrents\..\NES", mappings, check=False)
+
+
+
 def test_mapping_preserves_windows_drive_root(monkeypatch):
     from pathlib import PureWindowsPath
     import romarr.library as library

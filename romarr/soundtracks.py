@@ -1161,10 +1161,14 @@ class Soundtracks:
             if w["tag"].startswith("transmission:") and not row.get("content_path"):
                 self._set_watch(w["id"], state="failed", message="Cannot resolve a safe torrent payload path", seen=now)
                 continue
-            path = map_path(str(row.get("content_path") or row.get("save_path") or ""))
-            reported_members = row.get("member_paths")
-            members = ([map_path(str(p)) for p in reported_members]
-                       if reported_members is not None else None)
+            try:
+                path = map_path(str(row.get("content_path") or row.get("save_path") or ""))
+                reported_members = row.get("member_paths")
+                members = ([map_path(str(p)) for p in reported_members]
+                           if reported_members is not None else None)
+            except ValueError as err:
+                self._set_watch(w["id"], state="failed", message=str(err)[:300], seen=now)
+                continue
             if not self._set_watch(w["id"], pct=1.0, seen=now, state="importing",
                                    message="Download finished; choosing tracks"):
                 continue                                     # cancelled or replaced while resolving

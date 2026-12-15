@@ -1644,6 +1644,14 @@ def test_health_download_paths_follow_import_mapping(service, tmp_path):
     assert "download folder 2" not in paths and "download folder 3" not in paths
 
 
+def test_health_nested_windows_mapping_matches_import(service, tmp_path):
+    service.store.settings["download_clients"] = [
+        {"id": "own", "save_path": r"D:\Downloads\Complete\NES",
+         "remote_path": r"D:\Downloads", "local_path": str(tmp_path)}]
+    paths = health._watched_paths(service)
+    assert paths["download folder 1"] == tmp_path / "Complete" / "NES"
+
+
 def test_health_audit_deduplicates_each_report_outcome_and_logs_uncertainty(caplog):
     import logging
     from romarr import health_logging

@@ -200,12 +200,13 @@ def test_audit_continues_hashing_when_descriptor_ownership_is_unknown(tmp_path, 
     assert svc._audit_state["duplicates"] == []
 
 
-def test_audit_excludes_tracks_owned_by_descriptor_in_another_directory(tmp_path):
+@pytest.mark.parametrize("reference", ["tracks/track01.bin", r"Tracks\track01.bin"])
+def test_audit_excludes_tracks_owned_by_descriptor_in_another_directory(tmp_path, reference):
     lib = tmp_path / "library"
     folder = lib / "dc"
     for name in ("backup", "tracks"):
         (folder / name).mkdir(parents=True)
-    (folder / "Game.cue").write_text('FILE "tracks/track01.bin" BINARY\n TRACK 01 MODE1/2352\n', encoding="utf-8")
+    (folder / "Game.cue").write_text(f'FILE "{reference}" BINARY\n TRACK 01 MODE1/2352\n', encoding="utf-8")
     (folder / "backup" / "copy.bin").write_bytes(b"shared track")
     (folder / "tracks" / "track01.bin").write_bytes(b"shared track")
     for name in ("A.bin", "B.bin"):
@@ -219,3 +220,44 @@ def test_audit_excludes_tracks_owned_by_descriptor_in_another_directory(tmp_path
     assert state["status"] == "done" and state["duplicate_detection_complete"]
     assert state["shared_tracks"] >= 1
     assert [(row["file"], row["same_as"]) for row in state["duplicates"]] == [("dc/B.bin", "dc/A.bin")]
+
+@pytest.mark.parametrize("reference", ["B.bin", "missing.bin"])
+def test_quarantine_declines_new_or_uncertain_descriptor(tmp_path, reference):
+    lib = tmp_path / "library"
+    folder = lib / "dc"
+    folder.mkdir(parents=True)
+    for name in ("A.bin", "B.bin"):
+        (folder / name).write_bytes(b"same data")
+    svc = ROMarr({"ROMARR_DATA": str(tmp_path / "data"), "ROMARR_LIBRARY_DIR": str(lib)}, defer_dats=True)
+    svc.library = lib
+    svc.dats = _FakeDats({})
+    svc.audit_library("dc")
+    svc._audit_thread.join(5)
+    duplicate, = svc._audit_state["duplicates"]
+    (folder / "New.cue").write_text(f'FILE "{reference}" BINARY\n TRACK 01 MODE1/2352\n', encoding="utf-8")
+    result = svc.quarantine_duplicates("dc", [{"file": duplicate["file"]}])
+    assert "run a new audit" in result["error"]
+    assert (folder / "A.bin").is_file() and (folder / "B.bin").is_file()
+
+
+def test_quarantine_rechecks_descriptor_after_initial_selection(tmp_path, monkeypatch):
+    from romarr import quarantine as quarantine_module
+    lib = tmp_path / "library"
+    folder = lib / "dc"
+    folder.mkdir(parents=True)
+    for name in ("A.bin", "B.bin"):
+        (folder / name).write_bytes(b"same data")
+    svc = ROMarr({"ROMARR_DATA": str(tmp_path / "data"), "ROMARR_LIBRARY_DIR": str(lib)}, defer_dats=True)
+    svc.library = lib
+    svc.dats = _FakeDats({})
+    svc.audit_library("dc")
+    svc._audit_thread.join(5)
+    duplicate, = svc._audit_state["duplicates"]
+    original = quarantine_module._atomic_json
+    def add_sheet(*args, **kwargs):
+        original(*args, **kwargs)
+        (folder / "New.cue").write_text('FILE "B.bin" BINARY\n TRACK 01 MODE1/2352\n', encoding="utf-8")
+    monkeypatch.setattr(quarantine_module, "_atomic_json", add_sheet)
+    result = svc.quarantine_duplicates("dc", [{"file": duplicate["file"]}])
+    assert "run a new audit" in result["error"]
+    assert (folder / "A.bin").is_file() and (folder / "B.bin").is_file()

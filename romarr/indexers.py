@@ -405,10 +405,10 @@ class Prowlarr:
     def search(self, term: str, *, limit: int = 100) -> list[Release]:
         """Search every configured indexer for a game.
 
-        Two queries: the game categories, then Other on its own. The second
-        is best-effort -- a failure there never costs the game results -- and
-        what it finds is only kept by the scorer when the title proves it is
-        a ROM (selection.other_has_rom_evidence).
+        Two queries: the game categories, then Other on its own. Recoverable
+        category failures do not discard the other category's results. An
+        active rate-limit cooldown or a definitive game request failure still
+        stops the search; Other releases need ROM evidence in the scorer.
         """
         if not self._config.base_url:
             return []
@@ -420,7 +420,17 @@ class Prowlarr:
         failed = 0
         try:
             rows = self._search_rows(term, SEARCH_CATEGORIES, limit)
+        except IndexerBackoff:
+            raise
         except _InvalidSearchResponse:
+            rows = []
+            failed += 1
+        except requests.RequestException as err:
+            status = getattr(err.response, "status_code", None)
+            if not (isinstance(err, (requests.ConnectionError, requests.Timeout))
+                    or (status is not None and (status == 408 or 500 <= status < 600))):
+                raise
+            log.warning("prowlarr game-category search failed: %s", err.__class__.__name__)
             rows = []
             failed += 1
         try:

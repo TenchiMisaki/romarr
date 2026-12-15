@@ -2119,7 +2119,11 @@ class ROMarr:
             if not cfg.get("enable", True):
                 continue
             merged_folders = self.platform_folders(cfg)
-            build_cfg = dict(cfg, platform_folders=merged_folders) if merged_folders else cfg
+            # A registered builder may consume or mutate nested options.
+            # Keep the saved row immutable for catalogue identity comparisons.
+            build_cfg = deepcopy(cfg)
+            if merged_folders:
+                build_cfg["platform_folders"] = merged_folders
             backend = build_library_from_config(build_cfg)
             if backend is not None:
                 built.append((cfg, backend))
@@ -2145,7 +2149,7 @@ class ROMarr:
         # use its own fields as selectors or credentials. Keep those snapshots
         # private and invalidate on any driver-specific configuration change.
         external_settings = tuple(
-            deepcopy(cfg) if LIBRARY_TYPES.get(str(cfg.get("type") or "").lower(), {}).get("external") else None
+            deepcopy(cfg) if LIBRARY_TYPES.get(str(cfg.get("type") or "").strip().lower(), {}).get("external") else None
             for cfg, _backend in built)
         with self._library_snapshot_lock:
             cached = getattr(self, "_library_cache", None)
@@ -4741,8 +4745,8 @@ class ROMarr:
             return {"error": torrent["_romarr_selection_error"]}
         raw_queue_path = str(torrent.get("content_path") or torrent.get("save_path", ""))
         client_maps = self._path_mappings_for(source_client, raw_queue_path)
-        path = map_remote_path(raw_queue_path, client_maps)
         try:
+            path = map_remote_path(raw_queue_path, client_maps)
             members = None
             if ((getattr(item, "file_selection_required", False) or getattr(item, "selected_file", None)
                     or "minerva" in item.indexer.lower())
@@ -12336,7 +12340,6 @@ class ROMarr:
                               hash_file, header_size, lookup_hash_variants)
             from .compressatorium import (DOLPHIN_CONTAINERS, DOLPHIN_PLATFORMS,
                                           verify_dolphin_image_detailed)
-            from .library_doctor import _parse_cue_tracks, _parse_gdi_tracks, _parse_m3u_tracks
             from .quarantine import raw_sha1
             disc_client = self._disc_match_client(platform.slug)
             dolphin_cache = getattr(self, "_dolphin_audit_cache", None)
@@ -12344,45 +12347,8 @@ class ROMarr:
                 dolphin_cache = {}
                 self._dolphin_audit_cache = dolphin_cache
             seen: dict[tuple[str, int], tuple[str, str]] = {}
-            # A descriptor anywhere in the platform can own a track in another
-            # subdirectory. Establish bounded, platform-wide ownership first;
-            # a partial traversal cannot safely identify quarantine candidates.
-            from .library_doctor import MAX_TRACK_REFERENCES
-            owned_tracks: set[str] = set()
-            reference_budget = MAX_TRACK_REFERENCES
-            entries = 0
-            parsers = {".cue": _parse_cue_tracks, ".gdi": _parse_gdi_tracks, ".m3u": _parse_m3u_tracks}
-
-            def ownership_error(_error):
-                state["duplicate_detection_complete"] = False
-
-            for dirpath, dirs, names in os.walk(root, onerror=ownership_error):
-                parent = Path(dirpath)
-                for name in list(dirs):
-                    folder = parent / name
-                    if name.startswith(".romarr-import-"):
-                        dirs.remove(name)
-                    elif folder.is_symlink() or getattr(folder, "is_junction", lambda: False)():
-                        dirs.remove(name)
-                        ownership_error(OSError("Linked directory not followed"))
-                if entries + len(names) + len(dirs) > 50_000:
-                    ownership_error(OverflowError("Descriptor coverage limit reached"))
-                    break
-                entries += len(names) + len(dirs)
-                for name in names:
-                    descriptor = parent / name
-                    parser = parsers.get(descriptor.suffix.lower())
-                    if parser is None:
-                        continue
-                    try:
-                        refs = parser(descriptor, strict=True)
-                        if len(refs) > reference_budget:
-                            raise OverflowError("Descriptor coverage limit reached")
-                        reference_budget -= len(refs)
-                        for track in refs:
-                            owned_tracks.add(os.path.normcase(str((parent / track).resolve())))
-                    except (OSError, OverflowError, RuntimeError, ValueError) as exc:
-                        ownership_error(exc)
+            from .library_doctor import audit_disc_ownership
+            owned_tracks, state["duplicate_detection_complete"] = audit_disc_ownership(root)
 
             def _sheet_ownership(fpath: Path) -> bool | None:
                 try:
@@ -12617,11 +12583,19 @@ class ROMarr:
                         indexed_dumps[row["file"]] = {
                             "sha1": entry.sha1, "name": entry.name,
                             "platform": entry.platform, "physical_sha1": row["sha1"]}
+            def check_ownership(source: Path, keeper: Path) -> None:
+                from .library_doctor import audit_disc_ownership
+                owned, complete = audit_disc_ownership(root)
+                if not complete or any(os.path.normcase(str(path.resolve())) in owned
+                                       for path in (source, keeper)):
+                    raise ValueError("Disc track ownership changed or is incomplete; run a new audit")
+
             try:
                 self._quarantine_revision = getattr(self, "_quarantine_revision", 0) + 1
                 result = quarantine(library_root, root, candidates, allowed,
                                     require_keeper=kind == "duplicate",
-                                    indexed_dumps=indexed_dumps)
+                                    indexed_dumps=indexed_dumps,
+                                    check_ownership=check_ownership if kind == "duplicate" else None)
             except PartialQuarantineError as err:
                 result = {"error": str(err), "entries": err.entries}
             except (OSError, ValueError) as err:
@@ -15298,7 +15272,17 @@ class ROMarr:
             source_client = torrent.get("_romarr_client")
             raw_download_path = str(torrent.get("content_path") or torrent.get("save_path") or "")
             client_maps = self._path_mappings_for(source_client, raw_download_path)
-            path = map_remote_path(raw_download_path, client_maps)
+            try:
+                path = map_remote_path(raw_download_path, client_maps)
+            except ValueError as err:
+                detail = str(err)
+                if queue_item is not None:
+                    queue_item.state = "import-failed"
+                    queue_item.detail = detail
+                    self.store.record(Event(kind="failed", game=queue_item.game,
+                                            platform=platform.slug, detail=detail))
+                results.append({"name": name, "ok": False, "reason": detail})
+                continue
             members = None
             if (queue_item is not None and (
                     queue_item.file_selection_required

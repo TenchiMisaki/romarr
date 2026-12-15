@@ -34,7 +34,7 @@ import zipfile
 from contextlib import ExitStack
 from dataclasses import dataclass, field
 from functools import lru_cache
-from pathlib import Path, PurePosixPath
+from pathlib import Path, PurePosixPath, PureWindowsPath
 
 from .dat import BAD_DUMP, UNKNOWN, VERIFIED, Match, cartridge_hashes, hash_bytes, hash_stream, lookup_hash_variants
 from .platforms import Platform, resolve, romm_fs_slug
@@ -2272,6 +2272,13 @@ def map_remote_path(path, mappings, *, check=True):
     else:
         remote, local = best
         rest = text[len(remote):].lstrip("/\\")
+        # The suffix uses the source client's separators, not the host's.
+        # Preserve literal backslashes in a POSIX client's filenames.
+        if PureWindowsPath(remote).drive or "\\" in remote:
+            suffix = PureWindowsPath(rest)
+            if suffix.drive or ".." in suffix.parts:
+                raise ValueError("Unsafe relative download path")
+            rest = rest.replace("\\", "/")
         result = Path(local) / rest if rest else Path(local)
     return _checked(result, text, mapped=best is not None) if check else result
 

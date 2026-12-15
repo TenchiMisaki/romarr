@@ -38,3 +38,16 @@ def test_glibc_installs_keep_the_ordinary_instruction(monkeypatch):
     with pytest.raises(browser.Unavailable) as err:
         browser._playwright()
     assert "musl" not in str(err.value)
+
+
+def test_remote_browser_refuses_unsafe_windows_mapped_download(tmp_path):
+    class Download:
+        suggested_filename = "download.bin"
+        def save_as(self, _):
+            raise RuntimeError("remote only")
+        def path(self):
+            return r"D:\Downloads\..\download.bin"
+    with pytest.raises(browser.Unavailable, match="unsafe mapped"):
+        browser._keep(Download(), tmp_path, r"D:\Downloads",
+                      [{"remote": r"D:\Downloads", "local": str(tmp_path)}])
+    assert not (tmp_path / "download.bin").exists()
