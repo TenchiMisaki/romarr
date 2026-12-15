@@ -576,5 +576,9 @@
   "Scan Library Doctor": "Library Doctor uitvoeren",
   "Support Bundle": "Ondersteuningspakket",
   "Revision Scan Failed": "Revisiescan mislukt.",
-  "Health Check Failed": "Statuscontrole mislukt"
+  "Health Check Failed": "Statuscontrole mislukt",
+  "Last known": "Laatst bekend",
+  "Import Files Remain": "Importbestanden achtergebleven",
+  "Action cancelled.": "Actie geannuleerd.",
+  "This browser cannot save the repair ID. If the reply is lost, check the result before retrying. Continue?": "De browser kan de reparatie-ID niet opslaan. Als het antwoord verloren gaat, controleer het resultaat voordat je het opnieuw probeert. Doorgaan?"
 }

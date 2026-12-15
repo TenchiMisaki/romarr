@@ -576,5 +576,9 @@
   "Scan Library Doctor": "Εκτέλεση του Library Doctor",
   "Support Bundle": "Πακέτο υποστήριξης",
   "Revision Scan Failed": "Η σάρωση εκδόσεων απέτυχε.",
-  "Health Check Failed": "Ο έλεγχος κατάστασης απέτυχε"
+  "Health Check Failed": "Ο έλεγχος κατάστασης απέτυχε",
+  "Last known": "Τελευταίο γνωστό",
+  "Import Files Remain": "Παραμένουν αρχεία εισαγωγής",
+  "Action cancelled.": "Η ενέργεια ακυρώθηκε.",
+  "This browser cannot save the repair ID. If the reply is lost, check the result before retrying. Continue?": "Το πρόγραμμα περιήγησης δεν μπορεί να αποθηκεύσει το αναγνωριστικό επιδιόρθωσης. Αν χαθεί η απάντηση, ελέγξτε το αποτέλεσμα πριν δοκιμάσετε ξανά. Συνέχεια;"
 }

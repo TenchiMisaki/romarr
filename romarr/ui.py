@@ -14903,7 +14903,7 @@ RENDER.health=async()=>{
     if(count&&id==='queue:stalled')return view(t('Download Queue'),count+' '+t(count==='1'?'Stalled Download':'Stalled Downloads'));
     if(count&&id==='queue:failures')return view(t('Download Queue'),count+' '+t(count==='1'?'Failed Download':'Failed Downloads'));
     if(count&&id==='orphans:unmapped')return view(t('Library Folders'),count+' '+t(count==='1'?'Unmapped Folder':'Unmapped Folders'));
-    if(count&&id==='orphans:staging')return view(t('Temporary Files'),count+' '+t(count==='1'?'Interrupted Import':'Interrupted Imports'));
+    if(id==='orphans:staging')return named('Temporary Files','Import Files Remain');
     const fixed={
       'config:prowlarr-key':['Prowlarr','API Key Missing'],
       'config:no-search-source':['Search Sources','Not Configured'],
@@ -15102,8 +15102,10 @@ RENDER.health=async()=>{
   // A route change must not make an outstanding repair available a second time.
   const newLane=()=>({pending:null,needsReport:false,serverPending:false,generation:0,feedbackTarget:null,lastResult:null});
   const repairStorageSlot='romarr-health-attempts-v1';
+  const validBackupOrder=value=>value&&typeof value.instance==='string'&&/^[0-9a-f]{32}$/.test(value.instance)&&
+    Number.isSafeInteger(value.sequence)&&value.sequence>0;
   const restoreRepairState=()=>{
-    const state={ordinary:newLane(),backup:newLane(),lastBackup:null,lastBackupServer:null,lastBackupGeneration:0,backupObservation:null,attempts:new Map(),terminalAttempts:new Set()};
+    const state={ordinary:newLane(),backup:newLane(),lastBackup:null,lastBackupServer:null,lastBackupGeneration:0,backupObservation:null,backupObservationOrder:null,backupObservationGeneration:0,lastBackupOrder:null,attempts:new Map(),terminalAttempts:new Set()};
     try{
       const saved=JSON.parse(sessionStorage.getItem(repairStorageSlot)||'null');
       if(!saved||!Array.isArray(saved.attempts))return state;
@@ -15119,6 +15121,7 @@ RENDER.health=async()=>{
         lane.lastResult={unconfirmed:true,needsReport:true,fixId,detail:''};
       }
       if(Number.isFinite(saved.backupObservation))state.backupObservation=saved.backupObservation;
+      if(validBackupOrder(saved.backupObservationOrder))state.backupObservationOrder=saved.backupObservationOrder;
     }catch{}
     return state;
   };
@@ -15128,9 +15131,10 @@ RENDER.health=async()=>{
       if(!repairState.attempts.size)sessionStorage.removeItem(repairStorageSlot);
       else sessionStorage.setItem(repairStorageSlot,JSON.stringify({
         attempts:[...repairState.attempts],terminal:[...repairState.terminalAttempts],
-        backupObservation:repairState.backupObservation
+        backupObservation:repairState.backupObservation,backupObservationOrder:repairState.backupObservationOrder
       }));
-    }catch{}
+      return true;
+    }catch{return false;}
   };
   const {ordinary,backup}=repairState;
   const laneFor=btn=>btn.dataset.fix==='create-backup'?backup:ordinary;
@@ -15138,7 +15142,14 @@ RENDER.health=async()=>{
   let reportBusy=false,supportBusy=false,refreshQueued=false;
   const blocked=lane=>reportBusy||Boolean(lane.pending)||lane.needsReport||lane.serverPending||(lane===ordinary&&refreshQueued);
   const laneFeedback=lane=>lane===ordinary?actionResult:lane.feedbackTarget==='health-backup-result'?$('#health-backup-result'):inlineBackupResult;
-  let backupTimestamp=null,backupServerTimestamp=repairState.backupObservation,backupAgeTimer=null;
+  let backupTimestamp=null,backupAgeStale=false,backupServerTimestamp=repairState.backupObservation,
+    backupServerOrder=repairState.backupObservationOrder,backupAgeTimer=null;
+  const receiptNewer=(order,cutoffOrder,saved,cutoff,legacyNewer=false)=>{
+    if(validBackupOrder(order)&&validBackupOrder(cutoffOrder))
+      return order.instance===cutoffOrder.instance&&order.sequence>cutoffOrder.sequence;
+    return cutoff!==null?saved>cutoff:legacyNewer;
+  };
+  const backupAgeLabel=()=> (backupAgeStale?t('Last known')+': ':'')+age(Math.max(0,(Date.now()-backupTimestamp)/1000));
   const updateBackupAge=()=>{
     if(!current()){
       if(backupAgeTimer!==null)window.clearInterval(backupAgeTimer);
@@ -15146,14 +15157,15 @@ RENDER.health=async()=>{
     }
     if(backupTimestamp===null)return;
     for(const id of ['#health-backup-age','#health-backup-row-age']){
-      const node=$(id);if(node)node.textContent=age(Math.max(0,(Date.now()-backupTimestamp)/1000));
+      const node=$(id);if(node)node.textContent=backupAgeLabel();
     }
   };
   const applyBackupResult=()=>{
     const saved=repairState.lastBackupServer;
     if(repairState.lastBackup===null||!Number.isFinite(saved))return;
-    if(backupServerTimestamp===null||saved>backupServerTimestamp){
-      backupServerTimestamp=saved;backupTimestamp=repairState.lastBackup;updateBackupAge();
+    if(receiptNewer(repairState.lastBackupOrder,backupServerOrder,saved,backupServerTimestamp,true)){
+      backupServerTimestamp=saved;backupServerOrder=repairState.lastBackupOrder;
+      backupTimestamp=repairState.lastBackup;backupAgeStale=false;updateBackupAge();
     }
   };
   if(typeof window.setInterval==='function')backupAgeTimer=window.setInterval(updateBackupAge,30000);
@@ -15204,7 +15216,10 @@ RENDER.health=async()=>{
     const message=typeof res?.message==='string'?res.message:t('Done.');
     if(ok&&fixId==='create-backup'){
       const publication=res.backup_published_at;
-      const historical=Number.isFinite(publication)&&backupServerTimestamp!==null&&publication<backupServerTimestamp;
+      const ordered=validBackupOrder(res.backup_order)&&validBackupOrder(backupServerOrder);
+      const historical=ordered?res.backup_order.instance!==backupServerOrder.instance||
+        res.backup_order.sequence<backupServerOrder.sequence:
+        Number.isFinite(publication)&&backupServerTimestamp!==null&&publication<backupServerTimestamp;
       paint(out,res.retention_warning?'warning':'current',historical?'Backup Previously Saved':'Backup Saved');
       out.innerHTML+='<p class="help health-feedback-hint">'+esc(message)+'</p>';
     }else if(ok)paint(out,'current',message);
@@ -15250,7 +15265,9 @@ RENDER.health=async()=>{
             return {body:{ok:false},detail:issued.detail||t('Invalid server response.'),definitive:true};
           repairState.attempts.set(fixId,requestId);
         }
-        saveRepairState(); // Persist before dispatch, not after receiving a reply.
+        // Without session storage a lost reply cannot be recovered after reload.
+        if(!saveRepairState()&&!window.confirm(t('This browser cannot save the repair ID. If the reply is lost, check the result before retrying. Continue?')))
+          return {body:{ok:false},detail:t('Action cancelled.'),definitive:false};
         return request('/api/v1/health/fix',{method:'POST',
           headers:{'content-type':'application/json'},
           body:JSON.stringify({id:fixId,confirm:destructive,request_id:requestId})});
@@ -15275,6 +15292,7 @@ RENDER.health=async()=>{
         repairState.lastBackup=Number.isFinite(ageSeconds)&&ageSeconds>=0?Date.now()-ageSeconds*1000:null;
         repairState.lastBackupServer=Number.isFinite(res.backup_published_at)?res.backup_published_at:
           Number.isFinite(res.backup_saved_at)?res.backup_saved_at:null;
+        repairState.lastBackupOrder=validBackupOrder(res.backup_order)?res.backup_order:null;
         repairState.lastBackupGeneration=lane.generation;
       }
       if(!current())return;
@@ -15289,7 +15307,9 @@ RENDER.health=async()=>{
         // A successful create-backup response means the server wrote a snapshot.
         // Do not re-run the expensive health report just to update its age.
         if(repairState.lastBackup!==null){
-          applyBackupResult();
+          if(validBackupOrder(repairState.lastBackupOrder)&&validBackupOrder(backupServerOrder)&&
+             repairState.lastBackupOrder.instance!==backupServerOrder.instance)await refreshReport();
+          else applyBackupResult();
         }
       }else if(ok){
         // Preserve feedback if the successful repair removes its finding.
@@ -15334,20 +15354,23 @@ RENDER.health=async()=>{
           observed/1000-(reportHasBackup?b.age_seconds:0):null):null;
       // An unavailable backup probe is not a newer observation. Retain the
       // previous cutoff so replay cannot restore already-deleted evidence.
+      if(validObservation)repairState.backupObservationGeneration=backupGeneration;
       if(observedCutoff!==null){
         repairState.backupObservation=observedCutoff;
-        backupServerTimestamp=observedCutoff;
+        repairState.backupObservationOrder=validBackupOrder(b.backup_order)?b.backup_order:null;
+        backupServerTimestamp=observedCutoff;backupServerOrder=repairState.backupObservationOrder;
         saveRepairState();
       }
       // Legacy reports without a timestamp use the in-flight generation.
       // Do not confuse a just-applied receipt with a report observation.
       const cutoff=validObservation?observedCutoff:repairState.backupObservation;
       const newerBackup=repairState.lastBackup!==null&&Number.isFinite(repairState.lastBackupServer)&&
-        (cutoff!==null?repairState.lastBackupServer>cutoff:
-          repairState.lastBackupGeneration>backupGeneration);
-      if(newerBackup)backupServerTimestamp=repairState.lastBackupServer;
+        receiptNewer(repairState.lastBackupOrder,repairState.backupObservationOrder,repairState.lastBackupServer,
+          cutoff,repairState.lastBackupGeneration>(validObservation?backupGeneration:repairState.backupObservationGeneration));
+      if(newerBackup){backupServerTimestamp=repairState.lastBackupServer;backupServerOrder=repairState.lastBackupOrder;}
       backupTimestamp=newerBackup?repairState.lastBackup:reportHasBackup?receivedAt-b.age_seconds*1000-probeDelay:null;
-      const backupAgeText=backupTimestamp!==null?age(Math.max(0,(Date.now()-backupTimestamp)/1000)):b.exists===false?t('None yet'):t('Unknown');
+      backupAgeStale=!validObservation&&newerBackup;
+      const backupAgeText=backupTimestamp!==null?backupAgeLabel():b.exists===false?t('None yet'):t('Unknown');
       $('#health-backup-row-age').textContent=backupAgeText;
       // A fresh report is required before repeating a repair with an unknown outcome.
       for(const [lane,generation,pending] of [

@@ -1510,7 +1510,10 @@ def test_backup_replay_retains_saved_file_timestamp(service):
     assert first["ok"]
     saved = health_fixes.backup_dir(service) / first["backup"]
     assert first["backup_saved_at"] == saved.stat().st_mtime
-    assert first["backup_published_at"] <= health._backup_state(service)["observed_timestamp"]
+    observed = health._backup_state(service)
+    assert first["backup_published_at"] <= observed["observed_timestamp"]
+    assert first["backup_order"]["instance"] == observed["backup_order"]["instance"]
+    assert first["backup_order"]["sequence"] < observed["backup_order"]["sequence"]
     replay = requests.run(service, "create-backup", request_id=request_id)
     assert replay == first
     assert list(health_fixes.backup_dir(service).glob("romarr-*.json.bak")) == [saved]
@@ -1613,6 +1616,8 @@ def test_backup_probe_records_when_age_is_measured(service, monkeypatch):
     monkeypatch.setattr(health_fixes, "time", SimpleNamespace(time=lambda: 1100.0))
     earlier = health._backup_state(service)
     assert earlier["age_seconds"] == 0 and earlier["saved_at"] == 1200.5
+    assert earlier["backup_order"]["instance"] == result["backup_order"]["instance"]
+    assert earlier["backup_order"]["sequence"] > result["backup_order"]["sequence"]
 
 
 def test_health_download_paths_follow_import_mapping(service, tmp_path):

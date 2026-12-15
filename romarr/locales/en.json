@@ -900,5 +900,9 @@
   "Scan Library Doctor": "Scan Library Doctor",
   "Support Bundle": "Support Bundle",
   "Revision Scan Failed": "Revision Scan Failed",
-  "Health Check Failed": "Health Check Failed"
+  "Health Check Failed": "Health Check Failed",
+  "Last known": "Last known",
+  "Import Files Remain": "Import Files Remain",
+  "Action cancelled.": "Action cancelled.",
+  "This browser cannot save the repair ID. If the reply is lost, check the result before retrying. Continue?": "This browser cannot save the repair ID. If the reply is lost, check the result before retrying. Continue?"
 }

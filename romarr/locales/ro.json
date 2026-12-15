@@ -576,5 +576,9 @@
   "Scan Library Doctor": "Rulează Library Doctor",
   "Support Bundle": "Pachet de asistență",
   "Revision Scan Failed": "Scanarea reviziilor a eșuat.",
-  "Health Check Failed": "Verificarea stării a eșuat"
+  "Health Check Failed": "Verificarea stării a eșuat",
+  "Last known": "Ultima stare cunoscută",
+  "Import Files Remain": "Au rămas fișiere de import",
+  "Action cancelled.": "Acțiune anulată.",
+  "This browser cannot save the repair ID. If the reply is lost, check the result before retrying. Continue?": "Browserul nu poate salva ID-ul reparației. Dacă răspunsul se pierde, verifică rezultatul înainte de a încerca din nou. Continui?"
 }

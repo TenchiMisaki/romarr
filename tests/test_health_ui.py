@@ -51,6 +51,8 @@ pytestmark = pytest.mark.skipif(shutil.which("node") is None, reason="node is no
     "busy and unavailable scan guidance is visible",
     "busy repair guidance and retained refusal survive Check Again",
     "unresolved repair survives browser reload without a new request ID",
+    "backup ordering survives clock rollback and unknown probes",
+    "unavailable session storage requires explicit repair confirmation",
     "partial duplicate counts are scoped to scanned folders",
 ])
 def test_health_renderer_behaviour(case):

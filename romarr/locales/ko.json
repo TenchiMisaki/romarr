@@ -576,5 +576,9 @@
   "Scan Library Doctor": "Library Doctor 실행",
   "Support Bundle": "지원 번들",
   "Revision Scan Failed": "리비전 검색에 실패했습니다.",
-  "Health Check Failed": "상태 확인 실패"
+  "Health Check Failed": "상태 확인 실패",
+  "Last known": "마지막 확인 상태",
+  "Import Files Remain": "가져오기 파일이 남아 있음",
+  "Action cancelled.": "작업이 취소되었습니다.",
+  "This browser cannot save the repair ID. If the reply is lost, check the result before retrying. Continue?": "브라우저가 복구 ID를 저장할 수 없습니다. 응답이 손실되면 다시 시도하기 전에 결과를 확인하세요. 계속하시겠습니까?"
 }

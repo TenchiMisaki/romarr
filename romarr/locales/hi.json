@@ -576,5 +576,9 @@
   "Scan Library Doctor": "Library Doctor चलाएँ",
   "Support Bundle": "सहायता बंडल",
   "Revision Scan Failed": "संशोधन स्कैन विफल रहा।",
-  "Health Check Failed": "स्वास्थ्य जाँच विफल रही"
+  "Health Check Failed": "स्वास्थ्य जाँच विफल रही",
+  "Last known": "अंतिम ज्ञात",
+  "Import Files Remain": "आयात फ़ाइलें बाकी हैं",
+  "Action cancelled.": "कार्रवाई रद्द की गई।",
+  "This browser cannot save the repair ID. If the reply is lost, check the result before retrying. Continue?": "ब्राउज़र मरम्मत आईडी सहेज नहीं सकता। यदि जवाब खो जाए, तो दोबारा प्रयास करने से पहले नतीजा जाँचें। जारी रखें?"
 }

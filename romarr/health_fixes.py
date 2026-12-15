@@ -45,6 +45,8 @@ BACKUP_MAX_AGE_SECONDS = 24 * 3600
 BACKUPS_KEPT = 10
 _backup_guard = threading.Lock()
 _backup_generation = 0
+_backup_instance = uuid.uuid4().hex
+_backup_sequence = 0
 _backup_retention_guard = threading.Lock()
 _fix_guard = threading.Lock()
 _backup_fix_guard = threading.Lock()
@@ -102,7 +104,14 @@ def latest_backup(service) -> Path | None:
     return newest
 
 
-def backup_age_observation(service) -> tuple[float | None, float, float | None]:
+def _next_backup_order():
+    """Called under the backup guard; wall clock adjustments cannot reorder events."""
+    global _backup_sequence
+    _backup_sequence += 1
+    return {"instance": _backup_instance, "sequence": _backup_sequence}
+
+
+def backup_age_observation(service, *, include_order=False):
     """Return age, measurement time and unchanged saved mtime from one observation."""
     # A slow filesystem observation must never hold the publication lock.
     # Retry once when a writer publishes during the observation; do not turn
@@ -119,7 +128,8 @@ def backup_age_observation(service) -> tuple[float | None, float, float | None]:
         with _backup_guard:
             if generation == _backup_generation:
                 observed = time.time()
-                return (None if mtime is None else max(0.0, observed - mtime)), observed, mtime
+                result = (None if mtime is None else max(0.0, observed - mtime)), observed, mtime
+                return (*result, _next_backup_order()) if include_order else result
     raise OSError("Backup publication changed during the observation")
 
 
@@ -170,6 +180,7 @@ def create_backup(service, _arg: str = "") -> dict:
                 tmp = None
                 _backup_generation += 1
                 published_at = time.time()
+                published_order = _next_backup_order()
             try:
                 candidates = []
                 for path in target_dir.iterdir():
@@ -203,7 +214,7 @@ def create_backup(service, _arg: str = "") -> dict:
             if encrypted else "")
     return {"ok": True, "message": f"Backup saved as {target.name} in the data folder.{note}{retention_warning}",
             "backup": target.name, "backup_saved_at": saved_at, "backup_published_at": published_at,
-            "encrypted": encrypted,
+            "backup_order": published_order, "encrypted": encrypted,
             "contains_encryption_key": False, "retention_warning": bool(retention_warning)}
 
 

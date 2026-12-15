@@ -576,5 +576,9 @@
   "Scan Library Doctor": "Chạy Library Doctor",
   "Support Bundle": "Gói hỗ trợ",
   "Revision Scan Failed": "Quét phiên bản không thành công.",
-  "Health Check Failed": "Kiểm tra tình trạng thất bại"
+  "Health Check Failed": "Kiểm tra tình trạng thất bại",
+  "Last known": "Trạng thái đã biết gần nhất",
+  "Import Files Remain": "Còn tệp nhập",
+  "Action cancelled.": "Đã hủy thao tác.",
+  "This browser cannot save the repair ID. If the reply is lost, check the result before retrying. Continue?": "Trình duyệt không thể lưu ID sửa lỗi. Nếu mất phản hồi, hãy kiểm tra kết quả trước khi thử lại. Tiếp tục?"
 }

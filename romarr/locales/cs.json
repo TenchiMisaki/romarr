@@ -576,5 +576,9 @@
   "Scan Library Doctor": "Spustit Library Doctor",
   "Support Bundle": "Balíček podpory",
   "Revision Scan Failed": "Kontrola revizí selhala.",
-  "Health Check Failed": "Kontrola stavu se nezdařila"
+  "Health Check Failed": "Kontrola stavu se nezdařila",
+  "Last known": "Poslední známý stav",
+  "Import Files Remain": "Zůstaly soubory importu",
+  "Action cancelled.": "Akce zrušena.",
+  "This browser cannot save the repair ID. If the reply is lost, check the result before retrying. Continue?": "Prohlížeč nemůže uložit ID opravy. Pokud se odpověď ztratí, před opakováním zkontrolujte výsledek. Pokračovat?"
 }

@@ -576,5 +576,9 @@
   "Scan Library Doctor": "Library Doctor futtatása",
   "Support Bundle": "Támogatási csomag",
   "Revision Scan Failed": "A revíziókeresés sikertelen.",
-  "Health Check Failed": "Az állapotellenőrzés sikertelen"
+  "Health Check Failed": "Az állapotellenőrzés sikertelen",
+  "Last known": "Utolsó ismert állapot",
+  "Import Files Remain": "Importálási fájlok maradtak",
+  "Action cancelled.": "Művelet megszakítva.",
+  "This browser cannot save the repair ID. If the reply is lost, check the result before retrying. Continue?": "A böngésző nem tudja menteni a javítás azonosítóját. Ha a válasz elveszik, az újrapróbálkozás előtt ellenőrizd az eredményt. Folytatod?"
 }

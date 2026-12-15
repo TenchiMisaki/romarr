@@ -576,5 +576,9 @@
   "Scan Library Doctor": "Suorita Library Doctor",
   "Support Bundle": "Tukipaketti",
   "Revision Scan Failed": "Versiotarkistus epäonnistui.",
-  "Health Check Failed": "Tilantarkistus epäonnistui"
+  "Health Check Failed": "Tilantarkistus epäonnistui",
+  "Last known": "Viimeisin tiedossa oleva",
+  "Import Files Remain": "Tuontitiedostoja jäljellä",
+  "Action cancelled.": "Toiminto peruutettu.",
+  "This browser cannot save the repair ID. If the reply is lost, check the result before retrying. Continue?": "Selain ei voi tallentaa korjauksen tunnistetta. Jos vastaus katoaa, tarkista tulos ennen uutta yritystä. Jatketaanko?"
 }

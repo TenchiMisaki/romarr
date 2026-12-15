@@ -576,5 +576,9 @@
   "Scan Library Doctor": "Library Doctor'ı çalıştır",
   "Support Bundle": "Destek paketi",
   "Revision Scan Failed": "Revizyon taraması başarısız oldu.",
-  "Health Check Failed": "Sağlık kontrolü başarısız oldu"
+  "Health Check Failed": "Sağlık kontrolü başarısız oldu",
+  "Last known": "Son bilinen",
+  "Import Files Remain": "İçe aktarma dosyaları kaldı",
+  "Action cancelled.": "İşlem iptal edildi.",
+  "This browser cannot save the repair ID. If the reply is lost, check the result before retrying. Continue?": "Tarayıcı onarım kimliğini kaydedemiyor. Yanıt kaybolursa yeniden denemeden önce sonucu kontrol edin. Devam edilsin mi?"
 }

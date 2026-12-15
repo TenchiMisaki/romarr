@@ -1091,7 +1091,7 @@ def orphan_folders(service, *, now: float | None = None) -> dict:
                         from .library import staging_is_active, staging_residue_kind
                         if staging_is_active(stage_stat):
                             continue
-                        kind = staging_residue_kind(Path(child.path))
+                        kind = staging_residue_kind(Path(child.path), stage_stat)
                         if callable(owned) and str(Path(child.path)) in owned():
                             continue
                         staging.append({"path": str(Path(child.path)),
@@ -1337,11 +1337,11 @@ def build_report(service, *, deadline: float = PROBE_DEADLINE_SECONDS) -> dict:
 
 
 def _backup_state(service) -> dict:
-    age, observed, saved_at = fixes.backup_age_observation(service)
+    age, observed, saved_at, order = fixes.backup_age_observation(service, include_order=True)
     observed_at = datetime.fromtimestamp(observed, timezone.utc).isoformat(timespec="milliseconds")
     return {"exists": age is not None,
             "observed_at": observed_at,
-            "observed_timestamp": observed,
+            "observed_timestamp": observed, "backup_order": order,
             "age_seconds": None if age is None else int(age),
             "saved_at": saved_at,
             "fresh": age is not None and age <= fixes.BACKUP_MAX_AGE_SECONDS}

@@ -113,7 +113,8 @@ def test_uninspectable_stage_has_no_deletion_instruction(service, monkeypatch):
     real = os.scandir
 
     def scandir(path):
-        if Path(path) == folder:
+        if ((isinstance(path, int) and os.path.samestat(os.fstat(path), folder.stat()))
+                or (not isinstance(path, int) and Path(path) == folder)):
             raise PermissionError("fixture")
         return real(path)
 
@@ -122,3 +123,14 @@ def test_uninspectable_stage_has_no_deletion_instruction(service, monkeypatch):
     assert finding["id"] == "orphans:unknown-staging"
     assert "before removing anything" in finding["fix"]
     assert (folder / "preserve.sfc").read_bytes() == b"payload"
+
+
+def test_replaced_staging_directory_is_unknown(tmp_path):
+    from romarr.library import staging_residue_kind
+    stage = tmp_path / "stage"
+    stage.mkdir()
+    observed = stage.lstat()
+    stage.rename(tmp_path / "original")
+    stage.mkdir()
+    (stage / "replacement").write_bytes(b"different")
+    assert staging_residue_kind(stage, observed) == "unknown"

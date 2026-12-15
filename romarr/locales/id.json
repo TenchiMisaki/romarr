@@ -576,5 +576,9 @@
   "Scan Library Doctor": "Jalankan Library Doctor",
   "Support Bundle": "Paket dukungan",
   "Revision Scan Failed": "Pemindaian revisi gagal.",
-  "Health Check Failed": "Pemeriksaan kesehatan gagal"
+  "Health Check Failed": "Pemeriksaan kesehatan gagal",
+  "Last known": "Terakhir diketahui",
+  "Import Files Remain": "File impor masih tersisa",
+  "Action cancelled.": "Tindakan dibatalkan.",
+  "This browser cannot save the repair ID. If the reply is lost, check the result before retrying. Continue?": "Browser tidak dapat menyimpan ID perbaikan. Jika respons hilang, periksa hasilnya sebelum mencoba lagi. Lanjutkan?"
 }

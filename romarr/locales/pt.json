@@ -576,5 +576,9 @@
   "Scan Library Doctor": "Executar o doutor da biblioteca",
   "Support Bundle": "Pacote de suporte",
   "Revision Scan Failed": "Falha ao analisar revisões.",
-  "Health Check Failed": "A verificação de estado falhou"
+  "Health Check Failed": "A verificação de estado falhou",
+  "Last known": "Último estado conhecido",
+  "Import Files Remain": "Restam ficheiros de importação",
+  "Action cancelled.": "Ação cancelada.",
+  "This browser cannot save the repair ID. If the reply is lost, check the result before retrying. Continue?": "O navegador não consegue guardar o ID da reparação. Se a resposta se perder, verifica o resultado antes de tentar novamente. Continuar?"
 }

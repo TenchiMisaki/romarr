@@ -1603,21 +1603,40 @@ def staging_is_active(observation) -> bool:
 
 
 
-def staging_residue_kind(folder: Path) -> str:
-    """Classify a stage by its observed contents, never by assumed publication."""
+_SCANDIR_FD_SUPPORTED = os.scandir in os.supports_fd
+
+
+def staging_residue_kind(folder: Path, observation=None) -> str:
+    """Classify observed contents only if the directory identity remains valid."""
+    def same(info):
+        return (stat.S_ISDIR(info.st_mode) and not getattr(info, "st_file_attributes", 0) & 0x400
+                and (info.st_dev, info.st_ino) == (expected.st_dev, expected.st_ino))
+    fd = None
     try:
-        if not stat.S_ISDIR(folder.lstat().st_mode):
+        expected = folder.lstat() if observation is None else observation
+        if not same(folder.lstat()):
             return "unknown"
+        if _SCANDIR_FD_SUPPORTED:
+            fd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            if not same(os.fstat(fd)):
+                return "unknown"
         count, release = 0, True
-        with os.scandir(folder) as entries:
+        with os.scandir(fd if fd is not None else folder) as entries:
             for entry in entries:
                 count += 1
                 if ((entry.name != _RELEASE_CLEANUP_MARKER and not entry.name.startswith(RELEASING_PREFIXES))
                         or not entry.is_file(follow_symlinks=False)):
                     release = False
+        # Windows cannot enumerate directory descriptors through os.scandir;
+        # require matching non-reparse identities before and after its read.
+        if not same(folder.lstat()):
+            return "unknown"
         return "empty" if not count else "release" if release else "files"
     except OSError:
         return "unknown"
+    finally:
+        if fd is not None:
+            os.close(fd)
 
 
 def only_releasing_files(folder: Path) -> bool:

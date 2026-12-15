@@ -15,7 +15,7 @@ const base = {status:'ok',summary:'Everything ROMarr can check looks healthy.',
 const finding = (over={})=>({id:'x',severity:'error',title:'T',explanation:'E',fix:'F',detail:'',fixes:[],...over});
 const action = (id,destructive=false)=>({id,label:id,destructive,confirm:'Sure?'});
 const deferred=()=>{let resolve;const promise=new Promise(r=>resolve=r);return {promise,resolve};};
-function fixture({reports=[base],doctor,revision,repair,attempt,confirm=true,translate={},language="en",shortDeadline=false,clock=false,storage}={}) {
+function fixture({reports=[base],doctor,revision,repair,attempt,confirm=true,translate={},language="en",shortDeadline=false,clock=false,storage=new Map()}={}) {
   const nodes=new Map(),buttons=new Map(),calls=[],deadlines=[];
   const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
   function node(id) {
@@ -751,6 +751,32 @@ async function main(){
     assert(!reload.calls.some(c=>c.url.endsWith('/health/attempt')));
     assert.equal(storage.size,0);
   });
+  await test('backup ordering survives clock rollback and unknown probes',async()=>{
+    const now=Date.now()/1000,order=sequence=>({instance:'a'.repeat(32),sequence});
+    const first={...base,backup:{exists:false,observed_timestamp:now+600,backup_order:order(1)}};
+    const unknown={...base,backup:{exists:null,age_seconds:null}};
+    const deleted={...base,backup:{exists:false,observed_timestamp:now-700,backup_order:order(3)}};
+    const f=fixture({clock:true,reports:[first,unknown,deleted],repair:{ok:true,message:'Saved',
+      backup_saved_at:now-600,backup_published_at:now-500,backup_age_seconds:600,backup_order:order(2)}});
+    await f.render();await f.buttons.get('header:create-backup').onclick();
+    assert.equal(f.get('health-backup-row-age').textContent,'10 min ago');
+    await f.click('health-recheck');
+    assert.equal(f.get('health-backup-row-age').textContent,'Last known: 10 min ago');
+    f.tick(30000);
+    assert(f.get('health-backup-row-age').textContent.startsWith('Last known:'));
+    await f.click('health-recheck');
+    assert.equal(f.get('health-backup-row-age').textContent,'None yet');
+  });
+  await test('unavailable session storage requires explicit repair confirmation',async()=>{
+    const prompts=[];
+    const denied=fixture({storage:null,confirm:message=>{prompts.push(message);return false;}});
+    await denied.render();await denied.buttons.get('header:create-backup').onclick();
+    assert(prompts.some(message=>message.includes('cannot save the repair ID')));
+    assert(!denied.calls.some(c=>c.url.endsWith('/health/fix')));
+    const allowed=fixture({storage:null,confirm:true,repair:{ok:true,message:'Saved',backup_saved_at:Date.now()/1000}});
+    await allowed.render();await allowed.buttons.get('header:create-backup').onclick();
+    assert(allowed.calls.some(c=>c.url.endsWith('/health/fix')));
+  });
   await test('partial duplicate counts are scoped to scanned folders',async()=>{
     for(const [complete,count,label,value] of [[false,0,'Duplicate Groups','Unavailable'],[false,1,'Duplicate Groups','Unavailable'],[true,1,'Duplicate Groups','1']]){
       const f=fixture({doctor:{ok:true,total_files:2,files_checked:2,health_score:100,duplicate_detection_complete:complete,partial:!complete,summary:{duplicate_groups:count,duplicate_reclaimable_bytes:count*100},duplicate_groups:count?[{title:'Example',platform:'psx',count:2,files:['a','b'],reclaimable_bytes:100}]:[]}});
@@ -759,7 +785,7 @@ async function main(){
       if(!complete)assert(!f.get('doctor-out').innerHTML.includes('Possible duplicate savings'));
     }
   });
-  assert.equal(passed,process.argv[2]?1:43,'unknown or missing test case');
+  assert.equal(passed,process.argv[2]?1:45,'unknown or missing test case');
   console.log(passed+' passed');
 }
 main().catch(e=>{console.error(e);process.exitCode=1;});

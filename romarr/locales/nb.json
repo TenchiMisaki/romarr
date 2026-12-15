@@ -576,5 +576,9 @@
   "Scan Library Doctor": "Kjør Library Doctor",
   "Support Bundle": "Støttepakke",
   "Revision Scan Failed": "Revisjonsskanningen mislyktes.",
-  "Health Check Failed": "Tilstandskontrollen mislyktes"
+  "Health Check Failed": "Tilstandskontrollen mislyktes",
+  "Last known": "Sist kjent",
+  "Import Files Remain": "Importfiler gjenstår",
+  "Action cancelled.": "Handlingen ble avbrutt.",
+  "This browser cannot save the repair ID. If the reply is lost, check the result before retrying. Continue?": "Nettleseren kan ikke lagre reparasjons-ID-en. Hvis svaret går tapt, kontroller resultatet før du prøver igjen. Fortsette?"
 }

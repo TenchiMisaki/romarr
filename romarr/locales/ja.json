@@ -576,5 +576,9 @@
   "Scan Library Doctor": "ライブラリドクターを実行",
   "Support Bundle": "サポートバンドル",
   "Revision Scan Failed": "リビジョンスキャンに失敗しました。",
-  "Health Check Failed": "ヘルスチェックに失敗しました"
+  "Health Check Failed": "ヘルスチェックに失敗しました",
+  "Last known": "最後に確認した状態",
+  "Import Files Remain": "インポートファイルが残っています",
+  "Action cancelled.": "操作をキャンセルしました。",
+  "This browser cannot save the repair ID. If the reply is lost, check the result before retrying. Continue?": "ブラウザーが修復 ID を保存できません。応答が失われた場合は、再試行する前に結果を確認してください。続行しますか？"
 }
