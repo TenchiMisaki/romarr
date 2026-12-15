@@ -87,6 +87,32 @@ def test_invalid_legacy_mapping_does_not_block_other_client_reload(tmp_path, mon
     assert client.path_mappings == global_maps
 
 
+def test_unrelated_legacy_client_mapping_preserves_global_download_path(tmp_path):
+    from romarr.library import map_remote_path
+
+    svc = Service(env={"ROMARR_DATA": str(tmp_path / "romarr.json")})
+    svc.store.settings["remote_path_mappings"] = [
+        {"remote": "/downloads", "local": str(tmp_path / "downloads")}]
+    client = SimpleNamespace(romarr_path_mapping={"remote": "/legacy", "local": "relative"})
+    reported = "/downloads/Game.zip"
+    mappings = svc._path_mappings_for(client, reported)
+    assert map_remote_path(reported, mappings, check=False) == tmp_path / "downloads" / "Game.zip"
+
+
+def test_windows_client_override_precedes_global_mapping(tmp_path, monkeypatch):
+    from pathlib import PureWindowsPath
+    from romarr import library
+
+    svc = Service(env={"ROMARR_DATA": str(tmp_path / "romarr.json")})
+    svc.store.settings["remote_path_mappings"] = [
+        {"remote": "/downloads", "local": "E:/Other"}]
+    client = SimpleNamespace(romarr_path_mapping={"remote": "/downloads", "local": "D:/ROM Downloads"})
+    reported = "/downloads/Game.zip"
+    mappings = svc._path_mappings_for(client, reported)
+    monkeypatch.setattr(library, "Path", PureWindowsPath)
+    assert library.map_remote_path(reported, mappings, check=False) == PureWindowsPath("D:/ROM Downloads/Game.zip")
+
+
 # --- #380: Debrid automatic importer reconciles valid cached completions ----
 
 def test_issue_380_debrid_completed_fetch_true_reconciles_cached_rows():

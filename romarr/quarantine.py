@@ -217,15 +217,8 @@ def quarantine(library: Path, platform_root: Path, candidates: list[dict],
     _fsync_dir(folder)
     _atomic_json(manifest_path, data)
     try:
-        # The platform-wide ownership walk is expensive. Refresh it once after
-        # the durable selection is written, then reuse that snapshot for the
-        # immediate per-file checks below instead of walking for every duplicate.
-        if require_keeper and check_ownership is not None and refresh_ownership is not None:
-            refresh_ownership()
-            for entry in entries:
-                source = _safe_file(platform_root, entry["original"])
-                keeper = _safe_file(platform_root, entry["keeper"])
-                check_ownership(source, keeper)
+        # A new descriptor may appear between moves in a batch. The initial
+        # selection is checked above; refresh at each move boundary below.
         for entry in entries:
             src = _safe_file(platform_root, entry["original"])
             dest = folder / entry["object"]
@@ -241,6 +234,8 @@ def quarantine(library: Path, platform_root: Path, candidates: list[dict],
                 keeper = _safe_file(platform_root, entry["keeper"])
                 keeper_stamp = _verify_unchanged(keeper, entry["sha1"])
                 if check_ownership is not None:
+                    if refresh_ownership is not None:
+                        refresh_ownership()
                     check_ownership(src, keeper)
                     if _fingerprint(keeper) != keeper_stamp:
                         raise ValueError(f"file changed since audit: {entry['keeper']}")

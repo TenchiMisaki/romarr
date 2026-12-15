@@ -33,6 +33,10 @@ public final class MainActivity extends androidx.activity.ComponentActivity {
  private LanServerDiscovery lanDiscovery;
  private static final int SUPPORT_DOCUMENT_REQUEST=12;
  private static final long SUPPORT_MAX_BYTES=64L*1024L*1024L;
+ private static final long SUPPORT_MAX_MILLIS=180000L;
+ private volatile java.net.HttpURLConnection activeSupportConnection;
+ private final java.util.concurrent.ExecutorService supportWorker=java.util.concurrent.Executors.newSingleThreadExecutor();
+ private final java.util.concurrent.ScheduledExecutorService supportWatchdog=java.util.concurrent.Executors.newSingleThreadScheduledExecutor();
  private volatile String pendingSupportUrl="",pendingSupportOrigin="",pendingSupportUserAgent="";
  private volatile int pendingSupportGeneration;
  private final java.util.concurrent.ExecutorService worker = java.util.concurrent.Executors.newSingleThreadExecutor();
@@ -304,6 +308,7 @@ public final class MainActivity extends androidx.activity.ComponentActivity {
   clearSignIn();
   wantLocal=true;
   final int generation=++navigationGeneration;
+  cancelSupportTransfer();
   if (local.isEmpty()) return;
   worker.execute(() -> {
    try {
@@ -317,7 +322,7 @@ public final class MainActivity extends androidx.activity.ComponentActivity {
   });
  }
  private void remote(String url) {
-  try { String canonical=profileOrigin(url); clearSignIn(); wantLocal=false; navigationGeneration++; open(canonical); }
+  try { String canonical=profileOrigin(url); clearSignIn(); wantLocal=false; navigationGeneration++; cancelSupportTransfer(); open(canonical); }
   catch(Exception e) { message("Enter a valid HTTPS server origin."); }
  }
  private void profiles() {
@@ -392,7 +397,7 @@ public final class MainActivity extends androidx.activity.ComponentActivity {
     supportDownloadResult("cancelled","Download cancelled.");return;
    }
    Uri target=data.getData();
-   worker.execute(() -> saveSupportBundle(url,profile,agent,cookie,generation,target));
+   supportWorker.execute(() -> saveSupportBundle(url,profile,agent,cookie,generation,target));
    return;
   }
   if (dialogs!=null && dialogs.onActivityResult(request,result,data)) return;
@@ -449,13 +454,29 @@ public final class MainActivity extends androidx.activity.ComponentActivity {
    supportDownloadResult("failed","No document provider is available to save the ZIP.");
   }
  }
+ private boolean supportContextCurrent(String profile,int generation) {
+  return !destroyed && generation==navigationGeneration && profile.equals(origin);
+ }
+ private void cancelSupportTransfer() {
+  java.net.HttpURLConnection connection=activeSupportConnection;
+  if(connection!=null) supportWatchdog.execute(connection::disconnect);
+ }
+ private void checkSupportTransfer(String profile,int generation,long deadline) throws IOException {
+  if(!supportContextCurrent(profile,generation) || android.os.SystemClock.elapsedRealtime()>=deadline) throw new IOException();
+ }
  private void saveSupportBundle(String url,String profile,String userAgent,String cookie,int generation,Uri target) {
+  long deadline=android.os.SystemClock.elapsedRealtime()+SUPPORT_MAX_MILLIS;
   try {
-   if(destroyed || url.isEmpty() || profile.isEmpty() || generation!=navigationGeneration
-       || !profile.equals(origin) || !sameOrigin(url,profile)
+   if(url.isEmpty() || profile.isEmpty() || !sameOrigin(url,profile)
        || !"/api/v1/health/support-bundle".equals(Uri.parse(url).getPath())) throw new IOException();
+   checkSupportTransfer(profile,generation,deadline);
    java.net.HttpURLConnection connection=(java.net.HttpURLConnection)new java.net.URL(url).openConnection();
+   activeSupportConnection=connection;
+   java.util.concurrent.ScheduledFuture<?> expiry=null;
    try {
+    checkSupportTransfer(profile,generation,deadline);
+    expiry=supportWatchdog.schedule(connection::disconnect,
+      Math.max(0L,deadline-android.os.SystemClock.elapsedRealtime()),java.util.concurrent.TimeUnit.MILLISECONDS);
     connection.setInstanceFollowRedirects(false);connection.setConnectTimeout(15000);connection.setReadTimeout(120000);
     if(cookie!=null&&!cookie.isEmpty())connection.setRequestProperty("Cookie",cookie);
     if(userAgent!=null&&!userAgent.isEmpty())connection.setRequestProperty("User-Agent",userAgent);
@@ -468,22 +489,37 @@ public final class MainActivity extends androidx.activity.ComponentActivity {
         OutputStream out=getContentResolver().openOutputStream(target,"w")) {
      if(out==null)throw new IOException();
      byte[] signature=new byte[4];int read=0;
-     while(read<signature.length) {int count=in.read(signature,read,signature.length-read);if(count<0)break;read+=count;}
+     while(read<signature.length) {
+      checkSupportTransfer(profile,generation,deadline);
+      int count=in.read(signature,read,signature.length-read);if(count<0)break;read+=count;
+     }
+     checkSupportTransfer(profile,generation,deadline);
      boolean zip=read==4&&signature[0]=='P'&&signature[1]=='K'&&
        ((signature[2]==3&&signature[3]==4)||(signature[2]==5&&signature[3]==6)||(signature[2]==7&&signature[3]==8));
      if(!zip)throw new IOException();
      out.write(signature);long total=4;byte[] buffer=new byte[65536];int count;
      while((count=in.read(buffer))!=-1) {
+      checkSupportTransfer(profile,generation,deadline);
       total+=count;if(total>SUPPORT_MAX_BYTES)throw new IOException();
       out.write(buffer,0,count);
      }
-     if(total<4)throw new IOException();
+     checkSupportTransfer(profile,generation,deadline);
+     if(total<4 || (declared>=0 && total!=declared))throw new IOException();
     }
-   } finally {connection.disconnect();}
-   supportDownloadResult("saved","Support bundle saved.");
+    checkSupportTransfer(profile,generation,deadline);
+   } finally {
+    activeSupportConnection=null;
+    if(expiry!=null)expiry.cancel(false);
+    connection.disconnect();
+   }
+   runOnUiThread(() -> {
+    if(supportContextCurrent(profile,generation))supportDownloadResult("saved","Support bundle saved.");
+   });
   } catch(Exception error) {
    try {getContentResolver().delete(target,null,null);}catch(Exception ignored){}
-   supportDownloadResult("failed","The ZIP could not be saved. Try again.");
+   runOnUiThread(() -> {
+    if(supportContextCurrent(profile,generation))supportDownloadResult("failed","The ZIP could not be saved. Try again.");
+   });
   }
  }
  private void supportDownloadResult(String state,String detail) {
@@ -519,5 +555,5 @@ public final class MainActivity extends androidx.activity.ComponentActivity {
   out.putInt("romarr.support.generation",pendingSupportGeneration);
   web.saveState(out);super.onSaveInstanceState(out);
  }
- @Override protected void onDestroy() { destroyed=true; if (lanDiscovery!=null) lanDiscovery.close(); if (dialogs!=null) dialogs.cancelPending(); clearSignIn(); web.stopLoading(); web.destroy(); worker.shutdown(); super.onDestroy(); }
+ @Override protected void onDestroy() { destroyed=true; cancelSupportTransfer(); supportWorker.shutdown(); supportWatchdog.shutdown(); if (lanDiscovery!=null) lanDiscovery.close(); if (dialogs!=null) dialogs.cancelPending(); clearSignIn(); web.stopLoading(); web.destroy(); worker.shutdown(); super.onDestroy(); }
 }

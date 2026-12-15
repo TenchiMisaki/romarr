@@ -931,9 +931,9 @@ def test_bad_dump_quarantine_checks_audit_category_and_raw_hash(tmp_path):
     assert not restored_entry.verified
 
 
-def test_duplicate_quarantine_reuses_two_platform_ownership_snapshots(
+def test_duplicate_quarantine_refreshes_ownership_for_each_move(
         tmp_path, monkeypatch):
-    """A batch gets one initial and one completed-selection ownership walk."""
+    """A batch gets one initial ownership walk and one per-file recheck."""
     from romarr import library_doctor
     from romarr.dat import DatIndex
 
@@ -959,10 +959,46 @@ def test_duplicate_quarantine_reuses_two_platform_ownership_snapshots(
     result = svc.quarantine_duplicates(
         "snes", [{"file": row["file"]} for row in (first, second)])
     assert "error" not in result
-    assert calls == [shelf, shelf]
+    assert calls == [shelf, shelf, shelf]
     assert all(not path.exists() for path in selected)
     remaining = list(shelf.glob("*.smc"))
     assert len(remaining) == 1 and remaining[0].read_bytes() == b"identical bytes"
+
+
+def test_duplicate_quarantine_stops_when_playlist_changes_between_moves(tmp_path, monkeypatch):
+    from pathlib import Path
+
+    from romarr import quarantine as quarantine_module
+    from romarr.dat import DatIndex
+
+    svc = _svc(tmp_path)
+    svc.dats = DatIndex()
+    library = tmp_path / "lib"
+    shelf = library / "snes"
+    shelf.mkdir(parents=True)
+    for name in ("Game.smc", "Copy One.smc", "Copy Two.smc"):
+        (shelf / name).write_bytes(b"identical bytes")
+    assert "error" not in svc.audit_library("snes")
+    state = _wait_done(svc)
+    first, second = state["duplicates"]
+    persist = quarantine_module._atomic_json
+
+    def add_playlist_after_first_move(path, data):
+        persist(path, data)
+        if sum(entry["status"] == "quarantined" for entry in data["entries"]) == 1:
+            (shelf / "New.m3u").write_text(Path(second["file"]).name + "\n", encoding="utf-8")
+
+    monkeypatch.setattr(quarantine_module, "_atomic_json", add_playlist_after_first_move)
+    result = svc.quarantine_duplicates("snes", [{"file": row["file"]} for row in (first, second)])
+    assert "run a new audit" in result["error"]
+    assert [entry["status"] for entry in result["entries"]] == ["quarantined"]
+    assert not (library / first["file"]).exists()
+    assert (library / second["file"]).read_bytes() == b"identical bytes"
+    assert state["duplicates"] == [second]
+    manifest, = svc.duplicate_quarantine_state()["manifests"]
+    assert manifest["status"] == "interrupted"
+    monkeypatch.setattr(quarantine_module, "_atomic_json", persist)
+    assert svc.restore_duplicate(manifest["manifest_id"], result["entries"][0]["id"])["ok"]
 
 
 @pytest.mark.parametrize("journal_fails", [False, True])
