@@ -150,7 +150,11 @@ def scrub_text(text: str, *, roots: dict | None = None,
         if real:
             spans.extend((start, end, placeholder) for start, end in _root_spans(out, real))
     spans.extend((start, end, REDACTED) for start, end in _credential_spans(out, literals))
-    spans.extend((m.start(), m.end(), "<email>") for m in _EMAIL.finditer(out))
+    # A URL's userinfo separator is not an email address. Preserve the
+    # diagnostic host after masking userinfo even when it looks like a domain.
+    userinfo_at = {m.end() - 1 for m in _URL_CREDENTIALS.finditer(out)}
+    spans.extend((m.start(), m.end(), "<email>") for m in _EMAIL.finditer(out)
+                 if m.start() + m.group().index("@") not in userinfo_at)
     for pattern in (_WINDOWS_HOME, _UNIX_HOME):
         spans.extend((m.end("head"), m.end(), "<user>") for m in pattern.finditer(out))
     spans.extend((m.start(), m.end(), "/<user-home>") for m in _ROOT_HOME.finditer(out))
