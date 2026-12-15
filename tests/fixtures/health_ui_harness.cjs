@@ -673,13 +673,17 @@ async function main(){
     assert(f.get('health-backup-result').textContent.includes('HTTP 429'));
     const original=f.calls.filter(c=>c.url.endsWith('/health/fix')).map(c=>c.body.request_id);
     assert.equal(original.length,2);assert(original.every(id=>id===original[0]));
+    const savedState=JSON.parse(storage.get('romarr-health-attempts-v1'));
+    assert(savedState.dispatched.includes('create-backup'));
     const reload=fixture({storage,reports:[before],repair:{ok:true,message:'Saved',backup_published_at:now,
       backup_saved_at:now,backup_age_seconds:0,backup_order:fresh}});
     await reload.render();await reload.buttons.get('header:create-backup').onclick();
     const retried=reload.calls.find(c=>c.url.endsWith('/health/fix')).body.request_id;
     assert.equal(retried,original[0]);assert(!reload.calls.some(c=>c.url.endsWith('/health/attempt')));
-    assert(reload.get('health-backup-result').textContent.includes('Backup Saved'));
-    assert(!reload.get('health-backup-result').textContent.includes('Backup Previously Saved'));
+    // A 429 on the second POST cannot establish that the first uncertain
+    // POST never ran. The receipt may be a replay, not a new publication;
+    // preserve the historical label until a current report verifies it.
+    assert(reload.get('health-backup-result').textContent.includes('Backup Previously Saved'));
   });
   await test('resolved finding retires its retained repair ID before recurrence',async()=>{
     const issue={...base,findings:[finding({fixes:[action('retry-task:FailedDownloads')]})]};
