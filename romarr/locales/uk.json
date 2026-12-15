@@ -567,5 +567,15 @@
   "BIOS and firmware": "BIOS і прошивки",
   "Plays or opens in the browser": "Запускає або відкриває в браузері",
   "Counts what a source holds": "Рахує, що є в джерелі",
-  "Send to devices": "Надіслати на пристрої"
+  "Send to devices": "Надіслати на пристрої",
+  "Support bundle": "Пакет підтримки",
+  "Scan Revision Upgrades": "Пошук оновлень ревізій",
+  "Nothing needs attention.": "Ніщо не потребує уваги.",
+  "Could not read the health report.": "Не вдалося прочитати звіт про стан.",
+  "What to do:": "Що робити:",
+  "Revision scan failed.": "Не вдалося виконати пошук ревізій.",
+  "No games were available to scan.": "Не було ігор, доступних для сканування.",
+  "Showing {shown} of {total} candidates.": "Показано {shown} з {total} кандидатів.",
+  "No non-retail releases found in the scanned games.": "У перевірених іграх не знайдено некомерційних версій.",
+  "Just now": "Щойно"
 }

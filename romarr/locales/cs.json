@@ -567,5 +567,15 @@
   "BIOS and firmware": "BIOS a firmware",
   "Plays or opens in the browser": "Hraje nebo otevírá v prohlížeči",
   "Counts what a source holds": "Počítá, co zdroj obsahuje",
-  "Send to devices": "Odeslat do zařízení"
+  "Send to devices": "Odeslat do zařízení",
+  "Support bundle": "Balíček podpory",
+  "Scan Revision Upgrades": "Vyhledat novější revize",
+  "Nothing needs attention.": "Nic nevyžaduje pozornost.",
+  "Could not read the health report.": "Zprávu o stavu nelze načíst.",
+  "What to do:": "Co dělat:",
+  "Revision scan failed.": "Kontrola revizí selhala.",
+  "No games were available to scan.": "Nebyly k dispozici žádné hry ke kontrole.",
+  "Showing {shown} of {total} candidates.": "Zobrazeno {shown} z {total} kandidátů.",
+  "No non-retail releases found in the scanned games.": "V kontrolovaných hrách nebyly nalezeny žádné nevydané verze.",
+  "Just now": "Právě teď"
 }

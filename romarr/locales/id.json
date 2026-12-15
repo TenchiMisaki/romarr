@@ -567,5 +567,15 @@
   "BIOS and firmware": "BIOS dan firmware",
   "Plays or opens in the browser": "Memainkan atau membuka di browser",
   "Counts what a source holds": "Menghitung isi sebuah sumber",
-  "Send to devices": "Kirim ke perangkat"
+  "Send to devices": "Kirim ke perangkat",
+  "Support bundle": "Paket dukungan",
+  "Scan Revision Upgrades": "Pindai peningkatan revisi",
+  "Nothing needs attention.": "Tidak ada yang memerlukan perhatian.",
+  "Could not read the health report.": "Laporan kesehatan tidak dapat dibaca.",
+  "What to do:": "Yang harus dilakukan:",
+  "Revision scan failed.": "Pemindaian revisi gagal.",
+  "No games were available to scan.": "Tidak ada game yang tersedia untuk dipindai.",
+  "Showing {shown} of {total} candidates.": "Menampilkan {shown} dari {total} kandidat.",
+  "No non-retail releases found in the scanned games.": "Tidak ditemukan rilis nonritel pada game yang dipindai.",
+  "Just now": "Baru saja"
 }

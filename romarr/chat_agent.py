@@ -517,11 +517,16 @@ def _add_unofficial_catalog(service, args, user):
 
 
 def _library_doctor_scan(service, args, user):
-    from .library_doctor import scan_library_health
+    from .library_doctor import scan_configured_libraries
     max_files = args.get("max_files")
-    rep = scan_library_health(Path(service.library), max_files=max_files)
+    rep = scan_configured_libraries(service, max_files=max_files)
     return {
         "ok": rep.get("ok"),
+        "error": rep.get("error"),
+        "partial": rep.get("partial"),
+        "files_checked": rep.get("files_checked"),
+        "files_skipped": rep.get("files_skipped"),
+        "roots": rep.get("roots"),
         "health_score": rep.get("health_score"),
         "total_files": rep.get("total_files"),
         "max_files": rep.get("max_files"),
@@ -533,14 +538,10 @@ def _library_doctor_scan(service, args, user):
 
 
 def _revision_upgrades_scan(service, args, user):
-    from .revision_upgrades import scan_library_upgrades
-    items = service.library_items() if hasattr(service, "library_items") else []
-    rep = scan_library_upgrades(items)
-    return {
-        "scanned": rep.get("scanned", 0),
-        "upgradeable_count": rep.get("upgradeable_count", 0),
-        "opportunities": (rep.get("opportunities") or [])[:20],
-    }
+    from .revision_upgrades import scan_cached_library
+    rep = scan_cached_library(service)
+    return {**rep, "opportunities": (rep.get("opportunities") or [])[:20]}
+
 
 
 def _audit_status(service, args, user):
@@ -844,7 +845,7 @@ def tools() -> list[dict]:
               ("slug", "query")),
         _tool("library_doctor_scan", "Run a read-only Library Doctor scan (0-100 health score, broken .cue sets, empty files, duplicates, CHD/RVZ savings).", _library_doctor_scan,
               {"max_files": {"type": "integer", "minimum": 100, "maximum": 500000}}),
-        _tool("revision_upgrades_scan", "Scan the library for No-Intro/Redump retail revision upgrade opportunities.", _revision_upgrades_scan),
+        _tool("revision_upgrades_scan", "Identify non-retail candidates in the cached library; replacement availability is not checked.", _revision_upgrades_scan),
         _tool("audit_status", "Check the current or last Library Audit progress and results (verified, bad, unknown, unavailable, shared tracks, duplicates).", _audit_status),
         _tool("start_library_audit", "Start a Library Audit for one platform slug (set deep_chd=true to deep-verify CD/GD-ROM CHDs via chdman). User confirms first.", _start_library_audit,
               {"platform": _STR, "deep_chd": {"type": "boolean"}}, ("platform",),

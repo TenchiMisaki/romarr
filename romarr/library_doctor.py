@@ -101,11 +101,13 @@ def _doctor_dedup_key(fname: str) -> str:
     return f"{bt}#" + "#".join(extra_tags)
 
 
-def _parse_gdi_tracks(gdi_path: Path) -> list[str]:
+def _parse_gdi_tracks(gdi_path: Path, *, strict: bool = False) -> list[str]:
     tracks: list[str] = []
     try:
         lines = gdi_path.read_text(encoding="utf-8", errors="replace").splitlines()
     except OSError:
+        if strict:
+            raise
         return tracks
     for line in lines[1:]:
         m = _GDI_FILE_RE.match(line)
@@ -116,11 +118,13 @@ def _parse_gdi_tracks(gdi_path: Path) -> list[str]:
     return tracks
 
 
-def _parse_m3u_tracks(m3u_path: Path) -> list[str]:
+def _parse_m3u_tracks(m3u_path: Path, *, strict: bool = False) -> list[str]:
     tracks: list[str] = []
     try:
         lines = m3u_path.read_text(encoding="utf-8", errors="replace").splitlines()
     except OSError:
+        if strict:
+            raise
         return tracks
     for line in lines:
         s = line.strip()
@@ -141,11 +145,13 @@ _COMPRESSIBLE_DISC_EXTS: dict[str, tuple[str, float]] = {
 _MIN_COMPRESSIBLE_BYTES = 10 * 1024 * 1024  # 10 MiB threshold so tiny cartridge .bin files are skipped
 
 
-def _parse_cue_tracks(cue_path: Path) -> list[str]:
+def _parse_cue_tracks(cue_path: Path, *, strict: bool = False) -> list[str]:
     tracks: list[str] = []
     try:
         text = cue_path.read_text(encoding="utf-8", errors="replace")
     except OSError:
+        if strict:
+            raise
         return tracks
     for line in text.splitlines():
         m = _CUE_FILE_RE.match(line)
@@ -156,10 +162,15 @@ def _parse_cue_tracks(cue_path: Path) -> list[str]:
     return tracks
 
 
-def scan_library_health(root: Path, *, max_files: int | None = None) -> dict:
+def scan_library_health(root: Path, *, max_files: int | None = None,
+                        exclude_roots: tuple[Path, ...] = ()) -> dict:
     """Run a read-only Library Doctor health & storage audit on `root`."""
     base = Path(root)
-    if not base.exists() or not base.is_dir():
+    try:
+        root_is_directory = base.is_dir()
+    except OSError:
+        root_is_directory = False
+    if not root_is_directory:
         return {
             "ok": False,
             "error": f"Library path does not exist: {base}",
@@ -169,6 +180,10 @@ def scan_library_health(root: Path, *, max_files: int | None = None) -> dict:
     limit = configured_max_files(max_files)
     total_files = 0
     total_bytes = 0
+    files_checked = 0
+    skipped_files = 0
+    directory_errors = 0
+    coverage_errors: list[dict] = []
     truncated = False
     empty_files: list[str] = []
     broken_cues: list[dict] = []
@@ -182,39 +197,63 @@ def scan_library_health(root: Path, *, max_files: int | None = None) -> dict:
     # are never flagged as duplicates of each other.
     by_platform_title: dict[tuple[str, str], dict[str, tuple[str, int]]] = {}
 
-    for dirpath, _dirnames, filenames in os.walk(base):
+    def coverage_error(path, exc, *, directory=False):
+        nonlocal directory_errors
+        if directory:
+            directory_errors += 1
+        if len(coverage_errors) < 50:
+            coverage_errors.append({"path": str(path), "reason": type(exc).__name__})
+
+    def walk_error(exc):
+        coverage_error(exc.filename or base, exc, directory=True)
+
+    parsers = {".cue": _parse_cue_tracks, ".gdi": _parse_gdi_tracks, ".m3u": _parse_m3u_tracks}
+    excluded = set(exclude_roots)
+    for dirpath, dirnames, filenames in os.walk(base, onerror=walk_error):
+        # A separately configured child root gets its own platform context.
+        for name in list(dirnames):
+            folder = Path(dirpath) / name
+            if folder in excluded:
+                dirnames.remove(name)
+            elif folder.is_symlink():
+                dirnames.remove(name)
+                coverage_error(folder, OSError("Linked directory not followed"), directory=True)
         cur_dir = Path(dirpath)
         rel_dir = cur_dir.relative_to(base)
         platform = rel_dir.parts[0].lower() if rel_dir.parts else "root"
 
-        # Pre-collect track paths owned by .cue / .gdi / .m3u in this folder
+        # Honor the global file cap even during descriptor pre-reading.
+        batch = filenames[:max(0, limit - total_files)]
         owned_tracks: set[str] = set()
-        for fname in filenames:
-            low_ext = Path(fname).suffix.lower()
-            refs: list[str] = []
-            if low_ext == ".cue":
-                refs = _parse_cue_tracks(cur_dir / fname)
-            elif low_ext == ".gdi":
-                refs = _parse_gdi_tracks(cur_dir / fname)
-            elif low_ext == ".m3u":
-                refs = _parse_m3u_tracks(cur_dir / fname)
-            for trk in refs:
-                try:
+        descriptors: dict[str, list[str]] = {}
+        unreadable: set[str] = set()
+        for fname in batch:
+            parser = parsers.get(Path(fname).suffix.lower())
+            if parser is None:
+                continue
+            try:
+                refs = parser(cur_dir / fname, strict=True)
+                descriptors[fname] = refs
+                for trk in refs:
                     owned_tracks.add(os.path.normcase(str((cur_dir / trk).resolve())))
-                except OSError:
-                    pass
+            except (OSError, RuntimeError) as exc:
+                unreadable.add(fname)
+                coverage_error(cur_dir / fname, exc)
 
-        for fname in filenames:
-            if total_files >= limit:
-                truncated = True
-                break
+        for fname in batch:
             total_files += 1
             fpath = cur_dir / fname
+            if fname in unreadable:
+                skipped_files += 1
+                continue
             try:
                 st = fpath.stat()
-            except OSError:
+            except OSError as exc:
+                skipped_files += 1
+                coverage_error(fpath, exc)
                 continue
             size = int(st.st_size)
+            files_checked += 1
             total_bytes += size
             rel = str(fpath.relative_to(base))
             ext = fpath.suffix.lower()
@@ -224,10 +263,17 @@ def scan_library_health(root: Path, *, max_files: int | None = None) -> dict:
                 continue
 
             if ext == ".cue":
-                missing = [
-                    trk for trk in _parse_cue_tracks(fpath)
-                    if not (cur_dir / trk).exists()
-                ]
+                missing = []
+                for trk in descriptors.get(fname, []):
+                    try:
+                        (cur_dir / trk).stat()
+                    except FileNotFoundError:
+                        missing.append(trk)
+                    except OSError as exc:
+                        coverage_error(cur_dir / trk, exc)
+                        files_checked -= 1
+                        skipped_files += 1
+                        break
                 if missing:
                     broken_cues.append({"cue": rel, "missing_tracks": missing})
 
@@ -275,14 +321,17 @@ def scan_library_health(root: Path, *, max_files: int | None = None) -> dict:
                             units[unit_key] = (rel, size)
                         else:
                             units[unit_key] = (prev[0], prev[1] + size)
-        if truncated:
+        if len(batch) < len(filenames):
+            truncated = True
             break
 
     duplicate_groups: list[dict] = []
     duplicate_reclaim_bytes = 0
+    duplicate_group_count = 0
     for (plat, bt), units in by_platform_title.items():
         entries = list(units.values())
         if len(entries) > 1:
+            duplicate_group_count += 1
             entries_sorted = sorted(entries, key=lambda x: x[1], reverse=True)
             reclaim = sum(sz for _, sz in entries_sorted[1:])
             duplicate_reclaim_bytes += reclaim
@@ -299,7 +348,7 @@ def scan_library_health(root: Path, *, max_files: int | None = None) -> dict:
     penalty = (
         min(40, len(broken_cues) * 10)
         + min(25, len(empty_files) * 5)
-        + min(20, len(duplicate_groups) * 2)
+        + min(20, duplicate_group_count * 2)
         + (10 if estimated_savings_bytes > 1024 * 1024 * 1024 else 0)
     )
     score = max(0, 100 - penalty)
@@ -309,13 +358,18 @@ def scan_library_health(root: Path, *, max_files: int | None = None) -> dict:
         "root": str(base),
         "health_score": score,
         "total_files": total_files,
+        "files_checked": files_checked,
+        "files_skipped": skipped_files,
+        "directory_errors": directory_errors,
+        "partial": truncated or skipped_files > 0 or directory_errors > 0,
+        "coverage_errors": coverage_errors,
         "max_files": limit,
         "total_bytes": total_bytes,
         "truncated": truncated,
         "summary": {
             "broken_cues": len(broken_cues),
             "empty_files": len(empty_files),
-            "duplicate_groups": len(duplicate_groups),
+            "duplicate_groups": duplicate_group_count,
             "duplicate_reclaimable_bytes": duplicate_reclaim_bytes,
             "compressible_disc_count": compressible_disc_count,
             "compressible_bytes": compressible_bytes,
@@ -326,3 +380,86 @@ def scan_library_health(root: Path, *, max_files: int | None = None) -> dict:
         "duplicate_groups": duplicate_groups,
         "compressible_discs": compressible_files,
     }
+
+
+def scan_configured_libraries(service, *, max_files: int | None = None) -> dict:
+    """Scan each distinct configured root under one file budget.
+
+    Duplicate estimates stay within each library: a second library may
+    intentionally contain another copy of a game.
+    """
+    roots = []
+    for cfg, _backend in getattr(service, "game_libraries", []) or []:
+        if cfg.get("enable", True):
+            candidate = Path(service.library_root(cfg))
+            try:
+                candidate = candidate.resolve()
+            except (OSError, RuntimeError):
+                candidate = candidate.absolute()
+            if candidate not in roots:
+                roots.append(candidate)
+    if not roots:
+        fallback = Path(service.library)
+        try:
+            fallback = fallback.resolve()
+        except (OSError, RuntimeError):
+            fallback = fallback.absolute()
+        roots.append(fallback)
+    limit = configured_max_files(max_files)
+    if len(roots) == 1:
+        report = scan_library_health(roots[0], max_files=limit)
+        report["roots"] = [{"path": str(roots[0]), "ok": report["ok"],
+                            "partial": report.get("partial", not report["ok"]),
+                            "files_checked": report.get("files_checked", 0)}]
+        return report
+
+    summaries = []
+    results = []
+    remaining = limit
+    for root in roots:
+        if remaining <= 0:
+            summaries.append({"path": str(root), "ok": False, "partial": True,
+                              "files_checked": 0, "error": "File limit reached"})
+            continue
+        children = tuple(other for other in roots if root in other.parents)
+        report = scan_library_health(root, max_files=remaining, exclude_roots=children)
+        remaining -= report.get("total_files", 0)
+        summaries.append({"path": str(root), "ok": report["ok"],
+                          "partial": report.get("partial", not report["ok"]),
+                          "files_checked": report.get("files_checked", 0),
+                          **({"error": report["error"]} if not report["ok"] else {})})
+        if report["ok"]:
+            results.append((root, report))
+    if not results:
+        return {"ok": False, "error": "No configured library root could be scanned.",
+                "roots": summaries, "partial": True, "health_score": 0}
+    total = lambda key: sum(report.get(key, 0) for _, report in results)
+    summary = {key: sum(report["summary"].get(key, 0) for _, report in results)
+               for key in results[0][1]["summary"]}
+    score = max(0, 100 - (
+        min(40, summary["broken_cues"] * 10) + min(25, summary["empty_files"] * 5)
+        + min(20, summary["duplicate_groups"] * 2)
+        + (10 if summary["estimated_compression_savings_bytes"] > 1024 ** 3 else 0)))
+    combined = {"ok": True, "root": str(roots[0]), "roots": summaries, "max_files": limit,
+                "health_score": score, "summary": summary,
+                "truncated": any(r["truncated"] for _, r in results) or any(
+                    r.get("error") == "File limit reached" for r in summaries),
+                "partial": any(r["partial"] for r in summaries)}
+    for key in ("total_files", "total_bytes", "files_checked", "files_skipped", "directory_errors"):
+        combined[key] = total(key)
+    for key in ("broken_cues", "empty_files", "duplicate_groups", "compressible_discs", "coverage_errors"):
+        items = []
+        for root, report in results:
+            for item in report[key]:
+                if isinstance(item, str):
+                    items.append(str(root / item))
+                else:
+                    row = dict(item)
+                    for field in ("cue", "path"):
+                        if field in row:
+                            row[field] = str(root / row[field])
+                    if "files" in row:
+                        row["files"] = [str(root / name) for name in row["files"]]
+                    items.append(row)
+        combined[key] = items[:50 if key == "coverage_errors" else 200]
+    return combined

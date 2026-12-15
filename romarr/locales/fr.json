@@ -567,5 +567,15 @@
   "BIOS and firmware": "BIOS et firmware",
   "Plays or opens in the browser": "Joue ou ouvre dans le navigateur",
   "Counts what a source holds": "Compte ce que contient une source",
-  "Send to devices": "Envoyer vers les appareils"
+  "Send to devices": "Envoyer vers les appareils",
+  "Support bundle": "Dossier de support",
+  "Scan Revision Upgrades": "Rechercher les mises à niveau de révision",
+  "Nothing needs attention.": "Rien ne nécessite votre attention.",
+  "Could not read the health report.": "Impossible de lire le rapport de santé.",
+  "What to do:": "Que faire :",
+  "Revision scan failed.": "Échec de l’analyse des révisions.",
+  "No games were available to scan.": "Aucun jeu n’était disponible pour l’analyse.",
+  "Showing {shown} of {total} candidates.": "Affichage de {shown} candidats sur {total}.",
+  "No non-retail releases found in the scanned games.": "Aucune version non commerciale trouvée dans les jeux analysés.",
+  "Just now": "À l’instant"
 }

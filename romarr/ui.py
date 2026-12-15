@@ -849,12 +849,139 @@ html:not(.sidebar-ready):has(#fallback-accent-5:checked){--accent:#7bd88f;}
   #page .stats-advanced>h3{padding:12px 14px}
 }
 
+/* System → Health */
+
+#page .health-feedback{display:flex;align-items:baseline;gap:6px;min-width:0;overflow-wrap:anywhere;font-size:13px}
+#page .health-feedback>.update-check-icon{align-self:center;flex:none}
+#page .health-feedback[data-state="current"]{color:var(--ok)}
+#page .health-feedback[data-state="warning"]{color:var(--warn)}
+#page .health-feedback[data-state="failed"],#page .health-feedback[data-state="failed"]>.update-check-icon{color:var(--bad)}
+#page .health-feedback[data-state="info"]{color:var(--dim)}
+#health-summary>.health-feedback{font-size:14px;font-weight:650}
+#page #health-summary>.health-feedback>.update-check-icon{align-self:flex-start;margin-top:4px}
+#health-summary{container:health-summary / inline-size}
+#page #health-summary>.health-report-meta,#page #health-report-feedback{margin-inline-start:20px}
+#page #health-report-feedback:empty{display:none}
+#page #health-report-feedback:not(:empty){margin-top:8px}
+@container health-summary (max-width:19rem){
+  #page #health-summary>.health-report-meta{flex-direction:column}
+}
+#page .health-technical{min-width:0;overflow-wrap:anywhere;margin:8px 0 0}
+#page .health-technical>summary{cursor:pointer;color:var(--fg-2);font-size:13px}
+#page .health-technical>summary::before{margin-right:6px}
+#page .health-technical>p.help{max-width:none;margin:6px 0 0}
+#page .health-finding-footer{display:flex;align-items:flex-start;justify-content:space-between;flex-wrap:wrap;gap:8px 12px;margin-top:12px}
+#page .health-finding-footer>.health-technical{flex:1 1 180px;margin:0}
+#page .health-finding-footer>.health-actions{flex:1 1 130px;justify-content:flex-end}
+#page .health-finding-footer>.health-actions.health-actions-multiple{flex:1 1 100%;flex-direction:row;justify-content:flex-end;align-items:center;min-width:0}
+#page .health-actions-multiple>.btn{min-width:0;max-width:100%;white-space:normal;overflow-wrap:anywhere}
+#page .health-actions-multiple:has(>.btn:nth-child(2):last-child){flex-wrap:nowrap}
+#page .health-finding-footer:has(>.health-actions-multiple)>.health-technical{flex:1 1 100%}
+#page .health-finding-footer>.fix-result{flex-basis:100%;min-width:0;text-align:left}
+#page .health-finding-footer>.fix-result:empty{display:none}
+#page .health-finding-footer .health-actions:empty{display:none}
+/* All repairs stay below the guidance. A paired disclosure and button occupy
+   their own grid row; the controlled diagnostic appears in a separate row. */
+#page .health-finding-footer>.health-actions>.btn{max-inline-size:100%;white-space:normal;overflow-wrap:anywhere}
+#page .health-finding-footer.health-finding-paired{display:grid;grid-template-columns:minmax(0,1fr) fit-content(55%);align-items:center;gap:0 12px}
+#page .health-finding-paired>.health-technical{grid-column:1;grid-row:1;min-width:0}
+#page .health-finding-paired>.health-actions{grid-column:2;grid-row:1;justify-self:end;min-width:0;max-inline-size:100%}
+#page .health-finding-paired>.health-technical-content{grid-column:1/-1;grid-row:2;display:none;margin:0;max-width:none;min-width:0;overflow-wrap:anywhere}
+#page .health-finding-paired:has(>.health-technical[open])>.health-technical-content{display:block}
+#page .health-finding-paired>.fix-result{grid-column:1/-1;grid-row:3;margin-top:8px}
+#page .health-advanced .help.warn{color:var(--warn)}
+#page .health-feedback+.health-technical{margin-top:6px}
+#page .health-feedback-hint{margin:2px 0 0;max-width:none}
+#page .health-finding h3{align-items:center;flex-wrap:nowrap;gap:9px;margin-bottom:4px}
+#page .health-finding-title{min-width:0;overflow-wrap:anywhere}
+#page .health-finding-status{display:flex;align-items:center;gap:6px;font-size:13px;min-width:0;overflow-wrap:anywhere;margin-bottom:4px}
+#page .health-finding-status[data-state="error"],#page .health-finding-status[data-state="error"]>.update-check-icon{color:var(--bad)}
+#page .health-finding-status[data-state="warning"]{color:var(--warn)}
+#page .health-finding-status[data-state="info"]{color:var(--dim)}
+#page .health-finding-status:last-child{margin-bottom:0}
+#page .health-finding>.health-affected{margin:0 0 4px;overflow-wrap:anywhere}
+#page .health-support-row>.fix-result:not(:empty){margin-top:0}
+.health-overview,.health-finding,.health-advanced{overflow-wrap:anywhere}
+.health-actions{display:flex;align-items:center;flex-wrap:wrap;gap:8px}
+#page .health-scan-head{display:grid;grid-template-columns:minmax(0,1fr) max-content;align-items:center;gap:8px;margin-bottom:8px}
+#page .health-scan-head>h3{margin:0;min-width:0}
+#page .health-scan-head>.btn{min-inline-size:72px;white-space:nowrap}
+#page .health-support-row{display:grid;grid-template-columns:minmax(0,1fr) max-content;align-items:center;gap:8px}
+.health-support-label{display:grid;gap:3px;min-width:0;overflow-wrap:anywhere}
+.health-support-label>span{font-size:12px;color:var(--fg-2)}
+#page .health-support-row>.btn{min-inline-size:108px;white-space:nowrap;text-align:center}
+#page .health-support-row>.fix-result,#page .health-support-row>.health-result{grid-column:1/-1;margin:0}
+#page .health-support-row>.fix-result:empty,#page .health-support-row>.health-result:empty{display:none}
+#page .health-support-row+.health-support-row{margin-top:12px;padding-top:12px;border-top:1px solid var(--line)}
+#page .health-support-detail{margin-top:12px}
+#page .health-support-detail>summary{cursor:pointer;overflow-wrap:anywhere}
+#page .health-support-detail>summary::before{margin-right:6px}
+#page .health-support-detail[open]>p.help{margin:6px 0 0}
+.health-finding h3{display:flex;align-items:baseline;flex-wrap:wrap;gap:6px 8px;margin:0 0 6px}
+.health-finding p{margin:0 0 8px}
+.health-finding p:last-child{margin-bottom:0}
+.health-finding+.health-finding,#health-findings>.health-finding-group+:is(.health-finding,.health-finding-group),#health-findings>.health-finding+.health-finding-group{border-top:1px solid var(--line);padding-top:14px;margin-top:14px}
+#health-findings>.health-finding-group>.health-finding+.health-finding{border-top:1px solid var(--line-soft);padding-top:5px;margin-top:5px}
+.health-finding code,.health-advanced code{white-space:pre-wrap}
+.health-result:not(:empty){margin-top:8px}
+.health-result:empty,.health-actions>.fix-result:empty{display:none}
+.health-report-meta{display:flex;flex-wrap:wrap;gap:4px 12px;color:var(--fg-2);font-size:.8125rem}
+#page .health-scanned-meta{justify-content:flex-end;text-align:right;margin-top:4px}
+#page #health-recheck[hidden]{display:none}
+.health-advanced details{margin-top:8px}
+#page .doctor-summary,#page .doctor-issues{grid-template-columns:repeat(2,minmax(0,1fr));margin-top:8px}
+#page .doctor-issues{grid-template-columns:repeat(3,minmax(0,1fr))}
+#page .doctor-summary>div,#page .doctor-issues>div{border:0;padding:8px 10px}
+#page .doctor-summary>div+div,#page .doctor-issues>div+div{border-left:1px solid var(--line)}
+#page .doctor-compression{margin:12px 0}
+.doctor-compression-row{display:grid;grid-template-columns:minmax(0,1fr) fit-content(53%);align-items:center;gap:12px;padding:12px;background:var(--bg);border:1px solid var(--line);border-radius:8px}
+.doctor-compression-value{display:grid;gap:3px;min-width:0}
+.doctor-compression-value>b{font-size:24px;line-height:1.2;color:var(--fg);font-variant-numeric:tabular-nums}
+.doctor-compression-value>span{font-size:12px;color:var(--fg-2)}
+.doctor-compression-row>.btn{justify-self:end;min-width:0;max-width:100%;white-space:normal;text-align:center;overflow-wrap:anywhere}
+#page #doctor-out details.doctor-compression>summary{cursor:pointer;list-style:none;margin:0;padding:12px;border:1px solid var(--line)}
+#page #doctor-out details.doctor-compression>summary::before{content:none;display:none}
+#page .doctor-compression-hide{display:none}
+#page details.doctor-compression[open] .doctor-compression-show{display:none}
+#page details.doctor-compression[open] .doctor-compression-hide{display:inline}
+#page details.doctor-compression[open] .doctor-compression-row>.btn{background:var(--surface-2);border-color:var(--accent-line);color:var(--accent-text)}
+#page .doctor-eligible{margin-top:12px}
+#page .doctor-eligible-title{font-weight:600;padding-bottom:8px;margin-bottom:10px;border-bottom:1px solid var(--line-soft)}
+#page .doctor-eligible .doctor-open-conversion{display:block;text-align:right;margin-top:8px}
+#doctor-out details>summary::before{margin-right:6px}
+#page #doctor-out .health-detail-list{list-style:none;padding:0;margin:4px 0 0}
+#page #doctor-out .health-detail-list>li{display:grid;grid-template-columns:minmax(0,1fr) max-content;align-items:center;gap:8px 12px;padding:8px 0;margin:0;min-width:0}
+#page #doctor-out .health-detail-list>li+li{border-top:1px solid var(--line)}
+.health-detail-info{display:grid;gap:3px;min-width:0;overflow-wrap:anywhere}
+.health-detail-info>span{font-size:12px;color:var(--fg-2)}
+.health-detail-value{text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}
+#page .doctor-detail{margin-top:12px}
+#page .doctor-detail>summary{cursor:pointer;overflow-wrap:anywhere}
+#page :is(.health-overview,.health-finding,.health-advanced) details:where(:not(.doctor-compression))[open]>summary{margin-bottom:10px;padding-bottom:8px;border-bottom:1px solid var(--line-soft)}
+#page :is(.health-overview,.health-finding,.health-advanced) :is(.health-technical,.health-coverage-errors)[open]>summary{margin-bottom:0;padding-bottom:0;border-bottom:0}
+.health-result ul{padding-inline-start:18px}
+.health-result li+li{margin-top:4px}
+#page .revision-summary{grid-template-columns:repeat(2,minmax(0,1fr));margin-top:8px}
+#page .revision-summary>div{border:0;padding:8px 10px}
+#page .revision-summary>div+div{border-left:1px solid var(--line)}
+#page #upgrades-out .health-revision-list{list-style:none;padding:0;margin:8px 0 0}
+#page .health-revision-list>li{display:flex;align-items:center;justify-content:space-between;gap:8px 16px;padding:10px 0;margin:0;min-width:0}
+#page .health-revision-list>li+li{border-top:1px solid var(--line)}
+.health-revision-game{display:grid;gap:3px;min-width:0;overflow-wrap:anywhere}
+.health-revision-game>span{font-size:12px;color:var(--fg-2)}
+.health-revision-transition{display:inline-flex;flex:none;align-items:center;gap:6px;white-space:nowrap;vertical-align:middle}
+@media(max-width:480px){#page .health-revision-list>li{align-items:flex-start;flex-direction:column;gap:6px}}
+@media(max-width:480px){#page .doctor-issues>div{padding-inline:6px}}
+@media(max-width:480px) and (orientation:portrait){
+  .health-finding+.health-finding,#health-findings>.health-finding-group+:is(.health-finding,.health-finding-group),#health-findings>.health-finding+.health-finding-group{padding-top:10px;margin-top:10px}
+}
+
 /* System → Update */
 .update-overview{container-type:inline-size}
 :is(.update-head,.status-connections-head){display:grid;grid-template-columns:minmax(0,1fr) max-content max-content;align-items:center;column-gap:8px}
-:is(#up-advanced-toggle,#status-advanced-toggle){grid-area:1/3}
-:is(#up-advanced-toggle,#status-advanced-toggle){inline-size:8.5rem;white-space:nowrap;padding-inline:10px}
-:is(#up-advanced-toggle,#status-advanced-toggle)[aria-expanded=true]{background:var(--surface-2);border-color:var(--accent-line);color:var(--accent-text)}
+:is(#up-advanced-toggle,#status-advanced-toggle,#health-advanced-toggle){grid-area:1/3}
+:is(#up-advanced-toggle,#status-advanced-toggle,#health-advanced-toggle){inline-size:8.5rem;white-space:nowrap;padding-inline:10px}
+:is(#up-advanced-toggle,#status-advanced-toggle,#health-advanced-toggle)[aria-expanded=true]{background:var(--surface-2);border-color:var(--accent-line);color:var(--accent-text)}
 #up-check-indicator{display:flex;align-items:center;justify-content:center;width:1em}
 #up-check-indicator .update-check-icon[data-state="warning"]{color:var(--bad)}
 #up-msg p{margin:0;overflow-wrap:anywhere}
@@ -931,13 +1058,13 @@ html:not(.sidebar-ready):has(#fallback-accent-5:checked){--accent:#7bd88f;}
   .update-head>.update-heading-group,.status-connections-head>h2{grid-column:1/-1}
   .update-head>.update-check-row,
   .update-head:has(#up-apply:not(:disabled),#update-heading[data-installing]) #up-update-actions{grid-area:2/2}
-  :is(#up-advanced-toggle,#status-advanced-toggle){grid-area:2/3}
+  :is(#up-advanced-toggle,#status-advanced-toggle,#health-advanced-toggle){grid-area:2/3}
 }
 @container (max-width:18rem){
   .update-head{grid-template-columns:minmax(0,1fr)}
   .update-head>.update-check-row,
   .update-head:has(#up-apply:not(:disabled),#update-heading[data-installing]) #up-update-actions{grid-area:2/1;justify-content:flex-end}
-  #up-advanced-toggle{grid-area:3/1;justify-self:end}
+  :is(#up-advanced-toggle,#health-advanced-toggle){grid-area:3/1;justify-self:end}
 }
 #up-update-actions:empty{display:none}
 #up-plugin-msg{position:relative}
@@ -1066,8 +1193,8 @@ html:not(.sidebar-ready):has(#fallback-accent-5:checked){--accent:#7bd88f;}
 }
 #page :is(.update-advanced,.status-advanced){margin:0 0 16px;padding:0;background:var(--surface);border-color:var(--line)}
 #page :is(.update-advanced,.status-advanced)[hidden]{display:none}
-#page :is(.update-advanced,.status-advanced)>h3{margin:0;padding:13px 20px}
-:is(.update-advanced-section,.status-advanced>.status-section){border-top:1px solid var(--line);padding:14px 20px}
+#page :is(.update-advanced,.status-advanced)>h3{margin:0;padding:13px 18px}
+:is(.update-advanced-section,.status-advanced>.status-section){border-top:1px solid var(--line);padding:14px 18px}
 :is(.update-advanced-section,.status-section) h3{margin-bottom:6px}
 .card :is(.update-advanced-section,.status-section) p.help,.update-plugins>p.help{margin:0 0 10px}
 .card .status-section p.help{max-width:none;text-wrap:pretty}
@@ -1212,7 +1339,7 @@ body:has(#chat-dock-fab-wrap:not([hidden])) #page:has(.update-overview){
   .update-comparison,.update-comparison.has-build-dates,.status-metrics,.status-playback-metrics{grid-template-columns:repeat(2,minmax(0,1fr))}
   :is(.update-comparison,.status-metrics,.status-playback-metrics)>div:nth-child(odd){border-left:0}
   :is(.update-comparison,.status-metrics,.status-playback-metrics)>div:nth-child(n+3){border-top:1px solid var(--line)}
-  #page :is(.update-advanced,.status-advanced)>h3,.update-advanced-section{padding:12px 14px}
+  #page :is(.update-advanced,.status-advanced)>h3,#page :is(.update-advanced-section,.status-advanced>.status-section){padding-block:12px}
   .update-pr-table .update-plugin-details-cell{text-align:center}
 }
 """
@@ -1220,6 +1347,10 @@ body:has(#chat-dock-fab-wrap:not([hidden])) #page:has(.update-overview){
 
 # Narrow screens keep the full navigation drawer and independently scroll tables.
 CSS += """
+@media(max-width:540px){
+  #page :is(.update-advanced,.status-advanced)>h3,#page :is(.update-advanced-section,.status-advanced>.status-section){padding-inline:14px}
+}
+
 #main,.page,.card,.panels>*{min-width:0}
 .library-platform-choice select{min-height:40px;max-width:100%;margin-bottom:8px}
 .library-platforms{max-width:100%}
@@ -14687,109 +14818,488 @@ RENDER.health=async()=>{
   const current=()=>runId===RENDER._healthRunId
     &&(typeof activePage!=='string'||activePage==='health')
     &&(viewVersion===null||pageVersion===viewVersion);
-  $('#page').innerHTML='<div class="card"><h3>Health</h3><p class="help">Checking every '
-    +'connected service, tool, task and folder. This can take up to half a minute '
-    +'if something is not answering.</p></div>';
-  const r=await j('/api/v1/health/report').catch(()=>null);
-  if(!current())return;
-  if(!r||!r.findings){
-    $('#page').innerHTML='<div class="panel-note panel-warn">Could not read the health report.</div>';
-    return;
-  }
   const label={error:'Problem',warning:'Warning',info:'Note'};
-  const tone={error:'failed',warning:'queued',info:'grabbed'};
-  const age=s=>s==null?'never':s<3600?Math.max(1,Math.round(s/60))+' min ago'
+  const findingIcon={error:['warning','⚠'],warning:['warning','⚠'],info:['info','ⓘ']};
+  // Only known findings receive a shorter heading and specific status. Keep
+  // the complete diagnostic and recommended action for unfamiliar findings.
+  const findingPresentation=f=>{
+    const id=String(f.id||''),title=f.title;
+    const view=(heading,status)=>({title:heading,status:t(status)});
+    const named=(heading,status)=>view(t(heading),status);
+    const folderHeading=value=>{
+      const label=value.replace(/^the /i,'');
+      const numbered=label.match(/^(library|download folder) (\d+)$/i);
+      if(numbered)return t(numbered[1].toLowerCase()==='library'?'Library':'Download Folder')+' '+numbered[2];
+      const known={'data folder':'Data Folder','decompress folder':'Decompression Folder','library storage':'Library Storage','download storage':'Download Storage'};
+      return Object.prototype.hasOwnProperty.call(known,label.toLowerCase())?t(known[label.toLowerCase()]):label;
+    };
+    const group=id.split(':')[2];
+    const configTitles={download_clients:'Download Client',indexers:'Indexer',libraries:'Library'};
+    const checkTitles={clients:'Download Clients',libraries:'Libraries',indexers:'Search Sources',search:'Search Sources',
+      ggrequestz:'GG Requestz',services:'Connected Services',metadata:'Metadata',tools:'Tools',plugins:'Plugins',
+      jobs:'Background Tasks',queue:'Download Queue',disk:'Disk Space',storage:'Storage Folders',
+      config:'Settings',update:'ROMarr Update',orphans:'Library Folders',romm:'RomM'};
+    if(id.startsWith('slow:')||id.startsWith('check-failed:')){
+      const key=id.split(':')[1];
+      return view(checkTitles[key]?t(checkTitles[key]):title,id.startsWith('slow:')?'Check Timed Out':'Check Failed');
+    }
+    if(id.startsWith('config:url:')&&configTitles[group])return named(configTitles[group],'Invalid Address');
+    if(id.startsWith('config:duplicate:')&&configTitles[group])return named(configTitles[group],'Duplicate Entries');
+    if(id.startsWith('path-missing:library:')){
+      const m=title.match(/^The (.+) games folder does not exist$/);
+      return view(m?m[1]+' '+t('Library Folder'):t('Library Folder'),'Path Not Found');
+    }
+    if(id.startsWith('unreachable:')&&title.endsWith(' is not answering')){
+      const name=id==='unreachable:clamav'?t('ClamAV'):title.slice(0,-' is not answering'.length);
+      return {...view(name,'Connection Failed'),hideExplanation:id.startsWith('unreachable:client:')&&Boolean(f.fix)};
+    }
+    if(id.startsWith('credentials:')&&title.endsWith(" refused ROMarr's sign-in"))
+      return view(title.slice(0,-" refused ROMarr's sign-in".length),'Authentication Failed');
+    if(id.startsWith('credentials:metadata:')){
+      const m=title.match(/^(.+) is switched on but has no credentials$/);
+      return view(m?m[1]:t('Metadata Provider'),'Credentials Missing');
+    }
+    if(id.startsWith('config:metadata:')){
+      const m=title.match(/^Unknown metadata provider "(.+)"$/);
+      return view(m?t('Metadata')+': '+m[1]:t('Metadata Provider'),'Unsupported Provider');
+    }
+    if(id.startsWith('version:client:')){
+      const m=title.match(/^(.+) is too old for ROMarr$/);
+      return view(m?m[1]:t('Download Client'),'Update Required');
+    }
+    if(title==='Settings backup is old'&&f.severity==='warning')
+      return {...named('Settings Backup','Backup Outdated'),hideExplanation:Boolean(f.fix)};
+    if(id.startsWith('disk:')){
+      const m=title.match(/^Low disk space for (.+)$/);
+      return view(m?folderHeading(m[1]):t('Disk Space'),'Low Disk Space');
+    }
+    const storage=[
+      ['permission:read:',/^ROMarr cannot list files in (.+)$/,'Read Access Denied'],
+      ['permission:',/^ROMarr cannot write to (.+)$/,'Write Access Denied'],
+      ['storage:read-check:',/^ROMarr could not verify directory reads in (.+)$/,'Read Check Failed'],
+      ['storage:write-check:',/^ROMarr could not verify writes to (.+)$/,'Write Check Failed']
+    ];
+    for(const [prefix,pattern,status] of storage)if(id.startsWith(prefix)){
+      const m=title.match(pattern);
+      return view(m?folderHeading(m[1]):t('Storage Folder'),status);
+    }
+    if(id.startsWith('plugin:')){
+      const m=title.match(/^The plugin "(.+)" is broken$/);
+      return view(m?t('Plugin')+': '+m[1]:t('Plugin'),'Plugin Failed');
+    }
+    if(id.startsWith('job-failed:')||id.startsWith('job-stalled:')){
+      const m=title.match(/^"(.+)" (?:failed last time|has not run on schedule)$/);
+      return view(m?m[1]:t('Background Task'),id.startsWith('job-failed:')?'Last Run Failed':'Run Overdue');
+    }
+    if(id.startsWith('romm-version:')){
+      const m=title.match(/^(.+) runs RomM /);
+      const name=m?m[1]:t('RomM');
+      if(title.endsWith('older than ROMarr supports'))return view(name,'Update Required');
+      if(title.endsWith('not yet tested with ROMarr'))return view(name,'Version Not Tested');
+      if(title.endsWith('known to break part of ROMarr'))return named('RomM','Compatibility Issue');
+    }
+    const count=title.match(/^\d+/)?.[0];
+    if(count&&id==='queue:stalled')return view(t('Download Queue'),count+' '+t(count==='1'?'Stalled Download':'Stalled Downloads'));
+    if(count&&id==='queue:failures')return view(t('Download Queue'),count+' '+t(count==='1'?'Failed Download':'Failed Downloads'));
+    if(count&&id==='orphans:unmapped')return view(t('Library Folders'),count+' '+t(count==='1'?'Unmapped Folder':'Unmapped Folders'));
+    if(count&&id==='orphans:staging')return view(t('Temporary Files'),count+' '+t(count==='1'?'Interrupted Import':'Interrupted Imports'));
+    const fixed={
+      'config:prowlarr-key':['Prowlarr','API Key Missing'],
+      'config:no-search-source':['Search Sources','Not Configured'],
+      'config:stall-timeout':['Download Queue','Invalid Timeout'],
+      'tool:bsdtar':['Archive Extraction','Tool Missing'],
+      'tool:rar-blocked':['Archive Extraction','Reader Missing'],
+      'tool:chdman':['CHD Conversion','Tool Missing'],
+      'plugins:unconfined':['Plugin Sandbox','Unavailable'],
+      'plugins:unreadable':['Installed Plugins','List Unavailable'],
+      'plugins:catalogue':['Plugin Catalogue','Unavailable'],
+      'jobs:scheduler-dead':['Background Tasks','Stopped'],
+      'update:unknown-install':['ROMarr Update','Manual Updates'],
+      'update:tools':['ROMarr Update','Tools Missing'],
+      'update:stale-lock':['ROMarr Update','Update Blocked'],
+      'update:needs-recovery':['ROMarr Update','Recovery Required'],
+      'update:lock-unknown':['ROMarr Update','Status Unknown'],
+      'update:last-failed':['ROMarr Update','Last Update Failed']
+    };
+    if(Object.prototype.hasOwnProperty.call(fixed,id))return named(...fixed[id]);
+    return view(title,{error:'Action Required',warning:'Warning',info:'Information'}[f.severity]);
+  };
+  const age=s=>!Number.isFinite(s)||s<0?t('Unknown'):s<60?t('Just now'):s<3600?Math.round(s/60)+' min ago'
     :s<172800?Math.round(s/3600)+' h ago':Math.round(s/86400)+' days ago';
-  const item=f=>`<div class="card" data-sev="${esc(f.severity)}" data-finding="${esc(f.id)}">
-    <h3><span class="pill ${tone[f.severity]||''}">${esc(label[f.severity]||f.severity)}</span>
-      ${esc(f.title)}</h3>
-    <p>${esc(f.explanation)}</p>
-    <p><b>What to do:</b> ${esc(f.fix)}</p>
-    ${f.detail?`<p class="help"><code>${esc(f.detail)}</code></p>`:''}
-    <div>${(f.fixes||[]).map(x=>`<button class="btn ghost" data-fix="${esc(x.id)}"
-      data-destructive="${x.destructive?1:0}" data-confirm="${esc(x.confirm||'')}">${
-      esc(x.label)}${x.destructive?' (asks first)':''}</button>`).join(' ')}
-      <span class="help fix-result" style="margin-left:8px"></span></div></div>`;
-  const b=r.backup||{};
-  $('#page').innerHTML=`<div class="card">
-    <div class="row" style="justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:6px">
-      <div><h3 style="margin:0">System Health</h3>
-        <div style="margin-top:4px"><span class="dot ${r.status==='ok'?'up':'down'}"></span> <b>${esc(r.summary)}</b>
-        <span class="dim" style="font-size:12px;margin-left:8px">Checked ${r.checks_run} areas in ${esc(r.took_seconds)} s &middot; Backup: ${b.exists?esc(age(b.age_seconds)):'none yet'}</span></div></div>
-      <div class="row" style="gap:8px;flex-wrap:wrap">
-        <button class="btn" id="health-recheck">Check again</button>
-        <button class="btn ghost" data-fix="create-backup">Back up settings</button>
-        <a class="btn ghost" href="/api/v1/health/support-bundle" download>Support bundle</a>
-        <span class="help fix-result" role="status"></span>
-      </div>
+  // The Health page shares Update's visual vocabulary, without changing other pages.
+  const technical=detail=>typeof detail==='string'&&detail.trim()?'<details class="health-technical"><summary>'+esc(t('Technical Details'))+'</summary><p class="help"><code>'+esc(detail.trim().slice(0,4000))+'</code></p></details>':'';
+  const feedbackDetails=(state,text,detail='')=>{
+    const hints={'Health Check Failed':'Check again. If the problem persists, review the logs.',
+      'Backup Failed':'Check the data folder permissions and try again.',
+      'Action Failed':'Review the details and try again.',
+      'Library Scan Failed':'Check the library paths and try scanning again.',
+      'Revision Scan Failed':'Check the library connection and try scanning again.',
+      'Support Bundle Failed':'Try downloading again. If the problem persists, review the logs.'};
+    const hint=state==='failed'?(String(detail).startsWith('HTTP 401')?'Sign in and try again.':String(detail).startsWith('HTTP 403')?'Check your access permissions.':hints[text]):'';
+    return (hint?'<p class="help health-feedback-hint">'+esc(t(hint))+'</p>':'')+technical(detail);
+  };
+  const statusMarkup=(state,text,detail='',includeDetails=true)=>{
+    const icon={checking:'',current:'✓',warning:'⚠',failed:'⚠',info:'ⓘ'}[state];
+    const tone=state==='failed'?'warning':state;
+    return '<div class="health-feedback" data-state="'+state+'"><span class="update-check-icon" data-state="'+tone+'" aria-hidden="true">'+icon+'</span><span>'+esc(t(text))+'</span></div>'
+      +(includeDetails?feedbackDetails(state,text,detail):'');
+  };
+  const reportMeta=(checks,backup,checked='')=>`<div class="health-report-meta"><span>${esc(checks)}</span>${checked?`<span>${esc(t('Last checked:'))} ${esc(fmtDateTime(checked))}</span>`:''}<span>${esc(t('Backup:'))} <span id="health-backup-age">${esc(backup)}</span></span></div>`;
+  const scannedMeta=()=>`<div class="health-report-meta health-scanned-meta"><span>${esc(t('Last scanned:'))} ${esc(fmtDateTime(new Date().toISOString()))}</span></div>`;
+  const paint=(node,state,text,detail='')=>{node.innerHTML=statusMarkup(state,text,detail);};
+  const explain=(body,status='')=>{
+    const value=typeof body?.message==='string'?body.message:typeof body?.error==='string'?body.error:'';
+    return [status?'HTTP '+status:'',value].filter(Boolean).join(': ');
+  };
+  const request=async(url,options)=>{
+    try{
+      const response=await fetch(url,options);
+      const body=await response.json().catch(()=>null);
+      if(!response.ok)return {body:null,detail:explain(body,response.status)};
+      if(!body||typeof body!=='object'||Array.isArray(body))return {body:null,detail:t('Invalid server response.')};
+      return {body,detail:''};
+    }catch(_){return {body:null,detail:t('The server could not be reached.')};}
+  };
+  const item=(f,index=0,showTitle=true)=>{
+    const view=findingPresentation(f);
+    const detail=technical(f.detail);
+    const hasFooter=Boolean(detail||f.fixes?.length);
+    const showExplanation=Boolean(!view.hideExplanation&&f.explanation);
+    const showFix=Boolean(f.fix&&f.fix!==f.explanation);
+    const paired=Boolean(detail&&f.fixes?.length===1);
+    const detailId='health-finding-detail-'+index;
+    // Native summary keeps keyboard and expanded-state behavior; its controlled
+    // diagnostic is a separate grid row so expanding never shifts the controls.
+    const disclosure=paired?`<details class="health-technical"><summary aria-controls="${detailId}">${esc(t('Technical Details'))}</summary></details>`:detail;
+    const detailPanel=paired?`<p id="${detailId}" class="help health-technical-content"><code>${esc(f.detail.trim().slice(0,4000))}</code></p>`:'';
+    const buttonLabel=x=>{
+      const id=String(x.id||'');
+      if(/^retest-(client|library|indexer|metadata):/.test(id))return t('Test Again');
+      if(id.startsWith('retry-task:'))return t(f.id==='queue:stalled'?'Retry Downloads':'Run Now');
+      if(id==='create-backup')return t('Back Up');
+      if(id==='clear-update-lock')return t('Clear Lock');
+      if(id==='release-update-lock')return t('Release Lock');
+      return x.label;
+    };
+    const actions=f.fixes?.length?`<div class="health-actions${f.fixes.length>1?' health-actions-multiple':''}">${f.fixes.map(x=>`<button class="btn ghost" data-fix="${esc(x.id)}"
+      data-destructive="${x.destructive?1:0}" data-confirm="${esc(x.confirm||'')}">${esc(buttonLabel(x))}${x.destructive&&x.id!=='release-update-lock'?' (asks first)':''}</button>`).join(' ')}</div>`:'';
+    return `<article class="health-finding" data-sev="${esc(f.severity)}" data-finding="${esc(f.id)}"${showTitle?'':` aria-label="${esc(view.status)}"`}>
+    ${showTitle?`<h3><span class="health-finding-title">${esc(view.title)}</span></h3>`:''}
+    <div class="health-finding-status" data-state="${f.severity}">
+      <span class="update-check-icon" data-state="${findingIcon[f.severity][0]}" role="img" aria-label="${esc(t(label[f.severity]))}">${findingIcon[f.severity][1]}</span><span>${esc(view.status)}</span>
     </div>
-    <details class="disclosure" style="margin:8px 0 0"><summary>What is in the support bundle?</summary>
-      <p class="help" style="margin:0">Includes this report, status, settings, tasks, queue and recent logs. Passwords, API keys, tokens, credentials inside URLs, e-mail addresses and personal folder names are redacted automatically. Review before sharing.</p>
-    </details></div>
-    ${r.findings.length?r.findings.map(item).join(''):
-      '<div class="card"><p>Nothing needs attention.</p></div>'}
-    <div class="card"><h3>Library Doctor &amp; Revision Upgrades</h3>
-      <p class="help">Read-only library health audit (0–100 score, broken .cue sets, 0-byte files, multi-disc-safe duplicates, CHD/RVZ space savings) and No-Intro/Redump retail upgrade scanner.</p>
-      <div class="row" style="gap:8px;flex-wrap:wrap">
-        <button class="btn" id="run-library-doctor">Run Library Doctor</button>
-        <button class="btn ghost" id="run-rev-upgrades">Scan Revision Upgrades</button>
+    ${typeof f.affected==='string'&&f.affected.trim()?`<p class="help health-affected">${esc(t('Affected:'))} ${esc(f.affected)}</p>`:''}
+    ${showExplanation?`<p>${esc(f.explanation)}</p>`:''}
+    ${showFix?`<p>${esc(f.fix)}</p>`:''}
+    ${hasFooter?`<div class="health-finding-footer${paired?' health-finding-paired':''}">${f.fixes?.length>1?actions+disclosure:disclosure+actions+detailPanel}
+      ${actions?'<div class="fix-result" role="status"></div>':''}</div>`:''}</article>`;
+  };
+  const groupedFindings=rows=>{
+    // Group only identical displayed subjects; keep every original finding,
+    // original detail index, severity, action, and order within its subject.
+    const groups=new Map();
+    const rank={error:0,warning:1,info:2};
+    const ordered=rows.map((f,index)=>({f,index})).sort((a,b)=>(rank[a.f.severity]??3)-(rank[b.f.severity]??3)||a.index-b.index);
+    ordered.forEach(({f,index})=>{
+      const title=findingPresentation(f).title;
+      if(!groups.has(title))groups.set(title,[]);
+      groups.get(title).push({f,index});
+    });
+    return Array.from(groups).sort(([a,aa],[b,bb])=>
+      (rank[aa[0].f.severity]??3)-(rank[bb[0].f.severity]??3)||
+      a.localeCompare(b,undefined,{sensitivity:'base',numeric:true})).map(([title,items])=>{
+      if(items.length===1)return item(items[0].f,items[0].index);
+      // Collapse only exact, non-destructive, standalone actions. Do not merge
+      // distinct targets or split a multi-action repair/backup sequence.
+      const key=f=>{
+        const a=f.fixes?.length===1?f.fixes[0]:null;
+        if(!a||a.destructive||a.requires_backup||a.safe===false)return null;
+        return JSON.stringify([a.id,a.label,a.confirm||'',f.id==='queue:stalled'?'retry-downloads':'']);
+      };
+      const keep=new Map();
+      for(const {f,index} of items){
+        const k=key(f);
+        if(k===null)continue;
+        const hasDetail=typeof f.detail==='string'&&Boolean(f.detail.trim());
+        const prior=keep.get(k);
+        if(!prior||hasDetail||!prior.hasDetail)keep.set(k,{index,hasDetail});
+      }
+      const body=items.map(({f,index})=>{
+        const k=key(f);
+        return item(k!==null&&keep.get(k).index!==index?{...f,fixes:[]}:f,index,false);
+      }).join('');
+      return `<section class="health-finding-group" aria-label="${esc(title)}"><h3><span class="health-finding-title">${esc(title)}</span></h3>${body}</section>`;
+    }).join('');
+  };
+  // The report and both diagnostic tools have independent lifetimes. Rechecking
+  // the report must not replace an active scanner or discard its results.
+  $('#page').innerHTML=`<section class="card update-overview health-overview" aria-labelledby="health-title">
+    <div class="update-head">
+      <div class="update-heading-group"><h2 id="health-title">System Health</h2>
+        <div id="health-summary" role="status">${statusMarkup('checking','Checking…','',false)+reportMeta(t('Checks: Unknown'),t('Unknown'))}</div></div>
+      <div class="update-check-row"><button class="btn ghost" type="button" id="health-recheck" hidden>Check Again</button></div>
+      ${advancedToggleMarkup('health')}
+    </div>
+    <div id="health-report-feedback" role="status"></div>
+    <div class="help health-result" id="health-action-result" role="status"></div>
+  </section>
+    <section class="card health-finding" id="health-findings" aria-label="Health findings" hidden></section>
+    <section class="card status-advanced health-advanced" id="health-advanced-card" aria-labelledby="health-advanced-heading" hidden>
+      <h3 id="health-advanced-heading">Advanced Options</h3>
+      <div class="card status-section"><div class="health-scan-head"><h3>Backup and Support</h3><button class="btn ghost" type="button" data-fix="create-backup" data-feedback-target="health-backup-result" aria-label="${esc(t('Back Up Settings'))}">${esc(t('Back Up'))}</button></div>
+        <div class="health-support-row">
+          <div class="health-support-label"><b>${esc(t('Settings Backup'))}</b><span>${esc(t('Last backup:'))} <span id="health-backup-row-age">${esc(t('Unknown'))}</span></span></div>
+          <div class="help fix-result" id="health-backup-result" role="status"></div>
+        </div>
+        <div class="health-support-row">
+          <div class="health-support-label"><b>${esc(t('Support Bundle'))}</b></div>
+          <button class="btn ghost" type="button" id="health-support-download" aria-label="${esc(t('Download Support Bundle'))}">${esc(t('Download'))}</button>
+          <div class="health-result" id="health-support-result" role="status"></div>
+        </div>
+        <details class="health-support-detail"><summary>What is in the support bundle?</summary>
+          <p class="help">Need help troubleshooting ROMarr? Download the support bundle and share it on <a href="https://discord.gg/ywNFceuAd" target="_blank" rel="noopener noreferrer">Discord</a> or attach it to a <a href="https://github.com/BlizzHacker/romarr/issues/new" target="_blank" rel="noopener noreferrer">GitHub issue</a> if requested. It includes your health report, system status, settings, tasks, queue and recent logs. Sensitive information is automatically hidden, but check the file before sharing it.</p>
+        </details>
       </div>
-      <div id="doctor-out" style="margin-top:12px"></div>
-      <div id="upgrades-out" style="margin-top:12px"></div>
-    </div>`;
-  $('#health-recheck').onclick=()=>RENDER.health();
-  const fmtMB=b=>b>=1073741824?(b/1073741824).toFixed(2)+' GB':(b/1048576).toFixed(1)+' MB';
-  const docBtn=$('#run-library-doctor');
-  if(docBtn) docBtn.onclick=async()=>{
-    const out=$('#doctor-out');
-    docBtn.disabled=true; out.innerHTML='<p class="help">Scanning library…</p>';
-    const d=await j('/api/v1/doctor/scan').catch(()=>({ok:false,error:'Scan failed'}));
-    docBtn.disabled=false;
+      <div class="card status-section"><div class="health-scan-head"><h3>Library Doctor</h3><button class="btn ghost" type="button" id="run-library-doctor" aria-label="${esc(t('Scan Library Doctor'))}">${esc(t('Scan'))}</button></div>
+        <p class="help">Find disc issues, empty files, possible duplicates and compression savings.</p>
+        <div id="doctor-out" class="health-result" role="status"></div>
+      </div>
+      <div class="card status-section"><div class="health-scan-head"><h3>Revision Upgrades</h3><button class="btn ghost" type="button" id="run-rev-upgrades" aria-label="${esc(t('Scan Revision Upgrades'))}">${esc(t('Scan'))}</button></div>
+        <p class="help">Find possible retail upgrades for demos, betas and other non-retail games.</p>
+        <div id="upgrades-out" class="health-result" role="status"></div>
+      </div>
+    </section>`;
+  bindAdvancedToggle('health',current);
+  const summary=$('#health-summary'),findings=$('#health-findings'),reportFeedback=$('#health-report-feedback');
+  const recheck=$('#health-recheck'),actionResult=$('#health-action-result');
+  let reportBusy=false,fixBusy=false,supportBusy=false;
+  const supportBtn=$('#health-support-download'),supportResult=$('#health-support-result');
+  supportBtn.onclick=async()=>{
+    if(supportBusy||!current())return;
+    supportBusy=true;supportBtn.disabled=true;paint(supportResult,'checking','Preparing…');
+    try{
+      const response=await fetch('/api/v1/health/support-bundle');
+      if(!current())return;
+      if(!response.ok){
+        const body=await response.json().catch(()=>null);
+        if(current())paint(supportResult,'failed','Support Bundle Failed',explain(body,response.status));
+        return;
+      }
+      if(!/^application\/(?:zip|x-zip-compressed)(?:;|$)/i.test(response.headers.get('content-type')||'')){
+        paint(supportResult,'failed','Support Bundle Failed',t('The server did not return a ZIP file.'));return;
+      }
+      const blob=await response.blob();
+      if(!current())return;
+      if(!blob.size){paint(supportResult,'failed','Support Bundle Failed',t('The server returned an empty file.'));return;}
+      // Only accept the filename shape returned by the support-bundle endpoint.
+      const name=(response.headers.get('content-disposition')||'').match(/romarr-support-\d{8}-\d{6}\.zip/i)?.[0]||'romarr-support.zip';
+      const url=URL.createObjectURL(blob),a=document.createElement('a');
+      a.href=url;a.download=name;document.body.append(a);a.click();a.remove();
+      setTimeout(()=>URL.revokeObjectURL(url),1000);
+      paint(supportResult,'current','Support Bundle Ready');
+    }catch(_){if(current())paint(supportResult,'failed','Support Bundle Failed',t('The download could not be completed.'));}
+    finally{if(current()){supportBusy=false;supportBtn.disabled=false;}}
+  };
+  const fixButtons=()=>Array.from(document.querySelectorAll('#page [data-fix]'));
+  const syncControls=()=>{
+    recheck.hidden=reportBusy;recheck.disabled=reportBusy||fixBusy;
+    for(const btn of fixButtons())btn.disabled=reportBusy||fixBusy;
+  };
+  const bindFixes=()=>{
+    for(const btn of fixButtons())btn.onclick=async()=>{
+      if(!current()||reportBusy||fixBusy)return;
+      const out=(btn.dataset.feedbackTarget==='health-backup-result'
+        ?$('#health-backup-result')
+        :btn.parentElement?.querySelector('.fix-result')||btn.parentElement?.parentElement?.querySelector('.fix-result'))||actionResult;
+      const destructive=btn.dataset.destructive==='1';
+      if(destructive&&!window.confirm((btn.dataset.confirm||'Run this repair?')
+          +'\n\nIt cannot be undone automatically and needs a settings backup '
+          +'less than a day old.'))return;
+      fixBusy=true;syncControls();
+      actionResult.textContent='';paint(out,'checking','Working…');
+      const {body:res,detail}=await request('/api/v1/health/fix',{method:'POST',
+        headers:{'content-type':'application/json'},
+        body:JSON.stringify({id:btn.dataset.fix,confirm:destructive})});
+      if(!current())return;
+      const ok=res?.ok===true;
+      const message=typeof res?.message==='string'?res.message:t('Done.');
+      const failedLabel=btn.dataset.fix==='create-backup'?'Backup Failed':'Action Failed';
+      if(ok)paint(out,'current',btn.dataset.fix==='create-backup'?'Backup Saved':message);
+      else paint(out,'failed',failedLabel,detail||explain(res));
+      if(ok&&btn.dataset.fix==='create-backup'){
+        // A successful create-backup response means the server wrote a snapshot.
+        // Do not re-run the expensive health report just to update its age.
+        const backupAge=$('#health-backup-age');
+        if(backupAge)backupAge.textContent=t('Just now');
+        const backupRowAge=$('#health-backup-row-age');
+        if(backupRowAge)backupRowAge.textContent=t('Just now');
+      }else if(ok){
+        // Preserve feedback if the successful repair removes its finding.
+        paint(actionResult,'current',message);
+        if(out!==actionResult)out.textContent='';
+        await refreshReport();
+      }
+      if(!current())return;
+      fixBusy=false;syncControls();
+    };
+  };
+  const refreshReport=async()=>{
+    if(!current()||reportBusy)return;
+    reportBusy=true;syncControls();
+    const scanStarted=Date.now();
+    summary.innerHTML=statusMarkup('checking','Checking…','',false)+reportMeta(t('Checks: Unknown'),t('Unknown'));
+    reportFeedback.textContent='';
+    const {body:r,detail}=await request('/api/v1/health/report');
+    const remaining=1000-(Date.now()-scanStarted);
+    if(remaining>0)await new Promise(resolve=>setTimeout(resolve,remaining));
     if(!current())return;
-    if(!d.ok){out.innerHTML='<p class="help" style="color:var(--warn)">'+esc(d.error||'Scan failed')+'</p>';return;}
+    if(!r||!Array.isArray(r.findings)||!r.findings.every(f=>f&&typeof f.title==='string'&&['error','warning','info'].includes(f.severity)&&(!f.fixes||Array.isArray(f.fixes)&&f.fixes.every(x=>x&&typeof x.id==='string'&&typeof x.label==='string')))||!['ok','warning','error'].includes(r.status)){
+      summary.innerHTML=statusMarkup('failed','Health Check Failed','',false)+reportMeta(t('Checks: Unavailable'),t('Unknown'));
+      reportFeedback.innerHTML=feedbackDetails('failed','Health Check Failed',detail||t('Invalid health report.'));
+      findings.innerHTML='';
+      findings.hidden=true;
+      $('#health-backup-row-age').textContent=t('Unknown');
+    }else{
+      const b=r.backup||{};
+      const backupAgeText=b.exists===true?age(b.age_seconds):b.exists===false?t('None yet'):t('Unknown');
+      $('#health-backup-row-age').textContent=backupAgeText;
+      // After a fresh successful report, use its authoritative backup status.
+      const state={ok:'current',warning:'warning',error:'failed'}[r.status];
+      const counts=r.findings.reduce((acc,f)=>(acc[f.severity]++,acc),{error:0,warning:0,info:0});
+      const parts=[[counts.error,'Problem','Problems'],[counts.warning,'Warning','Warnings'],[counts.info,'Note','Notes']]
+        .filter(([n])=>n>0).map(([n,one,many])=>fmt(n)+' '+t(n===1?one:many));
+      const heading=parts.length?parts.join(', '):r.status==='ok'?t('All Checks Passed'):t('Health Check Failed');
+      summary.innerHTML=statusMarkup(state,heading,'',false)+reportMeta(fmt(r.checks_run)+' '+t('checks completed in')+' '+r.took_seconds+' s',backupAgeText,r.generated_at);
+      findings.innerHTML=r.findings.length?groupedFindings(r.findings):
+        '<p>'+esc(t('Nothing needs attention.'))+'</p>';
+      findings.hidden=false;
+    }
+    bindFixes();reportBusy=false;syncControls();
+  };
+  recheck.onclick=()=>{if(!fixBusy) return refreshReport();};
+  const docBtn=$('#run-library-doctor');
+  docBtn.onclick=async()=>{
+    if(docBtn.disabled||!current())return;
+    const out=$('#doctor-out');
+    docBtn.disabled=true;paint(out,'checking','Scanning…');
+    try{
+    const {body:d,detail}=await request('/api/v1/doctor/scan');
+    if(!current())return;
+    if(d?.ok!==true){paint(out,'failed','Library Scan Failed',detail||explain(d));return;}
+    const arrayKeys=['roots','duplicate_groups','compressible_discs','broken_cues','empty_files','coverage_errors'];
+    if(!Number.isInteger(d.files_checked??d.total_files)||(d.files_checked??d.total_files)<0||
+        (d.summary!=null&&(typeof d.summary!=='object'||Array.isArray(d.summary)))||
+        arrayKeys.some(k=>d[k]!=null&&!Array.isArray(d[k]))||
+        ['roots','duplicate_groups','compressible_discs','broken_cues','coverage_errors'].some(k=>(d[k]||[]).some(x=>!x||typeof x!=='object'))||
+        (d.duplicate_groups||[]).some(x=>!Array.isArray(x.files))||
+        (d.broken_cues||[]).some(x=>x.missing_tracks!=null&&!Array.isArray(x.missing_tracks))){
+      paint(out,'failed','Library Scan Failed',t('Invalid library scan response.'));return;
+    }
     const s=d.summary||{};
-    const truncBanner=d.truncated?`<p class="help warn" style="margin:0 0 8px">Stopped after ${d.total_files} files (limit ${d.max_files||d.total_files}); this score covers only part of the library. Raise ROMARR_DOCTOR_MAX_FILES to scan everything.</p>`:'';
-    const scorePill=d.truncated
-      ? `<span class="pill" style="background:var(--warn);color:#211400">Partial Health Score: ${d.health_score}/100</span>`
-      : `<span class="pill" style="background:var(--ok);color:#08210d">Health Score: ${d.health_score}/100</span>`;
-    const dupGroups=(d.duplicate_groups||[]);
-    const dupMore=dupGroups.length>50?`<p class="help">Showing first 50 of ${dupGroups.length} duplicate groups.</p>`:'';
-    const dupHtml=dupGroups.length?`<details style="margin-top:8px"><summary>Duplicate groups (${dupGroups.length})</summary><ul>${dupGroups.slice(0,50).map(g=>`<li><b>${esc(g.platform)}</b> · ${esc(g.title)} (${g.count} files, ${fmtMB(g.reclaimable_bytes||0)}): ${g.files.map(f=>`<code>${esc(f)}</code>`).join(', ')}</li>`).join('')}</ul>${dupMore}</details>`:'';
-    out.innerHTML=`${truncBanner}<div class="row" style="gap:10px;flex-wrap:wrap">
-      ${scorePill}
-      <span class="pill">Files: ${d.total_files}${d.truncated?'+':''}</span>
-      <span class="pill">Broken .cue: ${s.broken_cues||0}</span>
-      <span class="pill">Empty files: ${s.empty_files||0}</span>
-      <span class="pill">Duplicate groups: ${s.duplicate_groups||0} (${fmtMB(s.duplicate_reclaimable_bytes||0)})</span>
-      <span class="pill">CHD/RVZ savings: ~${fmtMB(s.estimated_compression_savings_bytes||0)} (${s.compressible_disc_count||0} discs)</span>
-    </div>${dupHtml}`;
+    const truncBanner=d.truncated?`<p class="help warn" style="margin:0 0 8px">Stopped after ${esc(fmt(d.total_files))} files (limit ${esc(fmt(d.max_files||d.total_files))}); this score covers only part of the library. Increase the scan limit to check the full library.</p>`:'';
+    const score=Number(d.health_score);
+    const checked=d.files_checked??d.total_files;
+    const partial=Boolean(d.partial||d.truncated);
+    const validScore=checked>0&&typeof d.health_score==='number'&&Number.isFinite(score)&&score>=0&&score<=100;
+    const hasIssues=[s.broken_cues,s.empty_files,s.duplicate_groups].some(count=>count>0);
+    const scoreColor=!validScore||partial?'':hasIssues?'warn':'ok';
+    const metric=(label,value,color='')=>`<div><b${color?` style="color:var(--${color})"`:''}>${esc(value)}</b><span>${esc(t(label))}</span></div>`;
+    const issue=(label,count)=>metric(label,fmt(count||0),count>0?'warn':'ok');
+    const emptyNotice=checked===0?statusMarkup('info','No files were checked.',''):'';
+    const scoreMetric=metric(validScore&&partial?'Partial Health Score':'Health Score',
+      validScore?score+'/100':t('Unavailable'),scoreColor);
+    const dupGroups=Array.isArray(d.duplicate_groups)?d.duplicate_groups:[];
+    const dupMore=(s.duplicate_groups||dupGroups.length)>Math.min(50,dupGroups.length)?`<p class="help">Showing ${esc(fmt(Math.min(50,dupGroups.length)))} of ${esc(fmt(s.duplicate_groups||dupGroups.length))} duplicate groups.</p>`:'';
+    const dupHtml=dupGroups.length?`<details style="margin-top:8px"><summary>${esc(t('Possible Duplicates'))} (${esc(fmt(dupGroups.length))})</summary><ul>${dupGroups.slice(0,50).map(g=>`<li><b>${esc(g.platform)}</b> — ${esc(g.title)} (${esc(fmt(g.count))} files, ~${esc(fmtBytes(g.reclaimable_bytes||0))}): ${g.files.map(f=>`<code>${esc(f)}</code>`).join(', ')}</li>`).join('')}</ul>${dupMore}</details>`:'';
+    const coverage=partial&&!d.truncated?'<p class="help warn">Some files or folders could not be checked. The score is partial.</p>':'';
+    const detailRow=(name,sub,value)=>`<li><div class="health-detail-info"><b>${esc(name)}</b><span>${esc(sub)}</span></div><b class="health-detail-value">${esc(value)}</b></li>`;
+    const coverageLabel=reason=>{
+      const raw=String(reason||'');
+      if(raw.startsWith('Library path does not exist:'))return t('Library Path Unavailable');
+      const labels={PermissionError:'Access Denied',FileNotFoundError:'Path Not Found',
+        NotADirectoryError:'Folder Unavailable',IsADirectoryError:'Expected a File',
+        TimeoutError:'Access Timed Out','File limit reached':'Scan Limit Reached'};
+      return t(Object.prototype.hasOwnProperty.call(labels,raw)?labels[raw]:'Path Not Checked');
+    };
+    const roots=(d.roots||[]).map(r=>detailRow(r.path,r.ok?t(r.partial?'Partially Checked':'Files checked'):coverageLabel(r.error),r.ok?fmt(r.files_checked):'—')).join('');
+    // Keep the original reason available even if the response only reported it on a root.
+    const coverageErrors=[...(d.coverage_errors||[])];
+    for(const r of d.roots||[]){
+      if(!r.ok&&r.error&&!coverageErrors.some(e=>e.path===r.path&&e.reason===r.error))
+        coverageErrors.push({path:r.path,reason:r.error});
+    }
+    const coverageDetails=roots?`<details class="doctor-detail"><summary>${esc(t('Library Folders'))} (${esc(fmt(d.roots.length))})</summary><ul class="health-detail-list">${roots}</ul></details>`:'';
+    const candidates=(Array.isArray(d.compressible_discs)?d.compressible_discs:[]).slice(0,200);
+    const candidateCount=Math.max(candidates.length,Number(s.compressible_disc_count)||0);
+    const candidateLabel=candidates.length<candidateCount?`${fmt(candidates.length)} ${t('of')} ${fmt(candidateCount)}`:fmt(candidates.length);
+    const candidateRows=candidates.map(r=>{const path=String(r.path||'');const split=Math.max(path.lastIndexOf('/'),path.lastIndexOf(String.fromCharCode(92)));return detailRow(path.slice(split+1),split>=0?path.slice(0,split)||'/':'', '~'+fmtBytes(r.estimated_savings_bytes||0));}).join('');
+    const savingsValue=`<span class="doctor-compression-value"><b>~${esc(fmtBytes(s.estimated_compression_savings_bytes||0))}</b><span>${esc(t('Estimated compression savings'))}</span><span>${esc(fmt(candidateCount))} ${esc(t('discs'))} · CHD or RVZ</span></span>`;
+    const compressionPanel=candidateCount>0?`<details class="doctor-compression">
+      <summary class="doctor-compression-row">${savingsValue}<span class="btn ghost"><span class="doctor-compression-show">${esc(t('Review Compression'))}</span><span class="doctor-compression-hide">${esc(t('Hide Compression'))}</span></span></summary>
+      <div class="doctor-eligible">
+        <div class="doctor-eligible-title">${esc(t('Discs That Can Be Compressed'))} (${esc(candidateLabel)})</div>
+        ${candidateRows?`<ul class="health-detail-list">${candidateRows}</ul>`:`<p class="help">${esc(t('No disc details were returned. Scan again.'))}</p>`}
+        <a class="doctor-open-conversion" href="#conversion">${esc(t('Go to Conversion'))}</a>
+      </div>
+    </details>`:s.estimated_compression_savings_bytes?`<div class="doctor-compression"><div class="doctor-compression-row">${savingsValue}</div></div>`:'';
+    const detailList=(label,items,format,extraClass="")=>items?.length?`<details${extraClass?' class="'+esc(extraClass)+'"':''}><summary>${esc(label)} (${esc(fmt(items.length))} shown)</summary><ul>${items.slice(0,200).map(item=>`<li>${format(item)}</li>`).join('')}</ul></details>`:'';
+    const brokenDetails=detailList(t('Disc Set Issues'),d.broken_cues,r=>`<code>${esc(r.cue)}</code> — ${esc(t('Missing track files:'))} ${esc((r.missing_tracks||[]).join(', '))}`);
+    const emptyDetails=detailList(t('Empty Files'),d.empty_files,r=>`<code>${esc(r)}</code>`);
+    const scanDetails=detailList(t('Scan Issues'),coverageErrors,r=>`<code>${esc(r.path)}</code> — ${esc(coverageLabel(r.reason))}${r.reason?` <code>${esc(r.reason)}</code>`:''}`,'health-coverage-errors');
+    out.innerHTML=`${truncBanner}${coverage}${emptyNotice}<div class="status-metrics doctor-summary">
+      ${scoreMetric}
+      ${metric('Files Checked',fmt(checked))}
+    </div>
+    ${d.files_skipped?`<p class="help health-result">${esc(t('Skipped Files'))}: ${esc(fmt(d.files_skipped))}</p>`:''}
+    <div class="status-metrics doctor-issues">
+      ${issue('Broken Cue Sheets',s.broken_cues)}
+      ${issue('Empty Files',s.empty_files)}
+      ${issue('Duplicate Groups',s.duplicate_groups)}
+    </div>
+    ${s.duplicate_reclaimable_bytes?`<p class="help health-result">Possible duplicate savings: ~${esc(fmtBytes(s.duplicate_reclaimable_bytes))}.</p>`:''}
+    ${scannedMeta()}
+    ${compressionPanel}
+    ${brokenDetails}${scanDetails}${dupHtml}${emptyDetails}${coverageDetails}`;
+    }catch(_){if(current())paint(out,'failed','Library Scan Failed',t('Invalid library scan response.'));}
+    finally{if(current())docBtn.disabled=false;}
   };
   const upBtn=$('#run-rev-upgrades');
-  if(upBtn) upBtn.onclick=async()=>{
+  upBtn.onclick=async()=>{
+    if(upBtn.disabled||!current())return;
     const out=$('#upgrades-out');
-    upBtn.disabled=true; out.innerHTML='<p class="help">Scanning library revisions…</p>';
-    const u=await j('/api/v1/upgrades/revisions').catch(()=>({scanned:0,upgradeable_count:0,opportunities:[]}));
-    upBtn.disabled=false;
+    upBtn.disabled=true;paint(out,'checking','Scanning…');
+    try{
+    const {body:u,detail}=await request('/api/v1/upgrades/revisions');
     if(!current())return;
-    const rows=(u.opportunities||[]).slice(0,25).map(o=>`<li><b>${esc(o.title)}</b> (${esc(o.platform||'—')}) — <span class="pill">${esc(o.current_tier)}</span> → <span class="pill">retail</span></li>`).join('');
-    out.innerHTML=`<p><b>${u.upgradeable_count||0}</b> upgrade opportunities across <b>${u.scanned||0}</b> scanned games.</p>${rows?`<ul>${rows}</ul>`:'<p class="help">All scanned games are already retail releases.</p>'}`;
+    if(u?.cache_state==='unavailable'){
+      paint(out,'failed','Revision Scan Failed',explain(u)||t('Library catalogue unavailable.'));return;
+    }
+    if(!u||u.ok===false||u.error||!Number.isInteger(u.scanned)||u.scanned<0
+        ||!Number.isInteger(u.upgradeable_count)||u.upgradeable_count<0
+        ||u.upgradeable_count>u.scanned||!Array.isArray(u.opportunities)
+        ||u.opportunities.length!==Math.min(u.upgradeable_count,500)
+        ||u.opportunities.some(o=>!o||typeof o.title!=='string')){
+      paint(out,'failed','Revision Scan Failed',detail||explain(u)||t('Invalid revision scan response.'));return;
+    }
+    const cacheNotice=(u.partial||u.stale)?`<p class="help warn">${u.partial?'Some library data is missing.':''} ${u.stale?'Library data is out of date.':''} ${u.unclassified_count?esc(fmt(u.unclassified_count))+' games have no filename.':''}</p>`:'';
+    if(!u.scanned){
+      out.innerHTML=cacheNotice+'<p class="help">'+esc(t('No games were available to scan.'))+'</p>';return;
+    }
+    const shown=u.opportunities.slice(0,25);
+    const tierLabel=tier=>{const value=String(tier||'');return t(value?value[0].toUpperCase()+value.slice(1):'Unknown');};
+    const rows=shown.map(o=>`<li><div class="health-revision-game"><b>${esc(o.title)}</b><span>${esc(o.platform||'-')}</span></div><span class="health-revision-transition"><span class="pill queued">${esc(tierLabel(o.current_tier))}</span> → <span class="pill">${esc(t('Retail'))}</span></span></li>`).join('');
+    const limit=u.upgradeable_count>shown.length?`<p class="help">${esc(t('Showing {shown} of {total} candidates.').replace('{shown}',()=>fmt(shown.length)).replace('{total}',()=>fmt(u.upgradeable_count)))}</p>`:'';
+    out.innerHTML=`${cacheNotice}<div class="status-metrics revision-summary">
+      <div><b>${esc(fmt(u.scanned))}</b><span>${esc(t('Games Checked'))}</span></div>
+      <div><b${u.upgradeable_count>0?' style="color:var(--warn)"':''}>${esc(fmt(u.upgradeable_count))}</b><span>${esc(t('Potential Upgrades'))}</span></div>
+    </div>${scannedMeta()}${rows?`<ul class="health-revision-list">${rows}</ul>${limit}`:'<p class="help health-result">'+esc(t('No non-retail releases found in the scanned games.'))+'</p>'}`;
+    }catch(_){if(current())paint(out,'failed','Revision Scan Failed',t('Invalid revision scan response.'));}
+    finally{if(current())upBtn.disabled=false;}
   };
-  document.querySelectorAll('[data-fix]').forEach(btn=>btn.onclick=async()=>{
-    const out=btn.parentElement.querySelector('.fix-result');
-    const destructive=btn.dataset.destructive==='1';
-    if(destructive&&!window.confirm((btn.dataset.confirm||'Run this repair?')
-        +'\n\nIt cannot be undone automatically and needs a settings backup '
-        +'less than a day old.'))return;
-    btn.disabled=true; out.textContent='Working…';
-    const res=await j('/api/v1/health/fix',{method:'POST',
-      headers:{'content-type':'application/json'},
-      body:JSON.stringify({id:btn.dataset.fix,confirm:destructive})}).catch(()=>({ok:false,message:'The request failed.'}));
-    if(!current())return;
-    out.textContent=res.message||(res.ok?'Done.':'It did not work.');
-    btn.disabled=false;
-    if(res.ok&&btn.dataset.fix!=='create-backup')setTimeout(()=>{if(current())RENDER.health();},1200);
-  });
+  bindFixes();
+  await refreshReport();
 };
+
 
 RENDER.tasks=async()=>{
   const d=await j('/api/v1/system/tasks').catch(()=>({items:[]}));
@@ -18043,7 +18553,7 @@ JS += r"""
       btn.title=adv?'Showing all advanced sections expanded — click for Simple view'
                    :'Clean Simple view (advanced sections folded) — click for Advanced view';
     }
-    for(const prefix of ['up','status','stats']){
+    for(const prefix of ['up','status','stats','health']){
       const panel=document.getElementById(prefix+'-advanced-card');
       const toggle=document.getElementById(prefix+'-advanced-toggle');
       if(!panel||!toggle)continue;

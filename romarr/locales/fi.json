@@ -567,5 +567,15 @@
   "BIOS and firmware": "BIOS ja laiteohjelmisto",
   "Plays or opens in the browser": "Pelaa tai avaa selaimessa",
   "Counts what a source holds": "Laskee, mitä lähteessä on",
-  "Send to devices": "Lähetä laitteisiin"
+  "Send to devices": "Lähetä laitteisiin",
+  "Support bundle": "Tukipaketti",
+  "Scan Revision Upgrades": "Etsi versiopäivityksiä",
+  "Nothing needs attention.": "Mikään ei vaadi huomiota.",
+  "Could not read the health report.": "Tilanneraporttia ei voitu lukea.",
+  "What to do:": "Toimi näin:",
+  "Revision scan failed.": "Versiotarkistus epäonnistui.",
+  "No games were available to scan.": "Tarkistettavia pelejä ei ollut saatavilla.",
+  "Showing {shown} of {total} candidates.": "Näytetään {shown}/{total} ehdokasta.",
+  "No non-retail releases found in the scanned games.": "Tarkistetuista peleistä ei löytynyt muita kuin myyntiversioita.",
+  "Just now": "Juuri nyt"
 }

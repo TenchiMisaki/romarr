@@ -567,5 +567,15 @@
   "BIOS and firmware": "BIOS 및 펌웨어",
   "Plays or opens in the browser": "브라우저에서 플레이하거나 열기",
   "Counts what a source holds": "소스에 있는 항목 수 세기",
-  "Send to devices": "기기로 보내기"
+  "Send to devices": "기기로 보내기",
+  "Support bundle": "지원 번들",
+  "Scan Revision Upgrades": "리비전 업그레이드 검색",
+  "Nothing needs attention.": "주의가 필요한 항목이 없습니다.",
+  "Could not read the health report.": "상태 보고서를 읽을 수 없습니다.",
+  "What to do:": "해결 방법:",
+  "Revision scan failed.": "리비전 검색에 실패했습니다.",
+  "No games were available to scan.": "검색할 게임이 없습니다.",
+  "Showing {shown} of {total} candidates.": "후보 {total}개 중 {shown}개 표시.",
+  "No non-retail releases found in the scanned games.": "검색한 게임에서 비정식 출시 버전이 발견되지 않았습니다.",
+  "Just now": "방금"
 }

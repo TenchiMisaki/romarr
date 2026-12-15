@@ -79,8 +79,8 @@ from .play_time import PlayTime
 from . import discover_saved, gamevault, i18n, lancache, nexus_mods, release_classifier, ui_themes, update_retention
 from . import retro_metadata, retroachievements, scrape_media
 from . import save_sync  # noqa: F401 - game saves across devices
-from .library_doctor import scan_library_health
-from .revision_upgrades import compare_upgrade, scan_upgrade_candidates
+from .library_doctor import scan_configured_libraries
+from .revision_upgrades import compare_upgrade, scan_cached_library
 from .libraries import (
     FolderScanError, Game, LIBRARY_TYPES, RETROBAT_FOLDERS, build_library, build_library_from_config, library_counts, library_fingerprint,
     initial_library_kind, jellyfin_auth_headers, library_credential_origin, library_environment_profile, lite_install, load_backend_plugins, preserve_jellyfin_auth, merge_library_secrets, redact_library, rom_file_extensions, route_library,
@@ -89,6 +89,7 @@ from .clients import QBittorrent, QbitConfig, QbitAuthenticationError, Romm, Rom
 from . import soundtracks as soundtracks_mod
 from . import hub  # ROM Hub bridge -- the Cartridge plugin layer
 from . import health, support_bundle  # Health page, redacted support bundle
+from .health_logging import HealthAudit, OPERATIONS as HEALTH_OPERATIONS
 from . import plugin_dashboard  # per-plugin dashboard (settings, how-to, try it)
 from .discord_bot import DiscordBot
 from . import clamav, scanners, nup, mdm
@@ -15637,6 +15638,7 @@ def _accepts_gzip(header_value: str | None) -> bool:
 
 def make_handler(service: ROMarr):
     """Build the HTTP request handler class bound to `service`."""
+    health_audit = HealthAudit(service)
     class Handler(BaseHTTPRequestHandler):
         """HTTP handler serving the ROMarr UI and REST API endpoints."""
         server_version = "ROMarr"
@@ -15697,6 +15699,21 @@ def make_handler(service: ROMarr):
         def _send(self, code: int, body: bytes, content_type: str, headers=()):
             """Answer with `body`; `headers` are extra (name, value) pairs."""
             media_type = content_type.split(";", 1)[0].strip().lower()
+            health_path = getattr(self, "path", "").partition("?")[0]
+            if health_path in HEALTH_OPERATIONS:
+                payload = None
+                if media_type == "application/json":
+                    try:
+                        payload = json.loads(body)
+                    except (ValueError, UnicodeError):
+                        pass
+                health_audit.record(
+                    health_path, code, payload,
+                    action=getattr(self, "_health_action", ""),
+                    target=getattr(self, "_health_target", ""),
+                    elapsed=time.monotonic() - getattr(self, "_health_started", time.monotonic()),
+                    exception=getattr(self, "_health_exception", ""))
+
             header_list = list(headers)
             lower_names = {name.lower() for name, _ in header_list}
 
@@ -16089,6 +16106,15 @@ def make_handler(service: ROMarr):
             try:
                 return handler()
             except Exception as exc:
+                if urlparse(self.path).path in HEALTH_OPERATIONS:
+                    # A raw traceback or exception string can contain credentials.
+                    # Keep the exception class and the innermost source location.
+                    import traceback
+                    frames = traceback.extract_tb(exc.__traceback__)
+                    last = frames[-1] if frames else None
+                    self._health_exception = type(exc).__name__ + (
+                        f" at {Path(last.filename).name}:{last.lineno} ({last.name})" if last else "")
+                    return self._json(500, {"error": f"{type(exc).__name__}: Health operation failed."})
                 log.exception("%s %s failed", self.command,
                               redact_query_credentials(self.path))
                 return self._json(500, {"error": f"{type(exc).__name__}: {exc}"})
@@ -16585,6 +16611,10 @@ def make_handler(service: ROMarr):
             downloads end up answering strangers.
             """
             path = urlparse(self.path).path
+            self._health_started = time.monotonic()
+            self._health_action = ""
+            self._health_target = ""
+            self._health_exception = ""
             is_upload = path.startswith("/api/v1/manualimport/upload/")
             if is_upload:
                 self.close_connection = True
@@ -16625,6 +16655,8 @@ def make_handler(service: ROMarr):
                         self.close_connection = True
                     else:
                         self._drain()
+                    if path in HEALTH_OPERATIONS:
+                        health_audit.record(path, 429, elapsed=time.monotonic() - self._health_started)
                     self.send_response(429)
                     self.send_header("Content-Type", "application/json")
                     self.send_header("Retry-After", str(retry))
@@ -17547,16 +17579,7 @@ def make_handler(service: ROMarr):
                     steam_appid=(query.get("steam_appid") or [""])[0],
                 ))
             if route.path == "/api/v1/upgrades/revisions":
-                shelf_rows = [
-                    {
-                        "id": getattr(g, "id", ""),
-                        "name": getattr(g, "name", ""),
-                        "file_name": getattr(g, "file_name", ""),
-                        "platform": getattr(g, "platform", ""),
-                    }
-                    for g in ((getattr(service, "_library_cache", None) or (None,))[0] or [])
-                ]
-                return self._json(200, scan_upgrade_candidates(shelf_rows))
+                return self._json(200, scan_cached_library(service))
             if route.path == "/api/v1/upgrades/compare":
                 cur = (query.get("current") or [""])[0]
                 cand = (query.get("candidate") or [""])[0]
@@ -17582,7 +17605,7 @@ def make_handler(service: ROMarr):
                                 max_files = parsed
                         except ValueError:
                             pass
-                return self._json(200, scan_library_health(Path(service.library), max_files=max_files))
+                return self._json(200, scan_configured_libraries(service, max_files=max_files))
             if route.path == "/api/v1/switch/updates":
                 return self._json(200, service.switch_updates((query.get("refresh") or [""])[0] == "1"))
             if route.path == "/api/v1/switch/gaps":
@@ -20527,6 +20550,8 @@ def make_handler(service: ROMarr):
                 fix_id = str(body.get("id") or "").strip()
                 if not fix_id:
                     return self._json(400, {"error": "id is required"})
+                self._health_action = fix_id.partition(":")[0]
+                self._health_target = health_audit.target_for(fix_id)
                 result = health.apply_fix(
                     service, fix_id, confirm=body.get("confirm") is True)
                 return self._json(200 if result.get("ok") else 409, result)
@@ -20806,6 +20831,8 @@ def make_handler(service: ROMarr):
             # sender cannot attach an authentication header, so redact it
             # before it can reach either stdout or the in-app log ring.
             message = redact_query_credentials(fmt % args)
+            if getattr(self, "path", "").partition("?")[0] in HEALTH_OPERATIONS:
+                message = re.sub(r'(/api/v1/(?:health/(?:report|fix|support-bundle)|doctor/scan|upgrades/revisions))\?[^\s"]*', r"\1?[REDACTED]", message)
             if "/api/v1/cloud/oauth/callback" in message:
                 # An authorization code and its state are credentials too.
                 message = re.sub(r"(/api/v1/cloud/oauth/callback)\?[^\s\"]*",

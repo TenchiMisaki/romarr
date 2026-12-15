@@ -2,12 +2,13 @@
 
 Parses No-Intro and Redump release tags (`Proto`, `Beta`, `Demo`, `Sample`,
 `Rev A`/`Rev 1`/`Rev 2`, `v1.0`/`v1.1`, bad-dump `[b]`) to rank releases
-deterministically and identify concrete upgrade opportunities across a library.
+deterministically and identify owned non-retail candidates. Availability is not checked.
 """
 
 from __future__ import annotations
 
 import re
+import time
 from dataclasses import dataclass
 from typing import Iterable, Mapping
 
@@ -148,7 +149,7 @@ def compare_upgrade(current_name: str, candidate_name: str) -> dict:
 
 
 def scan_upgrade_candidates(games: Iterable[Mapping[str, object]]) -> dict:
-    """Scan a library and report every game eligible for a retail or revision upgrade."""
+    """Report owned non-retail releases as candidates, without searching for replacements."""
     opportunities: list[dict] = []
     by_tier: dict[str, int] = {}
     total = 0
@@ -178,3 +179,94 @@ def scan_upgrade_candidates(games: Iterable[Mapping[str, object]]) -> dict:
         "tier_breakdown": by_tier,
         "opportunities": opportunities[:500],
     }
+
+
+def scan_cached_library(service) -> dict:
+    """Classify the cached shelf with explicit freshness and coverage metadata."""
+    cache = getattr(service, "_library_cache", None)
+    if not cache or cache[0] is None:
+        return {"ok": False, "cache_state": "unavailable", "scanned": 0,
+                "upgradeable_count": 0, "opportunities": [],
+                "error": "The library catalogue is not available yet."}
+    games, observed, error = cache
+    age = max(0, int(time.monotonic() - observed))
+    partial = bool(getattr(service, "_library_partial", True) or error)
+    stale = age >= getattr(service, "FULL_REFRESH_TTL", 6 * 3600)
+    rows = []
+    unknown = 0
+    for game in games:
+        filename = getattr(game, "file_name", "")
+        if not str(filename or "").strip():
+            unknown += 1
+            continue
+        rows.append({"id": getattr(game, "id", ""), "name": getattr(game, "name", ""),
+                     "file_name": filename, "platform": getattr(game, "platform", "")})
+    result = scan_upgrade_candidates(rows)
+    # If a concurrent refresh replaced this snapshot, the result still describes
+    # the snapshot we read, not the newly published catalogue.
+    changed = getattr(service, "_library_cache", None) is not cache
+    return {**result, "ok": True,
+            "cache_state": "partial" if partial or unknown or changed else "stale" if stale else "current",
+            "cache_age_seconds": age, "partial": partial or unknown > 0 or changed,
+            "stale": stale, "unclassified_count": unknown, "catalogue_count": len(games),
+            "availability_checked": False}
+
+def _revision_identity(name: str) -> str:
+    """Conservative like-for-like key; keep region, language, disc and variant tags."""
+    title = re.split(r"[\\/]", str(name or ""))[-1].strip()
+    title = re.sub(r"\.(?:zip|7z|rar|iso|bin|img|chd|rvz|rom|sfc|smc|nes|gba|gbc|gb|z64|n64|v64|wad|nds|3ds|cia|xci|nsp|nsz|gdi|cue|md|gen|sms)$",
+                   "", title, flags=re.IGNORECASE)
+    for pattern in (_BAD_RE, _DEMO_RE, _PROTO_RE, _BETA_RE, _UNL_RE,
+                    _REV_NUM_RE, _REV_ALPHA_RE, _VER_RE):
+        title = pattern.sub("", title)
+    return " ".join(title.casefold().split())
+
+
+def find_cached_game_upgrades(service, game_id: str) -> dict:
+    """Search one explicitly chosen owned game; never grab or verify a payload.
+
+    Search returns only the highest-ranked results. Identity checks are stricter
+    than the display classifier: a region, disc or edition change is not a
+    like-for-like revision upgrade. No match is not proof none exists elsewhere.
+    """
+    from .platforms import resolve
+
+    cache = getattr(service, "_library_cache", None)
+    if (not cache or cache[0] is None or cache[2] or
+            getattr(service, "_library_partial", True) or
+            time.monotonic() - cache[1] >= getattr(service, "FULL_REFRESH_TTL", 6 * 3600)):
+        return {"ok": False, "error": "Refresh the library before checking an upgrade."}
+    if not str(game_id or "").strip():
+        return {"ok": False, "error": "An owned game ID is required."}
+    matches = [game for game in cache[0] if str(getattr(game, "id", "")) == str(game_id)]
+    if len(matches) != 1:
+        return {"ok": False, "error": "The owned game is missing or ambiguous."}
+    game = matches[0]
+    filename = str(getattr(game, "file_name", "") or "")
+    platform = resolve(str(getattr(game, "platform", "") or ""))
+    if not filename or platform is None or not normalize_base_title(filename):
+        return {"ok": False, "error": "The owned game needs a filename and recognized platform."}
+    owned = classify_release(filename)
+    identity = _revision_identity(filename)
+    try:
+        result = service.search(owned.base_title, platform.slug)
+    except Exception:  # noqa: BLE001 - search failure is not a negative result
+        return {"ok": False, "error": "The release search could not be completed."}
+    if not isinstance(result, dict) or result.get("error") or result.get("platform") != platform.slug:
+        return {"ok": False, "error": "The release search could not be completed."}
+    candidates = []
+    for row in result.get("top") or []:
+        title = str(row.get("title") or "")
+        candidate = classify_release(title)
+        if (row.get("score", 0) > 0 and candidate.tier == TIER_RETAIL and
+                candidate.rank_key() > owned.rank_key() and
+                _revision_identity(title) == identity):
+            candidates.append({"title": title, "indexer": row.get("indexer", ""),
+                               "seeders": row.get("seeders", 0),
+                               "revision": candidate.revision_label,
+                               "tier": candidate.tier_label})
+    return {"ok": True, "game_id": str(game_id), "current": owned.to_dict(),
+            "platform": platform.slug, "candidates": candidates,
+            "results_examined": len(result.get("top") or []),
+            "results_found": result.get("found", 0),
+            "payload_verified": False, "exhaustive": False}

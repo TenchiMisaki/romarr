@@ -567,5 +567,15 @@
   "BIOS and firmware": "BIOS và firmware",
   "Plays or opens in the browser": "Chơi hoặc mở trong trình duyệt",
   "Counts what a source holds": "Đếm những gì một nguồn có",
-  "Send to devices": "Gửi tới thiết bị"
+  "Send to devices": "Gửi tới thiết bị",
+  "Support bundle": "Gói hỗ trợ",
+  "Scan Revision Upgrades": "Quét bản nâng cấp phiên bản",
+  "Nothing needs attention.": "Không có vấn đề cần chú ý.",
+  "Could not read the health report.": "Không đọc được báo cáo tình trạng.",
+  "What to do:": "Cần làm gì:",
+  "Revision scan failed.": "Quét phiên bản không thành công.",
+  "No games were available to scan.": "Không có trò chơi nào để quét.",
+  "Showing {shown} of {total} candidates.": "Hiển thị {shown} trong số {total} ứng viên.",
+  "No non-retail releases found in the scanned games.": "Không tìm thấy bản phát hành ngoài bán lẻ trong các trò chơi đã quét.",
+  "Just now": "Vừa xong"
 }

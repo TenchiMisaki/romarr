@@ -136,3 +136,136 @@ def test_doctor_avoids_false_duplicates_for_folders_tracks_and_variant_tags(tmp_
     assert len(res2["duplicate_groups"]) == 1
     assert res2["duplicate_groups"][0]["platform"] == "snes"
     assert res2["duplicate_groups"][0]["count"] == 2
+
+def test_revision_cache_reports_unavailable_partial_stale_and_unknown_filenames():
+    import time
+    from types import SimpleNamespace
+    from romarr.revision_upgrades import scan_cached_library
+
+    service = SimpleNamespace(_library_cache=(None, 0, ""), FULL_REFRESH_TTL=60)
+    assert scan_cached_library(service)["cache_state"] == "unavailable"
+    game = SimpleNamespace(id="1", name="Game", file_name="Game (Beta).zip", platform="snes")
+    unknown = SimpleNamespace(id="2", name="Other game", file_name="", platform="snes")
+    service._library_cache = ([game, unknown], time.monotonic(), "")
+    service._library_partial = False
+    result = scan_cached_library(service)
+    assert result["cache_state"] == "partial" and result["unclassified_count"] == 1
+    assert result["upgradeable_count"] == 1 and not result["availability_checked"]
+    service._library_cache = ([game], time.monotonic() - 120, "")
+    assert scan_cached_library(service)["cache_state"] == "stale"
+    service._library_cache = ([game], time.monotonic(), "one library unavailable")
+    assert scan_cached_library(service)["cache_state"] == "partial"
+    service._library_cache = ([], time.monotonic(), "")
+    assert scan_cached_library(service)["cache_state"] == "current"
+
+
+def test_doctor_checks_distinct_configured_roots_under_one_cap(tmp_path):
+    from types import SimpleNamespace
+    from romarr.library_doctor import scan_configured_libraries
+
+    first, second = tmp_path / "first", tmp_path / "second"
+    for root in (first, second):
+        root.mkdir()
+        (root / "game.sfc").write_bytes(b"x")
+    service = SimpleNamespace(library=first, game_libraries=[
+        ({"path": first}, None), ({"path": second}, None), ({"path": first}, None)],
+        library_root=lambda cfg: cfg["path"])
+    result = scan_configured_libraries(service, max_files=10)
+    assert result["ok"] and result["files_checked"] == 2
+    assert len(result["roots"]) == 2 and not result["partial"]
+    capped = scan_configured_libraries(service, max_files=1)
+    assert capped["files_checked"] == 1 and capped["partial"] and capped["truncated"]
+
+
+def test_doctor_missing_root_is_partial_and_nested_roots_do_not_double_count(tmp_path):
+    from types import SimpleNamespace
+    from romarr.library_doctor import scan_configured_libraries
+
+    parent, child = tmp_path / "library", tmp_path / "library" / "child"
+    child.mkdir(parents=True)
+    (parent / "a.rom").write_bytes(b"x")
+    (child / "b.rom").write_bytes(b"x")
+    service = SimpleNamespace(library=parent, game_libraries=[
+        ({"path": parent}, None), ({"path": child}, None), ({"path": tmp_path / "missing"}, None)],
+        library_root=lambda cfg: cfg["path"])
+    result = scan_configured_libraries(service, max_files=10)
+    assert result["files_checked"] == 2
+    assert result["partial"] and len(result["roots"]) == 3
+    assert not result["roots"][-1]["ok"]
+
+
+def test_doctor_reports_failed_stat_and_failed_directory_enumeration(tmp_path, monkeypatch):
+    import errno
+    import os
+    from pathlib import Path
+
+    bad = tmp_path / "bad.rom"
+    bad.write_bytes(b"x")
+    original_stat = Path.stat
+    original_walk = os.walk
+
+    def failed_stat(self, *args, **kwargs):
+        if self == bad:
+            raise PermissionError(errno.EACCES, "denied")
+        return original_stat(self, *args, **kwargs)
+
+    def failed_walk(root, *args, **kwargs):
+        yield from original_walk(root, *args, **kwargs)
+        kwargs["onerror"](PermissionError(errno.EACCES, "denied", str(root / "private")))
+
+    monkeypatch.setattr(Path, "stat", failed_stat)
+    monkeypatch.setattr(os, "walk", failed_walk)
+    result = scan_library_health(tmp_path)
+    assert result["partial"] and result["files_checked"] == 0
+    assert result["files_skipped"] == 1 and result["directory_errors"] == 1
+
+
+def test_doctor_duplicate_group_count_not_capped(tmp_path):
+    for i in range(201):
+        (tmp_path / f"Game {i} (USA).rom").write_bytes(b"x")
+        (tmp_path / f"Game {i} (Europe).rom").write_bytes(b"x")
+    result = scan_library_health(tmp_path)
+    assert result["summary"]["duplicate_groups"] == 201
+    assert len(result["duplicate_groups"]) == 200
+
+def test_explicit_revision_availability_checks_only_like_for_like_positive_results():
+    import time
+    from types import SimpleNamespace
+    from romarr.revision_upgrades import find_cached_game_upgrades
+
+    game = SimpleNamespace(id="10", file_name="Game (USA) (Rev 1).sfc", platform="snes")
+    calls = []
+
+    def search(title, platform):
+        calls.append((title, platform))
+        return {"platform": platform, "found": 6, "top": [
+            {"title": "Game (USA) (Rev 2).zip", "score": 10, "indexer": "fixture"},
+            {"title": "Game (Europe) (Rev 3).zip", "score": 10},
+            {"title": "Game (USA) (Disc 2) (Rev 3).zip", "score": 10},
+            {"title": "Other Game (USA) (Rev 3).zip", "score": 10},
+            {"title": "Game (USA) (Rev 3).zip", "score": 0},
+        ]}
+
+    service = SimpleNamespace(_library_cache=([game], time.monotonic(), ""),
+                              _library_partial=False, search=search)
+    report = find_cached_game_upgrades(service, "10")
+    assert calls == [("game", "snes")]
+    assert [row["title"] for row in report["candidates"]] == ["Game (USA) (Rev 2).zip"]
+    assert not report["payload_verified"] and not report["exhaustive"]
+    assert report["results_examined"] == 5
+
+
+def test_revision_availability_refuses_stale_or_ambiguous_owned_games_without_search():
+    import time
+    from types import SimpleNamespace
+    from romarr.revision_upgrades import find_cached_game_upgrades
+
+    calls = []
+    game = SimpleNamespace(id="10", file_name="Game (Beta).sfc", platform="snes")
+    service = SimpleNamespace(_library_cache=([game], time.monotonic() - 1000, ""),
+                              FULL_REFRESH_TTL=60, _library_partial=False,
+                              search=lambda *args: calls.append(args))
+    assert not find_cached_game_upgrades(service, "10")["ok"]
+    service._library_cache = ([game, game], time.monotonic(), "")
+    assert not find_cached_game_upgrades(service, "10")["ok"]
+    assert calls == []

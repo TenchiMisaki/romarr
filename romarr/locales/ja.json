@@ -567,5 +567,15 @@
   "BIOS and firmware": "BIOS とファームウェア",
   "Plays or opens in the browser": "ブラウザーでプレイまたは表示",
   "Counts what a source holds": "ソースの件数を数える",
-  "Send to devices": "デバイスに送る"
+  "Send to devices": "デバイスに送る",
+  "Support bundle": "サポートバンドル",
+  "Scan Revision Upgrades": "リビジョンアップグレードをスキャン",
+  "Nothing needs attention.": "対応が必要な項目はありません。",
+  "Could not read the health report.": "ヘルスレポートを読み込めませんでした。",
+  "What to do:": "対処方法：",
+  "Revision scan failed.": "リビジョンスキャンに失敗しました。",
+  "No games were available to scan.": "スキャンできるゲームがありませんでした。",
+  "Showing {shown} of {total} candidates.": "{total} 件中 {shown} 件の候補を表示しています。",
+  "No non-retail releases found in the scanned games.": "スキャンしたゲームに製品版以外のリリースはありませんでした。",
+  "Just now": "たった今"
 }

@@ -567,5 +567,15 @@
   "BIOS and firmware": "BIOS și firmware",
   "Plays or opens in the browser": "Rulează sau deschide în browser",
   "Counts what a source holds": "Numără ce conține o sursă",
-  "Send to devices": "Trimite pe dispozitive"
+  "Send to devices": "Trimite pe dispozitive",
+  "Support bundle": "Pachet de asistență",
+  "Scan Revision Upgrades": "Caută actualizări de revizie",
+  "Nothing needs attention.": "Nimic nu necesită atenție.",
+  "Could not read the health report.": "Raportul de stare nu a putut fi citit.",
+  "What to do:": "Ce trebuie făcut:",
+  "Revision scan failed.": "Scanarea reviziilor a eșuat.",
+  "No games were available to scan.": "Nu au existat jocuri disponibile pentru scanare.",
+  "Showing {shown} of {total} candidates.": "Se afișează {shown} din {total} candidați.",
+  "No non-retail releases found in the scanned games.": "Nu s-au găsit versiuni necomerciale în jocurile scanate.",
+  "Just now": "Chiar acum"
 }

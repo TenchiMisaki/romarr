@@ -891,5 +891,15 @@
   "Enter an HTTPS server address.": "Enter an HTTPS server address.",
   "More connection types": "More connection types",
   "Turn off": "Turn off",
-  "Guide": "Guide"
+  "Guide": "Guide",
+  "Support bundle": "Support bundle",
+  "Scan Revision Upgrades": "Scan Revision Upgrades",
+  "Nothing needs attention.": "Nothing needs attention.",
+  "Could not read the health report.": "Could not read the health report.",
+  "What to do:": "What to do:",
+  "Revision scan failed.": "Revision scan failed.",
+  "No games were available to scan.": "No games were available to scan.",
+  "Showing {shown} of {total} candidates.": "Showing {shown} of {total} candidates.",
+  "No non-retail releases found in the scanned games.": "No non-retail releases found in the scanned games.",
+  "Just now": "Just now"
 }

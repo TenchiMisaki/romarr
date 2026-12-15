@@ -889,5 +889,15 @@
   "Enter an HTTPS server address.": "Gib eine HTTPS-Serveradresse ein.",
   "More connection types": "Weitere Verbindungstypen",
   "Turn off": "Ausschalten",
-  "Guide": "Anleitung"
+  "Guide": "Anleitung",
+  "Support bundle": "Supportpaket",
+  "Scan Revision Upgrades": "Nach Revisions-Upgrades suchen",
+  "Nothing needs attention.": "Nichts erfordert Aufmerksamkeit.",
+  "Could not read the health report.": "Der Zustandsbericht konnte nicht gelesen werden.",
+  "What to do:": "Was zu tun ist:",
+  "Revision scan failed.": "Revisionsscan fehlgeschlagen.",
+  "No games were available to scan.": "Es waren keine Spiele zum Scannen verfügbar.",
+  "Showing {shown} of {total} candidates.": "{shown} von {total} Kandidaten werden angezeigt.",
+  "No non-retail releases found in the scanned games.": "Keine Nicht-Retail-Versionen in den gescannten Spielen gefunden.",
+  "Just now": "Gerade eben"
 }

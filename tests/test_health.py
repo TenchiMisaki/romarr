@@ -223,8 +223,44 @@ def test_missing_tools_are_named_with_their_consequence(service, monkeypatch):
     report = health.build_report(service)
     assert by_id(report, "tool:bsdtar")["severity"] == "warning"
     assert "7z" in by_id(report, "tool:bsdtar")["explanation"]
-    for tool in ("tool:7z", "tool:chdman"):
-        assert by_id(report, tool)["severity"] == "info"
+    assert by_id(report, "tool:chdman")["severity"] == "info"
+    assert not {"tool:7z", "tool:rar", "tool:rar-blocked"} & ids(report)
+
+
+def test_optional_rar_reader_only_reported_for_blocked_import(service, monkeypatch):
+    from romarr import library
+    monkeypatch.setattr(library, "rar_tool", lambda: None)
+    monkeypatch.setattr(health, "_tool_path", lambda name: "/usr/bin/bsdtar" if name == "bsdtar" else "")
+    assert "tool:rar-blocked" not in ids(health.build_report(service))
+    row = QueueItem(game="Game", platform="snes", release="Game.part1.rar",
+                    seeders=0, state="import-failed", detail="Unrelated permission failure")
+    service.queue = [row]
+    assert "tool:rar-blocked" not in ids(health.build_report(service))
+    with pytest.raises(library.MissingArchiveTool) as exc:
+        library._rar_source(Path("Game.part1.rar"), [Path("Game.part1.rar"), Path("Game.part2.rar")])
+    row.detail = f"could not preview import: {exc.value}"
+    finding = by_id(health.build_report(service), "tool:rar-blocked")
+    assert finding["severity"] == "warning"
+    assert "retry" in finding["fix"] and "7-Zip" in finding["fix"]
+    assert "split RAR" in finding["detail"]
+    row.state = "imported"
+    assert "tool:rar-blocked" not in ids(health.build_report(service))
+    row.state = "import-failed"
+    monkeypatch.setattr(library, "rar_tool", lambda: object())
+    assert "tool:rar-blocked" not in ids(health.build_report(service))
+    monkeypatch.setattr(library, "rar_tool", lambda: None)
+    row.release_fault = True
+    assert "tool:rar-blocked" not in ids(health.build_report(service))
+    row.release_fault = False
+    monkeypatch.setattr(library, "bsdtar_path", lambda: None)
+    with pytest.raises(library.MissingArchiveTool) as exc:
+        library._rar_source(Path("Game.rar"), [Path("Game.rar")])
+    row.detail = f"could not preview import: {exc.value}"
+    assert "tool:rar-blocked" not in ids(health.build_report(service))  # bsdtar available now
+    monkeypatch.setattr(health, "_tool_path", lambda name: "")
+    assert by_id(health.build_report(service), "tool:rar-blocked")["severity"] == "warning"
+    service.queue = []
+    assert "tool:rar-blocked" not in ids(health.build_report(service))
 
 
 # --- jobs and queue ----------------------------------------------------------
@@ -891,3 +927,194 @@ def test_a_lock_swapped_for_a_new_claim_before_the_rename_is_not_deleted(
     result = health.apply_fix(service, "release-update-lock", confirm=True)
     assert result["ok"] is False
     assert (lock / "run_id").read_text() == "brand-new-worker"
+
+def test_health_refuses_arbitrary_install_commands(service, monkeypatch):
+    calls = []
+    monkeypatch.setattr(service, "run_command", lambda name: calls.append(name) or {"ok": True})
+    for command in ("ApplyUpdate", "PluginUpdate", "NoSuchTask"):
+        assert health.apply_fix(service, "retry-task:" + command)["ok"] is False
+    assert calls == []
+
+
+def test_health_clamav_and_plugins_share_deadline(service, monkeypatch):
+    release = threading.Event()
+    def slow():
+        release.wait(5)
+        return {"configured": False}
+
+    monkeypatch.setattr(service, "clamav_status", slow)
+    try:
+        start = time.monotonic()
+        report = health.build_report(service, deadline=0.15)
+        assert "slow:clamav" in ids(report)
+        assert time.monotonic() - start < 2
+    finally:
+        release.set()
+        service._health_inflight["clamav"].join(5)
+
+
+def test_fallback_library_not_explicitly_default_is_critical(service):
+    service.libraries_status = lambda: [{"id": "fallback", "name": "Folder",
+                                         "ok": False, "is_default": False, "catches_rest": True}]
+    result = health.build_report(service)
+    assert by_id(result, "unreachable:library:fallback")["severity"] == "error"
+
+
+def test_backup_creates_distinct_atomic_snapshots(service):
+    Path(service.store.path).write_text('{"example": 1}')
+    first = health_fixes.create_backup(service)
+    second = health_fixes.create_backup(service)
+    assert first["ok"] and second["ok"] and first["backup"] != second["backup"]
+    for result in (first, second):
+        assert (health_fixes.backup_dir(service) / result["backup"]).read_text() == '{"example": 1}'
+    assert not list(health_fixes.backup_dir(service).glob(".backup-*"))
+
+def test_enabled_optional_scanners_and_dat_configuration(service, monkeypatch):
+    from romarr import scanners
+
+    service.store.settings.update(scanner_defender_enabled=True, scanner_mwm_enabled=True,
+                                  scanner_vt_enabled=True, dat_path="/missing-dat-fixture")
+    monkeypatch.setattr(scanners, "defender_path", lambda: "")
+    monkeypatch.setattr(service, "dats_status", lambda: {"loading": False, "loaded": 0})
+    result = health.build_report(service)
+    assert {"scanner:defender", "scanner:mwm", "scanner:virustotal", "dats:empty"} <= ids(result)
+    monkeypatch.setattr(service, "dats_status", lambda: {"loading": True, "loaded": 0})
+    assert "dats:loading" in ids(health.build_report(service))
+
+
+def test_configured_playback_host_failure_is_not_a_missing_optional_host(service, monkeypatch):
+    monkeypatch.setattr(service, "retroarch_nci", object())
+    monkeypatch.setattr(service, "retroarch_nci_status", lambda: {"configured": True, "ok": False})
+    result = health.build_report(service)
+    assert "unreachable:retroarch" in ids(result)
+    assert "unreachable:moonlight" not in ids(result)
+
+def test_mwm_configuration_check_does_not_contact_service():
+    from romarr.scanners import mwm_configuration_problem
+    assert mwm_configuration_problem({"scanner_mwm_url": "https://example.invalid"}, {})
+    assert mwm_configuration_problem({"scanner_mwm_url": "http://remote.invalid"},
+                                     {"ROMARR_MWM_TOKEN": "dummy"})
+    assert not mwm_configuration_problem({"scanner_mwm_url": "https://example.invalid"},
+                                         {"ROMARR_MWM_TOKEN": "dummy"})
+
+
+def test_health_operation_diagnostics_logs_and_bundle(served, monkeypatch, caplog):
+    import logging
+    from romarr import app
+    service, url = served
+    caplog.set_level(logging.INFO)
+    root = str(service.library)
+    report = {"status": "error", "checks_run": 14, "counts": {"error": 1, "warning": 0},
+              "findings": [{"severity": "error", "title": "Download Client Connection Failed",
+                            "detail": "HTTP 503: Service unavailable; password=" + KEY}]}
+    monkeypatch.setattr(health, "build_report", lambda _svc: report)
+    monkeypatch.setattr(health, "apply_fix", lambda *_a, **_k: {
+        "ok": False, "message": "Permission denied at " + root + "; token=" + KEY})
+    monkeypatch.setattr(app, "scan_configured_libraries", lambda *_a, **_k: {
+        "ok": True, "partial": True, "files_checked": 42, "files_skipped": 1,
+        "coverage_errors": [{"path": root + "/private", "reason": "PermissionError"}],
+        "summary": {"broken_cues": 1, "empty_files": 2, "duplicate_groups": 3}})
+    monkeypatch.setattr(app, "scan_cached_library", lambda _svc: {
+        "ok": False, "cache_state": "unavailable", "error": "Library catalogue unavailable"})
+    logurl = url + "/api/v1/log/tail?limit=1000"
+    since = service.logring.tail()["latest"]
+    for _ in range(2):
+        assert _call(url + "/api/v1/health/report", key=KEY)[0] == 200
+        assert _call(url + "/api/v1/health/fix", method="POST",
+                     body={"id": "retest-client:private-client"}, key=KEY)[0] == 409
+    assert _call(url + "/api/v1/health/fix", method="POST",
+                 body={"id": "create-backup"}, key=KEY)[0] == 409
+    monkeypatch.setattr(health, "apply_fix", lambda *_a, **_k: {"ok": True, "message": "Backup saved"})
+    assert _call(url + "/api/v1/health/fix", method="POST",
+                 body={"id": "create-backup"}, key=KEY)[0] == 200
+    assert _call(url + "/api/v1/doctor/scan?token=private-query-secret", key=KEY)[0] == 200
+    assert _call(url + "/api/v1/upgrades/revisions", key=KEY)[0] == 200
+    report = {"status": "ok", "checks_run": 14, "counts": {}, "findings": []}
+    assert _call(url + "/api/v1/health/report", key=KEY)[0] == 200
+    # The bundle really collects sections and recent logs, including collection failures.
+    def fail_status():
+        raise RuntimeError(KEY)
+    monkeypatch.setattr(service, "status", fail_status)
+    status, data, _headers = _call(url + "/api/v1/health/support-bundle", key=KEY)
+    assert status == 200
+    with zipfile.ZipFile(io.BytesIO(data)) as z:
+        bundle_log = z.read("logs.txt").decode()
+        assert json.loads(z.read("status.json"))["error"] == "RuntimeError: could not be collected"
+    rows = json.loads(_call(logurl, key=KEY)[1])["items"]
+    records = [r for r in rows if r["seq"] > since and r["name"] in
+               ("romarr.health_logging", "romarr.support_bundle")]
+    messages = [r["message"] for r in records]
+    assert sum("Health Check completed" in m and "errors=1" in m for m in messages) == 1
+    assert sum("Download Client Retest failed" in m and "HTTP 409" in m for m in messages) == 2
+    for fragment in ("Settings Backup failed", "Settings Backup completed", "Permission denied",
+                     "Library Scan incomplete", "files_checked=42", "PermissionError",
+                     "broken_disc_sets=1", "Revision Scan failed", "Library catalogue unavailable",
+                     "Health Check completed | checks=14 errors=0", "Support Bundle incomplete",
+                     "Support Bundle prepared", "duration_ms="):
+        assert any(fragment in m for m in messages), fragment
+    for fragment in ("Download Client Retest failed", "Library Scan incomplete",
+                     "Revision Scan failed", "Support Bundle incomplete", "Connection Failed"):
+        assert fragment in bundle_log, fragment
+    for sensitive in (KEY, "private-client", "private-query-secret", root):
+        assert not any(sensitive in m for m in messages), sensitive
+        assert sensitive not in bundle_log, sensitive
+    assert not any("private-query-secret" in r["message"] for r in rows)
+    assert any(r["level"] == "WARNING" and "HTTP 409" in r["message"] for r in records)
+    assert any(r["level"] == "ERROR" and "Revision Scan failed" in r["message"] for r in records)
+    warnings = json.loads(_call(logurl + "&level=WARNING", key=KEY)[1])["items"]
+    assert any(r["name"] == "romarr.health_logging" and "HTTP 409" in r["message"] for r in warnings)
+    assert not any(r["level"] == "INFO" for r in warnings)
+
+
+def test_health_http_exception_and_rate_limit_diagnostics(served, monkeypatch, caplog):
+    import logging
+    from romarr import app
+    service, url = served
+    caplog.set_level(logging.INFO)
+    def fail(*_a, **_k):
+        raise RuntimeError("private-exception-value " + KEY)
+    monkeypatch.setattr(app, "scan_configured_libraries", fail)
+    status, body, _ = _call(url + "/api/v1/doctor/scan", key=KEY)
+    assert status == 500 and KEY.encode() not in body
+    with monkeypatch.context() as m:
+        m.setattr(service.limiter, "check", lambda *_a: (False, 1))
+        assert _call(url + "/api/v1/health/report", key=KEY)[0] == 429
+    records = [r for r in service.logring.tail(limit=1000)["items"] if r["name"] == "romarr.health_logging"]
+    assert any(r["level"] == "ERROR" and "HTTP 500" in r["message"] and "RuntimeError at" in r["message"] for r in records)
+    assert any(r["level"] == "WARNING" and "HTTP 429" in r["message"] for r in records)
+    assert not any("private-exception-value" in r["message"] or KEY in r["message"] for r in records)
+
+
+def test_health_log_target_shape_validation_and_report_repeat_window(service, monkeypatch, caplog):
+    import logging
+    from romarr import health_logging
+    caplog.set_level(logging.INFO, logger="romarr.health_logging")
+    service.store.settings["download_clients"] = [{"id": "private-id", "name": "Example Client", "type": "qbittorrent"}]
+    audit = health_logging.HealthAudit(service)
+    assert audit.target_for("retest-client:private-id") == "Example Client"
+    assert not audit.target_for("retest-client:arbitrary-input")
+    fix = "/api/v1/health/fix"
+    audit.record(fix, 409, {"ok": False, "message": "Connection refused"},
+                 action="retest-client", target=audit.target_for("retest-client:private-id"))
+    report = "/api/v1/health/report"
+    doctor = "/api/v1/doctor/scan"
+    revision = "/api/v1/upgrades/revisions"
+    audit.record(report, 200, {"status": "ok"})
+    audit.record(doctor, 200, {"ok": True, "roots": "invalid"})
+    audit.record(revision, 200, {"ok": True, "scanned": 2, "upgradeable_count": 1, "opportunities": []})
+    audit.record(doctor, 200, {"ok": True, "files_checked": 42, "summary": {}})
+    audit.record(revision, 200, {"ok": True, "scanned": 2, "upgradeable_count": 0, "opportunities": []})
+    now = [1000.0]
+    from types import SimpleNamespace
+    monkeypatch.setattr(health_logging, "time", SimpleNamespace(monotonic=lambda: now[0]))
+    ok = {"status": "ok", "findings": [], "checks_run": 14}
+    audit.record(report, 200, ok)
+    audit.record(report, 200, ok)
+    now[0] += health_logging.REPEAT_SECONDS
+    audit.record(report, 200, ok)
+    records = [r for r in caplog.records if r.name == "romarr.health_logging"]
+    for expected in ("target=Example Client", "Invalid health report", "Invalid library scan response",
+                     "Invalid revision scan response", "Library Scan completed", "Revision Scan completed"):
+        assert any(expected in r.message for r in records), expected
+    assert sum("Health Check completed" in r.message for r in records) == 2
+    assert not any("private-id" in r.message or "arbitrary-input" in r.message for r in records)

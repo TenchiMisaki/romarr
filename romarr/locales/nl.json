@@ -567,5 +567,15 @@
   "BIOS and firmware": "BIOS en firmware",
   "Plays or opens in the browser": "Speelt of opent in de browser",
   "Counts what a source holds": "Telt wat een bron bevat",
-  "Send to devices": "Naar apparaten sturen"
+  "Send to devices": "Naar apparaten sturen",
+  "Support bundle": "Ondersteuningspakket",
+  "Scan Revision Upgrades": "Zoeken naar revisie-upgrades",
+  "Nothing needs attention.": "Niets vereist aandacht.",
+  "Could not read the health report.": "Het statusrapport kon niet worden gelezen.",
+  "What to do:": "Wat te doen:",
+  "Revision scan failed.": "Revisiescan mislukt.",
+  "No games were available to scan.": "Er waren geen games beschikbaar om te scannen.",
+  "Showing {shown} of {total} candidates.": "{shown} van {total} kandidaten weergegeven.",
+  "No non-retail releases found in the scanned games.": "Geen niet-retailversies gevonden in de gescande games.",
+  "Just now": "Zojuist"
 }

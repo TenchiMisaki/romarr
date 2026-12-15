@@ -567,5 +567,15 @@
   "BIOS and firmware": "BIOS και υλικολογισμικό",
   "Plays or opens in the browser": "Παίζει ή ανοίγει στο πρόγραμμα περιήγησης",
   "Counts what a source holds": "Μετρά τι περιέχει μια πηγή",
-  "Send to devices": "Αποστολή σε συσκευές"
+  "Send to devices": "Αποστολή σε συσκευές",
+  "Support bundle": "Πακέτο υποστήριξης",
+  "Scan Revision Upgrades": "Σάρωση αναβαθμίσεων εκδόσεων",
+  "Nothing needs attention.": "Δεν απαιτείται καμία ενέργεια.",
+  "Could not read the health report.": "Δεν ήταν δυνατή η ανάγνωση της αναφοράς κατάστασης.",
+  "What to do:": "Τι να κάνετε:",
+  "Revision scan failed.": "Η σάρωση εκδόσεων απέτυχε.",
+  "No games were available to scan.": "Δεν υπήρχαν διαθέσιμα παιχνίδια για σάρωση.",
+  "Showing {shown} of {total} candidates.": "Εμφανίζονται {shown} από {total} υποψηφίους.",
+  "No non-retail releases found in the scanned games.": "Δεν βρέθηκαν μη εμπορικές εκδόσεις στα παιχνίδια που σαρώθηκαν.",
+  "Just now": "Μόλις τώρα"
 }

@@ -567,5 +567,15 @@
   "BIOS and firmware": "BIOS ve donanım yazılımı",
   "Plays or opens in the browser": "Tarayıcıda oynatır veya açar",
   "Counts what a source holds": "Bir kaynağın içeriğini sayar",
-  "Send to devices": "Cihazlara gönder"
+  "Send to devices": "Cihazlara gönder",
+  "Support bundle": "Destek paketi",
+  "Scan Revision Upgrades": "Revizyon yükseltmelerini tara",
+  "Nothing needs attention.": "Dikkat gerektiren bir durum yok.",
+  "Could not read the health report.": "Sağlık raporu okunamadı.",
+  "What to do:": "Yapılması gereken:",
+  "Revision scan failed.": "Revizyon taraması başarısız oldu.",
+  "No games were available to scan.": "Taranabilecek oyun yoktu.",
+  "Showing {shown} of {total} candidates.": "{total} adaydan {shown} tanesi gösteriliyor.",
+  "No non-retail releases found in the scanned games.": "Taranan oyunlarda perakende dışı sürüm bulunamadı.",
+  "Just now": "Az önce"
 }

@@ -567,5 +567,15 @@
   "BIOS and firmware": "BIOS och firmware",
   "Plays or opens in the browser": "Spelar eller öppnar i webbläsaren",
   "Counts what a source holds": "Räknar vad en källa innehåller",
-  "Send to devices": "Skicka till enheter"
+  "Send to devices": "Skicka till enheter",
+  "Support bundle": "Supportpaket",
+  "Scan Revision Upgrades": "Sök efter revisionsuppgraderingar",
+  "Nothing needs attention.": "Inget kräver uppmärksamhet.",
+  "Could not read the health report.": "Det gick inte att läsa hälsorapporten.",
+  "What to do:": "Vad du ska göra:",
+  "Revision scan failed.": "Revisionssökningen misslyckades.",
+  "No games were available to scan.": "Inga spel fanns att skanna.",
+  "Showing {shown} of {total} candidates.": "Visar {shown} av {total} kandidater.",
+  "No non-retail releases found in the scanned games.": "Inga icke-kommersiella utgåvor hittades i de skannade spelen.",
+  "Just now": "Just nu"
 }

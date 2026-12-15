@@ -172,30 +172,49 @@ def run_probes(service, deadline: float = PROBE_DEADLINE_SECONDS) -> dict:
         "storage": lambda: _storage_findings(service),
         "romm_versions": lambda: _romm_versions(service),
     }
-    results: dict = {}
+    # Independent checks can also touch remote storage, the Hub, or systemd.
+    # Start them under the same deadline rather than serializing them after it.
+    independent = {"metadata", "tools", "plugins", "jobs", "config", "update", "orphans"}
+    for name, check in CHECKS:
+        if name in independent:
+            jobs[name] = lambda check=check: check(service, {})
+    jobs["clamav"] = lambda: service.clamav_status()
+    if getattr(service, "retroarch_nci", None):
+        jobs["retroarch"] = service.retroarch_nci_status
+    if getattr(service, "moonlight", None):
+        jobs["moonlight"] = service.moonlight_status
+    clients = getattr(service, "clients", []) or []
+    if any(getattr(c, "protocol", "") == "browser" for c in clients):
+        jobs["browser"] = service.browser_capability
+    if any(type(c).__name__ in {"MdmTorrentClient", "MdmDirectClient"} for c in clients):
+        jobs["mdm"] = service.mdm_capability
+    jobs["backup"] = lambda: _backup_state(service)
+    end = time.monotonic() + max(0.0, deadline)
 
-    def runner(name, fn):
+    def runner(result, fn):
         try:
-            results[name] = {"value": fn()}
+            result.update(value=fn())
         except Exception as exc:  # noqa: BLE001 - reported as a finding
-            results[name] = {"error": exc.__class__.__name__}
+            result.update(error=exc.__class__.__name__)
 
     registry = service.__dict__.setdefault("_health_inflight", {})
-    started = []
+    active = {}
     for name, fn in jobs.items():
         with _inflight_lock:
-            held = registry.get(name)
-            if held is not None and held.is_alive():
-                continue
-            thread = threading.Thread(target=runner, args=(name, fn), daemon=True,
-                                      name=f"health-{name}")
-            registry[name] = thread
-            thread.start()
-        started.append(thread)
-    end = time.monotonic() + deadline
-    for thread in started:
+            thread = registry.get(name)
+            if thread is None or not thread.is_alive():
+                result: dict = {}
+                thread = threading.Thread(target=runner, args=(result, fn), daemon=True,
+                                          name=f"health-{name}")
+                thread.health_result = result
+                registry[name] = thread
+                thread.start()
+            active[name] = thread
+    for thread in active.values():
         thread.join(max(0.0, end - time.monotonic()))
-    return {name: dict(results.get(name) or {"timed_out": True}) for name in jobs}
+    return {name: dict(thread.health_result) if not thread.is_alive()
+            else {"timed_out": True}
+            for name, thread in active.items()}
 
 
 def _value(probes: dict, name: str):
@@ -208,15 +227,13 @@ def _probe_problem(probes: dict, name: str, label: str) -> list[dict]:
     if probe.get("timed_out"):
         return [finding(
             f"slow:{name}", "services", "warning", f"{label} took too long to check",
-            f"ROMarr asked {label.lower()} for its status and got no answer inside "
-            f"{int(PROBE_DEADLINE_SECONDS)} seconds.",
-            "Check that the service is running and the network between you is "
-            "healthy, then reload this page.")]
+            f"The {label.lower()} check did not finish within the health report time limit.",
+            "Check that the drive or share is available, then check again." if name in ("disk", "storage") else "Check the service and its network connection, then check again.")]
     if probe.get("error"):
         return [finding(
             f"check-failed:{name}", "services", "warning", f"{label} could not be checked",
-            "The check itself failed, so ROMarr cannot say whether the service is fine.",
-            "Reload this page; if it keeps happening, download the support bundle.",
+            "ROMarr could not complete this check.",
+            "Check again. If it keeps failing, download the support bundle, review it, and share it in the ROMarr Discord.",
             detail=probe["error"])]
     return []
 
@@ -233,20 +250,14 @@ def _service_finding(kind: str, ident: str, name: str, message: str,
         return finding(
             f"credentials:{kind}:{ident}", "credentials", severity,
             f"{name} refused ROMarr's sign-in",
-            f"ROMarr can reach {name}, but it turned the credentials away "
-            f"({message or 'no reason given'}). Nothing that needs {name} will "
-            "work until that is fixed: the password or API key was changed, "
-            "expired, or never correct.",
-            f"Open {area}, enter the current password or API key for {name}, "
-            "save, and press Test.",
+            f"ROMarr can reach {name}, but the sign-in or access was refused.",
+            f"Check the credentials and access permissions under {area}, then test the connection again.",
             fixes_=[_retest(kind, ident)], detail=message)
     return finding(
         f"unreachable:{kind}:{ident}", "services", severity,
         f"{name} is not answering",
-        f"ROMarr could not get a reply from {name}{where}. It may be stopped, "
-        "the address may have changed, or something is blocking the connection.",
-        f"Start {name}, then check its address under {area}. If it runs in a "
-        "container, make sure ROMarr can reach it by that address.",
+        f"ROMarr could not connect to {name}{where}.",
+        f"Check that {name} is running and that ROMarr can reach its address under {area}.",
         fixes_=[_retest(kind, ident)], detail=message)
 
 
@@ -269,10 +280,18 @@ def _check_clients(service, probes) -> list[dict]:
                 out.append(finding(
                     f"version:client:{ident}", "versions", "error",
                     f"{name} is too old for ROMarr",
-                    f"{name} reports version {match.group(1)}, but ROMarr needs "
-                    f"{want} or newer ({floor[1]}). Downloads will fail in confusing ways.",
-                    f"Update qBittorrent to {want} or newer.",
+                    f"{name} is running {match.group(1)}. ROMarr requires {want} or newer.",
+                    f"Update qBittorrent to {want} or newer, then test the connection again.",
                     fixes_=[_retest("client", ident)]))
+    for key, name in (("browser", "Browser downloader"), ("mdm", "Mister Download Manager")):
+        out.extend(_probe_problem(probes, key, name))
+        capability = _value(probes, key) or {}
+        if capability.get("configured") and not capability.get("available"):
+            out.append(finding(
+                f"capability:{key}", "services", "warning", f"{name} is unavailable",
+                "A configured download capability cannot run on its current host.",
+                "Review the download client setup and its capability details.",
+                detail=str(capability.get("reason") or "")))
     return out
 
 
@@ -281,7 +300,7 @@ def _check_libraries(service, probes) -> list[dict]:
     for row in _value(probes, "libraries") or []:
         ident = str(row.get("id") or ("default" if row.get("is_default") else row.get("name")))
         name = str(row.get("name") or row.get("type") or "A library")
-        severity = "error" if row.get("is_default") else "warning"
+        severity = "error" if row.get("catches_rest", row.get("is_default")) else "warning"
         if not row.get("ok"):
             out.append(_service_finding("library", ident, name, "", severity,
                                         f" at {row.get('url') or 'its address'}"))
@@ -294,10 +313,8 @@ def _check_libraries(service, probes) -> list[dict]:
             out.append(finding(
                 f"path-missing:library:{ident}", "config", severity,
                 f"The {name} games folder does not exist",
-                "ROMarr files imported games into this folder, and it is not there. "
-                "Usually a drive or share was not mounted into this container, or the "
-                "path was typed differently from how it is mounted.",
-                hint or "Mount the folder, or correct the path under Settings → Libraries.",
+                "ROMarr cannot find the folder it uses to import games.",
+                hint or "Check that the drive or share is mounted and the path under Settings → Libraries is correct.",
                 detail=str(row.get("path") or "")))
     return out
 
@@ -310,8 +327,8 @@ def _check_search_sources(service, probes) -> list[dict]:
     if main_url and not has_key:
         out.append(finding(
             "config:prowlarr-key", "config", "warning", "Prowlarr has an address but no API key",
-            "ROMarr will not be able to search through Prowlarr without its API key.",
-            "Copy the key from Prowlarr (Settings → General) into ROMarr's Indexers settings."))
+            "ROMarr needs the Prowlarr API key to search for games.",
+            "Copy the API key from Prowlarr (Settings → General) into ROMarr’s Indexers settings."))
     for ident, result in results.items():
         if result.get("ok"):
             continue
@@ -322,8 +339,7 @@ def _check_search_sources(service, probes) -> list[dict]:
         if not configured and not main_url:
             out.append(finding(
                 "config:no-search-source", "config", "info", "Nothing is set up to search with",
-                "Without Prowlarr or an indexer ROMarr can only import files you add "
-                "yourself; it cannot look for games.",
+                "ROMarr can import games manually, but it cannot search for downloads without a search source.",
                 "Add Prowlarr or an indexer under Settings → Indexers."))
     return out
 
@@ -339,21 +355,25 @@ def _check_other_services(service, probes) -> list[dict]:
     if gg.get("configured") and not gg.get("ok"):
         out.append(finding(
             "unreachable:ggrequestz", "services", "warning", "GG Requestz is not answering",
-            "Requests made in GG Requestz will not reach ROMarr's downloader while "
-            "it is unreachable from here.",
-            "Check that GG Requestz is running and its address is right under "
-            "Settings → Connections.", detail=str(gg.get("url") or "")))
-    try:
-        clam = service.clamav_status()
-    except Exception as exc:  # noqa: BLE001
-        clam = {"configured": False, "problem": exc.__class__.__name__}
+            "ROMarr could not reach GG Requestz. This check does not test game request delivery.",
+            "Check that GG Requestz is running and verify its address under Settings → Connections.", detail=str(gg.get("url") or "")))
+    out.extend(_probe_problem(probes, "clamav", "ClamAV"))
+    clam = _value(probes, "clamav") or {}
     if clam.get("configured") and not clam.get("ok"):
         out.append(finding(
             "unreachable:clamav", "services", "warning", "The virus scanner is not answering",
-            "Downloads are scanned before import and wait, unscanned, until the "
-            "scanner answers. Nothing is imported in the meantime.",
-            "Start the ClamAV daemon or correct its address in Settings → General.",
+            "Downloads waiting for a virus scan cannot be imported until ClamAV responds.",
+            "Check that ClamAV is running and verify its address under Settings → General.",
             detail=str(clam.get("problem") or "")))
+    for key, name in (("retroarch", "RetroArch"), ("moonlight", "Moonlight host")):
+        out.extend(_probe_problem(probes, key, name))
+        state = _value(probes, key) or {}
+        if state.get("configured") and not state.get("ok"):
+            out.append(finding(
+                f"unreachable:{key}", "services", "warning", f"{name} is not answering",
+                "ROMarr could not reach the configured playback service.",
+                "Check its host, port and network connection.",
+                detail=str(state.get("problem") or "")))
     return out
 
 
@@ -369,9 +389,8 @@ def _check_metadata(service, _probes) -> list[dict]:
             out.append(finding(
                 f"config:metadata:{ident}", "config", "warning",
                 f"Unknown metadata provider \"{cfg.get('type')}\"",
-                "A provider of a kind this version does not know is switched on, so "
-                "it is skipped when naming games and fetching covers.",
-                "Remove it under Settings → Metadata."))
+                "ROMarr does not recognize this provider, so it is skipped when looking up game details and cover art.",
+                "Remove the unsupported provider under Settings → Metadata."))
             continue
         ready = spec.get("ready")
         if ready and not ready(cfg):
@@ -379,10 +398,22 @@ def _check_metadata(service, _probes) -> list[dict]:
             out.append(finding(
                 f"credentials:metadata:{ident}", "credentials", "warning",
                 f"{label} is switched on but has no credentials",
-                f"{label}: {spec.get('needs', 'a required field is empty')}. Games will "
-                "be named from file names only, with no cover art from it.",
-                "Enter the credentials under Settings → Metadata, or switch it off.",
+                f"{label}: {spec.get('needs', 'a required field is empty')}. ROMarr cannot get metadata or cover art from this provider.",
+                "Enter the required credentials under Settings → Metadata, or disable the provider if you do not use it.",
                 fixes_=[action(f"retest-metadata:{ident}", "Test the provider")]))
+    dat_path = service.store.settings.get("dat_path") or getattr(service, "_env", {}).get("DAT_PATH")
+    if dat_path:
+        dats = service.dats_status()
+        if dats.get("loading"):
+            out.append(finding(
+                "dats:loading", "config", "info", "DATs are loading",
+                "Verification may be unavailable until the catalogue finishes loading.",
+                "Wait for loading to finish before running verification."))
+        elif not dats.get("loaded"):
+            out.append(finding(
+                "dats:empty", "config", "warning", "No DAT files loaded",
+                "A DAT path is configured, but no verification catalogue is loaded.",
+                "Check the DAT folder and reload the catalogue."))
     return out
 
 
@@ -401,34 +432,44 @@ def _check_tools(service, _probes) -> list[dict]:
     if not _tool_path("bsdtar"):
         out.append(finding(
             "tool:bsdtar", "tools", "warning", "No archive tool for 7z and RAR downloads",
-            "ROMarr found no libarchive `bsdtar`, so it can open .zip files but "
-            "every .7z and .rar download will fail to import. Disc-based "
-            "platforms ship that way.",
-            "Install libarchive (Debian/Ubuntu: libarchive-tools; Alpine: "
-            "libarchive-tools; Windows has tar.exe built in)."))
+            "ROMarr could not find its archive tool. Some 7z or RAR downloads may fail to import.",
+            "Install libarchive-tools on Linux or check that the Windows tar tool is available."))
     try:
         from .library import rar_tool
         rar = rar_tool()
     except Exception:  # noqa: BLE001
         rar = None
+    # Optional RAR readers are not findings unless a queued import actually
+    # needs one. A successful retry, removed queue row or installed reader
+    # clears this finding. Use the explicit importer diagnosis, not filenames.
     if rar is None:
-        out.append(finding(
-            "tool:rar", "tools", "info", "No RAR reader for split archives",
-            "Single .rar files work through bsdtar, but releases split across "
-            "several parts (.part1.rar, .r00) need 7-Zip with RAR support or unar.",
-            "Install 7-Zip (7zz) or unar if you download split RAR sets."))
-    if not _tool_path("7zz") and not _tool_path("7z"):
-        out.append(finding(
-            "tool:7z", "tools", "info", "7-Zip is not installed",
-            "7-Zip is optional. It reads archives that libarchive cannot and is "
-            "preferred for RAR sets.",
-            "Install 7-Zip (the `7zz` or `7z` command) if archives fail to open."))
-    if not _tool_path("chdman"):
+        lacks_bsdtar = not _tool_path("bsdtar")
+        blocked = []
+        for row in list(service.queue):
+            if getattr(row, "state", "") != "import-failed" or getattr(row, "release_fault", False):
+                continue
+            detail = str(getattr(row, "detail", "") or "")
+            if ("bsdtar reads one part at a time, so it cannot join them. "
+                    "Install 7-Zip with RAR support" in detail
+                    or (lacks_bsdtar and "no tool that reads RAR is installed. "
+                        "Install libarchive-tools (bsdtar), 7-Zip with RAR support" in detail)):
+                blocked.append(detail)
+        if blocked:
+            out.append(finding(
+                "tool:rar-blocked", "tools", "warning", "Archive reader required",
+                "One or more RAR downloads could not be imported because a compatible archive reader is missing.",
+                "Install 7-Zip with RAR support or unar, then retry the failed imports in Queue.",
+                detail=blocked[0]))
+    from . import compressatorium_plugin
+    try:
+        configured_compressor = bool(compressatorium_plugin.connection(getattr(service, "_env", {}))[0])
+    except Exception:  # noqa: BLE001 - configuration could not be read
+        configured_compressor = False
+    if not _tool_path("chdman") and not configured_compressor:
         out.append(finding(
             "tool:chdman", "tools", "info", "chdman is not installed",
-            "chdman unpacks CHD disc images. Without it (or the Compressatorium "
-            "plugin) compressed discs cannot be extracted or re-compressed.",
-            "Install MAME's chdman, or set up the Compressatorium plugin."))
+            "ROMarr needs chdman or the Compressatorium plugin to extract or convert CHD disc images.",
+            "Install chdman or configure the Compressatorium plugin if you work with CHD files."))
     return out
 
 
@@ -446,23 +487,21 @@ def _check_plugins(service, _probes) -> list[dict]:
     if not confined:
         out.append(finding(
             "plugins:unconfined", "plugins", "warning", "Plugins are not confined",
-            "Plugins run as ordinary programs here instead of inside the Hub's "
-            "sandbox, so a faulty or malicious plugin could touch things it should not.",
-            "Install `pyseccomp` on Linux so the sandbox can start.", detail=why))
+            "Plugins are running without the Hub sandbox, so they have access outside their normal restrictions.",
+            "On Linux, install pyseccomp to enable the sandbox. Review installed plugins if the warning remains.", detail=why))
     try:
         catalogue = hub.plugins()
     except Exception as exc:  # noqa: BLE001
         return out + [finding(
             "plugins:unreadable", "plugins", "warning", "The plugin list could not be read",
-            "ROMarr could not ask the Hub which plugins are installed.",
-            "Reload; if it persists, reinstall the Hub from the Plugins page.",
+            "ROMarr could not read the list of installed plugins.",
+            "Check again. If it keeps failing, reinstall the Hub from the Plugins page.",
             detail=exc.__class__.__name__)]
     if catalogue.get("error"):
         out.append(finding(
             "plugins:catalogue", "plugins", "warning", "The plugin catalogue is unavailable",
-            "ROMarr could not read the list of available plugins, so installs and "
-            "updates from it will not work.",
-            "Check the Hub is installed (Plugins page) and try again.",
+            "ROMarr could not load the plugin catalogue. Plugin installs and updates may not work.",
+            "Check that the Hub is installed on the Plugins page, then try again.",
             detail=str(catalogue["error"])))
     for item in catalogue.get("items", []):
         if not item.get("installed"):
@@ -472,9 +511,8 @@ def _check_plugins(service, _probes) -> list[dict]:
             slug = str(item.get("slug") or item.get("name"))
             out.append(finding(
                 f"plugin:{slug}", "plugins", "warning", f"The plugin \"{slug}\" is broken",
-                "This plugin is installed but reports an error, so whatever it adds "
-                "(search sources, downloaders, metadata) is unavailable.",
-                "Open Plugins, update or reinstall it; remove it if it keeps failing.",
+                "The installed plugin reported an error. Features that depend on it may not work.",
+                "Open Plugins and update or reinstall the affected plugin. Remove it if you no longer use it.",
                 detail=str(broken)))
     return out
 
@@ -496,19 +534,19 @@ def _check_jobs(service, _probes) -> list[dict]:
     if thread is not None and not thread.is_alive():
         out.append(finding(
             "jobs:scheduler-dead", "jobs", "error", "Background tasks have stopped",
-            "The scheduler thread that runs searches, imports and updates has "
-            "exited, so nothing scheduled will happen until ROMarr restarts.",
-            "Restart ROMarr. If it happens again, download the support bundle."))
+            "The scheduler stopped. Automatic searches, imports and other scheduled tasks will not run.",
+            "Restart ROMarr. If this happens again, download the support bundle, review it, and share it in the ROMarr Discord."))
     now = datetime.now(timezone.utc)
     for job in scheduler.status():
         name = job["name"]
-        retry = [action(f"retry-task:{name}", "Run it now")]
+        retry = ([action(f"retry-task:{name}", "Run it now")]
+                 if name not in fixes.HEALTH_TASK_DENIED else [])
         if job.get("last_error"):
             out.append(finding(
                 f"job-failed:{name}", "jobs", "warning", f"\"{job['label']}\" failed last time",
-                "A scheduled task raised an error on its most recent run, so the "
-                "work it does (see its name) is not being done.",
-                "Run it again; if it fails again the message below says why.",
+                "The task did not complete on its last run.",
+                "Run the task again. If it fails, check Technical Details for the error." if retry else
+                "Review the failure and use the Tasks page to run this update deliberately.",
                 fixes_=retry, detail=job["last_error"]))
             continue
         seconds = job.get("interval_seconds") or 0
@@ -519,10 +557,8 @@ def _check_jobs(service, _probes) -> list[dict]:
                 out.append(finding(
                     f"job-stalled:{name}", "jobs", "warning",
                     f"\"{job['label']}\" has not run on schedule",
-                    f"It should run every {max(1, seconds // 60)} minutes but last "
-                    f"ran {int(lateness // 3600)} hours ago. Another long task may "
-                    "be holding the scheduler.",
-                    "Run it now; if it never recovers, restart ROMarr.", fixes_=retry))
+                    f"This task should run every {max(1, seconds // 60)} minutes. It last ran {int(lateness // 3600)} hours ago.",
+                    "Run the task again. If it still does not run on schedule, restart ROMarr.", fixes_=retry))
     return out
 
 
@@ -541,19 +577,15 @@ def _check_queue(service, probes) -> list[dict]:
     if stalled:
         out.append(finding(
             "queue:stalled", "queue", "warning", f"{len(stalled)} download(s) have stalled",
-            f"{len(stalled)} grab(s) have made no progress for more than "
-            f"{_stall_minutes(service)} minutes and their download client does not "
-            "report them as transferring or finished. The source is probably gone "
-            "(no seeders, dead link).",
-            "Run the dead-download sweep: it retires them and grabs the next best release.",
+            f"These downloads have made no progress for more than {_stall_minutes(service)} minutes and are not transferring or complete.",
+            "Retire the stalled downloads and let ROMarr look for another release.",
             fixes_=[action("retry-task:FailedDownloads", "Retire dead downloads and re-grab")],
             detail=", ".join(stalled[:3])))
     if failed >= 5:
         out.append(finding(
             "queue:failures", "queue", "info", f"{failed} downloads failed",
-            "Several downloads failed. One bad release is normal; many at once "
-            "usually means a download client or indexer problem.",
-            "Check the download clients above, then look at the History page."))
+            "Several downloads failed. There may be a problem with the download client, indexer, or releases.",
+            "Check the download clients and review the failed downloads in History."))
     return out
 
 
@@ -602,7 +634,7 @@ def _watched_paths(service) -> dict[str, Path]:
         except Exception:  # noqa: BLE001
             continue
     for n, row in enumerate(service.store.list_items("download_clients"), 1):
-        if row.get("save_path"):
+        if row.get("enable", True) and row.get("save_path"):
             paths[f"download folder {n}"] = Path(row["save_path"])
     extra = service.store.settings.get("decompress_path")
     if extra:
@@ -630,10 +662,8 @@ def _disk_findings(service) -> list[dict]:
                     out.append(finding(
                         f"disk:{slug}", "disk", "error" if bad else "warning",
                         f"Low disk space for {label}",
-                        f"Only {free / GIB:.1f} GB of {total / GIB:.0f} GB is free "
-                        f"where {label} lives. When it runs out, downloads and "
-                        "imports fail partway and can leave half-written files.",
-                        "Free some space or move the folder to a larger drive."))
+                        f"Only {free / GIB:.1f} GB of {total / GIB:.0f} GB is free on the drive used by {label}. Downloads or imports may fail if it fills up.",
+                        "Free up space or move the folder to a drive with more space."))
     return out
 
 
@@ -652,17 +682,27 @@ def _storage_findings(service) -> list[dict]:
             out.append(finding(
                 f"permission:read:{slug}", "permissions", "error",
                 f"ROMarr cannot list files in {label}",
-                f"The operating system refused to enumerate {label}. ROMarr needs to list files when scanning folders.",
-                "Give the ROMarr account read and traverse access to the directory and its parents.",
+                f"ROMarr does not have permission to list files in {label}.",
+                "Give the ROMarr account permission to read and access this folder and its parent folders.",
                 detail=str(path)))
         elif read_error is not None and not isinstance(read_error, FileNotFoundError) and error is None:
             out.append(finding(
                 f"storage:read-check:{slug}", "disk", "warning",
                 f"ROMarr could not verify directory reads in {label}",
-                "The directory could not be opened for listing.",
-                "Check that the path is a folder and that its mount is available.",
+                "ROMarr could not open the folder to check its contents.",
+                "Check that the folder exists and that the drive or share is mounted.",
                 detail=str(path)))
-        if error is None or isinstance(error, FileNotFoundError):
+        if isinstance(read_error, FileNotFoundError) or isinstance(error, FileNotFoundError):
+            # Library status already reports missing configured library paths.
+            if not label.startswith("library "):
+                out.append(finding(
+                    f"storage:missing:{slug}", "config", "error",
+                    f"{label.capitalize()} does not exist",
+                    "ROMarr could not access the configured folder.",
+                    "Check the path and mount, then create the folder if appropriate.",
+                    detail=str(path)))
+            continue
+        if error is None:
             continue
         detail = str(path)
         if error.strerror:
@@ -671,15 +711,15 @@ def _storage_findings(service) -> list[dict]:
             out.append(finding(
                 f"permission:{slug}", "permissions", "error",
                 f"ROMarr cannot write to {label}",
-                f"The operating system refused to create, write, or remove a test file in {label}.",
-                "Give the ROMarr account write access and check that the volume or share is mounted read/write.",
+                f"ROMarr could not create, write, or remove a test file in {label}.",
+                "Check that the ROMarr account has write access and that the drive or share is mounted read/write.",
                 detail=detail))
         else:
             out.append(finding(
                 f"storage:write-check:{slug}", "disk", "warning",
                 f"ROMarr could not verify writes to {label}",
-                f"The test file operation in {label} failed.",
-                "Check that the path is a folder, inspect the available space and verify the mount is healthy.",
+                f"ROMarr could not complete a test write in {label}.",
+                "Check the folder, available disk space, and the drive or share connection.",
                 detail=detail))
     return out
 
@@ -706,21 +746,39 @@ def _check_config(service, _probes) -> list[dict]:
                 out.append(finding(
                     f"config:url:{key}:{ident}", "config", "error",
                     f"A {label} has an address that is not a web address",
-                    f"The address \"{scrub_text(url)}\" does not start with http:// or "
-                    "https://, so ROMarr cannot connect to it.",
-                    f"Correct the address under Settings → {label.title()}s."))
+                    f"The address {scrub_text(url)} must start with http:// or https:// and include a host.",
+                    f"Correct the address under Settings → { {'download_clients': 'Download Clients', 'indexers': 'Indexers', 'libraries': 'Libraries'}[key]}."))
         dup = {i for i in ids if i and ids.count(i) > 1}
         for ident in sorted(dup):
             out.append(finding(
                 f"config:duplicate:{key}:{ident}", "config", "warning",
                 f"Two {label}s share the same id",
-                "Settings that share an id overwrite each other when saved.",
-                f"Delete one of the {label}s and add it again."))
+                "Two entries share an ID, so saving one can overwrite the other.",
+                f"Review both {label} entries. Remove the duplicate and add it again if needed."))
+    # Only check enabled scanners. Never upload, hash or scan a real file as a
+    # side effect of fetching the health report.
+    from . import scanners
+    settings = service.store.settings
+    env = getattr(service, "_env", {})
+    scanner_problems = (
+        ("defender", "Microsoft Defender", settings.get("scanner_defender_enabled")
+         and not scanners.defender_path(), "Microsoft Defender is unavailable on this host."),
+        ("mwm", "MWM", settings.get("scanner_mwm_enabled")
+         and scanners.mwm_configuration_problem(settings, env), "Review the MWM URL and token."),
+        ("virustotal", "VirusTotal", settings.get("scanner_vt_enabled")
+         and not env.get("ROMARR_VIRUSTOTAL_API_KEY"), "Configure the VirusTotal API key."),
+    )
+    for key, label, problem, remedy in scanner_problems:
+        if problem:
+            out.append(finding(
+                f"scanner:{key}", "config", "warning", f"{label} configuration is incomplete",
+                "Downloads wait for a verdict from every enabled malware scanner.",
+                remedy))
     if _stall_minutes(service) < 0:
         out.append(finding(
             "config:stall-timeout", "config", "warning", "The stalled-download timeout is negative",
-            "A negative timeout is treated as off, so dead downloads are never retired.",
-            "Set it to a positive number of minutes under Settings → Media Management."))
+            "A negative timeout disables automatic cleanup of stalled downloads.",
+            "Set the timeout to a positive number of minutes under Settings → Media Management."))
     return out
 
 
@@ -733,8 +791,8 @@ def _check_update_path(service, _probes) -> list[dict]:
     if env.kind == "none":
         out.append(finding(
             "update:unknown-install", "update", "info", "ROMarr cannot tell how it was installed",
-            f"{env.detail}. The Update page can show new versions but cannot apply them.",
-            "Update the way you installed it (package, image or app store)."))
+            f"{env.detail}. ROMarr can check for new versions, but cannot install them from the Update page.",
+            "Update ROMarr using the method you originally installed it with."))
         return out
     if env.kind != "git":
         return out
@@ -742,28 +800,22 @@ def _check_update_path(service, _probes) -> list[dict]:
     if missing:
         out.append(finding(
             "update:tools", "update", "warning", "In-app updates are not possible here",
-            f"The update worker needs {', '.join(missing)}, which is not installed, "
-            "so ROMarr can check for versions but not install them.",
-            "Install the missing tools, or update by pulling the repository yourself."))
+            f"The following tools are missing: {', '.join(missing)}. ROMarr cannot install updates from the Update page.",
+            "Install the missing tools or update ROMarr manually."))
     lock = fixes.update_lock_dir(service, env)
     state = fixes.inspect_update_lock(lock)
     kind = state["state"]
     if kind == "stale":
         out.append(finding(
             "update:stale-lock", "update", "error", "A stuck update lock is blocking updates",
-            "A previous update started but never handed off to its worker, so it "
-            "left an empty lock behind. Every later update is refused while it exists. "
-            "It is provably stale: nothing is running and nothing is in it.",
-            "Clear it. This is safe.",
+            "A previous update left an empty lock behind. No update is running, but new updates are blocked.",
+            "Clear the stale lock to allow updates again.",
             fixes_=[action("clear-update-lock", "Clear the stale lock")]))
     elif kind == "recovery":
         out.append(finding(
             "update:needs-recovery", "update", "error", "A failed update needs a look",
-            "An update worker claimed the lock and then stopped without finishing. "
-            "The updater keeps the lock on purpose after a failure so the checkout "
-            "can be inspected first. ROMarr will not update again until it is released.",
-            "Read the update log (Update page). If the checkout is healthy, back up "
-            "your settings and release the lock.",
+            "The previous update did not finish. ROMarr is blocking further updates until the installation is checked.",
+            "Review the log on the Update page. If the installation is healthy, back up your settings before releasing the lock.",
             fixes_=[action("create-backup", "Back up settings"),
                     action("release-update-lock", "Release the lock",
                            destructive=True,
@@ -773,10 +825,8 @@ def _check_update_path(service, _probes) -> list[dict]:
     if kind == "unknown":
         out.append(finding(
             "update:lock-unknown", "update", "warning", "ROMarr cannot tell whether an update is running",
-            "An update lock exists and ROMarr could not ask the service manager "
-            "whether its worker is alive. Nothing was changed. It will not offer "
-            "to release the lock until it can be sure the worker is gone.",
-            "Check `systemctl list-units 'romarr-selfupdate-*'`, then reload this page."))
+            "ROMarr found an update lock but could not confirm whether its update service is still running. The lock has not been changed.",
+            "Check the update service on the host, then run the health check again."))
     try:
         text = update_safety.read_log(env, 40)
     except Exception:  # noqa: BLE001
@@ -784,9 +834,8 @@ def _check_update_path(service, _probes) -> list[dict]:
     if "RECOVERY REQUIRED" in text and kind != "recovery":
         out.append(finding(
             "update:last-failed", "update", "warning", "The last update did not finish cleanly",
-            "The update log says recovery was required. The running code may be "
-            "the old version or a partly rolled-back one.",
-            "Open the Update page and read the log before updating again."))
+            "The last update log reports that recovery was required. ROMarr may still be running the old version or a partially restored version.",
+            "Review the log on the Update page before trying another update."))
     return out
 
 
@@ -833,7 +882,9 @@ def _listing(path: Path, limit: int) -> list[os.DirEntry]:
 def orphan_folders(service, *, now: float | None = None) -> dict:
     """Folders in the libraries that nothing in ROMarr owns.
 
-    Two kinds, both read-only and bounded to two directory levels:
+    Two kinds, bounded to two directory levels. The existing #547 cleanup
+    removes completed staging directories containing only filesystem release
+    placeholders; no unfinished or published game files are removed:
 
     * `unmapped`: a top-level folder of a library that names no platform,
       neither by slug, RomM folder name, platform name or alias, nor by a
@@ -878,6 +929,8 @@ def orphan_folders(service, *, now: float | None = None) -> dict:
                         if str(Path(child.path)) in live:
                             continue  # a repack unpack still owns it
                         try:
+                            if not child.is_dir(follow_symlinks=False):
+                                continue
                             age = now - child.stat(follow_symlinks=False).st_mtime
                         except OSError:
                             continue
@@ -889,11 +942,13 @@ def orphan_folders(service, *, now: float | None = None) -> dict:
                         # bytes were published, so remove it quietly rather
                         # than report an interrupted import.
                         from .library import only_releasing_files, remove_staging
-                        if (only_releasing_files(Path(child.path))
-                                and remove_staging(Path(child.path), attempts=1)):
+                        releasing = only_releasing_files(Path(child.path))
+                        if callable(owned) and str(Path(child.path)) in owned():
+                            continue
+                        if releasing and remove_staging(Path(child.path), attempts=1):
                             continue
                         staging.append({"path": str(Path(child.path)),
-                                        "hours": int(age // 3600)})
+                                        "hours": int(age // 3600), "released": releasing})
                 continue
             unmapped.append({"path": str(Path(entry.path)), "name": name})
     unmapped.sort(key=lambda r: r["path"].lower())
@@ -905,7 +960,15 @@ def _check_orphans(service, _probes) -> list[dict]:
     """Report unmapped library folders and abandoned import staging folders."""
     found = orphan_folders(service)
     out = []
-    unmapped, staging = found["unmapped"], found["staging"]
+    unmapped = found["unmapped"]
+    staging = [row for row in found["staging"] if not row.get("released")]
+    released = [row for row in found["staging"] if row.get("released")]
+    if released:
+        out.append(finding(
+            "orphans:released-staging", "disk", "info", "Completed import cleanup is pending",
+            "The remaining files are filesystem release placeholders, not unpublished games.",
+            "Allow the filesystem to release them; do not delete published library files.",
+            detail="\n".join(row["path"] for row in released[:ORPHAN_LIST_LIMIT])))
     if unmapped:
         shown = unmapped[:ORPHAN_LIST_LIMIT]
         more = len(unmapped) - len(shown)
@@ -914,10 +977,8 @@ def _check_orphans(service, _probes) -> list[dict]:
             "orphans:unmapped", "libraries", "warning",
             f"{len(unmapped)} library folder{'s' if len(unmapped) != 1 else ''} "
             "match no platform",
-            "These top-level folders do not name a platform ROMarr knows, so the games "
-            "in them are never scanned, verified or upgraded, and RomM may not show them.",
-            "Rename each folder to its platform (for example `snes`), or map it under "
-            "Platform folder overrides under Settings → Media Management.",
+            "These folders do not match a platform ROMarr recognizes. Games in them may not appear in scans, upgrades, or RomM.",
+            "Rename the folders to match their platforms, or map them under Platform Folder Overrides in Settings → Media Management.",
             detail=detail))
     if staging:
         shown = staging[:ORPHAN_LIST_LIMIT]
@@ -928,11 +989,8 @@ def _check_orphans(service, _probes) -> list[dict]:
             "orphans:staging", "disk", "warning",
             f"{len(staging)} interrupted import{'s' if len(staging) != 1 else ''} "
             "left files behind",
-            "An import stages files in a hidden `.romarr-import-` folder and removes it "
-            "when it finishes. These were left by an import that was stopped partway, "
-            "so they hold space and were never added to the library.",
-            "Delete the listed folders once no import is running. Nothing in them was "
-            "published to the library.",
+            "An interrupted import left temporary files behind. These files take up space and were not added to the library.",
+            "Once you confirm no import is running, delete only the temporary folders listed in Technical Details.",
             detail=detail))
     return out
 
@@ -955,7 +1013,7 @@ def _check_romm_version(_service, probes) -> list[dict]:
     RomM ships alpha, beta and stable builds often; the romm-compat workflow
     tests each one and records the results in romarr/romm_compat.json.
     """
-    out = []
+    out = _probe_problem(probes, "romm_versions", "RomM versions")
     for row in _value(probes, "romm_versions") or []:
         seen = romm_compat.assess(row.get("version") or "")
         version, name, ident = seen["version"], row["name"], row["id"]
@@ -964,29 +1022,23 @@ def _check_romm_version(_service, probes) -> list[dict]:
             out.append(finding(
                 f"romm-version:{ident}", "services", "warning",
                 f"{name} runs RomM {version}, older than ROMarr supports",
-                f"ROMarr is tested with RomM {seen['minimum']} and newer. Older RomM "
-                "refuses the library scans ROMarr requests after an import, so new "
-                "games can sit unseen until RomM's own schedule finds them.",
+                f"ROMarr requires RomM {seen['minimum']} or newer. This older version may not pick up newly imported games until its next scheduled scan.",
                 f"Update RomM to {seen['tested_stable'] or seen['minimum']} or newer.",
                 detail=version))
         elif status == "broken":
             out.append(finding(
                 f"romm-version:{ident}", "services", "warning",
                 f"RomM {version} is known to break part of ROMarr",
-                f"ROMarr's RomM checks failed against {version}, so some features "
-                f"that use {name} may not work until ROMarr catches up.",
-                f"Stay on RomM {seen['tested_stable']} if you can, or update ROMarr "
-                "once a release says it supports this RomM version.",
+                f"ROMarr’s compatibility checks failed with RomM {version}. Some features that use {name} may not work.",
+                f"Use RomM {seen['tested_stable']} if available, or update ROMarr when it supports this version.",
                 detail=version))
         elif status in ("newer", "prerelease"):
             kind = "a pre-release" if status == "prerelease" else "a newer release"
             out.append(finding(
                 f"romm-version:{ident}", "services", "info",
                 f"{name} runs RomM {version}, not yet tested with ROMarr",
-                f"RomM {version} is {kind} than ROMarr was last proved against "
-                f"(RomM {seen['tested_stable'] or 'unknown'}). It will most likely work.",
-                "Nothing to do unless something RomM-related misbehaves; if it does, "
-                f"RomM {seen['tested_stable']} is the last version ROMarr was tested with.",
+                f"RomM {version} is {kind} ROMarr has not tested yet. The last tested stable version is {seen['tested_stable'] or 'unknown'}.",
+                "No action is needed unless you run into a RomM-related issue.",
                 detail=version))
     return out
 
@@ -1002,6 +1054,67 @@ CHECKS = (
 )
 
 
+def _annotate_affected_instances(service, findings: list[dict]) -> None:
+    """Identify ambiguous configured instances by name and settings position.
+
+    Never derive labels from opaque IDs or URLs. The original finding ID and
+    repair target remain authoritative. Config errors always show the entry;
+    other findings show a label only if the instance could be ambiguous.
+    """
+    labels = {"download_clients": "Download Client", "indexers": "Indexer",
+              "libraries": "Library", "metadata_providers": "Metadata Provider"}
+    cache = {}
+
+    def configured(key):
+        if key not in cache:
+            try:
+                cache[key] = [c for c in service.store.list_items(key) if isinstance(c, dict)]
+            except Exception:  # noqa: BLE001 - optional context must not break the report
+                cache[key] = []
+        return cache[key]
+
+    def name(cfg):
+        return str(cfg.get("name") or cfg.get("type") or "").strip()
+
+    for finding_ in findings:
+        fid = str(finding_.get("id") or "")
+        parts = fid.split(":", 3)
+        key = ident = ""
+        force = False
+        if len(parts) == 4 and parts[0] == "config" and parts[1] in ("url", "duplicate"):
+            key, ident = parts[2], parts[3]
+            force = True
+        elif len(parts) >= 3 and parts[0] in ("credentials", "unreachable", "version", "path-missing"):
+            key = {"client": "download_clients", "indexer": "indexers",
+                   "library": "libraries", "metadata": "metadata_providers"}.get(parts[1], "")
+            ident = fid.split(":", 2)[2]
+        elif fid.startswith("romm-version:"):
+            key, ident = "libraries", fid.split(":", 1)[1]
+            force = len(configured(key)) > 1
+        elif fid.startswith("config:metadata:"):
+            key, ident = "metadata_providers", fid.split(":", 2)[2]
+            force = True
+        if key not in labels or not ident:
+            continue
+        entries = configured(key)
+        matched = [(i, c) for i, c in enumerate(entries, 1)
+                   if str(c.get("id") or c.get("name") or "") == ident]
+        if not matched:
+            continue
+        ambiguous = len(matched) > 1 or any(
+            sum(name(c).casefold() == name(match).casefold() for c in entries) > 1
+            for _, match in matched)
+        if not force and not ambiguous:
+            continue
+        descriptions = []
+        for i, cfg in matched:
+            text = f"{labels[key]} {i}"
+            if name(cfg):
+                text += f": {name(cfg)}"
+            descriptions.append(text)
+        finding_["affected"] = scrub_text("; ".join(descriptions))
+
+
 def build_report(service, *, deadline: float = PROBE_DEADLINE_SECONDS) -> dict:
     """Run every check and return the report."""
     started = time.monotonic()
@@ -1009,14 +1122,19 @@ def build_report(service, *, deadline: float = PROBE_DEADLINE_SECONDS) -> dict:
     found: list[dict] = []
     for name, check in CHECKS:
         try:
-            found.extend(check(service, probes))
+            if name in probes and name in {"metadata", "tools", "plugins", "jobs", "config", "update", "orphans"}:
+                found.extend(_probe_problem(probes, name, name.capitalize()))
+                found.extend(_value(probes, name) or [])
+            else:
+                found.extend(check(service, probes))
         except Exception as exc:  # noqa: BLE001 - one broken check must not hide the rest
             log.warning("health check %s failed: %s", name, exc.__class__.__name__)
             found.append(finding(
                 f"check-failed:{name}", "config", "warning", f"The {name} check could not run",
-                "ROMarr's own check for this area crashed, so it cannot say whether "
-                "everything is fine there.",
-                "Download the support bundle and report it.", detail=exc.__class__.__name__))
+                "ROMarr could not complete this health check, so the result for this area is unknown.",
+                "Check again. If it keeps failing, download the support bundle, review it, and share it in the ROMarr Discord.", detail=exc.__class__.__name__))
+    found.extend(_probe_problem(probes, "backup", "Settings backup"))
+    _annotate_affected_instances(service, found)
     found.sort(key=lambda f: (_RANK[f["severity"]], f["category"], f["id"]))
     counts = {s: sum(1 for f in found if f["severity"] == s) for s in SEVERITIES}
     status = "error" if counts["error"] else "warning" if counts["warning"] else "ok"
@@ -1031,7 +1149,7 @@ def build_report(service, *, deadline: float = PROBE_DEADLINE_SECONDS) -> dict:
         "took_seconds": round(time.monotonic() - started, 2),
         "version": VERSION,
         "python": sys.version.split()[0],
-        "backup": _backup_state(service),
+        "backup": _value(probes, "backup") or {"exists": None, "age_seconds": None, "fresh": False},
     }
 
 

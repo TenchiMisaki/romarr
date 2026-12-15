@@ -567,5 +567,15 @@
   "BIOS and firmware": "BIOS és firmware",
   "Plays or opens in the browser": "Böngészőben játszik vagy nyit meg",
   "Counts what a source holds": "Megszámolja, mi van egy forrásban",
-  "Send to devices": "Küldés eszközökre"
+  "Send to devices": "Küldés eszközökre",
+  "Support bundle": "Támogatási csomag",
+  "Scan Revision Upgrades": "Revíziófrissítések keresése",
+  "Nothing needs attention.": "Semmi sem igényel figyelmet.",
+  "Could not read the health report.": "Az állapotjelentés nem olvasható.",
+  "What to do:": "Teendő:",
+  "Revision scan failed.": "A revíziókeresés sikertelen.",
+  "No games were available to scan.": "Nem volt elérhető vizsgálható játék.",
+  "Showing {shown} of {total} candidates.": "{shown} / {total} jelölt megjelenítése.",
+  "No non-retail releases found in the scanned games.": "A vizsgált játékokban nem található nem kereskedelmi kiadás.",
+  "Just now": "Épp most"
 }

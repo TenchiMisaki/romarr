@@ -1,0 +1,301 @@
+/* Run the real Health renderer against a minimal DOM and controlled API. */
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const vm = require('node:vm');
+const source = fs.readFileSync(process.argv[2], 'utf8');
+const start = source.indexOf('RENDER.health=async()=>{');
+const end = source.indexOf('RENDER.tasks=async()=>{', start);
+assert(start >= 0 && end > start);
+const advancedStart = source.indexOf('const advancedToggleMarkup=');
+const advancedEnd = source.indexOf('const displayStableVersion=', advancedStart);
+const renderer = source.slice(advancedStart, advancedEnd) + source.slice(start, end);
+const base = {status:'ok',summary:'Everything ROMarr can check looks healthy.',
+  checks_run:14,took_seconds:0.4,generated_at:'2026-12-14T21:30:00Z',findings:[],backup:{exists:false}};
+const finding = (over={})=>({id:'x',severity:'error',title:'T',explanation:'E',fix:'F',detail:'',fixes:[],...over});
+const action = (id,destructive=false)=>({id,label:id,destructive,confirm:'Sure?'});
+const deferred=()=>{let resolve;const promise=new Promise(r=>resolve=r);return {promise,resolve};};
+function fixture({reports=[base],doctor,revision,repair,confirm=true,translate={}}={}) {
+  const nodes=new Map(),buttons=new Map(),calls=[];
+  const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+  function node(id) {
+    const n={id,disabled:false,_html:'',_text:'',onclick:null};
+    Object.defineProperty(n,'textContent',{get(){return n._text;},set(v){n._text=String(v);n._html=esc(v);}});
+    Object.defineProperty(n,'innerHTML',{get(){return n._html;},set(v){
+      n._html=String(v);n._text=n._html.replace(/<[^>]*>/g,'');
+      if(id==='page'){
+        nodes.clear();nodes.set(id,n);buttons.clear();
+        for(const match of n._html.matchAll(/id="([^"]+)"/g))nodes.set('#'+match[1],node('#'+match[1]));
+        parseButtons(n._html,'header');
+      }else if(id==='#health-findings'){
+        for(const key of buttons.keys())if(key.startsWith('findings:'))buttons.delete(key);
+        parseButtons(n._html,'findings');
+      }else if(id==='#health-summary'){
+        nodes.delete('#health-backup-age');
+        const age=n._html.match(/id="health-backup-age">([^<]*)</);
+        if(age){const a=node('#health-backup-age');a.textContent=age[1];nodes.set(a.id,a);}
+      }
+    }});
+    return n;
+  }
+  function parseButtons(html,group){
+    for(const match of html.matchAll(/<button[^>]*data-fix="([^"]+)"([^>]*)>/g)){
+      const b=node(match[1]),result=node('result');
+      b.dataset={fix:match[1],destructive:match[2].match(/data-destructive="([^"]+)"/)?.[1],
+        confirm:match[2].match(/data-confirm="([^"]+)"/)?.[1]};
+      b.parentElement={querySelector:()=>result};b.result=result;
+      buttons.set(group+':'+match[1],b);
+    }
+  }
+  const page=node('page');nodes.set('#page',page);
+  let reportIndex=0;
+  const j=async(url,options,requireSuccess)=>{
+    calls.push({url,body:options?.body?JSON.parse(options.body):null,requireSuccess});
+    let value;
+    if(url.endsWith('/health/report'))value=reports[Math.min(reportIndex++,reports.length-1)];
+    else if(url.endsWith('/doctor/scan'))value=doctor;
+    else if(url.endsWith('/upgrades/revisions'))value=revision;
+    else if(url.endsWith('/health/fix'))value=repair;
+    if(value instanceof Error)throw value;
+    return value;
+  };
+  const fetch=async(url,options)=>{
+    const body=await j(url,options,true);
+    const status=body?.httpStatus||(body?.ok===false&&url.endsWith('/health/fix')?409:200);
+    return {ok:status>=200&&status<300,status,json:async()=>body};
+  };
+  let mode='simple';
+  const ctx={ROMTHEME:{uiMode:()=>mode,setUiMode:value=>{mode=value;}},RENDER:{},activePage:'health',pageVersion:1,$:sel=>nodes.get(sel)||null,
+    document:{querySelectorAll:()=>[...buttons.values()]},window:{confirm:()=>confirm},
+    j,fetch,esc,setTimeout,fmtDateTime:s=>s,t:k=>translate[k]||k,fmt:n=>Number(n||0).toLocaleString('en-US'),fmtBytes:n=>n+' B'};
+  vm.createContext(ctx);vm.runInContext(renderer,ctx);
+  return {ctx,calls,buttons,nodes,page,render:()=>ctx.RENDER.health(),
+    get:id=>nodes.get('#'+id),click:id=>nodes.get('#'+id).onclick()};
+}
+async function main(){
+  let passed=0;
+  async function test(name,fn){if(process.argv[3]&&process.argv[3]!==name)return;await fn();console.log('PASS '+name);passed++;}
+  await test('shared Advanced control',async()=>{
+    const f=fixture();await f.render();
+    assert.match(f.page.innerHTML,/class="update-head"/);
+    assert.match(f.page.innerHTML,/class="health-scan-head"><h3>Backup and Support<\/h3><button[^>]*data-feedback-target="health-backup-result"/);
+    assert.match(f.page.innerHTML,/id="health-backup-result" role="status"/);
+    assert.match(f.page.innerHTML,/id="health-recheck"/);
+    assert.match(f.page.innerHTML,/class="health-scan-head"><h3>Library Doctor<\/h3><button[^>]+id="run-library-doctor"[^>]+aria-label="Scan Library Doctor">Scan<\/button>/);
+    assert.match(f.page.innerHTML,/class="health-scan-head"><h3>Revision Upgrades<\/h3><button[^>]+id="run-rev-upgrades"[^>]+aria-label="Scan Revision Upgrades">Scan<\/button>/);
+    assert.match(f.page.innerHTML,/aria-controls="health-advanced-card"/);
+    assert.match(f.page.innerHTML,/id="health-advanced-card"[^>]* hidden/);
+    f.click('health-advanced-toggle');assert.equal(f.ctx.ROMTHEME.uiMode(),'advanced');
+    f.click('health-advanced-toggle');assert.equal(f.ctx.ROMTHEME.uiMode(),'simple');
+  });
+  await test('minimum health check display and timestamps',async()=>{
+    const f=fixture();const started=Date.now(),pending=f.render();
+    assert.equal(f.get('health-recheck').hidden,true);
+    await pending;assert(Date.now()-started>=950);
+    assert.equal(f.get('health-recheck').hidden,false);
+    assert(f.get('health-summary').innerHTML.includes('Last checked: 2026-12-14T21:30:00Z'));
+  });
+  await test('report severity and escaping',async()=>{
+    for(const [status,dot] of [['ok','current'],['warning','warning'],['error','failed']]){
+      const f=fixture({reports:[{...base,status,findings:[finding({title:'<img src=x>',detail:'<script>bad()</script>',
+        fixes:[action('release-update-lock',true)]})]}]});
+      await f.render();
+      assert(f.get('health-summary').innerHTML.includes('data-state="'+dot+'"'));
+      assert(f.get('health-summary').innerHTML.includes('aria-hidden="true">'+(status==='ok'?'✓':'⚠')+'</span>'));
+      assert(f.get('health-findings').innerHTML.includes('&lt;img src=x&gt;'));
+      assert(!f.get('health-findings').innerHTML.includes('<script>'));
+      assert(f.get('health-findings').innerHTML.includes('data-destructive="1"'));
+      assert(f.page.innerHTML.includes('id="health-support-download"'));
+      assert(f.get('health-findings').innerHTML.includes('Technical Details'));
+    }
+  });
+  await test('healthy report and failed report recovery retain tools',async()=>{
+    const f=fixture({reports:[new Error('offline'),base]});await f.render();
+    assert(f.get('health-summary').innerHTML.includes('Health Check Failed'));
+    assert(f.get('health-summary').innerHTML.includes('aria-hidden="true">⚠</span>'));
+    assert.equal(f.get('health-backup-row-age').textContent,'Unknown');
+    assert(f.get('run-library-doctor')&&f.get('run-rev-upgrades'));
+    await f.click('health-recheck');assert(f.get('health-findings').innerHTML.includes('Nothing needs attention'));
+    assert.equal(f.get('health-backup-row-age').textContent,'None yet');
+  });
+  await test('backup updates header and blocks duplicate clicks',async()=>{
+    const d=deferred();
+    const f=fixture({reports:[{...base,findings:[finding({fixes:[action('create-backup')]})]}],repair:d.promise});
+    await f.render();const top=f.buttons.get('header:create-backup'),other=f.buttons.get('findings:create-backup');
+    const pending=top.onclick();assert(top.disabled&&other.disabled);
+    await other.onclick();d.resolve({ok:true,message:'Settings backup created.',backup:'backup.json'});await pending;
+    assert.equal(f.get('health-backup-age').textContent,'Just now');
+    assert.equal(f.get('health-backup-row-age').textContent,'Just now');
+    assert(top.result.textContent.includes('Backup Saved'));
+    assert.equal(f.calls.filter(c=>c.url.endsWith('/health/fix')).length,1);
+    assert.deepEqual(f.calls.at(-1).body,{id:'create-backup',confirm:false});
+    assert(!top.disabled&&!other.disabled);
+  });
+  await test('failed repair retains server refusal and backup age',async()=>{
+    const f=fixture({repair:{ok:false,message:'No persisted state.'}});await f.render();
+    const b=f.buttons.get('header:create-backup');await b.onclick();
+    assert(b.result.textContent.includes('Backup Failed'));assert(b.result.textContent.includes('No persisted state.'));assert.equal(f.get('health-backup-age').textContent,'None yet');
+    assert.equal(f.get('health-backup-row-age').textContent,'None yet');
+  });
+  await test('canceled destructive action sends no request',async()=>{
+    const f=fixture({reports:[{...base,findings:[finding({fixes:[action('release-update-lock',true)]})]}],confirm:false});
+    await f.render();await f.buttons.get('findings:release-update-lock').onclick();
+    assert.equal(f.calls.length,1);
+  });
+  await test('confirmed repair refreshes only report while scan is running',async()=>{
+    const d=deferred(),f=fixture({reports:[{...base,findings:[finding({fixes:[action('release-update-lock',true)]})]},base],
+      repair:{ok:true,message:'Lock released.'},doctor:d.promise});
+    await f.render();const scan=f.get('doctor-out');const pending=f.click('run-library-doctor');
+    await f.buttons.get('findings:release-update-lock').onclick();
+    assert.equal(f.calls.find(c=>c.url.endsWith('/health/fix')).body.confirm,true);
+    assert.equal(f.get('doctor-out'),scan);
+    assert(f.get('health-action-result').textContent.includes('Lock released.'));
+    d.resolve({ok:true,total_files:2,health_score:100,summary:{}});await pending;
+    assert(scan.innerHTML.includes('100/100'));await f.click('health-recheck');assert(scan.innerHTML.includes('100/100'));
+  });
+  await test('revision failure, malformed response, empty and healthy scans distinguished',async()=>{
+    for(const [revision,expected] of [[new Error('offline'),'Revision Scan Failed'],
+      [{error:'unavailable'},'Revision Scan Failed'],[{scanned:0,upgradeable_count:0,opportunities:[]},'No games were available to scan.'],
+      [{scanned:3,upgradeable_count:0,opportunities:[]},'No non-retail releases found']]){
+      const f=fixture({revision});await f.render();await f.click('run-rev-upgrades');
+      assert(f.get('upgrades-out').innerHTML.includes(expected));
+      assert(f.calls.at(-1).requireSuccess===true);
+    }
+    const partial=fixture({revision:{scanned:0,upgradeable_count:0,opportunities:[],partial:true,stale:true,unclassified_count:2}});
+    await partial.render();await partial.click('run-rev-upgrades');
+    assert(partial.get('upgrades-out').innerHTML.includes('Some library data is missing.'));
+    assert(partial.get('upgrades-out').innerHTML.includes('Library data is out of date.'));
+    assert(partial.get('upgrades-out').innerHTML.includes('2 games have no filename'));
+    {
+    }
+  });
+  await test('revision display cap and localized count',async()=>{
+    const opportunities=Array.from({length:26},(_,i)=>({title:'Game '+i,platform:'X',current_tier:'beta'}));
+    const f=fixture({revision:{scanned:50,upgradeable_count:26,opportunities},
+      translate:{'Showing {shown} of {total} candidates.':'{total} insgesamt, {shown} angezeigt.'}});
+    await f.render();await f.click('run-rev-upgrades');
+    assert(f.get('upgrades-out').innerHTML.includes('26 insgesamt, 25 angezeigt.'));
+    assert.equal((f.get('upgrades-out').innerHTML.match(/<li>/g)||[]).length,25);
+    const markup=f.get('upgrades-out').innerHTML;
+    assert(markup.includes('<b>50</b><span>Games Checked</span>'));
+    assert(markup.includes('<b style="color:var(--warn)">26</b><span>Potential Upgrades</span>'));
+    assert(markup.includes('class="health-revision-list"'));
+    assert(markup.includes('<span class="pill queued">Beta</span> → <span class="pill">Retail</span>'));
+    const none=fixture({revision:{scanned:3,upgradeable_count:0,opportunities:[]}});
+    await none.render();await none.click('run-rev-upgrades');
+    assert(none.get('upgrades-out').innerHTML.includes('<b>0</b><span>Potential Upgrades</span>'));
+    assert(!none.get('upgrades-out').innerHTML.includes('health-revision-list'));
+  });
+  await test('Doctor score and estimates distinguish incomplete and unhealthy scans',async()=>{
+    for(const [doctor,expected] of [[{ok:true,total_files:10,health_score:0,summary:{broken_cues:4}},'<b style="color:var(--warn)">0/100</b>'],
+      [{ok:true,total_files:10,health_score:100,truncated:true,summary:{}},'Partial Health Score'],
+      [{ok:true,total_files:0,health_score:100,summary:{}},'<b>Unavailable</b>'],
+      [{ok:true,total_files:10,health_score:100,summary:{estimated_compression_savings_bytes:100}},'~100 B']]){
+      const f=fixture({doctor});await f.render();await f.click('run-library-doctor');assert(f.get('doctor-out').innerHTML.includes(expected));
+    }
+    const partial=fixture({doctor:{ok:true,total_files:2,files_checked:1,files_skipped:1,partial:true,health_score:100,summary:{},roots:[{path:'/library',ok:true,partial:true,files_checked:1}],coverage_errors:[{path:'/library/file',reason:'PermissionError'}]}});
+    await partial.render();await partial.click('run-library-doctor');
+    assert(partial.get('doctor-out').innerHTML.includes('<b>100/100</b><span>Partial Health Score</span>'));
+    assert(partial.get('doctor-out').innerHTML.includes('PermissionError'));
+    assert(partial.get('doctor-out').innerHTML.includes('Skipped Files: 1'));
+    assert(!partial.get('doctor-out').innerHTML.includes('href="#conversion"'));
+    const convertible=fixture({doctor:{ok:true,total_files:67,health_score:100,summary:{compressible_disc_count:67,estimated_compression_savings_bytes:100}}});
+    await convertible.render();await convertible.click('run-library-doctor');
+    assert(convertible.get('doctor-out').innerHTML.includes('href="#conversion"'));
+    assert(convertible.get('doctor-out').innerHTML.includes('67 discs'));
+    const sample=fixture({doctor:{ok:true,total_files:67,health_score:100,summary:{compressible_disc_count:67,estimated_compression_savings_bytes:100},roots:[{path:'/library/<root>',ok:true,files_checked:67},{path:'/offline',ok:false,partial:true,error:'PermissionError'}],compressible_discs:[{path:'/library/<root>/game.cue',estimated_savings_bytes:100},{path:'C:'+String.fromCharCode(92)+'games'+String.fromCharCode(92)+'game.iso',estimated_savings_bytes:50}]}});
+    await sample.render();await sample.click('run-library-doctor');
+    const markup=sample.get('doctor-out').innerHTML;
+    assert(markup.includes('Discs That Can Be Compressed (2 of 67)'));
+    assert(markup.includes('<details class="doctor-compression">'));
+    assert(markup.includes('Review Compression'));
+    assert(markup.indexOf('doctor-compression')<markup.indexOf('Library Folders (2)'));
+    assert(markup.includes('Library Folders (2)'));
+    assert(markup.includes('<b>game.cue</b>'));
+    assert(markup.includes('<b>game.iso</b>'));
+    assert(markup.includes('<span>Access Denied</span>'));
+    assert(markup.includes('PermissionError'));
+    assert(!markup.includes('PermissionError (partial)'));
+    assert(!markup.includes('/library/<root>'));
+    assert(markup.includes('class="health-detail-value">67</b>'));
+  });
+  await test('Doctor root errors use plain language and preserve original diagnostics',async()=>{
+    const errors=[['PermissionError','Access Denied'],['FileNotFoundError','Path Not Found'],['NotADirectoryError','Folder Unavailable'],['IsADirectoryError','Expected a File'],['TimeoutError','Access Timed Out'],['File limit reached','Scan Limit Reached'],['Library path does not exist: /share','Library Path Unavailable'],['OSError','Path Not Checked'],['<unknown>','Path Not Checked']];
+    const f=fixture({doctor:{ok:true,total_files:1,files_checked:1,partial:true,health_score:100,summary:{},roots:errors.map(([error],i)=>({path:'/root'+i,ok:false,partial:true,error})),coverage_errors:[{path:'/root0',reason:'PermissionError'}]}});
+    await f.render();await f.click('run-library-doctor');const markup=f.get('doctor-out').innerHTML;
+    for(const [raw,label] of errors)assert(markup.includes('<span>'+label+'</span>'),raw);
+    assert(markup.includes('Scan Issues (9 shown)'));assert(markup.includes('&lt;unknown&gt;'));
+    assert.equal((markup.match(/PermissionError/g)||[]).length,1);
+  });
+  await test('navigation prevents late scan write',async()=>{
+    const d=deferred(),f=fixture({revision:d.promise});await f.render();const pending=f.click('run-rev-upgrades');
+    f.ctx.activePage='stats';f.ctx.pageVersion=2;d.resolve({scanned:1,upgradeable_count:0,opportunities:[]});await pending;
+    assert(f.get('upgrades-out').innerHTML.includes('Scanning…'));
+  });
+  await test('malformed Doctor data recovers and scan error retains server reason',async()=>{
+    for(const doctor of [{ok:true,total_files:10,roots:'bad'},{httpStatus:503,error:'Library storage unavailable'}]){
+      const f=fixture({doctor});await f.render();await f.click('run-library-doctor');
+      assert(f.get('doctor-out').innerHTML.includes('Library Scan Failed'));
+      assert(f.get('doctor-out').innerHTML.includes('Technical Details'));
+      assert(!f.get('run-library-doctor').disabled);
+    }
+  });
+  await test('empty Doctor and fresh backup age are explicit',async()=>{
+    const f=fixture({reports:[{...base,backup:{exists:true,age_seconds:0}}],doctor:{ok:true,total_files:0,summary:{}}});
+    await f.render();await f.click('run-library-doctor');
+    assert(f.get('doctor-out').innerHTML.includes('No files were checked.'));
+    assert.equal(f.get('health-backup-age').textContent,'Just now');
+    assert(f.get('health-summary').innerHTML.includes('All Checks Passed'));
+  });
+  await test('rejected action retains HTTP detail',async()=>{
+    const f=fixture({repair:{httpStatus:403,error:'Forbidden'}});await f.render();
+    const btn=f.buttons.get('header:create-backup');await btn.onclick();
+    assert(btn.result.innerHTML.includes('Backup Failed'));
+    assert(btn.result.innerHTML.includes('HTTP 403: Forbidden'));
+    assert(!btn.disabled);
+  });
+  await test('finding status and optional context preserve actionability',async()=>{
+    const f=fixture({reports:[{...base,status:'error',findings:[
+      finding({id:'unreachable:client:example',severity:'error',title:'Download Client is not answering',explanation:'Duplicate explanation',fix:'Check the address.',detail:'HTTP 503',fixes:[action('retest-client:example')]}),
+      finding({id:'backup',severity:'warning',title:'Settings backup is old',explanation:'Backup age',fix:'Create a backup.',fixes:[action('create-backup')]}),
+      finding({id:'tool:rar-blocked',severity:'warning',title:'Archive reader required',explanation:'A RAR import needs a reader.',fix:'Install a compatible reader and retry.'}),
+      finding({id:'queue:failures',severity:'info',title:'5 downloads failed',explanation:'Repeated failures',fix:'Check History.'}),
+      finding({id:'config:url:download_clients:example',severity:'error',title:'A download client has an address that is not a web address',explanation:'The address must start with http:// or https://.',fix:'Correct the address under Settings → Download Clients.',affected:'Download Client 2: <example>'}),
+      finding({id:'credentials:client:example',severity:'error',title:"Download Client refused ROMarr's sign-in",explanation:'Credentials refused',fix:'Check credentials.',fixes:[action('retest-client:example')]}),
+      finding({id:'multi-action',severity:'warning',title:'Multiple actions',explanation:'',fix:'Choose an action.',fixes:[action('first'),action('second',true)]}),
+      finding({id:'unreachable:clamav',severity:'warning',title:'The virus scanner is not answering',explanation:'Imports wait unscanned.',fix:'Start the scanner.'})]}]});
+    await f.render();const markup=f.get('health-findings').innerHTML;
+    assert(markup.includes('role="img" aria-label="Problem">⚠</span>'));
+    for(const value of ['Download Client','Connection Failed','Settings Backup','Backup Outdated','Archive Extraction','Reader Missing','A RAR import needs a reader.','Install a compatible reader and retry.','Check History.','Repeated failures','Imports wait unscanned.','HTTP 503','Check the address.'])assert(markup.includes(value),value);
+    for(const value of ['class="pill','What to do:','Duplicate explanation','7-Zip is not installed','Backup age'])assert(!markup.includes(value),value);
+    assert(!markup.includes('role="img" aria-label="Problem">✕'));
+    assert(!markup.includes('data-finding="tool:7z"'));
+    assert.match(markup,/class="health-finding" data-sev="warning" data-finding="backup"/);
+    assert.match(markup,/class="health-finding-group" aria-label="Download Client"/);
+    assert.equal((markup.match(/class="health-finding-title">Download Client<\/span>/g)||[]).length,1);
+    assert.match(markup,/data-finding="config:url:download_clients:example"/);
+    assert(markup.includes('Invalid Address'));
+    assert(markup.includes('Affected: Download Client 2: &lt;example&gt;'));
+    assert.match(markup,/data-fix="retest-client:example"[^>]*>Test Again<\/button>/);
+    assert.equal((markup.match(/data-fix="retest-client:example"/g)||[]).length,1);
+    assert(markup.includes('Credentials refused'));
+    assert.match(markup,/data-fix="create-backup"[^>]*>Back Up<\/button>/);
+    assert(markup.includes('The address must start with http:// or https://.'));
+    assert(!markup.includes('A download client has an address that is not a web address'));
+    assert.match(markup,/class="health-finding" data-sev="warning" data-finding="multi-action"/);
+    assert.match(markup,/class="health-actions health-actions-multiple"><button[^>]*data-fix="first"/);
+    assert.match(markup,/class="health-finding" data-sev="error" data-finding="unreachable:client:example"/);
+    assert(!markup.includes('health-finding-inline'));
+    assert.match(markup,/class="health-finding-footer health-finding-paired"><details class="health-technical"><summary aria-controls="health-finding-detail-0">Technical Details<\/summary><\/details><div class="health-actions">/);
+    assert.match(markup,/id="health-finding-detail-0" class="help health-technical-content"><code>HTTP 503<\/code>/);
+  });
+  await test('unknown and credential findings preserve meaning and escape contents',async()=>{
+    const f=fixture({reports:[{...base,status:'error',findings:[
+      finding({id:'credentials:indexer:one',title:"Indexer <X> refused ROMarr's sign-in",explanation:'Credentials refused',fix:'Check your key'}),
+      finding({id:'unknown',title:'Unfamiliar issue',explanation:'Preserve explanation',fix:'Preserve action'})]}]});
+    await f.render();const markup=f.get('health-findings').innerHTML;
+    for(const value of ['Indexer &lt;X&gt;','Authentication Failed','Credentials refused','Check your key','Unfamiliar issue','Preserve explanation','Preserve action'])assert(markup.includes(value),value);
+  });
+  assert.equal(passed,process.argv[3]?1:17,'unknown or missing test case');
+  console.log(passed+' passed');
+}
+main().catch(e=>{console.error(e);process.exitCode=1;});

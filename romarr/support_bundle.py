@@ -378,23 +378,26 @@ def build_bundle(service) -> bytes:
     def clean(value):
         return redact_value(value, roots=roots, literals=literals)
 
-    def section(producer):
+    def section(name, producer):
         try:
             return clean(producer())
         except Exception as exc:  # noqa: BLE001 - a bundle must always build
+            log.warning("Health: Support Bundle incomplete | section=%s | exception=%s",
+                        name, type(exc).__name__)
             return {"error": f"{exc.__class__.__name__}: could not be collected"}
 
     sections = {
-        "report.json": section(lambda: health.build_report(service)),
-        "status.json": section(lambda: _bounded(service, "status", service.status, STATUS_BUDGET_SECONDS)),
-        "settings.json": section(service.safe_settings),
-        "tasks.json": section(lambda: {"items": service.scheduler.status()}),
-        "queue.json": section(lambda: {"items": _queue_rows(service)}),
-        "environment.json": section(lambda: _environment(service)),
+        "report.json": section("report.json", lambda: health.build_report(service)),
+        "status.json": section("status.json", lambda: _bounded(service, "status", service.status, STATUS_BUDGET_SECONDS)),
+        "settings.json": section("settings.json", service.safe_settings),
+        "tasks.json": section("tasks.json", lambda: {"items": service.scheduler.status()}),
+        "queue.json": section("queue.json", lambda: {"items": _queue_rows(service)}),
+        "environment.json": section("environment.json", lambda: _environment(service)),
     }
     try:
         logs = scrub_text(_log_lines(service), roots=roots, literals=literals)
     except Exception as exc:  # noqa: BLE001
+        log.warning("Health: Support Bundle incomplete | section=logs.txt | exception=%s", type(exc).__name__)
         logs = f"{exc.__class__.__name__}: logs could not be collected"
 
     buf = io.BytesIO()

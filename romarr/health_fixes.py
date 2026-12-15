@@ -41,9 +41,11 @@ STALE_LOCK_SECONDS = 600
 #: A backup older than this does not count as "existing" for a destructive fix.
 BACKUP_MAX_AGE_SECONDS = 24 * 3600
 BACKUPS_KEPT = 10
+_backup_guard = threading.Lock()
 
 #: Fix kinds that need `confirm` and a fresh backup.
 DESTRUCTIVE = frozenset({"release-update-lock"})
+HEALTH_TASK_DENIED = frozenset({"ApplyUpdate", "PluginUpdate"})
 
 
 def refusal(message: str, **extra) -> dict:
@@ -93,23 +95,27 @@ def create_backup(service, _arg: str = "") -> dict:
         target_dir.mkdir(parents=True, exist_ok=True)
         os.chmod(target_dir, 0o700)
         stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
-        target = target_dir / f"romarr-{stamp}.json.bak"
-        if encrypted:
-            fd, tmp = tempfile.mkstemp(dir=target_dir, prefix=".backup-")
-            with os.fdopen(fd, "w", encoding="utf-8") as out:
-                out.write(snapshot)
-                out.flush()
-                os.fsync(out.fileno())
+        # Unique names and a private staging file prevent concurrent snapshots
+        # or interrupted copies from replacing the last known-good backup.
+        target = target_dir / f"romarr-{stamp}-{uuid.uuid4().hex}.json.bak"
+        fd, tmp = tempfile.mkstemp(dir=target_dir, prefix=".backup-")
+        with os.fdopen(fd, "wb") as out:
+            if encrypted:
+                out.write(snapshot.encode("utf-8"))
+            else:
+                with source.open("rb") as original:
+                    shutil.copyfileobj(original, out)
+            out.flush()
+            os.fsync(out.fileno())
+        os.utime(tmp, None)
+        os.chmod(tmp, 0o600)
+        with _backup_guard:
             os.replace(tmp, target)
             tmp = None
-        else:
-            shutil.copy2(source, target)
-        os.utime(target, None)
-        os.chmod(target, 0o600)
-        old = sorted(target_dir.glob("romarr-*.json.bak"),
-                     key=lambda p: p.stat().st_mtime, reverse=True)
-        for stale in old[BACKUPS_KEPT:]:
-            stale.unlink(missing_ok=True)
+            old = sorted(target_dir.glob("romarr-*.json.bak"),
+                         key=lambda p: (p == target, p.stat().st_mtime), reverse=True)
+            for stale in old[BACKUPS_KEPT:]:
+                stale.unlink(missing_ok=True)
     except OSError as exc:
         return refusal(f"The backup could not be written ({exc.__class__.__name__}). "
                        "Check that the data folder is writable.")
@@ -339,6 +345,15 @@ def _retest_metadata(service, arg: str) -> dict:
     return refusal("The provider answered but found nothing; check the key.")
 
 
+def health_task_allowed(service, name: str) -> bool:
+    """Health may retry scheduled tasks, but never install code or plugins."""
+    if name in HEALTH_TASK_DENIED:
+        return False
+    if name in {"UpdateCheck", "Decompress", "FailedDownloads"}:
+        return True
+    return any(row.get("name") == name for row in service.scheduler.status())
+
+
 def _retry_task(service, arg: str) -> dict:
     """Run a task the way the Tasks page's Run button does.
 
@@ -346,6 +361,8 @@ def _retry_task(service, arg: str) -> dict:
     retry here can never install an update by itself. Tasks it does not know
     fall back to the scheduler's own run.
     """
+    if not health_task_allowed(service, arg):
+        return refusal("That task is not available through Health. Use the Tasks or Update page.")
     if arg == "Decompress":
         # The Tasks page only ever previews this one; a real extraction is
         # started by an API call that names its directory.
