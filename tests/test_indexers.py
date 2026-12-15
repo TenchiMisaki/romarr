@@ -282,7 +282,9 @@ def test_prowlarr_partial_query_coverage(monkeypatch):
 
 @pytest.mark.parametrize("games, other", [({"error": "invalid"}, [{"title": "valid Other"}]),
                                            ([{"title": "valid Games"}], [None]),
-                                           (ValueError("invalid JSON"), [{"title": "valid Other"}])])
+                                           (ValueError("invalid JSON"), [{"title": "valid Other"}]),
+                                           ([{"title": "valid Games"}], [{"title": "corrupt Other", "size": "unknown"}]),
+                                           ([{"title": "corrupt Games", "size": "unknown"}], [{"title": "valid Other"}])])
 def test_prowlarr_malformed_category_preserves_other_results(games, other, monkeypatch):
     class Session:
         def get(self, url, **kwargs):
@@ -298,4 +300,16 @@ def test_prowlarr_malformed_category_preserves_other_results(games, other, monke
     result = client.search("Fixture")
     assert len(result) == 1
     assert result[0].title.startswith("valid ")
+    assert (result.successful_queries, result.failed_queries) == (1, 1)
+
+
+def test_prowlarr_keeps_valid_rows_from_a_partially_malformed_category(monkeypatch):
+    from romarr.indexers import OTHER_SEARCH_CATEGORIES
+    client = Prowlarr(ProwlarrConfig(base_url="http://fixture.invalid", api_key="fixture"))
+    monkeypatch.setattr(client, "_private_ids", lambda: {})
+    monkeypatch.setattr(client, "_search_rows", lambda _term, categories, _limit: [
+        {"title": "valid Other"}, {"title": "corrupt", "size": "unknown"}, None
+    ] if categories == OTHER_SEARCH_CATEGORIES else [{"title": "valid Games"}])
+    result = client.search("Fixture")
+    assert [r.title for r in result] == ["valid Games", "valid Other"]
     assert (result.successful_queries, result.failed_queries) == (1, 1)

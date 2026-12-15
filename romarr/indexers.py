@@ -429,14 +429,32 @@ class Prowlarr:
             log.warning("prowlarr Other-category search failed: %s", err.__class__.__name__)
             other = []
             failed += 1
-        seen = {str(r.get("guid") or r.get("downloadUrl") or r.get("title")) for r in rows}
-        rows += [r for r in other
-                 if str(r.get("guid") or r.get("downloadUrl") or r.get("title")) not in seen]
         privacy = self._private_ids()
-        return SearchResults((self._to_release(row, privacy) for row in rows),
+        # Decode independently before deduplication: a malformed row in one
+        # category must not discard usable releases from either category.
+        def decode(category_rows):
+            converted, malformed = [], False
+            for row in category_rows:
+                if not isinstance(row, dict):
+                    malformed = True
+                    continue
+                try:
+                    release = self._to_release(row, privacy)
+                except (ValueError, TypeError, AttributeError, OverflowError, KeyError):
+                    malformed = True
+                    continue
+                identity = str(row.get("guid") or row.get("downloadUrl") or row.get("title"))
+                converted.append((identity, release))
+            return converted, malformed
+        games, games_malformed = decode(rows)
+        others, other_malformed = decode(other)
+        failed += int(games_malformed) + int(other_malformed)
+        seen = {identity for identity, _ in games}
+        return SearchResults([release for _, release in games] +
+                             [release for identity, release in others if identity not in seen],
                              successful_queries=2-failed, failed_queries=failed)
 
-    def _search_rows(self, term: str, categories, limit: int) -> list[dict]:
+    def _search_rows(self, term: str, categories, limit: int) -> list:
         indexer_ids = list(self._config.indexer_ids) if self._config.indexer_ids else None
         url = self._url("search", query=term, categories=list(categories),
                         indexerIds=indexer_ids, type="search", limit=limit)
@@ -449,7 +467,7 @@ class Prowlarr:
             body = response.json()
         except ValueError as err:
             raise _InvalidSearchResponse("Invalid Prowlarr search response") from err
-        if not isinstance(body, list) or any(not isinstance(row, dict) for row in body):
+        if not isinstance(body, list):
             raise _InvalidSearchResponse("Invalid Prowlarr search response")
         return body
 
