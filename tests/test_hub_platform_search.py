@@ -119,12 +119,11 @@ def test_hub_no_eligible_source_is_not_success(dispatch, monkeypatch, tmp_path):
 
 
 def test_hub_empty_success_and_failed_plugin_have_distinct_coverage(dispatch, monkeypatch):
-    import rom_hub.dispatcher
     def search_all(group, **kw):
         return types.SimpleNamespace(results=[], statuses=[
             types.SimpleNamespace(slug=p.slug, ok=p.slug != "archive-org", error="fixture")
             for p in group])
-    monkeypatch.setattr(rom_hub.dispatcher, "search_all", search_all)
+    monkeypatch.setattr(sys.modules["rom_hub.dispatcher"], "search_all", search_all)
     rows, err = hub.search("Fixture", platform="snes")
     assert rows == [] and rows.successful_queries == 1 and rows.failed_queries == 1
     assert err

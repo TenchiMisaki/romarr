@@ -649,3 +649,31 @@ def test_scan_failure_is_reported_as_tool_failure(service, monkeypatch):
     service._audit_state = {"status": "running", "duplicate_detection_complete": True, "duplicates": []}
     result = chat_agent._audit_status(service, {}, "owner")
     assert result["duplicate_detection_complete"] is False and result["duplicates_count"] is None
+
+
+def test_timed_out_doctor_failure_starts_recovery_at_completion(service, monkeypatch):
+    import json
+    from romarr import library_doctor
+    release = threading.Event()
+    slot = threading.BoundedSemaphore(1)
+    monkeypatch.setattr(chat_agent, "_doctor_chat_slot", slot)
+    monkeypatch.setattr(chat_agent, "DOCTOR_CHAT_WAIT_SECONDS", 0.01)
+    def scan(_, *, max_files=None, _selection=None):
+        assert release.wait(3)
+        raise ValueError("Fixture scan failed")
+    monkeypatch.setattr(library_doctor, "scan_configured_libraries", scan)
+    tool = next(t for t in chat_agent.tools() if t["name"] == "library_doctor_scan")
+    try:
+        ok, response = chat_agent.execute(service, tool, {}, "owner")
+        assert not ok
+        scan_id = json.loads(response)["scan_id"]
+        records = service._doctor_chat_recovery
+        with chat_agent._doctor_chat_recovery_lock:
+            key, (future, _) = next(iter(records.items()))
+            records[key] = (future, time.monotonic() - chat_agent.DOCTOR_CHAT_RECOVERY_SECONDS - 10)
+    finally:
+        release.set()
+        assert slot.acquire(timeout=3)
+        slot.release()
+    ok, response = chat_agent.execute(service, tool, {"scan_id": scan_id}, "owner")
+    assert not ok and "Fixture scan failed" in response
