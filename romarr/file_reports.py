@@ -826,7 +826,10 @@ class FileReports:
                 pins.move(source, destination, opened=opened)
             try:
                 pins.validate()
-                if pins.exists(source):
+                # The original library name can legitimately be reused after
+                # quarantine. Verify the moved object itself; restore still
+                # refuses to overwrite any replacement at the original name.
+                if restoring and pins.exists(source):
                     raise ValueError("The source name was replaced during the move")
                 with pins.open(destination) as moved:
                     moved_digest, moved_identity = _digest(moved)

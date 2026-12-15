@@ -256,6 +256,31 @@ def test_final_regular_file_race_does_not_inherit_reviewed_evidence(fixture, mon
 
 
 @pytest.mark.usefixtures("secure_report_move")
+def test_quarantine_remains_restorable_when_original_name_is_reused(fixture, monkeypatch):
+    service, root, _outside, _seen, _pending = fixture
+    row = review(fixture)
+    original = root / "snes/game.rom"
+    move = reports._PinnedLibrary.move
+
+    def replace_original_after_move(pins, *args, **kwargs):
+        move(pins, *args, **kwargs)
+        original.write_bytes(b"new library file")
+
+    monkeypatch.setattr(reports._PinnedLibrary, "move", replace_original_after_move)
+    result = service.quarantine(row["id"])
+    assert result["quarantined"]
+    assert not service._read(row["id"]).get("action_conflict")
+    assert original.read_bytes() == b"new library file"
+    monkeypatch.setattr(reports._PinnedLibrary, "move", move)
+    with pytest.raises(ValueError, match="destination exists"):
+        service.restore(row["id"])
+    assert original.read_bytes() == b"new library file"
+    original.unlink()
+    assert not service.restore(row["id"])["quarantined"]
+    assert original.read_bytes() == b"reviewed fixture"
+
+
+@pytest.mark.usefixtures("secure_report_move")
 def test_destination_race_never_overwrites_either_file(fixture, monkeypatch):
     service, root, outside, seen, pending = fixture
     row = review(fixture)

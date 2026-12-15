@@ -156,6 +156,63 @@ class TestIssue387FolderPlatformOverrides(unittest.TestCase):
                 server.server_close()
 
 
+def test_folder_map_save_cannot_be_overtaken_by_an_older_backend_build(tmp_path, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from romarr import app
+
+    root = tmp_path / "roms"
+    for folder, name in (("Old NES", "Old.nes"), ("New NES", "New.nes")):
+        (root / folder).mkdir(parents=True)
+        (root / folder / name).write_bytes(b"NES\x1a" + b"\x00" * 16)
+    service = _make_service(str(tmp_path), root)
+    service.store.put_item("libraries", {"type": "folder", "name": "Fixture", "path": str(root),
+                                         "is_default": True, "enable": True})
+    service.store.update_settings({"platform_folders": {"nes": "Old NES"}})
+    service.reload_libraries()
+    generation = service._library_generation
+    building, release, saving = threading.Event(), threading.Event(), threading.Event()
+    build = app.build_library_from_config
+    update = service.store.update_settings
+
+    def delayed_build(cfg):
+        if cfg.get("platform_folders", {}).get("nes") == "Old NES":
+            building.set()
+            assert release.wait(5)
+        return build(cfg)
+
+    def track_save(patch):
+        if "platform_folders" in patch:
+            saving.set()
+        return update(patch)
+
+    monkeypatch.setattr(app, "build_library_from_config", delayed_build)
+    monkeypatch.setattr(service.store, "update_settings", track_save)
+    server, base = _start_server(service)
+    try:
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            first = pool.submit(service.reload_libraries)
+            assert building.wait(3)
+            second = pool.submit(_req, f"{base}/api/v1/config", "PUT",
+                                 {"platform_folders": {"nes": "New NES"}})
+            try:
+                # The currently building backend and its map must remain
+                # consistent until the save can build and publish its replacement.
+                assert not saving.wait(0.5)
+            finally:
+                release.set()
+            first.result(timeout=5)
+            status, _ = second.result(timeout=10)
+        assert status == 200
+        assert service._library_generation == generation + 1
+        backend = service.default_library()[1]
+        assert backend._config.platform_folders["nes"] == "New NES"
+        assert {g.name for g in backend.iter_games() if g.platform == "nes"} == {"New"}
+    finally:
+        release.set()
+        server.shutdown()
+        server.server_close()
+
+
 class TestIssue386DirectHttpSingleton(unittest.TestCase):
     """Creating a second Direct HTTP client must be rejected with 409 (#386)."""
 

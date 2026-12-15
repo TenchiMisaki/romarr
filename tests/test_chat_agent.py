@@ -736,6 +736,28 @@ def test_chat_doctor_bounds_initial_settings_snapshot(service, monkeypatch):
         holder.join(3)
 
 
+def test_chat_doctor_rejects_generation_change_during_selection_verification(service, monkeypatch):
+    from romarr import library_doctor
+
+    capture = library_doctor.configured_scan_selection
+    calls = []
+
+    def capture_then_reload(*args, **kwargs):
+        selection = capture(*args, **kwargs)
+        calls.append(1)
+        if len(calls) == 3:
+            service._library_generation = getattr(service, "_library_generation", 0) + 1
+        return selection
+
+    monkeypatch.setattr(library_doctor, "configured_scan_selection", capture_then_reload)
+    monkeypatch.setattr(library_doctor, "scan_configured_libraries",
+                        lambda *args, **kwargs: {"ok": True, "summary": {"empty_files": 3}})
+    tool = next(t for t in chat_agent.tools() if t["name"] == "library_doctor_scan")
+    ok, result = chat_agent.execute(service, tool, {}, "owner")
+    assert not ok and "configuration changed" in result
+    assert len(calls) == 3
+
+
 def test_chat_doctor_preserves_result_if_verification_snapshot_blocks(service, monkeypatch):
     """A completed scan remains recoverable while configuration verification waits."""
     from romarr import library_doctor

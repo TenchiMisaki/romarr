@@ -41,7 +41,7 @@ import dataclasses
 import json
 from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import ExitStack, contextmanager, suppress
+from contextlib import ExitStack, contextmanager, nullcontext, suppress
 from copy import copy, deepcopy
 import logging
 from typing import Iterator, NamedTuple
@@ -2384,6 +2384,10 @@ class ROMarr:
         Mirrors reload_clients, for the same reason: a library added on the
         Libraries page has to work without a restart.
         """
+        with self._metadata_lock:
+            self._reload_libraries_locked()
+
+    def _reload_libraries_locked(self) -> None:
         # Before anything is built, so a drop-in driver's kind is known by the
         # time stored rows are read. Reloaded on every pass rather than once at
         # import, so dropping in a driver and hitting Reload is enough -- the
@@ -2393,6 +2397,7 @@ class ROMarr:
         self._seed_libraries_from_env(self._env)
 
         built: list[tuple[dict, object]] = []
+        folder_maps = []
         for cfg in self.store.list_items("libraries"):
             if not cfg.get("enable", True):
                 continue
@@ -2401,10 +2406,11 @@ class ROMarr:
             # Keep the saved row immutable for catalogue identity comparisons.
             build_cfg = deepcopy(cfg)
             if merged_folders:
-                build_cfg["platform_folders"] = merged_folders
+                build_cfg["platform_folders"] = dict(merged_folders)
             backend = build_library_from_config(build_cfg)
             if backend is not None:
                 built.append((cfg, backend))
+                folder_maps.append(tuple(sorted(merged_folders.items())))
 
         # Keep the single-library attributes pointed at the default, so the
         # status page, the health check and anything else reading them keep
@@ -2417,8 +2423,8 @@ class ROMarr:
         identity = tuple((str(cfg.get("romarr_id") or cfg.get("id") or cfg.get("name") or ""),
                           str(cfg.get("type") or ""), str(cfg.get("url") or ""), str(cfg.get("path") or ""),
                           str(cfg.get("name") or ""), str(cfg.get("library_id") or ""),
-                          tuple(sorted(self.platform_folders(cfg).items())))
-                         for cfg, _backend in built)
+                          folders)
+                         for (cfg, _backend), folders in zip(built, folder_maps))
         # Credential changes can switch the visible catalogue even when the
         # server and selector remain identical. Keep this comparison private.
         credentials = tuple(tuple(str(cfg.get(k) or "") for k in ("username", "password", "api_key"))
@@ -21441,24 +21447,28 @@ def make_handler(service: ROMarr):
                     body[nexus_mods.SETTING_KEY] = ""
                 elif body.get(nexus_mods.SETTING_KEY, None) in ("", "********"):
                     body.pop(nexus_mods.SETTING_KEY, None)
-                # Serialize public settings writes with the updater launch.
+                # Folder-map writes and backend publication share the library
+                # metadata lock; keep the updater lock out of backend construction.
                 try:
-                    with service._lock:
-                        body = service.restore_masked_items(dict(body))
-                        if "update_channel" in body and service._installed_update_channel():
-                            body.pop("update_channel")
-                        try:
-                            updated = service.store.update_settings(body)
-                        except OSError:
-                            return self._json(503, {"error": ("Could not save settings to the state database; retry after it is available."
-                                                              if service.store.database is not None
-                                                              else "Could not save encrypted settings; check state storage.")})
-                        if "redis_url" in body or "redis_password" in body:
-                            service.configure_shared_cache()
-                        if "flaresolverr_url" in body:
-                            hub.configure_flaresolverr(str(updated.get("flaresolverr_url") or ""))
-                        if "_github_token" in body:
-                            hub.configure_github_token(str(updated.get("_github_token") or ""))
+                    with (service._metadata_lock if "platform_folders" in body else nullcontext()):
+                        with service._lock:
+                            body = service.restore_masked_items(dict(body))
+                            if "update_channel" in body and service._installed_update_channel():
+                                body.pop("update_channel")
+                            try:
+                                updated = service.store.update_settings(body)
+                            except OSError:
+                                return self._json(503, {"error": ("Could not save settings to the state database; retry after it is available."
+                                                                  if service.store.database is not None
+                                                                  else "Could not save encrypted settings; check state storage.")})
+                            if "redis_url" in body or "redis_password" in body:
+                                service.configure_shared_cache()
+                            if "flaresolverr_url" in body:
+                                hub.configure_flaresolverr(str(updated.get("flaresolverr_url") or ""))
+                            if "_github_token" in body:
+                                hub.configure_github_token(str(updated.get("_github_token") or ""))
+                        if "platform_folders" in body:
+                            service.reload_libraries()
                 except ValueError as exc:
                     return self._json(400, {"error": str(exc)})
                 if any(str(k).startswith("oidc") or k == "_oidc_client_secret"
@@ -21470,10 +21480,6 @@ def make_handler(service: ROMarr):
                     # A stored path nothing re-reads is a setting that lies;
                     # reload_dats both stores and applies it.
                     service.reload_dats(str(body.get("dat_path") or ""))
-                if "platform_folders" in body:
-                    # Folder libraries resolve platform slugs from folder names
-                    # using platform_folders overrides (#387).
-                    service.reload_libraries()
                 service.reload_policy()
                 updated = service.safe_settings()
                 # A library path is only really changed once the running

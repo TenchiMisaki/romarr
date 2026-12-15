@@ -570,8 +570,11 @@ def _library_doctor_scan(service, args, user, *, deadline=None):
     key = (user, getattr(service, "_library_generation", 0), str(getattr(service, "library", "")),
            max_files, recovery_id, selection)
     def verify_selection(*, recoverable=False):
-        if (key[1:3] != (getattr(service, "_library_generation", 0), str(getattr(service, "library", "")))
-                or capture_selection(recoverable=recoverable) != selection):
+        def identity():
+            return getattr(service, "_library_generation", 0), str(getattr(service, "library", ""))
+        if (key[1:3] != identity()
+                or capture_selection(recoverable=recoverable) != selection
+                or key[1:3] != identity()):
             raise ValueError("The library configuration changed. Run Library Doctor again.")
     with recovery_lock():
         verify_selection()
