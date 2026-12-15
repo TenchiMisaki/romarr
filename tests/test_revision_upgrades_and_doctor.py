@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import pytest
+
 from romarr.library_doctor import scan_library_health
 from romarr.revision_upgrades import (
     TIER_BAD_DUMP,
@@ -583,11 +585,12 @@ def test_descriptor_growth_after_stat_is_bounded(tmp_path, monkeypatch):
     original = library_doctor._parse_cue_tracks
 
     def grow(descriptor, *, strict=False):
-        descriptor.write_text("x" * 64)
+        descriptor.write_text('FILE "track.bin" BINARY\n' + "REM " + "x" * 64)
         return original(descriptor, strict=strict)
 
     monkeypatch.setattr(library_doctor, "_parse_cue_tracks", grow)
     result = scan_library_health(tmp_path)
+    assert any(entry["reason"] == "OverflowError" for entry in result["coverage_errors"])
     assert result["files_skipped"] == 1
     assert result["duplicate_detection_complete"] is False
 
@@ -696,3 +699,51 @@ def test_doctor_does_not_scan_disabled_saved_roots(tmp_path):
     result = scan_configured_libraries(svc)
     assert result["ok"] is False and result["roots"] == []
     assert "no enabled" in result["error"]
+
+
+def test_descriptor_fdopen_failure_closes_raw_descriptor(tmp_path, monkeypatch):
+    import os
+    from romarr import library_doctor
+    path = tmp_path / "fixture.cue"
+    path.write_text('FILE "file.bin" BINARY\n')
+    opened = []
+    def fail(fd, *args, **kwargs):
+        opened.append(fd)
+        raise OSError("fixture fdopen failure")
+    monkeypatch.setattr(library_doctor.os, "fdopen", fail)
+    with pytest.raises(OSError):
+        library_doctor._read_descriptor(path)
+    with pytest.raises(OSError):
+        os.fstat(opened[0])
+
+
+def test_broken_cue_examples_bounded_without_losing_counts(tmp_path):
+    for i in range(201):
+        (tmp_path / f"Game {i}.cue").write_text(
+            "".join(f'FILE "missing-{j}.bin" BINARY\n' for j in range(40)))
+    report = scan_library_health(tmp_path)
+    assert report["summary"]["broken_cues"] == 201
+    assert len(report["broken_cues"]) == 200
+    assert all(len(row["missing_tracks"]) == 32 and row["missing_track_count"] == 40
+               for row in report["broken_cues"])
+
+
+def test_doctor_snapshot_and_server_guard(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from romarr import library_doctor
+    first, second = tmp_path / "one", tmp_path / "two"
+    first.mkdir()
+    second.mkdir()
+    (first / "one.sfc").touch()
+    service = SimpleNamespace(library=first, game_libraries=[])
+    selection = library_doctor.configured_scan_selection(service)
+    service.library = second
+    report = library_doctor.scan_configured_libraries(service, max_files=10, _selection=selection)
+    assert report["root"] == str(first) and report["total_files"] == 1
+    assert library_doctor._SCAN_GUARD.acquire(blocking=False)
+    try:
+        busy = library_doctor.scan_configured_libraries(service)
+        assert not busy["ok"] and busy["busy"] is True
+    finally:
+        library_doctor._SCAN_GUARD.release()
+    assert library_doctor.scan_configured_libraries(service)["root"] == str(second)

@@ -2137,9 +2137,14 @@ class ROMarr:
                           str(cfg.get("name") or ""), str(cfg.get("library_id") or ""),
                           tuple(sorted(self.platform_folders(cfg).items())))
                          for cfg, _backend in built)
+        # Credential changes can switch the visible catalogue even when the
+        # server and selector remain identical. Keep this comparison private.
+        credentials = tuple(tuple(str(cfg.get(k) or "") for k in ("username", "password", "api_key"))
+                            for cfg, _backend in built)
         with self._library_snapshot_lock:
             cached = getattr(self, "_library_cache", None)
-            changed = getattr(self, "_library_identity", identity) != identity
+            changed = (getattr(self, "_library_identity", identity) != identity or
+                       getattr(self, "_library_read_credentials", credentials) != credentials)
             self.game_libraries = built
             if changed:
                 self._library_generation = getattr(self, "_library_generation", 0) + 1
@@ -2156,6 +2161,7 @@ class ROMarr:
             if cached is not None and (changed or cached[2]):
                 self._library_cache = (None, 0.0, "") if changed else (cached[0], cached[1], "")
             self._library_identity = identity
+            self._library_read_credentials = credentials
         self._prune_portal_sessions()
         if getattr(self, "_refresh_now", None) is not None:
             self._refresh_now.set()

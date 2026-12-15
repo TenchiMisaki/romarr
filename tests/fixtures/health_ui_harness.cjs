@@ -219,12 +219,15 @@ async function main(){
     await f.render();
     assert(f.deadlines.includes(60000));
     const pending=f.click('run-library-doctor');
-    assert.equal(f.deadlines.at(-1),600000);
-    assert(f.get('run-library-doctor').disabled);
-    await f.click('run-library-doctor');
-    assert.equal(f.calls.filter(c=>c.url.endsWith('/doctor/scan')).length,1);
-    held.resolve({ok:true,total_files:1,health_score:100,summary:{}});
-    await pending;
+    try{
+      assert.equal(f.deadlines.at(-1),600000);
+      assert(f.get('run-library-doctor').disabled);
+      await f.click('run-library-doctor');
+      assert.equal(f.calls.filter(c=>c.url.endsWith('/doctor/scan')).length,1);
+    }finally{
+      held.resolve({ok:true,total_files:1,health_score:100,summary:{}});
+      await pending;
+    }
     assert(!f.get('run-library-doctor').disabled);
     assert(f.get('doctor-out').innerHTML.includes('Health Score'));
   });
@@ -695,6 +698,28 @@ async function main(){
     assert.equal(replay.get('health-backup-age').textContent,'None yet');
     assert.equal(replay.get('health-backup-row-age').textContent,'None yet');
   });
+  await test('failed recheck cannot restore a previously deleted backup receipt',async()=>{
+    const now=Date.now()/1000;
+    let calls=0;
+    const f=fixture({clock:true,reports:[{...base,backup:{exists:false,observed_timestamp:now+1}},new Error('offline'),base],
+      repair:()=>++calls===1?{httpStatus:429,error:'rate limited'}:{ok:true,message:'Saved before deletion',backup_published_at:now,backup_saved_at:now-600,backup_age_seconds:600}});
+    await f.render();
+    await f.buttons.get('header:create-backup').onclick();
+    await f.click('health-recheck');
+    assert.equal(f.get('health-backup-row-age').textContent,'Unknown');
+    await f.buttons.get('header:create-backup').onclick();
+    assert.equal(f.get('health-backup-row-age').textContent,'Unknown');
+    assert(f.get('health-backup-result').textContent.includes('Backup Previously Saved'));
+  });
+  await test('busy and unavailable scan guidance is visible',async()=>{
+    const f=fixture({doctor:{ok:false,busy:true},revision:{ok:false,cache_state:'unavailable'}});
+    await f.render();
+    await f.click('run-library-doctor');
+    assert(f.get('doctor-out').innerHTML.includes('Wait for the other scan to finish'));
+    await f.click('run-rev-upgrades');
+    assert(f.get('upgrades-out').innerHTML.includes('use Rescan'));
+    assert(!f.get('upgrades-out').innerHTML.includes('Technical Details'));
+  });
   await test('partial duplicate counts are scoped to scanned folders',async()=>{
     for(const [complete,count,label,value] of [[false,0,'Duplicate Groups','Unavailable'],[false,1,'Duplicate Groups','Unavailable'],[true,1,'Duplicate Groups','1']]){
       const f=fixture({doctor:{ok:true,total_files:2,files_checked:2,health_score:100,duplicate_detection_complete:complete,partial:!complete,summary:{duplicate_groups:count,duplicate_reclaimable_bytes:count*100},duplicate_groups:count?[{title:'Example',platform:'psx',count:2,files:['a','b'],reclaimable_bytes:100}]:[]}});
@@ -703,7 +728,7 @@ async function main(){
       if(!complete)assert(!f.get('doctor-out').innerHTML.includes('Possible duplicate savings'));
     }
   });
-  assert.equal(passed,process.argv[2]?1:39,'unknown or missing test case');
+  assert.equal(passed,process.argv[2]?1:41,'unknown or missing test case');
   console.log(passed+' passed');
 }
 main().catch(e=>{console.error(e);process.exitCode=1;});

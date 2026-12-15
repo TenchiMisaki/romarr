@@ -549,7 +549,7 @@ def test_stalled_doctor_chat_scan_releases_session_and_bounds_workers(service, p
     monkeypatch.setattr(chat_agent, "_doctor_chat_slot", slot)
     monkeypatch.setattr(chat_agent, "DOCTOR_CHAT_WAIT_SECONDS", 0.05)
 
-    def slow_scan(_service, *, max_files=None):
+    def slow_scan(_service, *, max_files=None, _selection=None):
         calls.append(max_files)
         entered.set()
         assert release.wait(10)
@@ -603,7 +603,7 @@ def test_timed_out_chat_doctor_results_survive_other_scan(service, monkeypatch):
     monkeypatch.setattr(chat_agent, "DOCTOR_CHAT_WAIT_SECONDS", 0.01)
     release = threading.Event()
     calls = []
-    def scan(_, *, max_files=None):
+    def scan(_, *, max_files=None, _selection=None):
         calls.append(max_files)
         if max_files == 100:
             assert release.wait(5)
@@ -639,3 +639,13 @@ def test_doctor_summary_precedes_bounded_root_examples():
     assert len(report["roots"]) == 5
     assert len(json.dumps(report)) < chat_agent.MAX_RESULT_CHARS
     assert json.dumps(report).index('"summary"') < json.dumps(report).index('"roots"')
+
+
+def test_scan_failure_is_reported_as_tool_failure(service, monkeypatch):
+    for name in ("library_doctor_scan", "revision_upgrades_scan"):
+        tool = {"name": name, "run": lambda *a, **kw: {"ok": False, "error": "Unavailable"}}
+        ok, result = chat_agent.execute(service, tool, {}, "owner")
+        assert not ok and "Unavailable" in result
+    service._audit_state = {"status": "running", "duplicate_detection_complete": True, "duplicates": []}
+    result = chat_agent._audit_status(service, {}, "owner")
+    assert result["duplicate_detection_complete"] is False and result["duplicates_count"] is None

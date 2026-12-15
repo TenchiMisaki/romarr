@@ -239,3 +239,22 @@ def test_jellyemu_selector_change_invalidates_cached_catalogue(tmp_path, monkeyp
     svc._publish_if_current(svc._library_generation, replacement, "", partial=False)
     assert svc._library_cache[0] == replacement
     assert scan_cached_library(svc)["cache_state"] == "current"
+
+
+def test_library_credential_change_invalidates_snapshot(tmp_path, monkeypatch):
+    from romarr.app import ROMarr
+    from romarr.libraries import Game
+    monkeypatch.setattr(ROMarr, "_refresh_counts", lambda self: None)
+    svc = ROMarr({"ROMARR_DATA": str(tmp_path / "romarr.json")})
+    row = svc.store.put_item("libraries", {"type": "romm", "name": "Fixture",
+                                          "url": "http://example.invalid", "api_key": "fixture-one"})
+    svc.reload_libraries()
+    generation = svc._library_generation
+    shelf = [Game(id="a", name="Old", platform="snes", file_name="Old.sfc")]
+    svc._publish_if_current(generation, shelf, "", partial=False)
+    svc.store.put_item("libraries", dict(row, api_key="fixture-two"))
+    svc.reload_libraries()
+    assert svc._library_generation == generation + 1
+    assert svc._library_cache[0] is None
+    svc._publish_if_current(generation, shelf, "", partial=False)
+    assert svc._library_cache[0] is None

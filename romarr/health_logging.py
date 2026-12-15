@@ -121,6 +121,11 @@ class HealthAudit:
             with self._lock:
                 for expired in [k for k, (stamp, _) in self._last.items() if now - stamp >= REPEAT_SECONDS]:
                     del self._last[expired]
+                if path.endswith("/report") and code < 400:
+                    # Suppress consecutive identical outcomes, not recovery
+                    # or recurrence after a different report.
+                    for previous in [k for k in self._last if k[0] == path and k[2] < 400 and k != key]:
+                        del self._last[previous]
                 if key in self._last:
                     return
                 self._last[key] = reservation

@@ -15173,10 +15173,14 @@ RENDER.health=async()=>{
     const ok=res?.ok===true;
     const message=typeof res?.message==='string'?res.message:t('Done.');
     if(ok&&fixId==='create-backup'){
-      paint(out,res.retention_warning?'warning':'current','Backup Saved');
+      const publication=res.backup_published_at;
+      const historical=Number.isFinite(publication)&&backupServerTimestamp!==null&&publication<backupServerTimestamp;
+      paint(out,res.retention_warning?'warning':'current',historical?'Backup Previously Saved':'Backup Saved');
       out.innerHTML+='<p class="help health-feedback-hint">'+esc(message)+'</p>';
     }else if(ok)paint(out,'current',message);
     else paint(out,'failed',fixId==='create-backup'?'Backup Failed':'Action Failed',detail||explain(res));
+    if(!ok&&res?.busy===true)
+      out.innerHTML+='<p class="help health-feedback-hint">'+esc(t('Wait for the action to finish, then use Check Again.'))+'</p>';
     if(!ok&&(backupHint||res?.needs_backup===true))
       out.innerHTML+='<p class="help health-feedback-hint">'+esc(backupHint||explain(res))+'</p>';
   };
@@ -15282,7 +15286,7 @@ RENDER.health=async()=>{
       reportFeedback.innerHTML=feedbackDetails('failed','Health Check Failed',detail||t('Invalid health report.'));
       findings.innerHTML='';
       findings.hidden=true;
-      backupTimestamp=null;backupServerTimestamp=null;
+      backupTimestamp=null;
       $('#health-backup-row-age').textContent=t('Unknown');
     }else{
       const b=r.backup||{};
@@ -15357,6 +15361,10 @@ RENDER.health=async()=>{
     try{
     const {body:d,detail}=await request('/api/v1/doctor/scan');
     if(!current())return;
+    if(d?.busy===true){
+      out.innerHTML=statusMarkup('warning','Library Scan In Progress','',false)
+        +'<p class="help health-feedback-hint">'+esc(t('Wait for the other scan to finish, then try again.'))+'</p>';return;
+    }
     if(d?.ok!==true){
       paint(out,'failed','Library Scan Failed',detail||explain(d));
       const failedRoots=(Array.isArray(d?.roots)?d.roots:[]).filter(r=>r&&!r.ok);
@@ -15379,7 +15387,7 @@ RENDER.health=async()=>{
     const checked=d.files_checked??d.total_files;
     const partial=Boolean(d.partial||d.truncated);
     const validScore=checked>0&&typeof d.health_score==='number'&&Number.isFinite(score)&&score>=0&&score<=100;
-    const hasIssues=[s.broken_cues,s.empty_files,s.duplicate_groups].some(count=>count>0);
+    const hasIssues=[s.broken_cues,s.empty_files,d.duplicate_detection_complete===false?0:s.duplicate_groups].some(count=>count>0);
     const scoreColor=!validScore||partial?'':hasIssues?'warn':'ok';
     const metric=(label,value,color='')=>`<div><b${color?` style="color:var(--${color})"`:''}>${esc(value)}</b><span>${esc(t(label))}</span></div>`;
     const issue=(label,count)=>metric(label,fmt(count||0),count>0?'warn':'ok');
@@ -15417,7 +15425,7 @@ RENDER.health=async()=>{
       </div>
     </details>`:s.estimated_compression_savings_bytes?`<div class="doctor-compression"><div class="doctor-compression-row">${savingsValue}</div></div>`:'';
     const detailList=(label,items,format,extraClass="")=>items?.length?`<details${extraClass?' class="'+esc(extraClass)+'"':''}><summary>${esc(label)} (${esc(fmt(items.length))} shown)</summary><ul>${items.slice(0,200).map(item=>`<li>${format(item)}</li>`).join('')}</ul></details>`:'';
-    const brokenDetails=detailList(t('Disc Set Issues'),d.broken_cues,r=>`<code>${esc(r.cue)}</code> — ${esc(t('Missing track files:'))} ${esc((r.missing_tracks||[]).join(', '))}`);
+    const brokenDetails=detailList(t('Disc Set Issues'),d.broken_cues,r=>`<code>${esc(r.cue)}</code> — ${esc(t('Missing track files:'))} ${esc((r.missing_tracks||[]).join(', '))}${r.missing_track_count>(r.missing_tracks||[]).length?' ('+esc(fmt(r.missing_track_count))+' '+esc(t('total'))+')':''}`);
     const emptyDetails=detailList(t('Empty Files'),d.empty_files,r=>`<code>${esc(r)}</code>`);
     const scanDetails=scanIssues(coverageErrors);
     out.innerHTML=`${truncBanner}${coverage}${emptyNotice}<div class="status-metrics doctor-summary">
@@ -15446,7 +15454,8 @@ RENDER.health=async()=>{
     const {body:u,detail}=await request('/api/v1/upgrades/revisions');
     if(!current())return;
     if(u?.cache_state==='unavailable'){
-      paint(out,'failed','Revision Scan Failed',t('Wait for the library to finish loading. If it stays unavailable, check library status and use Rescan.'));return;
+      out.innerHTML=statusMarkup('failed','Revision Scan Failed','',false)
+        +'<p class="help health-feedback-hint">'+esc(t('Wait for the library to finish loading. If it stays unavailable, check library status and use Rescan.'))+'</p>';return;
     }
     if(!u||u.ok===false||u.error||!Number.isInteger(u.scanned)||u.scanned<0
         ||!Number.isInteger(u.upgradeable_count)||u.upgradeable_count<0

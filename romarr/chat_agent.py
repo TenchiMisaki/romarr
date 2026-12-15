@@ -540,14 +540,16 @@ def _library_doctor_scan(service, args, user, *, deadline=None):
     if wait <= 0:
         raise ValueError("The chat reply deadline has been reached.")
     slot = _doctor_chat_slot
-    from .library_doctor import configured_max_files
-    max_files = args.get("max_files")
+    from .library_doctor import configured_max_files, configured_scan_selection
+    max_files = configured_max_files(args.get("max_files"))
+    selection = configured_scan_selection(service)
     requested_recovery = args.get("scan_id")
     recovery_id = requested_recovery or secrets.token_hex(16)
     key = (user, getattr(service, "_library_generation", 0), str(getattr(service, "library", "")),
-           configured_max_files(max_files), recovery_id)
+           max_files, recovery_id, selection)
     def verify_selection():
-        if key[1:3] != (getattr(service, "_library_generation", 0), str(getattr(service, "library", ""))):
+        if (key[1:3] != (getattr(service, "_library_generation", 0), str(getattr(service, "library", "")))
+                or configured_scan_selection(service) != selection):
             raise ValueError("The library configuration changed. Run Library Doctor again.")
     with _doctor_chat_recovery_lock:
         verify_selection()
@@ -582,10 +584,13 @@ def _library_doctor_scan(service, args, user, *, deadline=None):
 
     def scan():
         try:
-            rep = scan_configured_libraries(service, max_files=max_files)
+            rep = scan_configured_libraries(service, max_files=max_files, _selection=selection)
             future.set_result((rep, time.monotonic()))
         except Exception as exc:
-            future.set_exception(exc)
+            with _doctor_chat_recovery_lock:
+                if records.get(key, (None,))[0] is future:
+                    records[key] = (future, time.monotonic())
+                future.set_exception(exc)
         finally:
             slot.release()
 
@@ -663,6 +668,7 @@ def _audit_status(service, args, user):
     st = dict(getattr(service, "_audit_state", None) or {})
     if not st:
         return {"status": "never run"}
+    complete = st.get("status") != "running" and st.get("duplicate_detection_complete", True)
     return {
         "status": st.get("status"),
         "platform": st.get("platform"),
@@ -675,8 +681,8 @@ def _audit_status(service, args, user):
         "unknown": st.get("unknown", 0),
         "unavailable": st.get("unavailable", 0),
         "shared_tracks": st.get("shared_tracks", 0),
-        "duplicate_detection_complete": st.get("duplicate_detection_complete", True),
-        "duplicates_count": None if st.get("duplicate_detection_complete") is False else len(st.get("duplicates") or []),
+        "duplicate_detection_complete": complete,
+        "duplicates_count": len(st.get("duplicates") or []) if complete else None,
         "bad_files": (st.get("bad_files") or [])[:15],
         "unknown_files": (st.get("unknown_files") or [])[:15],
     }
@@ -1087,7 +1093,9 @@ def execute(service, tool: dict, args: dict, user: str, *, deadline=None) -> tup
     try:
         result = (tool["run"](service, args, user, deadline=deadline)
                   if tool["name"] == "library_doctor_scan" else tool["run"](service, args, user))
-        return True, _bounded(result)
+        failed_scan = (tool["name"] in ("library_doctor_scan", "revision_upgrades_scan")
+                       and isinstance(result, dict) and result.get("ok") is False)
+        return not failed_scan, _bounded(result)
     except _DoctorScanTimeout as err:
         return False, _bounded({"error": str(err), "scan_id": err.recovery_id})
     except ValueError as err:

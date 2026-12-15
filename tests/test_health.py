@@ -1625,7 +1625,7 @@ def test_health_download_paths_follow_import_mapping(service, tmp_path):
     report = health.build_report(service)
     assert "config:remote-path-mappings" in ids(report)
     assert "storage:mapping:download-folder-3" in ids(report)
-    assert not {"failed:storage", "failed:disk"} & ids(report)
+    assert not {"check-failed:storage", "check-failed:disk"} & ids(report)
     service.store.settings["remote_path_mappings"] = [None]
     paths = health._watched_paths(service)
     assert paths["the data folder"] == Path(service.store.path).parent
@@ -1641,13 +1641,13 @@ def test_health_audit_deduplicates_each_report_outcome_and_logs_uncertainty(capl
     path = "/api/v1/health/report"
     warning = {"status": "warning", "checks_run": 2, "findings": [{"severity": "warning", "title": "Fixture warning"}]}
     error = {"status": "error", "checks_run": 2, "findings": [{"severity": "error", "title": "Fixture error"}]}
-    for result in (warning, error, warning, error):
+    for result in (warning, warning, error, warning, error, error):
         audit.record(path, 200, result)
     audit.record("/api/v1/health/fix", 409,
                  {"unknown_outcome": True, "message": "private fixture"}, action="backup")
     _wait_health_logs()
     lines = [r for r in caplog.records if r.name == "romarr.health_logging"]
-    assert len(lines) == 3
+    assert len(lines) == 5
     assert lines[-1].levelno == logging.ERROR and "outcome unknown" in lines[-1].message
     assert "private fixture" not in lines[-1].message
 
@@ -1889,3 +1889,25 @@ def test_health_report_uses_end_of_scan_activity(service, monkeypatch):
     report = health.build_report(service)
     assert not report["repair_pending"]
     assert not report["backup_pending"] and not report["nonbackup_repair_pending"]
+
+
+def test_backup_unknown_metadata_never_means_absent_or_fresh(service, monkeypatch):
+    folder = health_fixes.backup_dir(service)
+    folder.mkdir()
+    unreadable = folder / "romarr-unreadable.json.bak"
+    unreadable.touch()
+    original = Path.lstat
+
+    def fail(self, *args, **kwargs):
+        if self == unreadable:
+            raise PermissionError()
+        return original(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "lstat", fail)
+    with pytest.raises(PermissionError):
+        health_fixes.backup_age_observation(service)
+    assert health_fixes.backup_age_seconds(service) is None
+    Path(service.store.path).write_text("{}")
+    result = health_fixes.create_backup(service)
+    assert result["ok"] and result["retention_warning"]
+    assert unreadable.exists()

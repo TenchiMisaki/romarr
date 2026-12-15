@@ -71,10 +71,14 @@ def backup_dir(service) -> Path:
     return service.store.path.parent / "backups"
 
 
+class _NotRegularBackup(OSError):
+    pass
+
+
 def _backup_mtime(path: Path) -> float:
     info = path.lstat()
     if not stat.S_ISREG(info.st_mode):
-        raise OSError("Not a regular backup file")
+        raise _NotRegularBackup("Not a regular backup file")
     return info.st_mtime
 
 
@@ -83,15 +87,18 @@ def latest_backup(service) -> Path | None:
     newest = None
     mtime = float("-inf")
     try:
-        for path in backup_dir(service).glob("romarr-*.json.bak"):
-            try:
-                candidate_mtime = _backup_mtime(path)
-            except OSError:
-                continue
-            if candidate_mtime > mtime:
-                newest, mtime = path, candidate_mtime
-    except OSError:
-        return newest
+        paths = list(backup_dir(service).iterdir())
+    except FileNotFoundError:
+        return None
+    for path in paths:
+        if not path.match("romarr-*.json.bak"):
+            continue
+        try:
+            candidate_mtime = _backup_mtime(path)
+        except (FileNotFoundError, _NotRegularBackup):
+            continue
+        if candidate_mtime > mtime:
+            newest, mtime = path, candidate_mtime
     return newest
 
 
@@ -106,8 +113,9 @@ def backup_age_observation(service) -> tuple[float | None, float, float | None]:
         newest = latest_backup(service)
         try:
             mtime = _backup_mtime(newest) if newest is not None else None
-        except OSError:
-            mtime = None
+        except (FileNotFoundError, _NotRegularBackup):
+            # A candidate changed after selection. Re-observe rather than infer absence.
+            continue
         with _backup_guard:
             if generation == _backup_generation:
                 observed = time.time()
@@ -164,11 +172,15 @@ def create_backup(service, _arg: str = "") -> dict:
                 published_at = time.time()
             try:
                 candidates = []
-                for path in target_dir.glob("romarr-*.json.bak"):
+                for path in target_dir.iterdir():
+                    if not path.match("romarr-*.json.bak"):
+                        continue
                     try:
                         candidates.append((path == target, _backup_mtime(path), path))
-                    except OSError:
+                    except (FileNotFoundError, _NotRegularBackup):
                         continue
+                    except OSError:
+                        retention_warning = " Older backups could not be removed. Check the backup folder permissions."
                 candidates.sort(key=lambda item: item[:2], reverse=True)
                 for _, _, stale in candidates[BACKUPS_KEPT:]:
                     try:

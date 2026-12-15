@@ -13,6 +13,7 @@ from __future__ import annotations
 import os
 import re
 import stat
+import threading
 from pathlib import Path
 
 from .revision_upgrades import normalize_base_title
@@ -25,6 +26,7 @@ _PAREN_RE = re.compile(r"\(([^()]+)\)")
 DEFAULT_MAX_FILES = 100000
 MAX_TRACK_REFERENCES = 200000
 MAX_DESCRIPTOR_BYTES = 8 * 1024 * 1024
+_SCAN_GUARD = threading.Lock()
 
 _SAME_RELEASE_REGIONS = frozenset({
     "usa", "us", "u", "europe", "eu", "e", "japan", "jp", "j", "world", "w",
@@ -108,7 +110,13 @@ def _read_descriptor(path: Path, *, strict: bool = False) -> str:
     # Enforce the byte limit on the opened stream, not just a prior stat:
     # a descriptor may grow or be replaced between inspection and read.
     flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
-    with os.fdopen(os.open(path, flags), "rb") as source:
+    fd = os.open(path, flags)
+    try:
+        source = os.fdopen(fd, "rb")
+    except BaseException:
+        os.close(fd)
+        raise
+    with source:
         if not stat.S_ISREG(os.fstat(source.fileno()).st_mode):
             raise OSError("Not a regular disc descriptor")
         raw = source.read(MAX_DESCRIPTOR_BYTES + 1)
@@ -256,6 +264,7 @@ def scan_library_health(root: Path, *, max_files: int | None = None,
     duplicate_coverage_complete = True
     empty_files: list[str] = []
     broken_cues: list[dict] = []
+    broken_cue_count = 0
     compressible_files: list[dict] = []
     compressible_disc_count = 0
     compressible_bytes = 0
@@ -376,21 +385,29 @@ def scan_library_health(root: Path, *, max_files: int | None = None,
 
             if ext == ".cue":
                 missing = []
+                missing_count = 0
                 track_error = fname in invalid_refs
                 for trk in descriptors.get(fname, []):
                     try:
                         if not stat.S_ISREG((cur_dir / trk).stat().st_mode):
-                            missing.append(trk)
+                            missing_count += 1
+                            if len(broken_cues) < 200 and len(missing) < 32:
+                                missing.append(trk[:512])
                     except (FileNotFoundError, NotADirectoryError):
-                        missing.append(trk)
+                        missing_count += 1
+                        if len(broken_cues) < 200 and len(missing) < 32:
+                            missing.append(trk[:512])
                     except (OSError, ValueError) as exc:
                         coverage_error(cur_dir / trk, exc)
                         track_error = True
                 if track_error:
                     files_checked -= 1
                     skipped_files += 1
-                if missing:
-                    broken_cues.append({"cue": rel, "missing_tracks": missing})
+                if missing_count:
+                    broken_cue_count += 1
+                    if len(broken_cues) < 200:
+                        broken_cues.append({"cue": rel, "missing_tracks": missing,
+                                            "missing_track_count": missing_count})
 
             if ext in _COMPRESSIBLE_DISC_EXTS and size >= _MIN_COMPRESSIBLE_BYTES:
                 target_fmt, ratio = _COMPRESSIBLE_DISC_EXTS[ext]
@@ -453,7 +470,7 @@ def scan_library_health(root: Path, *, max_files: int | None = None,
 
     # Compute transparent 0-100 health score
     penalty = (
-        min(40, len(broken_cues) * 10)
+        min(40, broken_cue_count * 10)
         + min(25, len(empty_files) * 5)
         + min(20, duplicate_group_count * 2)
         + (10 if estimated_savings_bytes > 1024 * 1024 * 1024 else 0)
@@ -475,7 +492,7 @@ def scan_library_health(root: Path, *, max_files: int | None = None,
         "total_bytes": total_bytes,
         "truncated": truncated,
         "summary": {
-            "broken_cues": len(broken_cues),
+            "broken_cues": broken_cue_count,
             "empty_files": len(empty_files),
             "duplicate_groups": duplicate_group_count,
             "duplicate_reclaimable_bytes": duplicate_reclaim_bytes,
@@ -490,44 +507,51 @@ def scan_library_health(root: Path, *, max_files: int | None = None,
     }
 
 
-def scan_configured_libraries(service, *, max_files: int | None = None) -> dict:
-    """Scan each distinct configured root under one file budget.
-
-    Duplicate estimates stay within each library: a second library may
-    intentionally contain another copy of a game.
-    """
+def configured_scan_selection(service) -> tuple[tuple[Path, ...], tuple[tuple[str, str], ...]]:
+    """Capture the requested local paths without touching the filesystem."""
     roots = []
     unavailable = []
-    # Saved configurations are authoritative even if a plugin/backend could
-    # not be constructed. Doctor checks local folders, not backend reachability.
     list_items = getattr(getattr(service, "store", None), "list_items", None)
     configs = (list_items("libraries") if callable(list_items) else
                [cfg for cfg, _ in (getattr(service, "game_libraries", []) or [])])
     for index, cfg in enumerate(configs, 1):
         if cfg.get("enable", True):
             try:
-                candidate = Path(service.library_root(cfg))
-                try:
-                    candidate = candidate.resolve()
-                except (OSError, RuntimeError):
-                    candidate = candidate.absolute()
-            except Exception as exc:  # One unavailable root must not hide the rest.
-                unavailable.append({"path": f"Library {index}", "ok": False, "partial": True,
-                                    "files_checked": 0, "error": f"Library path unavailable ({type(exc).__name__})"})
-                continue
-            if candidate not in roots:
-                roots.append(candidate)
-    if not roots and not unavailable and configs:
+                roots.append(Path(service.library_root(cfg)))
+            except Exception as exc:
+                unavailable.append((f"Library {index}", f"Library path unavailable ({type(exc).__name__})"))
+    if not configs and not roots and not unavailable:
+        roots.append(Path(service.library))
+    return tuple(roots), tuple(unavailable)
+
+
+def scan_configured_libraries(service, *, max_files: int | None = None, _selection=None) -> dict:
+    """Scan under one file budget and at most one active server-side worker."""
+    if not _SCAN_GUARD.acquire(blocking=False):
+        return {"ok": False, "busy": True, "error": "A library scan is already running.",
+                "partial": True, "duplicate_detection_complete": False}
+    try:
+        selection = configured_scan_selection(service) if _selection is None else _selection
+        return _scan_selected_libraries(selection, configured_max_files(max_files))
+    finally:
+        _SCAN_GUARD.release()
+
+
+def _scan_selected_libraries(selection, limit: int) -> dict:
+    roots = []
+    selected, selection_errors = selection
+    unavailable = [{"path": path, "ok": False, "partial": True, "files_checked": 0, "error": error}
+                   for path, error in selection_errors]
+    for path in selected:
+        try:
+            candidate = path.resolve()
+        except (OSError, RuntimeError):
+            candidate = path.absolute()
+        if candidate not in roots:
+            roots.append(candidate)
+    if not roots and not unavailable:
         return {"ok": False, "error": "There are no enabled library folders to scan.",
                 "roots": [], "partial": True, "health_score": 0, "duplicate_detection_complete": False}
-    if not roots and not unavailable:
-        fallback = Path(service.library)
-        try:
-            fallback = fallback.resolve()
-        except (OSError, RuntimeError):
-            fallback = fallback.absolute()
-        roots.append(fallback)
-    limit = configured_max_files(max_files)
     if len(roots) == 1 and not unavailable:
         report = scan_library_health(roots[0], max_files=limit)
         if not report["ok"]:
@@ -587,7 +611,7 @@ def scan_configured_libraries(service, *, max_files: int | None = None) -> dict:
                for key in results[0][1]["summary"]}
     score = max(0, 100 - (
         min(40, summary["broken_cues"] * 10) + min(25, summary["empty_files"] * 5)
-        + min(20, summary["duplicate_groups"] * 2)
+        + (min(20, summary["duplicate_groups"] * 2) if duplicates_complete else 0)
         + (10 if summary["estimated_compression_savings_bytes"] > 1024 ** 3 else 0)))
     combined = {"ok": True, "root": str(roots[0]), "roots": summaries, "max_files": limit,
                 "health_score": score, "summary": summary,

@@ -31,7 +31,7 @@ Each finding has a severity (`error`, `warning`, `info`), a title, an explanatio
 ## API
 
 * `GET /api/v1/health/report`: the report as JSON. All three Health routes require authentication. `/api/health` is unchanged: it keeps its minimal unauthenticated answer for container health checks (it is one of the few open paths listed in `SECURITY.md`, alongside the sign-in pages).
-* `POST /api/v1/health/fix` with `{"id": "<fix id>", "confirm": false}`: run one fix. The UI obtains an optional 32-character hexadecimal `request_id` from `GET /api/v1/health/attempt` and reuses it after an uncertain response. Unused IDs expire after five minutes and the running server remembers completed attempts for one hour. Unknown, expired or previous-server IDs cannot start a repair. An expired receipt reports request_expired; the browser requires Check Again and an explicit new attempt.
+* `POST /api/v1/health/fix` with `{"id": "<fix id>", "confirm": false, "request_id": "<issued id>"}`: run one fix. Obtain the optional 32-character hexadecimal `request_id` from `GET /api/v1/health/attempt` **before** the original POST and reuse it after an uncertain response. Without an ID, the request is not replay-protected. After a definitive refusal (for example, a backup is needed), correct the cause and obtain a fresh ID for a new attempt. Unused IDs expire after five minutes and the running server remembers completed attempts for one hour. Unknown, expired or previous-server IDs cannot start a repair. An expired receipt reports request_expired; the browser requires Check Again and an explicit new attempt.
 * `GET /api/v1/health/support-bundle`: download the redacted support bundle (zip).
 
 ## Independent library scans
