@@ -335,6 +335,28 @@ def test_quarantine_remains_restorable_when_original_name_is_reused(fixture, mon
 
 
 @pytest.mark.usefixtures("secure_report_move")
+def test_quarantine_refuses_original_name_link_to_reviewed_object(fixture, monkeypatch):
+    service, root, _outside, _seen, _pending = fixture
+    row = review(fixture)
+    original = root / "snes/game.rom"
+    held = root / ".romarr-file-quarantine" / row["id"]
+    real_open = reports._PinnedLibrary.open
+
+    def link_original_before_verifying_moved(pins, location, **kwargs):
+        if location[1] / location[2] == held and not original.exists():
+            os.link(held, original)
+        return real_open(pins, location, **kwargs)
+
+    monkeypatch.setattr(reports._PinnedLibrary, "open", link_original_before_verifying_moved)
+    with pytest.raises(ValueError, match="conflict"):
+        service.quarantine(row["id"])
+    assert original.samefile(held)
+    assert original.read_bytes() == held.read_bytes() == b"reviewed fixture"
+    readback = service._read(row["id"])
+    assert not readback["quarantined"] and readback["action_conflict"]
+
+
+@pytest.mark.usefixtures("secure_report_move")
 def test_interrupted_quarantine_recovers_when_original_is_reused(fixture, monkeypatch):
     service, root, outside, seen, pending = fixture
     row = review(fixture)

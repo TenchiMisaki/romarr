@@ -51,3 +51,23 @@ def test_remote_browser_refuses_unsafe_windows_mapped_download(tmp_path):
         browser._keep(Download(), tmp_path, r"D:\Downloads",
                       [{"remote": r"D:\Downloads", "local": str(tmp_path)}])
     assert not (tmp_path / "download.bin").exists()
+
+def test_remote_browser_accepts_normal_windows_mapped_download(tmp_path):
+    mapped = tmp_path / "mapped"
+    (mapped / "Complete").mkdir(parents=True)
+    (mapped / "Complete" / "download.bin").write_bytes(b"fixture data")
+    output = tmp_path / "output"
+    output.mkdir()
+
+    class Download:
+        suggested_filename = "download.bin"
+        def save_as(self, _):
+            raise RuntimeError("remote only")
+        def path(self):
+            return r"D:\Downloads\Complete\download.bin"
+
+    saved = browser._keep(Download(), output, r"D:\Downloads",
+                          [{"remote": r"D:\Downloads", "local": str(mapped)}])
+    assert saved == output / "download.bin"
+    assert saved.read_bytes() == b"fixture data"
+    assert (mapped / "Complete" / "download.bin").read_bytes() == b"fixture data"

@@ -849,6 +849,11 @@ class FileReports:
                     observation = pins.entry_stat(destination)
                     if _object_id(observation) != list(moved_identity[:2]) or not stat.S_ISREG(observation.st_mode):
                         raise ValueError("Moved directory entry changed")
+                    if not restoring and pins.exists(source):
+                        # A different replacement is valid. A hard link to the
+                        # reviewed object at the original name is not quarantine.
+                        if _object_id(pins.entry_stat(source)) == list(moved_identity[:2]):
+                            raise ValueError("Reviewed object remains at its original library name")
             except (OSError, ValueError) as exc:
                 # A hostile final-name replacement may itself have been moved. Preserve it;
                 # never assign the reviewed file's scanner verdict to these different bytes.

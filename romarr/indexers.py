@@ -23,8 +23,9 @@ import math
 import time
 from email.utils import parsedate_to_datetime
 import re
+from concurrent.futures import Future
 from dataclasses import dataclass
-from threading import Lock
+from threading import BoundedSemaphore, Lock, Thread
 from urllib.parse import (
     parse_qsl, unquote_plus, urlencode, urljoin, urlsplit, urlunsplit,
 )
@@ -80,6 +81,7 @@ class _IndexerRequests:
         self._until = 0.0
         self._failures = 0
         self._generation = 0
+        self._json_slots = BoundedSemaphore(2)
 
     @staticmethod
     def _delay(response, failures: int) -> float:
@@ -118,6 +120,51 @@ class _IndexerRequests:
             if generation == self._generation and getattr(response, "ok", False):
                 self._failures = 0
         return response
+
+    def json_until(self, session, url: str, *, deadline: float, **kwargs):
+        """Bound callers even if a peer keeps an HTTP response active.
+
+        Copies of a Prowlarr client share this limiter. A timed-out worker
+        retains its slot until the actual request finishes; no queued or
+        unbounded replacement workers can accumulate.
+        """
+        if deadline <= time.monotonic():
+            raise requests.Timeout("Prowlarr search deadline expired")
+        if not self._json_slots.acquire(blocking=False):
+            raise requests.Timeout("Prowlarr search requests are still in flight")
+        result = Future()
+
+        def run():
+            response = None
+            error = None
+            value = None
+            try:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise requests.Timeout("Prowlarr search deadline expired")
+                response = self.get(session, url, timeout=remaining, **kwargs)
+                response.raise_for_status()
+                value = response.json()
+            except BaseException as exc:
+                error = exc
+            finally:
+                _close_response(response)
+                self._json_slots.release()
+            if error is not None:
+                result.set_exception(error)
+            else:
+                result.set_result(value)
+
+        try:
+            Thread(target=run, daemon=True, name="romarr-prowlarr-json").start()
+        except BaseException:
+            self._json_slots.release()
+            raise
+        try:
+            return result.result(timeout=max(0, deadline - time.monotonic()))
+        except TimeoutError as exc:
+            # Requests read timeouts do not cap the wall-clock response time.
+            raise requests.Timeout("Prowlarr search deadline expired") from exc
 
 
 class ProwlarrDownloadError(ValueError):
@@ -251,7 +298,7 @@ _DEFAULT_TRACKERS = (
 )
 
 
-def _download_link(row: dict, *, private: bool = False) -> str:
+def _download_link(row: dict, *, private: bool | None = False) -> str:
     """The safest usable link for a Prowlarr result.
 
     Prowlarr's field names mislead. `magnetUrl` is frequently NOT a magnet: for
@@ -296,8 +343,9 @@ def _download_link(row: dict, *, private: bool = False) -> str:
         if value.startswith("magnet:"):
             return value
 
-    if private:
-        # No rebuild is possible, so any link that routes through Prowlarr will
+    if private is not False:
+        # Private or unclassified trackers must not use guessed public trackers.
+        # Any link that routes through Prowlarr will
         # do -- it holds the passkey and fetches the .torrent server-side.
         return http("downloadUrl", "magnetUrl", "guid")
 
@@ -385,11 +433,13 @@ class Prowlarr:
         count is fatal, and whether a magnet may be rebuilt from an infohash.
 
         Successful lookups are cached for the life of the client. A failure
-        treats results as public for this search and leaves the cache cold
-        so the next search can retry.
+        leaves privacy unknown and the cache cold so the next search can retry.
+        Unknown trackers may retain real links, but cannot synthesize magnets.
         """
         if self._privacy is not None:
             return self._privacy
+        if deadline is None:
+            deadline = time.monotonic() + self._config.timeout
         try:
             remaining = self._remaining_timeout(deadline)
         except requests.Timeout:
@@ -402,13 +452,15 @@ class Prowlarr:
             privacy: dict[int, bool] = {}
             try:
                 url = f"{self._config.base_url.rstrip('/')}/api/v1/indexer"
-                response = self._requests.get(self._session,
-                    url, headers={"X-Api-Key": self._config.api_key},
-                    timeout=self._remaining_timeout(deadline))
-                response.raise_for_status()
-                for row in response.json():
+                rows = self._requests.json_until(self._session,
+                    url, headers={"X-Api-Key": self._config.api_key}, deadline=deadline)
+                if not isinstance(rows, list):
+                    raise ValueError("Invalid Prowlarr privacy response")
+                for row in rows:
                     if isinstance(row, dict) and row.get("id") is not None:
-                        privacy[int(row["id"])] = str(row.get("privacy", "")).lower() == "private"
+                        visibility = str(row.get("privacy", "")).lower()
+                        if visibility in {"public", "private", "semiprivate"}:
+                            privacy[int(row["id"])] = visibility != "public"
             except (requests.RequestException, ValueError) as err:
                 log.warning("could not read indexer privacy from prowlarr: %s",
                             err.__class__.__name__)
@@ -493,13 +545,11 @@ class Prowlarr:
         indexer_ids = list(self._config.indexer_ids) if self._config.indexer_ids else None
         url = self._url("search", query=term, categories=list(categories),
                         indexerIds=indexer_ids, type="search", limit=limit)
-        response = self._requests.get(self._session,
-            url, headers={"X-Api-Key": self._config.api_key},
-            timeout=self._remaining_timeout(deadline),
-        )
-        response.raise_for_status()
+        if deadline is None:
+            deadline = time.monotonic() + self._config.timeout
         try:
-            body = response.json()
+            body = self._requests.json_until(self._session, url,
+                headers={"X-Api-Key": self._config.api_key}, deadline=deadline)
         except ValueError as err:
             raise _InvalidSearchResponse("Invalid Prowlarr search response") from err
         if not isinstance(body, list):
@@ -669,9 +719,9 @@ class Prowlarr:
         # Radarr and Sonarr do -- as long as it never reaches a browser or a
         # log. sanitise_for_display is what enforces that at the boundary.
         indexer_id = row.get("indexerId")
-        private = bool((privacy or {}).get(
-            int(indexer_id) if indexer_id is not None else -1, False))
-        download_url = _download_link(row, private=private)
+        visibility = (privacy or {}).get(int(indexer_id) if indexer_id is not None else -1)
+        private = visibility is True
+        download_url = _download_link(row, private=visibility)
 
         # The page a person can read about the release, distinct from the
         # link a client downloads. infoUrl is Prowlarr's own name for it.

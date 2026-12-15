@@ -196,11 +196,13 @@ def test_a_result_is_marked_private_by_its_indexer_id():
     assert public.download_url.startswith("magnet:")
 
 
-def test_an_unknown_indexer_id_is_treated_as_public():
-    # Being wrong in this direction can only refuse a usable private release;
-    # the other direction invents a magnet that cannot work.
-    release = Prowlarr._to_release({"title": "x", "indexerId": 99}, {7: True})
-    assert release.private is False
+@pytest.mark.parametrize("privacy", [None, {}, {7: True}])
+def test_unknown_indexer_privacy_does_not_invent_public_trackers(privacy):
+    row = {"title": "x", "indexerId": 99, "infoHash": "AB" * 20}
+    release = Prowlarr._to_release(row, privacy)
+    assert release.download_url == ""
+    assert Prowlarr._to_release({**row, "downloadUrl": "https://fixture.invalid/file"}, privacy).download_url == "https://fixture.invalid/file"
+    assert Prowlarr._to_release({**row, "magnetUrl": "magnet:?xt=urn:btih:fixture"}, privacy).download_url == "magnet:?xt=urn:btih:fixture"
 
 
 def test_privacy_failure_does_not_break_search():
@@ -407,3 +409,72 @@ def test_prowlarr_uses_one_deadline_across_categories_and_privacy(monkeypatch, g
         assert [timeout for _, timeout in calls] == [60, 45, 40]
         assert [release.title for release in result] == ["Other release"]
         assert (result.successful_queries, result.failed_queries) == (1, 1)
+
+
+def test_prowlarr_active_body_deadline_preserves_completed_category():
+    import threading
+    import time
+
+    started, release, finished = (threading.Event() for _ in range(3))
+    calls = []
+    class SlowResponse(_FakeResponse):
+        def json(self):
+            started.set()
+            try:
+                assert release.wait(5)
+                return super().json()
+            finally:
+                finished.set()
+
+    class Session:
+        def get(self, url, **kwargs):
+            calls.append(url)
+            if "categories=8000" in url:
+                return SlowResponse([{"title": "late Other"}])
+            return _FakeResponse([{"title": "Game", "indexerId": 99,
+                                   "infoHash": "AB" * 20,
+                                   "downloadUrl": "https://fixture.invalid/game"}])
+
+    client = Prowlarr(ProwlarrConfig(base_url="http://fixture.invalid",
+                                    api_key="fixture", timeout=0.3), Session())
+    try:
+        before = time.monotonic()
+        result = client.search("Fixture")
+        assert time.monotonic() - before < 2
+        assert started.is_set() and not finished.is_set()
+        assert [r.download_url for r in result] == ["https://fixture.invalid/game"]
+        assert (result.successful_queries, result.failed_queries) == (1, 1)
+        assert len(calls) == 2
+    finally:
+        release.set()
+    assert finished.wait(2)
+
+
+def test_prowlarr_expired_requests_retain_bounded_slots():
+    import threading
+    import time
+    import requests
+    from copy import copy
+
+    release = threading.Event()
+    started = []
+    class Session:
+        def get(self, url, **kwargs):
+            started.append(url)
+            assert release.wait(5)
+            return _FakeResponse([])
+
+    client = Prowlarr(ProwlarrConfig(base_url="http://fixture.invalid",
+                                    api_key="fixture"), Session())
+    try:
+        for _ in range(2):
+            with pytest.raises(requests.Timeout, match="deadline"):
+                client._requests.json_until(client._session, "http://fixture.invalid",
+                                            deadline=time.monotonic() + 0.2)
+        other = copy(client)
+        with pytest.raises(requests.Timeout, match="still in flight"):
+            other._requests.json_until(other._session, "http://fixture.invalid",
+                                       deadline=time.monotonic() + 1)
+        assert len(started) == 2
+    finally:
+        release.set()
