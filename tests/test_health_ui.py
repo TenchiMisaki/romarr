@@ -54,6 +54,7 @@ pytestmark = pytest.mark.skipif(shutil.which("node") is None, reason="node is no
     "busy repair guidance and retained refusal survive Check Again",
     "unresolved repair survives browser reload without a new request ID",
     "reopening Health preserves an acknowledged backup when report fails",
+    "reopening Health cannot revive a legacy deleted backup",
     "duplicate repair buttons are all bound and disabled in flight",
     "backup ordering survives clock rollback and unknown probes",
     "new backup after server restart is not historical",

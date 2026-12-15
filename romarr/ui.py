@@ -15212,7 +15212,8 @@ RENDER.health=async()=>{
   const applyBackupResult=()=>{
     const saved=repairState.lastBackupServer;
     if(repairState.lastBackup===null||!Number.isFinite(saved))return;
-    if(receiptNewer(repairState.lastBackupOrder,backupServerOrder,saved,backupServerTimestamp,true)){
+    if(receiptNewer(repairState.lastBackupOrder,backupServerOrder,saved,backupServerTimestamp,
+      repairState.lastBackupGeneration>repairState.backupObservationGeneration)){
       backupServerTimestamp=saved;backupServerOrder=repairState.lastBackupOrder;
       backupTimestamp=repairState.lastBackup;backupAgeStale=false;updateBackupAge();
     }

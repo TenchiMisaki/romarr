@@ -814,6 +814,17 @@ async function main(){
     await f.render();
     assert.equal(f.get('health-backup-row-age').textContent,'Last known: 10 min ago');
   });
+  await test('reopening Health cannot revive a legacy deleted backup',async()=>{
+    const now=Date.now()/1000;
+    const f=fixture({reports:[base,base,new Error('offline')],repair:{ok:true,message:'Saved',
+      backup_saved_at:now-600,backup_age_seconds:600}});
+    await f.render();await f.buttons.get('header:create-backup').onclick();
+    assert.equal(f.get('health-backup-row-age').textContent,'10 min ago');
+    await f.click('health-recheck');
+    assert.equal(f.get('health-backup-row-age').textContent,'None yet');
+    await f.render();
+    assert.equal(f.get('health-backup-row-age').textContent,'Unknown');
+  });
   await test('duplicate repair buttons are all bound and disabled in flight',async()=>{
     const held=deferred(), report={...base,findings:[
       finding({id:'first',title:'First',fixes:[action('same')]}),

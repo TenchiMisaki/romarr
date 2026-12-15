@@ -215,6 +215,15 @@ def test_posix_mapping_refuses_parent_traversal():
         map_remote_path("/downloads/sub/../x", mappings, check=False)
 
 
+def test_posix_mapping_preserves_literal_backslashes(monkeypatch):
+    from pathlib import PurePosixPath
+    import romarr.library as library
+    monkeypatch.setattr(library, "Path", PurePosixPath)
+    mappings = [{"remote": "/downloads", "local": "/mnt/dl"}]
+    assert library.map_remote_path(r"/downloads/\game.zip", mappings, check=False) == PurePosixPath(r"/mnt/dl/\game.zip")
+    assert library.map_remote_path(r"/downloads/sub/name\with.txt", mappings, check=False) == PurePosixPath(r"/mnt/dl/sub/name\with.txt")
+
+
 def test_mapping_preserves_windows_drive_root(monkeypatch):
     from pathlib import PureWindowsPath
     import romarr.library as library
