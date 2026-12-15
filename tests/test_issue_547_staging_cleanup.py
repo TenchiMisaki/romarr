@@ -228,3 +228,21 @@ def test_release_cleanup_pins_parent_and_stage_during_enumeration(tmp_path, monk
         assert (previous / stage.name / placeholder.name).read_bytes() == b"original"
     else:
         assert result and not stage.exists()
+
+def test_health_never_reclaims_active_random_import_stage(tmp_path):
+    from types import SimpleNamespace
+    from romarr.health import orphan_folders
+    root = tmp_path / "roms"
+    platform = root / "gba"
+    platform.mkdir(parents=True)
+    service = SimpleNamespace(game_libraries=[({"path": str(root)}, None)],
+                              library_root=lambda cfg: Path(cfg["path"]))
+    with staging_dir(platform) as active:
+        stage = Path(active)
+        placeholder = stage / ".nfs-owned"
+        placeholder.write_bytes(b"owned")
+        old = time.time() - 7 * 3600
+        os.utime(stage, (old, old))
+        assert not library.remove_released_staging(stage)
+        assert orphan_folders(service)["staging"] == []
+        assert placeholder.read_bytes() == b"owned"

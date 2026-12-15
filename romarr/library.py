@@ -1587,6 +1587,17 @@ def platform_dir(library_root: Path, platform: "Platform | str", *,
 #: on their own once the server lets go (#547).
 RELEASING_PREFIXES = (".nfs", ".fuse_hidden", ".smbdelete")
 _RELEASE_CLEANUP_MARKER = ".romarr-release-cleanup"
+# Random one-use stages are never reclaimed by another supported importer.
+# Track active stages through their final cleanup, not merely until publish.
+_active_staging_lock = threading.Lock()
+_active_staging_ids = set()
+
+
+def staging_is_active(observation) -> bool:
+    """Check a scanned stage against the supported importer's live ownership."""
+    with _active_staging_lock:
+        return (observation.st_dev, observation.st_ino) in _active_staging_ids
+
 
 
 def only_releasing_files(folder: Path) -> bool:
@@ -1640,12 +1651,28 @@ def _remove_empty_release_stage(folder, parent, handle, windows):
 
 
 def remove_released_staging(folder: Path, *, expected=None) -> bool:
+    """Refuse active one-use imports and serialize cleanup with ownership admission."""
+    try:
+        observation = Path(folder).lstat()
+    except OSError:
+        return False
+    identity = (observation.st_dev, observation.st_ino)
+    if expected is not None and identity != expected:
+        return False
+    with _active_staging_lock:
+        if identity in _active_staging_ids:
+            return False
+        return _remove_released_staging(folder, expected=identity)
+
+
+def _remove_released_staging(folder: Path, *, expected) -> bool:
     """Remove only release placeholders from the originally observed directory.
 
     Pin the parent chain and the stage before doing any mutation. Where native
     bindings cannot be established, leave the completed stage for later.
     """
-    from .file_reports import _PinnedLibrary, _windows_relative_open, _windows_binding_id
+    from .file_reports import (_PinnedLibrary, _windows_relative_open, _windows_binding_id,
+                               _windows_handle, _windows_discard_handle)
 
     folder = Path(folder)
     try:
@@ -1696,7 +1723,17 @@ def remove_released_staging(folder: Path, *, expected=None) -> bool:
                         getattr(current, "st_file_attributes", 0) & 0x400):
                     return False
                 if pins.windows:
-                    (folder / name).unlink()
+                    # Open the child relative to the pinned stage, denying
+                    # replacement, and delete that handle rather than its path.
+                    child = _windows_handle(folder / name, False, parent=handle, deleting=True)
+                    try:
+                        bound = (folder / name).lstat()
+                        if (bound.st_dev, bound.st_ino) != entry_id:
+                            return False
+                        validate()
+                        _windows_discard_handle(child)
+                    finally:
+                        close(child)
                 else:
                     os.unlink(name, dir_fd=handle)
             validate()
@@ -1756,11 +1793,19 @@ def staging_dir(target_dir: Path):
     Like `tempfile.TemporaryDirectory`, except that a cleanup failure is
     logged rather than raised, so it cannot be mistaken for a failed import.
     """
-    path = tempfile.mkdtemp(prefix=".romarr-import-", dir=target_dir)
+    with _active_staging_lock:
+        path = tempfile.mkdtemp(prefix=".romarr-import-", dir=target_dir)
+        observation = Path(path).lstat()
+        identity = (observation.st_dev, observation.st_ino)
+        _active_staging_ids.add(identity)
     try:
         yield path
     finally:
-        remove_staging(Path(path))
+        try:
+            remove_staging(Path(path))
+        finally:
+            with _active_staging_lock:
+                _active_staging_ids.discard(identity)
 
 
 # Filesystems where a hard link plus unlink of the staged name misbehaves.

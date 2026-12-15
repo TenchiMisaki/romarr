@@ -17662,6 +17662,10 @@ def make_handler(service: ROMarr):
                 return self._json(200, {"items": service.scheduler.status()})
             if route.path == "/api/v1/health/report":
                 return self._json(200, health.build_report(service))
+            if route.path == "/api/v1/health/attempt":
+                result = health_fix_requests.issue()
+                return self._send(200 if result["ok"] else 409, json.dumps(result).encode(),
+                                  "application/json", (("Cache-Control", "private, no-store"),))
             if route.path == "/api/v1/health/support-bundle":
                 stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
                 return self._send(

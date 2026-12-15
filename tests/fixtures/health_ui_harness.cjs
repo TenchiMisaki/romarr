@@ -15,7 +15,7 @@ const base = {status:'ok',summary:'Everything ROMarr can check looks healthy.',
 const finding = (over={})=>({id:'x',severity:'error',title:'T',explanation:'E',fix:'F',detail:'',fixes:[],...over});
 const action = (id,destructive=false)=>({id,label:id,destructive,confirm:'Sure?'});
 const deferred=()=>{let resolve;const promise=new Promise(r=>resolve=r);return {promise,resolve};};
-function fixture({reports=[base],doctor,revision,repair,confirm=true,translate={},shortDeadline=false,clock=false}={}) {
+function fixture({reports=[base],doctor,revision,repair,attempt,confirm=true,translate={},shortDeadline=false,clock=false}={}) {
   const nodes=new Map(),buttons=new Map(),calls=[];
   const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
   function node(id) {
@@ -61,6 +61,7 @@ function fixture({reports=[base],doctor,revision,repair,confirm=true,translate={
     if(url.endsWith('/health/report'))value=reports[Math.min(reportIndex++,reports.length-1)];
     else if(url.endsWith('/doctor/scan'))value=doctor;
     else if(url.endsWith('/upgrades/revisions'))value=revision;
+    else if(url.endsWith('/health/attempt'))value=attempt??{ok:true,request_id:require('node:crypto').randomUUID().replaceAll('-','')};
     else if(url.endsWith('/health/fix'))value=typeof repair==='function'?repair(JSON.parse(options.body).id):repair;
     if(value instanceof Error)throw value;
     return value;
@@ -147,6 +148,9 @@ async function main(){
     const returning=f.render();
     assert(f.buttons.get('header:create-backup').disabled);
     await f.buttons.get('header:create-backup').onclick();
+    // Let the server-issued ID resolve before counting the actual POSTs.
+    await new Promise(setImmediate);
+    assert.equal(f.calls.filter(c=>c.url.endsWith('/health/attempt')).length,1);
     assert.equal(f.calls.filter(c=>c.url.endsWith('/health/fix')).length,1);
     await returning;
     assert(!f.buttons.get('header:create-backup').disabled);
@@ -174,6 +178,9 @@ async function main(){
     const b=top.onclick();
     assert(normal.disabled&&top.disabled);
     await f.buttons.get('findings:create-backup').onclick();
+    // Let the server-issued ID resolve before counting the actual POSTs.
+    await new Promise(setImmediate);
+    assert.equal(f.calls.filter(c=>c.url.endsWith('/health/attempt')).length,2);
     assert.equal(f.calls.filter(c=>c.url.endsWith('/health/fix')).length,2);
     backup.resolve({ok:true,message:'Backup saved.'});await b;
     assert(normal.disabled&&!top.disabled);
@@ -229,7 +236,7 @@ async function main(){
     await f.buttons.get('findings:retry-task:FailedDownloads').onclick();
     const ids=f.calls.filter(c=>c.url.endsWith('/health/fix')).map(c=>c.body.request_id);
     assert.equal(ids.length,3);assert.equal(ids[0],ids[1]);assert.notEqual(ids[1],ids[2]);
-    assert(Math.abs(Date.now()-parseInt(ids[0].slice(0,12),16))<10000);
+    assert.equal(f.calls.filter(c=>c.url.endsWith("/health/attempt")).length,2);
     let n=0;
     const expired=fixture({clock:true,reports:[issue,issue],repair:()=>++n===1?{}:{ok:false,message:'Expired request'}});
     await expired.render();await expired.buttons.get('findings:retry-task:FailedDownloads').onclick();
@@ -238,7 +245,10 @@ async function main(){
     await expired.buttons.get('findings:retry-task:FailedDownloads').onclick();
     const replay=expired.calls.filter(c=>c.url.endsWith('/health/fix')).map(c=>c.body.request_id);
     assert.equal(replay[0],replay[1]);assert.notEqual(replay[1],replay[2]);
-    assert(parseInt(replay[2].slice(0,12),16)-parseInt(replay[0].slice(0,12),16)>=3601000);
+    assert.equal(expired.calls.filter(c=>c.url.endsWith('/health/attempt')).length,2);
+    const noToken=fixture({reports:[issue],attempt:{httpStatus:503,error:'Unavailable'},repair:{ok:true}});
+    await noToken.render();await noToken.buttons.get('findings:retry-task:FailedDownloads').onclick();
+    assert.equal(noToken.calls.filter(c=>c.url.endsWith('/health/fix')).length,0);
   });
   await test('refused backup during navigation does not restore old timestamp',async()=>{
     const held=deferred();let requests=0;
@@ -250,6 +260,18 @@ async function main(){
     held.resolve({ok:false,message:'Refused'});await p;
     assert.equal(f.get('health-backup-row-age').textContent,'None yet');
     assert.equal(f.get('health-backup-age').textContent,'None yet');
+    // A server-successful backup may finish after a stale backup report
+    // started, even if the browser clock differs from the server.
+    const successful=deferred(),stale=deferred();
+    const late=fixture({clock:true,reports:[base,stale.promise],repair:successful.promise});
+    late.tick(360000);
+    await late.render();
+    const saving=late.buttons.get('header:create-backup').onclick();
+    late.ctx.pageVersion=2;const report=late.render();
+    successful.resolve({ok:true,message:'Saved',backup_saved_at:Date.now()/1000});
+    await saving;
+    stale.resolve(base);await report;
+    assert.notEqual(late.get('health-backup-row-age').textContent,'None yet');
   });
   await test('invalid report duration is rejected',async()=>{
     for(const took_seconds of ['unknown',-1,null]){

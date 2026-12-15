@@ -15084,7 +15084,7 @@ RENDER.health=async()=>{
   const recheck=$('#health-recheck'),actionResult=$('#health-action-result'),inlineBackupResult=$('#health-inline-backup-result');
   // A route change must not make an outstanding repair available a second time.
   const newLane=()=>({pending:null,needsReport:false,serverPending:false,generation:0,feedbackTarget:null});
-  const repairState=RENDER._healthRepairState||(RENDER._healthRepairState={ordinary:newLane(),backup:newLane(),lastBackup:null,attempts:new Map()});
+  const repairState=RENDER._healthRepairState||(RENDER._healthRepairState={ordinary:newLane(),backup:newLane(),lastBackup:null,lastBackupGeneration:0,attempts:new Map()});
   const {ordinary,backup}=repairState;
   const laneFor=btn=>btn.dataset.fix==='create-backup'?backup:ordinary;
   const fixBusy=()=>Boolean(ordinary.pending||backup.pending);
@@ -15154,14 +15154,19 @@ RENDER.health=async()=>{
       const fixId=btn.dataset.fix;
       // Reuse the same attempt after an unknown response, even across a route
       // change: a proxy may deliver the first POST after Check Again.
-      let requestId=repairState.attempts.get(fixId);
-      if(!requestId){
-        requestId=Date.now().toString(16).padStart(12,'0')+Array.from(crypto.getRandomValues(new Uint8Array(10)),x=>x.toString(16).padStart(2,'0')).join('');
-        repairState.attempts.set(fixId,requestId);
-      }
-      const pending=request('/api/v1/health/fix',{method:'POST',
-        headers:{'content-type':'application/json'},
-        body:JSON.stringify({id:fixId,confirm:destructive,request_id:requestId})});
+      const pending=(async()=>{
+        let requestId=repairState.attempts.get(fixId);
+        if(!requestId){
+          const issued=await request('/api/v1/health/attempt',{cache:'no-store'});
+          requestId=issued.body?.request_id;
+          if(issued.body?.ok!==true||typeof requestId!=='string'||!/^[0-9a-f]{32}$/.test(requestId))
+            return {body:{ok:false},detail:issued.detail||t('Invalid server response.'),definitive:true};
+          repairState.attempts.set(fixId,requestId);
+        }
+        return request('/api/v1/health/fix',{method:'POST',
+          headers:{'content-type':'application/json'},
+          body:JSON.stringify({id:fixId,confirm:destructive,request_id:requestId})});
+      })();
       lane.pending=pending;lane.generation++;syncControls();
       const {body:res,detail,unknown,backupHint,busy,definitive}=await pending;
       const unconfirmed=unknown||Boolean(res&&typeof res.ok!=='boolean');
@@ -15175,6 +15180,7 @@ RENDER.health=async()=>{
       if(ok&&lane===backup){
         const saved=res.backup_saved_at;
         repairState.lastBackup=Number.isFinite(saved)&&saved>=0?saved*1000:null;
+        repairState.lastBackupGeneration=lane.generation;
       }
       if(!current())return;
       if(unconfirmed){
@@ -15229,7 +15235,7 @@ RENDER.health=async()=>{
       $('#health-backup-row-age').textContent=t('Unknown');
     }else{
       const b=r.backup||{};
-      const newerBackup=repairState.lastBackup!==null&&backup.generation!==backupGeneration&&repairState.lastBackup>=scanStarted;
+      const newerBackup=repairState.lastBackup!==null&&repairState.lastBackupGeneration>backupGeneration;
       const observed=Date.parse(b.observed_at),generated=Date.parse(r.generated_at);
       const probeDelay=Number.isFinite(observed)&&Number.isFinite(generated)?Math.max(0,generated-observed):0;
       backupTimestamp=newerBackup?repairState.lastBackup:b.exists===true&&Number.isFinite(b.age_seconds)&&b.age_seconds>=0?receivedAt-b.age_seconds*1000-probeDelay:null;

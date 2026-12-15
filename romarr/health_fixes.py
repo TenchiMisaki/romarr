@@ -438,16 +438,36 @@ def repair_pending() -> bool:
 
 
 class HealthFixRequests:
-    """Replay a browser attempt instead of running a delayed duplicate POST.
+    """Issue one-use repair IDs and replay completed attempts for one hour.
 
-    Keep completed attempts for one hour, bounded per running HTTP service.
-    New IDs carry their creation timestamp so pruned replays cannot run again.
-    Never evict an unexpired attempt to make room for a new one.
+    The server owns the issuance clock; unknown or expired IDs can never
+    execute a repair. Running requests are never evicted to admit new ones.
     """
 
     def __init__(self):
         self._lock = threading.Lock()
         self._attempts = {}
+        self._issued = {}
+
+    def _prune(self, now):
+        """Expire unused issues and completed attempts under the same lock."""
+        for key, expires in list(self._issued.items()):
+            if expires <= now:
+                del self._issued[key]
+        for key, (_, result, expires) in list(self._attempts.items()):
+            if result is not None and expires <= now:
+                del self._attempts[key]
+
+    def issue(self):
+        """Reserve a random, five-minute ID on this running HTTP service."""
+        with self._lock:
+            now = time.monotonic()
+            self._prune(now)
+            if len(self._issued) + len(self._attempts) >= 512:
+                return refusal("Too many recent Health repairs. Try again later.", busy=True)
+            request_id = uuid.uuid4().hex
+            self._issued[request_id] = now + 300
+            return {"ok": True, "request_id": request_id}
 
     def run(self, service, fix_id, *, confirm=False, request_id=None, operation=None):
         operation = operation or apply_fix
@@ -456,11 +476,9 @@ class HealthFixRequests:
         if not isinstance(request_id, str) or not re.fullmatch(r"[0-9a-f]{32}", request_id):
             return refusal("Invalid Health repair request ID.")
         identity = (fix_id, confirm)
-        now = time.monotonic()
         with self._lock:
-            for key, (_, result, expires) in list(self._attempts.items()):
-                if result is not None and expires <= now:
-                    del self._attempts[key]
+            now = time.monotonic()
+            self._prune(now)
             if request_id in self._attempts:
                 previous, result, _ = self._attempts[request_id]
                 if previous != identity:
@@ -468,25 +486,22 @@ class HealthFixRequests:
                 if result is None:
                     return refusal("A Health repair is already running. Try again when it finishes.", busy=True)
                 return dict(result)
-            # The browser embeds Unix milliseconds in the first 12 hex digits.
-            # Reject old IDs even after their bounded cached results expire.
-            created = int(request_id[:12], 16) / 1000
-            age = time.time() - created
-            if abs(age) > 300:
-                return refusal("This Health repair request expired or its clock is incorrect. Check again before starting a new action.")
-            if len(self._attempts) >= 512:
-                return refusal("Too many recent Health repairs. Try again later.", busy=True)
+            issued_until = self._issued.pop(request_id, None)
+            if issued_until is None:
+                return refusal("This Health repair request expired. Check again before starting a new action.")
             self._attempts[request_id] = (identity, None, 0)
         try:
             result = operation(service, fix_id, confirm=confirm)
         except Exception:
-            # A handler that escaped unexpectedly may already have changed
-            # state. Cache the refusal rather than executing it a second time.
+            # An escaped exception may follow a state change. Cache the
+            # refusal rather than running the operation a second time.
             result = refusal("The Health repair outcome is unknown. Check again.")
         with self._lock:
             if result.get("busy") is True:
-                # This new request never entered the operation guard.
+                # The operation guard refused this attempt before execution.
                 del self._attempts[request_id]
+                if issued_until > time.monotonic():
+                    self._issued[request_id] = issued_until
             else:
                 self._attempts[request_id] = (identity, dict(result), time.monotonic() + 3600)
         return result

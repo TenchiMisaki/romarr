@@ -102,7 +102,7 @@ def _object_id(observation):
     return [observation.st_dev, observation.st_ino]
 
 
-def _windows_handle(path, directory, parent=None, create=False):
+def _windows_handle(path, directory, parent=None, create=False, *, deleting=False):
     """Open a non-reparse Windows object, relative to its pinned parent when supplied."""
     import ctypes
     from ctypes import wintypes
@@ -113,8 +113,10 @@ def _windows_handle(path, directory, parent=None, create=False):
     create_file.restype = wintypes.HANDLE
     # Directory handles include traverse access for native relative opens/renames.
     if parent is not None:
-        handle = _windows_relative_open(parent, Path(path).name, directory, create=create)
+        handle = _windows_relative_open(parent, Path(path).name, directory, create=create, deleting=deleting)
     else:
+        if deleting:
+            raise ValueError("A pinned parent is required for deletion")
         handle = create_file(str(path), 0xa0 if directory else 0x80000000,
                         3 if directory else 1, None, 3, 0x00200000 | (0x02000000 if directory else 0), None)
     if handle == wintypes.HANDLE(-1).value:

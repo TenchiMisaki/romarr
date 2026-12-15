@@ -982,7 +982,9 @@ def orphan_folders(service, *, now: float | None = None) -> dict:
                         # the filesystem was still releasing (#547). Those
                         # bytes were published, so remove it quietly rather
                         # than report an interrupted import.
-                        from .library import only_releasing_files, remove_released_staging
+                        from .library import only_releasing_files, remove_released_staging, staging_is_active
+                        if staging_is_active(stage_stat):
+                            continue
                         releasing = only_releasing_files(Path(child.path))
                         if callable(owned) and str(Path(child.path)) in owned():
                             continue
@@ -1220,9 +1222,10 @@ def build_report(service, *, deadline: float = PROBE_DEADLINE_SECONDS) -> dict:
 
 
 def _backup_state(service) -> dict:
+    observed_at = datetime.now(timezone.utc).isoformat(timespec="milliseconds")
     age = fixes.backup_age_seconds(service)
     return {"exists": age is not None,
-            "observed_at": datetime.now(timezone.utc).isoformat(timespec="milliseconds"),
+            "observed_at": observed_at,
             "age_seconds": None if age is None else int(age),
             "fresh": age is not None and age <= fixes.BACKUP_MAX_AGE_SECONDS}
 
