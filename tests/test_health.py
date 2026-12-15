@@ -1118,3 +1118,20 @@ def test_health_log_target_shape_validation_and_report_repeat_window(service, mo
         assert any(expected in r.message for r in records), expected
     assert sum("Health Check completed" in r.message for r in records) == 2
     assert not any("private-id" in r.message or "arbitrary-input" in r.message for r in records)
+
+
+def test_health_affected_instances_preserve_repair_identity(service, monkeypatch):
+    """Same-named clients get distinct safe labels without changing finding IDs."""
+    original = service.store.list_items
+    monkeypatch.setattr(service.store, "list_items", lambda key: [
+        {"id": "first", "name": "qBittorrent"},
+        {"id": "second", "name": "qBittorrent"},
+    ] if key == "download_clients" else original(key))
+    service.download_clients = lambda: [
+        {"id": ident, "name": "qBittorrent", "configured": True, "ok": False,
+         "detail": "Connection refused"} for ident in ("first", "second")]
+    report = health.build_report(service)
+    for number, ident in enumerate(("first", "second"), 1):
+        finding = by_id(report, f"unreachable:client:{ident}")
+        assert finding["affected"] == f"Download Client {number}: qBittorrent"
+        assert fix_ids(finding) == {f"retest-client:{ident}"}

@@ -695,7 +695,6 @@ DESCRIPTIONS: dict[str, tuple[str, str]] = {
     "/api/v1/backlog/roulette": ("GET", "Spin Backlog Roulette to pick a random unplayed game from the library."),
     "/api/v1/pc-intel": ("GET", "Zero-key ProtonDB and PCGamingWiki lookup links for a game title."),
     "/api/v1/upgrades/revisions": ("GET", "Classify the cached library and report non-retail candidates, freshness and coverage; does not search for or verify replacement releases."),
-    "/api/v1/upgrades/availability": ("GET", "Search top-ranked releases for one explicitly chosen owned game; report like-for-like retail revision candidates without grabbing or verifying a payload."),
     "/api/v1/upgrades/compare": ("GET", "Compare two ROM filenames to check whether a candidate is a strict quality or revision upgrade."),
     "/api/v1/doctor/scan": ("GET", "Run a read-only Library Doctor audit of configured library roots under one file cap, including coverage and estimated storage savings."),
     "/api/v1/hub/status": ("GET", "Whether ROM Hub is installed and reachable, plus connection status for the optional Discord bot."),
@@ -840,10 +839,6 @@ def spec(version: str = "0.0.0", *, base_url: str = "") -> dict:
         "application/pdf": {"schema": {"type": "string", "format": "binary"}}}
     paths["/api/v1/tag"].update(_operation(
         "/api/v1/tag", "POST", "Add or remove tag labels on one id or up to 500 ids from a Games selection. Use tag_id from a game row; add and remove are arrays of labels."))
-    paths["/api/v1/upgrades/availability"]["get"]["parameters"] = [
-        {"name": "id", "in": "query", "required": True, "schema": {"type": "string"},
-         "description": "Unambiguous owned game ID from the cached library."},
-    ]
     paths["/api/v1/game"]["get"]["parameters"] = [
         *paths["/api/v1/game"]["get"].get("parameters", []),
         {"name": "tag", "in": "query", "schema": {"type": "string"},

@@ -927,7 +927,7 @@ html:not(.sidebar-ready):has(#fallback-accent-5:checked){--accent:#7bd88f;}
 .health-result:empty,.health-actions>.fix-result:empty{display:none}
 .health-report-meta{display:flex;flex-wrap:wrap;gap:4px 12px;color:var(--fg-2);font-size:.8125rem}
 #page .health-scanned-meta{justify-content:flex-end;text-align:right;margin-top:4px}
-#page #health-recheck[hidden]{display:none}
+#page #health-recheck[hidden]{display:inline-flex;visibility:hidden}
 .health-advanced details{margin-top:8px}
 #page .doctor-summary,#page .doctor-issues{grid-template-columns:repeat(2,minmax(0,1fr));margin-top:8px}
 #page .doctor-issues{grid-template-columns:repeat(3,minmax(0,1fr))}
@@ -14944,8 +14944,13 @@ RENDER.health=async()=>{
     return '<div class="health-feedback" data-state="'+state+'"><span class="update-check-icon" data-state="'+tone+'" aria-hidden="true">'+icon+'</span><span>'+esc(t(text))+'</span></div>'
       +(includeDetails?feedbackDetails(state,text,detail):'');
   };
-  const reportMeta=(checks,backup,checked='')=>`<div class="health-report-meta"><span>${esc(checks)}</span>${checked?`<span>${esc(t('Last checked:'))} ${esc(fmtDateTime(checked))}</span>`:''}<span>${esc(t('Backup:'))} <span id="health-backup-age">${esc(backup)}</span></span></div>`;
-  const scannedMeta=()=>`<div class="health-report-meta health-scanned-meta"><span>${esc(t('Last scanned:'))} ${esc(fmtDateTime(new Date().toISOString()))}</span></div>`;
+  const scanDateTime=value=>{
+    const date=new Date(value);
+    if(!Number.isFinite(date.getTime()))return t('Unknown');
+    return new Intl.DateTimeFormat(undefined,{year:'numeric',month:'numeric',day:'numeric'}).format(date)+' '+new Intl.DateTimeFormat(undefined,{timeStyle:'short'}).format(date);
+  };
+  const reportMeta=(checks,backup,checked='')=>`<div class="health-report-meta"><span>${esc(checks)}</span>${checked?`<span>${esc(t('Last checked:'))} ${esc(scanDateTime(checked))}</span>`:''}<span>${esc(t('Backup:'))} <span id="health-backup-age">${esc(backup)}</span></span></div>`;
+  const scannedMeta=()=>`<div class="health-report-meta health-scanned-meta"><span>${esc(t('Last scanned:'))} ${esc(scanDateTime(new Date().toISOString()))}</span></div>`;
   const paint=(node,state,text,detail='')=>{node.innerHTML=statusMarkup(state,text,detail);};
   const explain=(body,status='')=>{
     const value=typeof body?.message==='string'?body.message:typeof body?.error==='string'?body.error:'';
@@ -15036,7 +15041,7 @@ RENDER.health=async()=>{
   $('#page').innerHTML=`<section class="card update-overview health-overview" aria-labelledby="health-title">
     <div class="update-head">
       <div class="update-heading-group"><h2 id="health-title">System Health</h2>
-        <div id="health-summary" role="status">${statusMarkup('checking','Checking…','',false)+reportMeta(t('Checks: Unknown'),t('Unknown'))}</div></div>
+        <div id="health-summary" role="status">${statusMarkup('checking','Checking…','',false)}</div></div>
       <div class="update-check-row"><button class="btn ghost" type="button" id="health-recheck" hidden>Check Again</button></div>
       ${advancedToggleMarkup('health')}
     </div>
@@ -15147,7 +15152,7 @@ RENDER.health=async()=>{
     if(!current()||reportBusy)return;
     reportBusy=true;syncControls();
     const scanStarted=Date.now();
-    summary.innerHTML=statusMarkup('checking','Checking…','',false)+reportMeta(t('Checks: Unknown'),t('Unknown'));
+    summary.innerHTML=statusMarkup('checking','Checking…','',false);
     reportFeedback.textContent='';
     const {body:r,detail}=await request('/api/v1/health/report');
     const remaining=1000-(Date.now()-scanStarted);
@@ -15170,9 +15175,8 @@ RENDER.health=async()=>{
         .filter(([n])=>n>0).map(([n,one,many])=>fmt(n)+' '+t(n===1?one:many));
       const heading=parts.length?parts.join(', '):r.status==='ok'?t('All Checks Passed'):t('Health Check Failed');
       summary.innerHTML=statusMarkup(state,heading,'',false)+reportMeta(fmt(r.checks_run)+' '+t('checks completed in')+' '+r.took_seconds+' s',backupAgeText,r.generated_at);
-      findings.innerHTML=r.findings.length?groupedFindings(r.findings):
-        '<p>'+esc(t('Nothing needs attention.'))+'</p>';
-      findings.hidden=false;
+      findings.innerHTML=r.findings.length?groupedFindings(r.findings):'';
+      findings.hidden=!r.findings.length;
     }
     bindFixes();reportBusy=false;syncControls();
   };

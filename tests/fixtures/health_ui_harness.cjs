@@ -90,9 +90,11 @@ async function main(){
   await test('minimum health check display and timestamps',async()=>{
     const f=fixture();const started=Date.now(),pending=f.render();
     assert.equal(f.get('health-recheck').hidden,true);
+    assert(!f.get('health-summary').innerHTML.includes('Checks: Unknown'));
     await pending;assert(Date.now()-started>=950);
     assert.equal(f.get('health-recheck').hidden,false);
-    assert(f.get('health-summary').innerHTML.includes('Last checked: 2026-12-14T21:30:00Z'));
+    assert(f.get('health-summary').innerHTML.includes('Last checked:'));
+    assert(!f.get('health-summary').innerHTML.includes('Unknown'));
   });
   await test('report severity and escaping',async()=>{
     for(const [status,dot] of [['ok','current'],['warning','warning'],['error','failed']]){
@@ -114,7 +116,7 @@ async function main(){
     assert(f.get('health-summary').innerHTML.includes('aria-hidden="true">⚠</span>'));
     assert.equal(f.get('health-backup-row-age').textContent,'Unknown');
     assert(f.get('run-library-doctor')&&f.get('run-rev-upgrades'));
-    await f.click('health-recheck');assert(f.get('health-findings').innerHTML.includes('Nothing needs attention'));
+    await f.click('health-recheck');assert.equal(f.get('health-findings').innerHTML,'');assert.equal(f.get('health-findings').hidden,true);
     assert.equal(f.get('health-backup-row-age').textContent,'None yet');
   });
   await test('backup updates header and blocks duplicate clicks',async()=>{
