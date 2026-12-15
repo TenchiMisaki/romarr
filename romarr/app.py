@@ -2092,7 +2092,7 @@ class ROMarr:
         # its replacement: RomM game ids are only unique per server.
         identity = tuple((str(cfg.get("romarr_id") or cfg.get("id") or cfg.get("name") or ""),
                           str(cfg.get("type") or ""), str(cfg.get("url") or ""), str(cfg.get("path") or ""),
-                          str(cfg.get("name") or ""),
+                          str(cfg.get("name") or ""), str(cfg.get("library_id") or ""),
                           tuple(sorted(self.platform_folders(cfg).items())))
                          for cfg, _backend in built)
         with self._library_snapshot_lock:

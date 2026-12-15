@@ -203,3 +203,39 @@ def test_snapshot_computed_during_library_reconfiguration_is_not_published(tmp_p
     svc._publish_if_current(svc._library_generation, new, "", partial=False)
     assert svc._library_cache[0] == new
     assert not svc._library_partial
+
+
+def test_jellyemu_selector_change_invalidates_cached_catalogue(tmp_path, monkeypatch):
+    from romarr.app import ROMarr
+    from romarr.libraries import Game
+    from romarr.revision_upgrades import scan_cached_library
+
+    monkeypatch.setattr(ROMarr, "_refresh_counts", lambda self: None)
+    svc = ROMarr({"ROMARR_DATA": str(tmp_path / "romarr.json")})
+    row = svc.store.put_item("libraries", {"type": "jellyemu", "name": "JellyEmu",
+                                          "url": "http://jellyemu.invalid", "library_id": "first"})
+    svc.reload_libraries()
+    generation = svc._library_generation
+    shelf = [Game(id="a", name="Old (Beta)", platform="snes", file_name="Old (Beta).sfc")]
+    svc._publish_if_current(generation, shelf, "", partial=False)
+
+    # Reloading the same selection preserves the completed cache.
+    svc.reload_libraries()
+    assert svc._library_generation == generation
+    assert svc._library_cache[0] == shelf
+    assert scan_cached_library(svc)["cache_state"] == "current"
+
+    # A selector, not just a server URL, determines the actual catalogue;
+    # equal counts on the two selections cannot validate an old snapshot.
+    svc.store.put_item("libraries", dict(row, library_id="second"))
+    svc.reload_libraries()
+    assert svc._library_generation == generation + 1
+    assert svc._library_cache[0] is None and svc._library_partial
+    svc._publish_if_current(generation, shelf, "", partial=False)
+    assert svc._library_cache[0] is None
+    assert scan_cached_library(svc)["cache_state"] != "current"
+
+    replacement = [Game(id="b", name="New (Beta)", platform="snes", file_name="New (Beta).sfc")]
+    svc._publish_if_current(svc._library_generation, replacement, "", partial=False)
+    assert svc._library_cache[0] == replacement
+    assert scan_cached_library(svc)["cache_state"] == "current"
