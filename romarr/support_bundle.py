@@ -110,8 +110,27 @@ _ROOT_HOME = re.compile(r"(?<![\w/.-])/root(?=/|\b)")
 _UNC = re.compile(r"\\\\(?![<])[^\\\s\"'<>]+\\[^\\\s\"'<>]+")
 
 
-def _mask_labelled(match: re.Match) -> str:
-    return match.group("label") + REDACTED
+def _credential_spans(text, literals):
+    """Find every credential on the original text before masking any of it.
+
+    A literal can contain a labelled secret, or itself be a credential label.
+    Combining overlapping spans keeps neither filter from defeating the other.
+    """
+    spans = []
+    for value in {str(v) for v in literals if v and len(str(v)) >= 4}:
+        spans.extend(m.span() for m in re.finditer(re.escape(value), text))
+    spans.extend((m.end("scheme"), m.end() - 1) for m in _URL_CREDENTIALS.finditer(text))
+    for pattern in (_SCHEME_TOKEN, _LABELLED):
+        spans.extend(m.span("value") for m in pattern.finditer(text))
+    for pattern in (_JWT, _VENDOR_TOKENS, _HEX_KEY):
+        spans.extend(m.span() for m in pattern.finditer(text))
+    merged = []
+    for start, end in sorted(spans):
+        if merged and start < merged[-1][1]:
+            merged[-1] = (merged[-1][0], max(end, merged[-1][1]))
+        else:
+            merged.append((start, end))
+    return merged
 
 
 def scrub_text(text: str, *, roots: dict | None = None,
@@ -122,16 +141,8 @@ def scrub_text(text: str, *, roots: dict | None = None,
     known from the configuration, removed verbatim. Safe to run twice.
     """
     out = str(text)
-    out = _URL_CREDENTIALS.sub(lambda m: f"{m.group('scheme')}{REDACTED}@", out)
-    out = _SCHEME_TOKEN.sub(
-        lambda m: f"{m.group('scheme')} {REDACTED}", out)
-    out = _LABELLED.sub(_mask_labelled, out)
-    out = _JWT.sub(REDACTED, out)
-    out = _VENDOR_TOKENS.sub(REDACTED, out)
-    out = _HEX_KEY.sub(REDACTED, out)
-    for value in sorted({str(v) for v in literals if v and len(str(v)) >= 4},
-                        key=len, reverse=True):
-        out = out.replace(value, REDACTED)
+    for start, end in reversed(_credential_spans(out, literals)):
+        out = out[:start] + REDACTED + out[end:]
     out = _EMAIL.sub("<email>", out)
     for real, placeholder in sorted((roots or {}).items(),
                                     key=lambda kv: len(kv[0]), reverse=True):

@@ -206,7 +206,8 @@ def test_health_groups_actions_and_library_scan(page, origin, width):
                            finding("unknown-b", "Beta", "error", "Fixture details", [
                                {"id": "retest-client:fixture", "label": "Test Again"}]),
                            finding("unknown-a", "Alpha", "error")]}
-    page.route(f"{origin}/api/v1/health/report", lambda route: route.fulfill(json=report))
+    pending_report = []
+    page.route(f"{origin}/api/v1/health/report", lambda route: pending_report.append(route))
     page.route(f"{origin}/api/v1/doctor/scan", lambda route: route.fulfill(json={
         "ok": True, "total_files": 5, "files_checked": 5, "files_skipped": 0,
         "health_score": 80, "summary": {"broken_cues": 1, "empty_files": 1,
@@ -222,6 +223,8 @@ def test_health_groups_actions_and_library_scan(page, origin, width):
     open_page(page, origin, "health")
     expect(page.locator("#health-summary")).to_contain_text("Checking…")
     expect(page.locator("#health-recheck")).to_be_hidden()
+    assert len(pending_report) == 1
+    pending_report.pop().fulfill(json=report)
     expect(page.locator("#health-recheck")).to_be_visible()
     expect(page.locator("#health-summary")).to_contain_text("Last checked:")
     assert page.locator("#health-findings .health-finding-title").all_text_contents() == ["Alpha", "Beta", "Zulu"]

@@ -254,3 +254,11 @@ def test_encoded_url_secrets_and_overlapping_credential_labels_are_removed(servi
     for entry in _members(sb.build_bundle(service)).values():
         assert raw not in entry and decoded not in entry and labelled not in entry
         assert "fixture-password" not in entry
+
+
+def test_secret_containing_credential_label_is_removed_as_one_value(service):
+    secret = "NorthWind!key=HiddenPart&SouthWind!"
+    service.store.settings["download_clients"] = [{"id": "fixture", "password": secret}]
+    service.logring.add("WARNING", "romarr.test", f"rejected {secret}")
+    for entry in _members(sb.build_bundle(service)).values():
+        assert all(piece not in entry for piece in ("NorthWind!", "HiddenPart", "SouthWind!"))

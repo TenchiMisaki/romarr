@@ -312,3 +312,22 @@ def test_doctor_unlistable_root_fails_but_empty_root_passes(tmp_path, monkeypatc
     mixed = scan_configured_libraries(service)
     assert mixed["ok"] and mixed["partial"]
     assert [root["ok"] for root in mixed["roots"]] == [False, True]
+
+
+def test_doctor_unavailable_configured_root_does_not_hide_valid_root(tmp_path):
+    from types import SimpleNamespace
+    from romarr.library_doctor import scan_configured_libraries
+
+    def library_root(cfg):
+        if cfg["path"] is None:
+            raise TypeError("invalid configured path")
+        return cfg["path"]
+
+    (tmp_path / "game.rom").write_bytes(b"x")
+    service = SimpleNamespace(library=tmp_path, game_libraries=[
+        ({"path": None}, None), ({"path": tmp_path}, None)], library_root=library_root)
+    result = scan_configured_libraries(service)
+    assert result["ok"] and result["partial"] and result["files_checked"] == 1
+    assert [root["ok"] for root in result["roots"]] == [False, True]
+    service.game_libraries.pop()
+    assert not scan_configured_libraries(service)["ok"]

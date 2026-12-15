@@ -14963,10 +14963,10 @@ RENDER.health=async()=>{
     try{
       const response=await fetch(url,{...options,signal:controller.signal});
       const body=await response.json().catch(error=>{if(controller.signal.aborted)throw error;return null;});
-      if(!response.ok)return {body:null,detail:explain(body,response.status)};
-      if(!body||typeof body!=='object'||Array.isArray(body))return {body:null,detail:t('Invalid server response.')};
+      if(!response.ok)return {body:null,detail:explain(body,response.status),unknown:options?.method==='POST'&&response.status>=500};
+      if(!body||typeof body!=='object'||Array.isArray(body))return {body:null,detail:t('Invalid server response.'),unknown:options?.method==='POST'};
       return {body,detail:''};
-    }catch(_){return {body:null,detail:t(controller.signal.aborted?(options?.method==='POST'?'The action timed out. Its outcome is unknown. Check again before retrying.':'The request timed out. Try again.'):'The server could not be reached.')};}
+    }catch(_){return {body:null,unknown:options?.method==='POST',detail:t(controller.signal.aborted?(options?.method==='POST'?'The action timed out. Its outcome is unknown. Check again before retrying.':'The request timed out. Try again.'):'The server could not be reached.')};}
     finally{clearTimeout(timeout);}
   };
   const item=(f,index=0,showTitle=true)=>{
@@ -15081,7 +15081,7 @@ RENDER.health=async()=>{
   bindAdvancedToggle('health',current);
   const summary=$('#health-summary'),findings=$('#health-findings'),reportFeedback=$('#health-report-feedback');
   const recheck=$('#health-recheck'),actionResult=$('#health-action-result');
-  let reportBusy=false,fixBusy=false,supportBusy=false;
+  let reportBusy=false,fixBusy=false,supportBusy=false,needsReport=false;
   const supportBtn=$('#health-support-download'),supportResult=$('#health-support-result');
   supportBtn.onclick=async()=>{
     if(supportBusy||!current())return;
@@ -15114,11 +15114,11 @@ RENDER.health=async()=>{
   const fixButtons=()=>Array.from(document.querySelectorAll('#page [data-fix]'));
   const syncControls=()=>{
     recheck.hidden=reportBusy;recheck.disabled=reportBusy||fixBusy;
-    for(const btn of fixButtons())btn.disabled=reportBusy||fixBusy;
+    for(const btn of fixButtons())btn.disabled=reportBusy||fixBusy||needsReport;
   };
   const bindFixes=()=>{
     for(const btn of fixButtons())btn.onclick=async()=>{
-      if(!current()||reportBusy||fixBusy)return;
+      if(!current()||reportBusy||fixBusy||needsReport)return;
       const out=(btn.dataset.feedbackTarget==='health-backup-result'
         ?$('#health-backup-result')
         :btn.parentElement?.querySelector('.fix-result')||btn.parentElement?.parentElement?.querySelector('.fix-result'))||actionResult;
@@ -15128,10 +15128,16 @@ RENDER.health=async()=>{
           +'less than a day old.'))return;
       fixBusy=true;syncControls();
       actionResult.textContent='';paint(out,'checking','Working…');
-      const {body:res,detail}=await request('/api/v1/health/fix',{method:'POST',
+      const {body:res,detail,unknown}=await request('/api/v1/health/fix',{method:'POST',
         headers:{'content-type':'application/json'},
         body:JSON.stringify({id:btn.dataset.fix,confirm:destructive})});
       if(!current())return;
+      if(unknown){
+        needsReport=true;
+        out.textContent='';
+        paint(actionResult,'warning','Unknown',detail);
+        fixBusy=false;syncControls();return;
+      }
       const ok=res?.ok===true;
       const message=typeof res?.message==='string'?res.message:t('Done.');
       const failedLabel=btn.dataset.fix==='create-backup'?'Backup Failed':'Action Failed';
@@ -15174,6 +15180,8 @@ RENDER.health=async()=>{
       const b=r.backup||{};
       const backupAgeText=b.exists===true?age(b.age_seconds):b.exists===false?t('None yet'):t('Unknown');
       $('#health-backup-row-age').textContent=backupAgeText;
+      // A fresh report is required before repeating a repair with an unknown outcome.
+      needsReport=false;
       // After a fresh successful report, use its authoritative backup status.
       const state={ok:'current',warning:'warning',error:'failed'}[r.status];
       const counts=r.findings.reduce((acc,f)=>(acc[f.severity]++,acc),{error:0,warning:0,info:0});

@@ -405,16 +405,22 @@ def scan_configured_libraries(service, *, max_files: int | None = None) -> dict:
     intentionally contain another copy of a game.
     """
     roots = []
-    for cfg, _backend in getattr(service, "game_libraries", []) or []:
+    unavailable = []
+    for index, (cfg, _backend) in enumerate(getattr(service, "game_libraries", []) or [], 1):
         if cfg.get("enable", True):
-            candidate = Path(service.library_root(cfg))
             try:
-                candidate = candidate.resolve()
-            except (OSError, RuntimeError):
-                candidate = candidate.absolute()
+                candidate = Path(service.library_root(cfg))
+                try:
+                    candidate = candidate.resolve()
+                except (OSError, RuntimeError):
+                    candidate = candidate.absolute()
+            except Exception as exc:  # One unavailable root must not hide the rest.
+                unavailable.append({"path": f"Library {index}", "ok": False, "partial": True,
+                                    "files_checked": 0, "error": f"Library path unavailable ({type(exc).__name__})"})
+                continue
             if candidate not in roots:
                 roots.append(candidate)
-    if not roots:
+    if not roots and not unavailable:
         fallback = Path(service.library)
         try:
             fallback = fallback.resolve()
@@ -422,7 +428,7 @@ def scan_configured_libraries(service, *, max_files: int | None = None) -> dict:
             fallback = fallback.absolute()
         roots.append(fallback)
     limit = configured_max_files(max_files)
-    if len(roots) == 1:
+    if len(roots) == 1 and not unavailable:
         report = scan_library_health(roots[0], max_files=limit)
         report["roots"] = [{"path": str(roots[0]), "ok": report["ok"],
                             "partial": report.get("partial", not report["ok"]),
@@ -430,7 +436,7 @@ def scan_configured_libraries(service, *, max_files: int | None = None) -> dict:
                             **({"error": report["error"]} if not report["ok"] else {})}]
         return report
 
-    summaries = []
+    summaries = list(unavailable)
     results = []
     remaining = limit
     for root in roots:

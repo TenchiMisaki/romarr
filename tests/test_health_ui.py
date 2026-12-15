@@ -12,6 +12,7 @@ pytestmark = pytest.mark.skipif(shutil.which("node") is None, reason="node is no
     "shared Advanced control",
     "minimum health check display and timestamps",
     "health report timeout releases controls and permits retry",
+    "unknown repair outcome requires a fresh report before retry",
     "report severity and escaping",
     "healthy report and failed report recovery retain tools",
     "backup updates header and blocks duplicate clicks",

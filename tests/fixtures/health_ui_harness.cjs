@@ -104,6 +104,24 @@ async function main(){
     assert(f.get('health-report-feedback').innerHTML.includes('request timed out'));
     await f.click('health-recheck');assert(f.get('health-summary').innerHTML.includes('All Checks Passed'));
   });
+  await test('unknown repair outcome requires a fresh report before retry',async()=>{
+    const held=deferred();
+    const issue={...base,findings:[finding({fixes:[action('release-update-lock',true)]})]};
+    const f=fixture({reports:[issue,new Error('offline'),base],repair:held.promise,shortDeadline:true});
+    await f.render();
+    const button=f.buttons.get('findings:release-update-lock');
+    await button.onclick();
+    assert(button.disabled);
+    assert(f.get('health-action-result').innerHTML.includes('Unknown'));
+    assert.equal(f.get('health-recheck').disabled,false);
+    await button.onclick();
+    assert.equal(f.calls.filter(c=>c.url.endsWith('/health/fix')).length,1);
+    await f.click('health-recheck');
+    assert(f.buttons.get('header:create-backup').disabled);
+    await f.click('health-recheck');
+    assert(!f.buttons.get('header:create-backup').disabled);
+    assert(!f.buttons.has('findings:release-update-lock'));
+  });
   await test('report severity and escaping',async()=>{
     for(const [status,dot] of [['ok','current'],['warning','warning'],['error','failed']]){
       const f=fixture({reports:[{...base,status,findings:[finding({title:'<img src=x>',detail:'<script>bad()</script>',
