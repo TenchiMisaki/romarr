@@ -21,7 +21,7 @@ function fixture({reports=[base],doctor,revision,repair,confirm=true,translate={
     const n={id,disabled:false,_html:'',_text:'',onclick:null};
     Object.defineProperty(n,'textContent',{get(){return n._text;},set(v){n._text=String(v);n._html=esc(v);}});
     Object.defineProperty(n,'innerHTML',{get(){return n._html;},set(v){
-      n._html=String(v);n._text=n._html.replace(/<[^>]*>/g,'');
+      n._html=String(v);n._text=(n._html.match(/<[^>]*>|[^<]+|</g)||[]).filter(part=>!part.startsWith('<')).join('');
       if(id==='page'){
         nodes.clear();nodes.set(id,n);buttons.clear();
         for(const match of n._html.matchAll(/id="([^"]+)"/g))nodes.set('#'+match[1],node('#'+match[1]));

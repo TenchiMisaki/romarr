@@ -1046,14 +1046,14 @@ def test_health_operation_diagnostics_logs_and_bundle(served, monkeypatch, caplo
     messages = [r["message"] for r in records]
     assert sum("Health Check completed" in m and "errors=1" in m for m in messages) == 1
     assert sum("Download Client Retest failed" in m and "HTTP 409" in m for m in messages) == 2
-    for fragment in ("Settings Backup failed", "Settings Backup completed", "Permission denied",
-                     "Library Scan incomplete", "files_checked=42", "PermissionError",
-                     "broken_disc_sets=1", "Revision Scan failed", "Library catalogue unavailable",
+    for fragment in ("Settings Backup failed", "Settings Backup completed", "Request rejected",
+                     "Library Scan incomplete", "files_checked=42", "coverage_errors=",
+                     "broken_disc_sets=1", "Revision Scan failed", "Library data unavailable",
                      "Health Check completed | checks=14 errors=0", "Support Bundle incomplete",
                      "Support Bundle prepared", "duration_ms="):
         assert any(fragment in m for m in messages), fragment
     for fragment in ("Download Client Retest failed", "Library Scan incomplete",
-                     "Revision Scan failed", "Support Bundle incomplete", "Connection Failed"):
+                     "Revision Scan failed", "Support Bundle incomplete"):
         assert fragment in bundle_log, fragment
     for sensitive in (KEY, "private-client", "private-query-secret", root):
         assert not any(sensitive in m for m in messages), sensitive
@@ -1080,7 +1080,7 @@ def test_health_http_exception_and_rate_limit_diagnostics(served, monkeypatch, c
         m.setattr(service.limiter, "check", lambda *_a: (False, 1))
         assert _call(url + "/api/v1/health/report", key=KEY)[0] == 429
     records = [r for r in service.logring.tail(limit=1000)["items"] if r["name"] == "romarr.health_logging"]
-    assert any(r["level"] == "ERROR" and "HTTP 500" in r["message"] and "RuntimeError at" in r["message"] for r in records)
+    assert any(r["level"] == "ERROR" and "HTTP 500" in r["message"] and "Unexpected server exception" in r["message"] for r in records)
     assert any(r["level"] == "WARNING" and "HTTP 429" in r["message"] for r in records)
     assert not any("private-exception-value" in r["message"] or KEY in r["message"] for r in records)
 
@@ -1113,7 +1113,7 @@ def test_health_log_target_shape_validation_and_report_repeat_window(service, mo
     now[0] += health_logging.REPEAT_SECONDS
     audit.record(report, 200, ok)
     records = [r for r in caplog.records if r.name == "romarr.health_logging"]
-    for expected in ("target=Example Client", "Invalid health report", "Invalid library scan response",
+    for expected in ("Download Client Retest failed", "Invalid health report", "Invalid library scan response",
                      "Invalid revision scan response", "Library Scan completed", "Revision Scan completed"):
         assert any(expected in r.message for r in records), expected
     assert sum("Health Check completed" in r.message for r in records) == 2
@@ -1186,5 +1186,6 @@ def test_health_audit_scrubs_bare_indexer_credentials(served, monkeypatch):
     assert status == 409
     records = [r["message"] for r in service.logring.tail(limit=1000)["items"]
                if r["name"] == "romarr.health_logging"]
-    assert any("Connection refused" in msg for msg in records)
+    assert any("Search Source Retest failed" in msg for msg in records)
+    assert all("Connection refused" not in msg for msg in records)
     assert all(credential not in msg for msg in records)

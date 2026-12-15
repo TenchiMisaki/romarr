@@ -1,12 +1,9 @@
 """Bounded, redacted operation diagnostics for the Health page."""
 from __future__ import annotations
 
-import hashlib
 import logging
 import threading
 import time
-
-from . import support_bundle
 
 log = logging.getLogger(__name__)
 OPERATIONS = {
@@ -27,8 +24,6 @@ ACTIONS = {
     "release-update-lock": "Release Update Lock",
 }
 REPEAT_SECONDS = 300
-MAX_FINDINGS = 12
-MAX_COVERAGE = 5
 
 
 def _count(value):
@@ -95,50 +90,22 @@ class HealthAudit:
             return ""
 
     def _emit(self, path, action, code, level, summary, reason, elapsed, dedupe):
-        raw = f"Health: {summary} | HTTP {code}" + (f" | {reason}" if reason else "")
-        # Redact the entire assembled message before it reaches either log sink.
-        clean = support_bundle.scrub_text(
-            raw, roots=support_bundle.known_roots(self.service),
-            literals=support_bundle.known_secrets(self.service))
-        clean = " ".join(clean.split())
-        # Neutralize control characters and bound the line after redaction.
-        clean = "".join(ch if ch.isprintable() else " " for ch in clean)[:2400]
+        message = f"Health: {summary} | HTTP {code}" + (f" | {reason}" if reason else "")
         if dedupe:
-            digest = hashlib.sha256(clean.encode("utf-8")).digest()
             key = (path, action if action in ACTIONS else "", code in (401, 403, 429))
             now = time.monotonic()
             with self._lock:
                 previous = self._last.get(key)
-                if previous and previous[0] == digest and now - previous[1] < REPEAT_SECONDS:
+                if previous and previous[0] == message and now - previous[1] < REPEAT_SECONDS:
                     return
-                self._last[key] = (digest, now)
-        log.log(level, "%s | duration_ms=%d", clean, max(0, int(elapsed * 1000)))
-
-    @staticmethod
-    def _reason(payload):
-        # Only documented diagnostic fields, never request headers or full bodies.
-        return next((payload[k] for k in ("message", "error", "detail")
-                     if isinstance(payload.get(k), str) and payload[k]), "")
+                self._last[key] = (message, now)
+        log.log(level, "%s | duration_ms=%d", message, max(0, int(elapsed * 1000)))
 
     @staticmethod
     def _coverage(payload):
-        rows = []
-        seen = set()
-        for row in (row for k in ("roots", "coverage_errors") if isinstance(payload.get(k), list)
-                    for row in payload[k]):
-            if not isinstance(row, dict):
-                continue
-            reason = row.get("reason") or (row.get("error") if row.get("ok") is False else "")
-            if not isinstance(reason, str) or not reason:
-                continue
-            path = str(row.get("path") or "unknown path")
-            pair = (path, reason)
-            if pair not in seen:
-                seen.add(pair)
-                if len(rows) < MAX_COVERAGE:
-                    rows.append(f"{path}: {reason}")
-        extra = len(seen) - len(rows)
-        return "; ".join(rows) + (f"; {extra} additional coverage issue(s)" if extra else "")
+        errors = payload.get("coverage_errors")
+        count = len(errors) if isinstance(errors, list) else 0
+        return f"coverage_errors={count}"
 
     def record(self, path, code, payload=None, *, action="", target="", elapsed=0.0, exception=""):
         """Operational outcomes must never alter the underlying HTTP response."""
@@ -151,10 +118,9 @@ class HealthAudit:
             if code >= 400:
                 level = logging.ERROR if code >= 500 else logging.WARNING
                 summary = f"{operation} failed"
-                reason = (f"Unexpected server exception: {exception}" if exception else
+                reason = ("Unexpected server exception" if exception else
                           {401: "Authentication required", 403: "Access denied",
-                           429: "Request rate limit reached"}.get(code)
-                          or self._reason(payload) or "Request rejected")
+                           429: "Request rate limit reached"}.get(code, "Request rejected"))
             elif path.endswith("/report") and not _valid_report(payload):
                 level, summary, reason = logging.ERROR, "Health Check failed", "Invalid health report"
             elif path.endswith("/report"):
@@ -167,16 +133,10 @@ class HealthAudit:
                     level = logging.ERROR
                 elif status == "warning" or warnings:
                     level = logging.WARNING
-                reason = "; ".join(
-                    f"{row.get('severity')}: {row.get('title') or 'Health issue'}"
-                    + (f" ({row['detail']})" if isinstance(row.get('detail'), str) and row['detail'] else "")
-                    for row in findings[:MAX_FINDINGS])
-                if len(findings) > MAX_FINDINGS:
-                    reason += f"; {len(findings)-MAX_FINDINGS} additional finding(s)"
             elif path.endswith("/doctor/scan"):
                 if payload.get("ok") is not True:
                     level, summary = logging.ERROR, "Library Scan failed"
-                    reason = self._reason(payload) or "Library could not be scanned"
+                    reason = "Library could not be scanned"
                 elif not _valid_doctor(payload):
                     level, summary, reason = logging.ERROR, "Library Scan failed", "Invalid library scan response"
                 elif payload.get("partial") or payload.get("truncated"):
@@ -201,7 +161,7 @@ class HealthAudit:
             elif path.endswith("/upgrades/revisions"):
                 if payload.get("ok") is False or payload.get("cache_state") == "unavailable" or payload.get("error"):
                     level, summary = logging.ERROR, "Revision Scan failed"
-                    reason = self._reason(payload) or "Library data unavailable"
+                    reason = "Library data unavailable"
                 elif not _valid_revision(payload):
                     level, summary, reason = logging.ERROR, "Revision Scan failed", "Invalid revision scan response"
                 elif payload.get("partial") or payload.get("stale"):
@@ -217,13 +177,10 @@ class HealthAudit:
             elif path.endswith("/fix"):
                 if payload.get("ok") is not True:
                     level, summary = logging.WARNING, f"{operation} failed"
-                reason = self._reason(payload)
             elif path.endswith("/support-bundle"):
                 summary = "Support Bundle prepared"
             # Expected report polling is deduplicated; intentional repairs and scans
             # are logged on each request. Access logs still show every HTTP request.
-            if target:
-                summary += f" | target={target}"
             self._emit(path, action, code, level, summary, reason, elapsed,
                        path.endswith("/report") or code in (401, 403, 429))
         except Exception as exc:
