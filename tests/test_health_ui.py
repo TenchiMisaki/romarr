@@ -50,6 +50,7 @@ pytestmark = pytest.mark.skipif(shutil.which("node") is None, reason="node is no
     "failed recheck cannot restore a previously deleted backup receipt",
     "busy and unavailable scan guidance is visible",
     "busy repair guidance and retained refusal survive Check Again",
+    "unresolved repair survives browser reload without a new request ID",
     "partial duplicate counts are scoped to scanned folders",
 ])
 def test_health_renderer_behaviour(case):

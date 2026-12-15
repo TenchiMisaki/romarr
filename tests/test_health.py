@@ -1243,7 +1243,7 @@ def test_health_audit_scrubs_bare_indexer_credentials(served, monkeypatch):
 
 def test_searchable_hub_plugin_is_a_search_source(service, monkeypatch):
     monkeypatch.setattr("romarr.hub.available", lambda: True)
-    monkeypatch.setattr("romarr.hub.plugins", lambda: [])
+    monkeypatch.setattr("romarr.hub.plugins", lambda: {"items": []})
     monkeypatch.setattr("romarr.hub.searchable_plugins", lambda: ["fixture"])
     assert "config:no-search-source" not in ids(health.build_report(service))
 
@@ -1440,7 +1440,7 @@ def test_disabled_or_unaddressed_indexers_do_not_hide_missing_search(service, mo
     monkeypatch.setattr("romarr.hub.available", lambda: False)
     assert "config:no-search-source" in ids(health.build_report(service))
     monkeypatch.setattr("romarr.hub.available", lambda: True)
-    monkeypatch.setattr("romarr.hub.plugins", lambda: [])
+    monkeypatch.setattr("romarr.hub.plugins", lambda: {"items": []})
     monkeypatch.setattr("romarr.hub.searchable_plugins", lambda: ["fixture"])
     assert "config:no-search-source" not in ids(health.build_report(service))
 

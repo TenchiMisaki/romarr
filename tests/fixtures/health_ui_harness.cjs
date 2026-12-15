@@ -15,7 +15,7 @@ const base = {status:'ok',summary:'Everything ROMarr can check looks healthy.',
 const finding = (over={})=>({id:'x',severity:'error',title:'T',explanation:'E',fix:'F',detail:'',fixes:[],...over});
 const action = (id,destructive=false)=>({id,label:id,destructive,confirm:'Sure?'});
 const deferred=()=>{let resolve;const promise=new Promise(r=>resolve=r);return {promise,resolve};};
-function fixture({reports=[base],doctor,revision,repair,attempt,confirm=true,translate={},language="en",shortDeadline=false,clock=false}={}) {
+function fixture({reports=[base],doctor,revision,repair,attempt,confirm=true,translate={},language="en",shortDeadline=false,clock=false,storage}={}) {
   const nodes=new Map(),buttons=new Map(),calls=[],deadlines=[];
   const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
   function node(id) {
@@ -108,6 +108,7 @@ function fixture({reports=[base],doctor,revision,repair,attempt,confirm=true,tra
   const ctx={I18N:{language},crypto:require('node:crypto').webcrypto,ROMTHEME:{uiMode:()=>mode,setUiMode:value=>{mode=value;}},RENDER:{},activePage:'health',pageVersion:1,$:sel=>nodes.get(sel)||null,
     document:{querySelectorAll:selector=>selector==='#page [data-fix]'?[...buttons.values()]:[]},window:{confirm:message=>typeof confirm==='function'?confirm(message):confirm},
     j,fetch,esc,setTimeout:(fn,ms)=>{deadlines.push(ms);return setTimeout(fn,shortDeadline&&ms>=30000?5:ms);},clearTimeout,AbortController,fmtDateTime:s=>s,t:k=>translate[k]||k,fmt:n=>Number(n||0).toLocaleString('en-US'),fmtBytes:n=>n+' B'};
+  if(storage)ctx.sessionStorage={getItem:k=>storage.get(k)||null,setItem:(k,v)=>storage.set(k,v),removeItem:k=>storage.delete(k)};
   if(clock){ctx.Date=TestDate;ctx.window.setInterval=fn=>{interval=fn;return 1;};ctx.window.clearInterval=()=>{interval=null;};}
   vm.createContext(ctx);
   // The test runs the checked-in renderer against a mock DOM. No caller can select the source file.
@@ -731,12 +732,23 @@ async function main(){
     const issue={...base,findings:[finding({fixes:[action('retry-task:FailedDownloads')]})]};
     const busy=fixture({reports:[issue,issue],repair:{httpStatus:409,ok:false,busy:true,message:'Busy'}});
     await busy.render();await busy.buttons.get('findings:retry-task:FailedDownloads').onclick();
-    assert(busy.get('health-action-result').innerHTML.includes('Use Check Again')||
-           busy.get('health-action-result').innerHTML.includes('use Check Again'));
+    assert(busy.buttons.get('findings:retry-task:FailedDownloads').result.innerHTML.includes('use Check Again'));
     const refused=fixture({reports:[issue,base],repair:{httpStatus:409,ok:false,message:'Fixture refusal'}});
     await refused.render();await refused.buttons.get('findings:retry-task:FailedDownloads').onclick();
     await refused.click('health-recheck');
     assert(refused.get('health-action-result').innerHTML.includes('Fixture refusal'));
+  });
+  await test('unresolved repair survives browser reload without a new request ID',async()=>{
+    const storage=new Map();
+    const initial=fixture({storage,repair:new Error('lost reply')});
+    await initial.render();await initial.buttons.get('header:create-backup').onclick();
+    const original=initial.calls.find(c=>c.url.endsWith('/health/fix')).body.request_id;
+    assert(storage.size===1);
+    const reload=fixture({storage,repair:{ok:true,message:'Replayed',backup_saved_at:Date.now()/1000}});
+    await reload.render();await reload.buttons.get('header:create-backup').onclick();
+    assert.equal(reload.calls.find(c=>c.url.endsWith('/health/fix')).body.request_id,original);
+    assert(!reload.calls.some(c=>c.url.endsWith('/health/attempt')));
+    assert.equal(storage.size,0);
   });
   await test('partial duplicate counts are scoped to scanned folders',async()=>{
     for(const [complete,count,label,value] of [[false,0,'Duplicate Groups','Unavailable'],[false,1,'Duplicate Groups','Unavailable'],[true,1,'Duplicate Groups','1']]){
@@ -746,7 +758,7 @@ async function main(){
       if(!complete)assert(!f.get('doctor-out').innerHTML.includes('Possible duplicate savings'));
     }
   });
-  assert.equal(passed,process.argv[2]?1:42,'unknown or missing test case');
+  assert.equal(passed,process.argv[2]?1:43,'unknown or missing test case');
   console.log(passed+' passed');
 }
 main().catch(e=>{console.error(e);process.exitCode=1;});

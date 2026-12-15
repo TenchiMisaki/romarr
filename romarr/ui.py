@@ -15101,7 +15101,37 @@ RENDER.health=async()=>{
   const recheck=$('#health-recheck'),actionResult=$('#health-action-result'),inlineBackupResult=$('#health-inline-backup-result');
   // A route change must not make an outstanding repair available a second time.
   const newLane=()=>({pending:null,needsReport:false,serverPending:false,generation:0,feedbackTarget:null,lastResult:null});
-  const repairState=RENDER._healthRepairState||(RENDER._healthRepairState={ordinary:newLane(),backup:newLane(),lastBackup:null,lastBackupServer:null,lastBackupGeneration:0,backupObservation:null,attempts:new Map(),terminalAttempts:new Set()});
+  const repairStorageSlot='romarr-health-attempts-v1';
+  const restoreRepairState=()=>{
+    const state={ordinary:newLane(),backup:newLane(),lastBackup:null,lastBackupServer:null,lastBackupGeneration:0,backupObservation:null,attempts:new Map(),terminalAttempts:new Set()};
+    try{
+      const saved=JSON.parse(sessionStorage.getItem(repairStorageSlot)||'null');
+      if(!saved||!Array.isArray(saved.attempts))return state;
+      for(const entry of saved.attempts){
+        if(!Array.isArray(entry)||entry.length!==2||typeof entry[0]!=='string'||entry[0].length>512||
+          typeof entry[1]!=='string'||!/^[0-9a-f]{32}$/.test(entry[1]))continue;
+        const [fixId,requestId]=entry;
+        state.attempts.set(fixId,requestId);
+        if(Array.isArray(saved.terminal)&&saved.terminal.includes(fixId))state.terminalAttempts.add(fixId);
+        const lane=fixId==='create-backup'?state.backup:state.ordinary;
+        if(lane===state.backup)lane.feedbackTarget='health-backup-result';
+        lane.needsReport=true;
+        lane.lastResult={unconfirmed:true,needsReport:true,fixId,detail:''};
+      }
+      if(Number.isFinite(saved.backupObservation))state.backupObservation=saved.backupObservation;
+    }catch{}
+    return state;
+  };
+  const repairState=RENDER._healthRepairState||(RENDER._healthRepairState=restoreRepairState());
+  const saveRepairState=()=>{
+    try{
+      if(!repairState.attempts.size)sessionStorage.removeItem(repairStorageSlot);
+      else sessionStorage.setItem(repairStorageSlot,JSON.stringify({
+        attempts:[...repairState.attempts],terminal:[...repairState.terminalAttempts],
+        backupObservation:repairState.backupObservation
+      }));
+    }catch{}
+  };
   const {ordinary,backup}=repairState;
   const laneFor=btn=>btn.dataset.fix==='create-backup'?backup:ordinary;
   const fixBusy=()=>Boolean(ordinary.pending||backup.pending);
@@ -15203,6 +15233,7 @@ RENDER.health=async()=>{
         if(!window.confirm('The previous repair outcome is unknown. Check its effects before starting a new attempt. Start a new attempt?'))return;
         repairState.terminalAttempts.delete(fixId);
         repairState.attempts.delete(fixId);
+        saveRepairState();
       }
       lane.lastResult=null;
       if(lane===ordinary)actionResult.textContent='';
@@ -15219,6 +15250,7 @@ RENDER.health=async()=>{
             return {body:{ok:false},detail:issued.detail||t('Invalid server response.'),definitive:true};
           repairState.attempts.set(fixId,requestId);
         }
+        saveRepairState(); // Persist before dispatch, not after receiving a reply.
         return request('/api/v1/health/fix',{method:'POST',
           headers:{'content-type':'application/json'},
           body:JSON.stringify({id:fixId,confirm:destructive,request_id:requestId})});
@@ -15236,6 +15268,7 @@ RENDER.health=async()=>{
       if(definitive&&!lane.needsReport&&!lane.serverPending){
         repairState.attempts.delete(fixId);repairState.terminalAttempts.delete(fixId);
       }
+      saveRepairState();
       lane.lastResult={res,detail:unconfirmed?(detail||t('Invalid server response. Check again before retrying.')):detail,unconfirmed,needsReport:unconfirmed,backupHint,busy,fixId};
       if(ok&&lane===backup){
         const ageSeconds=res.backup_age_seconds;
@@ -15304,6 +15337,7 @@ RENDER.health=async()=>{
       if(observedCutoff!==null){
         repairState.backupObservation=observedCutoff;
         backupServerTimestamp=observedCutoff;
+        saveRepairState();
       }
       // Legacy reports without a timestamp use the in-flight generation.
       // Do not confuse a just-applied receipt with a report observation.
