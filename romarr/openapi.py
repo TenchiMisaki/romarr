@@ -394,7 +394,7 @@ DESCRIPTIONS: dict[str, tuple[str, str]] = {
         "retry a task, back up, clear a provably stale update lock) run at once; "
         "destructive ones need confirm=true and a settings backup under a day old. "
         "An optional 32-character lowercase hexadecimal request_id issued by GET /api/v1/health/attempt identifies an attempt; "
-        "repeat the same ID after an uncertain outcome to replay its result for up to one hour on the running server. Unknown, expired or previous-server IDs are refused. "
+        "repeat the same id, confirm and request_id after an uncertain outcome to replay its result for up to one hour after completion on the running server. A running repair responds busy. Unknown, expired or previous-server IDs are refused. "
         "A failure after dispatch can have unknown_outcome=true; refresh the report and retain the original request ID. "
         "Successful backups include backup_saved_at (Unix seconds), retained on replay."),
     "/api/v1/health/support-bundle": ("GET", "Download a redacted support bundle (zip): "

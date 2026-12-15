@@ -2144,7 +2144,7 @@ class ROMarr:
                 self._library_platforms = []
                 self._library_facets = {}
                 self._library_sources = {}
-            if cached is not None:
+            if cached is not None and (changed or cached[2]):
                 self._library_cache = (None, 0.0, "") if changed else (cached[0], cached[1], "")
             self._library_identity = identity
         self._prune_portal_sessions()

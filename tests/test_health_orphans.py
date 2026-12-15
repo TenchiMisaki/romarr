@@ -69,6 +69,10 @@ def test_only_stale_import_staging_is_reported(service):
     nested = root / "psx" / "roms" / ".romarr-import-deep"
     for path in (old, fresh, nested):
         path.mkdir(parents=True)
+    # An interrupted import has unpublished data. Empty stale stages are
+    # covered separately because their outcome cannot be inferred.
+    for path in (old, nested):
+        (path / "unfinished.rom").write_bytes(b"rom")
     past = time.time() - health.STALE_STAGING_SECONDS - 60
     os.utime(old, (past, past))
     os.utime(nested, (past, past))

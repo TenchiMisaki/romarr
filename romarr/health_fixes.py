@@ -93,15 +93,15 @@ def latest_backup(service) -> Path | None:
     return newest
 
 
-def backup_age_observation(service) -> tuple[float | None, float]:
-    """Return the age and its measurement timestamp from the same clock sample."""
+def backup_age_observation(service) -> tuple[float | None, float, float | None]:
+    """Return age, measurement time and unchanged saved mtime from one observation."""
     newest = latest_backup(service)
     try:
         mtime = _backup_mtime(newest) if newest is not None else None
     except OSError:
         mtime = None
     observed = time.time()
-    return (None if mtime is None else max(0.0, observed - mtime)), observed
+    return (None if mtime is None else max(0.0, observed - mtime)), observed, mtime
 
 
 def backup_age_seconds(service) -> float | None:

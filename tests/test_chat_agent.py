@@ -616,6 +616,7 @@ def test_timed_out_chat_doctor_results_survive_other_scan(service, monkeypatch):
         release.set()
         assert slot.acquire(timeout=2)
         slot.release()
+    monkeypatch.setattr(chat_agent, "DOCTOR_CHAT_WAIT_SECONDS", 2)
     assert chat_agent.execute(service, tool, {"max_files": 200}, user)[0]
     ok, result = chat_agent.execute(service, tool, {"max_files": 100}, user)
     assert ok and '"max_files": 100' in result

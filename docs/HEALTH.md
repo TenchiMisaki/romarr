@@ -9,7 +9,7 @@ The **Health** page (System → Health) answers "what is wrong with this ROMarr,
 | Services | A download client, library (RomM, Gaseous, Retrom), Prowlarr or indexer that does not answer; GG Requestz or the ClamAV scanner not answering |
 | Credentials | A service that answers but refuses the sign-in (401/403, bad API key); a metadata provider that is switched on with no key |
 | Upstream versions | A connected service older than ROMarr can work with (today: qBittorrent below 4.1) |
-| Tools | No libarchive `bsdtar` (7z and RAR imports fail), failed queued RAR imports that need a compatible reader, no `chdman` |
+| Tools | No libarchive `bsdtar` (some 7z and RAR imports may fail; standalone RAR can use a compatible 7-Zip or unar reader), failed queued RAR imports that need a compatible reader, no `chdman` |
 | Plugins | Plugins that are not confined, a broken installed plugin, an unreadable plugin list or catalogue |
 | Background jobs | A scheduled task whose last run failed, a task that stopped running on schedule, a dead scheduler thread |
 | Queue | Downloads stalled longer than the stalled-download timeout; many failed downloads |
@@ -31,7 +31,7 @@ Each finding has a severity (`error`, `warning`, `info`), a title, an explanatio
 ## API
 
 * `GET /api/v1/health/report`: the report as JSON. All three Health routes require authentication. `/api/health` is unchanged: it keeps its minimal unauthenticated answer for container health checks (it is one of the few open paths listed in `SECURITY.md`, alongside the sign-in pages).
-* `POST /api/v1/health/fix` with `{"id": "<fix id>", "confirm": false}`: run one fix. The UI obtains an optional 32-character hexadecimal `request_id` from `GET /api/v1/health/attempt` and reuses it after an uncertain response. Unused IDs expire after five minutes and the running server remembers completed attempts for one hour. Unknown, expired or previous-server IDs cannot start a repair. An expired receipt reports request_expired and requires Check Again and an explicit new attempt.
+* `POST /api/v1/health/fix` with `{"id": "<fix id>", "confirm": false}`: run one fix. The UI obtains an optional 32-character hexadecimal `request_id` from `GET /api/v1/health/attempt` and reuses it after an uncertain response. Unused IDs expire after five minutes and the running server remembers completed attempts for one hour. Unknown, expired or previous-server IDs cannot start a repair. An expired receipt reports request_expired; the browser requires Check Again and an explicit new attempt.
 * `GET /api/v1/health/support-bundle`: download the redacted support bundle (zip).
 
 ## Independent library scans
@@ -47,10 +47,10 @@ Connection retests and proven stale-lock cleanup run on one click. Task retries 
 
 * `retest-client:<id>`, `retest-library:<id>`, `retest-indexer:<id>`, `retest-metadata:<id>`: test the connection again.
 * `retry-task:<name>`: run an intended scheduled task or supported diagnostic command. `UpdateCheck` only checks, `Decompress` is a dry run, and Health refuses direct application or plugin installation commands. Use the Tasks or Update page to deliberately install updates.
-* `create-backup`: write a uniquely named, privately staged and atomically published settings snapshot into `backups/` beside it (owner-only, newest 10 kept). Encrypted snapshots require the original separate key.
+* `create-backup`: write a uniquely named, privately staged and atomically published settings snapshot into `backups/` beside it (owner-only on POSIX; Windows access follows the data-folder ACL; newest 10 kept). Encrypted snapshots require the original separate key.
 * `clear-update-lock`: remove the self-update lock, but only when it is **provably stale**: an empty directory older than ten minutes, which means no worker was ever started.
 
-If a repair might have changed state before failing, the server reports an unknown outcome rather than a definitive refusal. Check again before retrying; a lost response reuses the original request ID so a replay cannot run the same repair twice. An explicit terminal unknown result allows a new attempt only after a fresh report and confirmation that the previous effects were checked.
+If a repair might have changed state before failing, the server reports an unknown outcome rather than a definitive refusal. Check again before retrying; a lost response reuses the original request ID so a replay cannot run the same repair twice. After an explicit terminal unknown result, the browser requires a fresh report and confirmation that the previous effects were checked. API clients must check those effects themselves before issuing a new ID; the API does not enforce this browser safeguard.
 
 Destructive repairs need an explicit `confirm: true` **and** a settings backup less than a day old, otherwise they answer with `needs_confirmation` or `needs_backup` and change nothing:
 
@@ -58,7 +58,7 @@ Destructive repairs need an explicit `confirm: true` **and** a settings backup l
 
 ## Operation diagnostics
 
-The Health page uses the process log, available from System → Logs (Info and up by default), and the same recent records are included in the redacted support bundle's `logs.txt`. Each server-received action records its operation, HTTP status, duration in milliseconds, level and a sanitized reason or outcome. Successful backups, retests and scans are INFO; refused actions and incomplete scans are WARNING; failed scans and unexpected server exceptions are ERROR. Health report findings use their reported severity. Library scans include counts and a bounded sample of failed paths; revision scans include catalogue coverage counts. Unexpected Health endpoint exceptions record the exception type and source location instead of a potentially credential-bearing raw traceback.
+The Health page uses the process log, available from System → Logs (Info and up by default), and the same recent records are included in the redacted support bundle's `logs.txt`. Each server-received action records its operation, HTTP status, duration in milliseconds, level and a sanitized reason or outcome. Successful backups, retests and scans are INFO; refused actions and incomplete scans are WARNING; failed scans and unexpected server exceptions are ERROR. Health report findings use their reported severity. Scan counts, failed paths and catalogue coverage are available in the respective API responses and UI, not in operation logs. Raw paths and counts are deliberately excluded from these logs. Unexpected Health endpoint exceptions record the exception type and source location instead of a potentially credential-bearing raw traceback.
 
 Identical Health report outcomes and repeated authentication, permission or rate-limit responses are logged at most once per five minutes per operation/outcome; changed outcomes and all manual scan/repair attempts are logged. The ordinary HTTP access log still records each received request. A scan may return HTTP 200 and still be logged as failed or incomplete. Browser-only network failures that never reach ROMarr cannot be captured in its server log; check connectivity and browser diagnostics in that case.
 

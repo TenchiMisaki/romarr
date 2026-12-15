@@ -1264,12 +1264,12 @@ def build_report(service, *, deadline: float = PROBE_DEADLINE_SECONDS) -> dict:
 
 
 def _backup_state(service) -> dict:
-    age, observed = fixes.backup_age_observation(service)
+    age, observed, saved_at = fixes.backup_age_observation(service)
     observed_at = datetime.fromtimestamp(observed, timezone.utc).isoformat(timespec="milliseconds")
     return {"exists": age is not None,
             "observed_at": observed_at,
             "age_seconds": None if age is None else int(age),
-            "saved_at": None if age is None else observed - age,
+            "saved_at": saved_at,
             "fresh": age is not None and age <= fixes.BACKUP_MAX_AGE_SECONDS}
 
 

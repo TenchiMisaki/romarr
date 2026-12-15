@@ -538,7 +538,11 @@ def _library_doctor_scan(service, args, user, *, deadline=None):
     max_files = args.get("max_files")
     key = (user, getattr(service, "_library_generation", 0), str(getattr(service, "library", "")),
            configured_max_files(max_files))
+    def verify_selection():
+        if key[1:3] != (getattr(service, "_library_generation", 0), str(getattr(service, "library", ""))):
+            raise ValueError("The library configuration changed. Run Library Doctor again.")
     with _doctor_chat_recovery_lock:
+        verify_selection()
         records = getattr(service, "_doctor_chat_recovery", None)
         if not isinstance(records, dict):
             records = service._doctor_chat_recovery = {}
@@ -557,6 +561,7 @@ def _library_doctor_scan(service, args, user, *, deadline=None):
                 raise ValueError("A Library Doctor chat scan is still running. Try again later.")
             del records[key]
             rep, _completed_at = future.result()
+            verify_selection()
             return _doctor_chat_report(rep)
         if len(records) >= DOCTOR_CHAT_RECOVERY_LIMIT:
             raise ValueError("Recent Library Doctor results are waiting to be retrieved. Try again later.")
@@ -602,8 +607,7 @@ def _library_doctor_scan(service, args, user, *, deadline=None):
     with _doctor_chat_recovery_lock:
         if records.get(key, (None,))[0] is future:
             del records[key]
-    if key[1] != getattr(service, "_library_generation", 0):
-        raise ValueError("The library configuration changed. Run Library Doctor again.")
+    verify_selection()
     return _doctor_chat_report(rep)
 
 

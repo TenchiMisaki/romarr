@@ -1579,6 +1579,10 @@ def test_backup_probe_records_when_age_is_measured(service, monkeypatch):
     result = health._backup_state(service)
     assert result["age_seconds"] == 34
     assert datetime.fromisoformat(result["observed_at"]).timestamp() == 1234.5
+    assert result["saved_at"] == 1200.5
+    monkeypatch.setattr(health_fixes, "time", SimpleNamespace(time=lambda: 1100.0))
+    earlier = health._backup_state(service)
+    assert earlier["age_seconds"] == 0 and earlier["saved_at"] == 1200.5
 
 
 def test_health_download_paths_follow_import_mapping(service, tmp_path):

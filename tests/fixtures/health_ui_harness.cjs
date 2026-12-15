@@ -419,8 +419,10 @@ async function main(){
       [{scanned:3,upgradeable_count:0,opportunities:[]},'No non-retail releases found']]){
       const f=fixture({revision});await f.render();await f.click('run-rev-upgrades');
       assert(f.get('upgrades-out').innerHTML.includes(expected));
-      assert(f.calls.at(-1).requireSuccess===true);
     }
+    const httpFailure=fixture({revision:{httpStatus:503,scanned:3,upgradeable_count:0,opportunities:[]}});
+    await httpFailure.render();await httpFailure.click('run-rev-upgrades');
+    assert(httpFailure.get('upgrades-out').innerHTML.includes('Revision Scan Failed'));
     const partial=fixture({revision:{scanned:0,upgradeable_count:0,opportunities:[],partial:true,stale:true,unclassified_count:2}});
     await partial.render();await partial.click('run-rev-upgrades');
     assert(partial.get('upgrades-out').innerHTML.includes('Some library data is missing.'));
