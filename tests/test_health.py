@@ -1044,12 +1044,11 @@ def test_health_operation_diagnostics_logs_and_bundle(served, monkeypatch, caplo
     records = [r for r in rows if r["seq"] > since and r["name"] in
                ("romarr.health_logging", "romarr.support_bundle")]
     messages = [r["message"] for r in records]
-    assert sum("Health Check completed" in m and "errors=1" in m for m in messages) == 1
+    assert sum("Health Check found errors" in m for m in messages) == 1
     assert sum("Download Client Retest failed" in m and "HTTP 409" in m for m in messages) == 2
     for fragment in ("Settings Backup failed", "Settings Backup completed", "Request rejected",
-                     "Library Scan incomplete", "files_checked=42", "coverage_errors=",
-                     "broken_disc_sets=1", "Revision Scan failed", "Library data unavailable",
-                     "Health Check completed | checks=14 errors=0", "Support Bundle incomplete",
+                     "Library Scan incomplete", "Revision Scan failed", "Library data unavailable",
+                     "Health Check completed", "Support Bundle incomplete",
                      "Support Bundle prepared", "duration_ms="):
         assert any(fragment in m for m in messages), fragment
     for fragment in ("Download Client Retest failed", "Library Scan incomplete",

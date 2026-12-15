@@ -101,12 +101,6 @@ class HealthAudit:
                 self._last[key] = (message, now)
         log.log(level, "%s | duration_ms=%d", message, max(0, int(elapsed * 1000)))
 
-    @staticmethod
-    def _coverage(payload):
-        errors = payload.get("coverage_errors")
-        count = len(errors) if isinstance(errors, list) else 0
-        return f"coverage_errors={count}"
-
     def record(self, path, code, payload=None, *, action="", target="", elapsed=0.0, exception=""):
         """Operational outcomes must never alter the underlying HTTP response."""
         if path not in OPERATIONS:
@@ -128,11 +122,10 @@ class HealthAudit:
                 findings = [row for row in payload["findings"] if row["severity"] in ("error", "warning")]
                 errors = sum(row["severity"] == "error" for row in findings)
                 warnings = sum(row["severity"] == "warning" for row in findings)
-                summary = f"Health Check completed | checks={_count(payload.get('checks_run'))} errors={errors} warnings={warnings}"
                 if status == "error" or errors:
-                    level = logging.ERROR
+                    level, summary = logging.ERROR, "Health Check found errors"
                 elif status == "warning" or warnings:
-                    level = logging.WARNING
+                    level, summary = logging.WARNING, "Health Check found warnings"
             elif path.endswith("/doctor/scan"):
                 if payload.get("ok") is not True:
                     level, summary = logging.ERROR, "Library Scan failed"
@@ -141,23 +134,13 @@ class HealthAudit:
                     level, summary, reason = logging.ERROR, "Library Scan failed", "Invalid library scan response"
                 elif payload.get("partial") or payload.get("truncated"):
                     level, summary = logging.WARNING, "Library Scan incomplete"
-                    reason = self._coverage(payload)
                     if payload.get("truncated"):
-                        reason = "Scan limit reached" + (f"; {reason}" if reason else "")
+                        reason = "Scan limit reached"
                 issues = payload.get("summary") if isinstance(payload.get("summary"), dict) else {}
                 broken, empty, duplicates = (_count(issues.get(key)) for key in
                                               ("broken_cues", "empty_files", "duplicate_groups"))
                 if level == logging.INFO and (broken or empty or duplicates):
                     level, summary = logging.WARNING, "Library Scan found issues"
-                summary += (f" | files_checked={_count(payload.get('files_checked', payload.get('total_files')))}"
-                            f" skipped={_count(payload.get('files_skipped'))}"
-                            f" directory_errors={_count(payload.get('directory_errors'))}"
-                            f" broken_disc_sets={broken} empty_files={empty} duplicate_groups={duplicates}")
-                if _nonnegative(payload.get("max_files")):
-                    summary += f" | file_limit={payload['max_files']}"
-                if payload.get("ok") is not True:
-                    coverage = self._coverage(payload)
-                    reason = "; ".join(x for x in (reason, coverage) if x)
             elif path.endswith("/upgrades/revisions"):
                 if payload.get("ok") is False or payload.get("cache_state") == "unavailable" or payload.get("error"):
                     level, summary = logging.ERROR, "Revision Scan failed"
@@ -169,16 +152,12 @@ class HealthAudit:
                     reason = "; ".join(text for yes, text in (
                         (payload.get("partial"), "Some library data is missing"),
                         (payload.get("stale"), "Library data is out of date")) if yes)
-                summary += (f" | games_checked={_count(payload.get('scanned'))}"
-                            f" potential_upgrades={_count(payload.get('upgradeable_count'))}"
-                            f" unclassified={_count(payload.get('unclassified_count'))}")
-                if _nonnegative(payload.get("cache_age_seconds")):
-                    summary += f" | cache_age_seconds={payload['cache_age_seconds']}"
             elif path.endswith("/fix"):
                 if payload.get("ok") is not True:
                     level, summary = logging.WARNING, f"{operation} failed"
             elif path.endswith("/support-bundle"):
                 summary = "Support Bundle prepared"
+            # Response values select fixed outcomes. Payload text and counts stay in the UI.
             # Expected report polling is deduplicated; intentional repairs and scans
             # are logged on each request. Access logs still show every HTTP request.
             self._emit(path, action, code, level, summary, reason, elapsed,
