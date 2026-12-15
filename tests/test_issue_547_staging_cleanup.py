@@ -299,3 +299,18 @@ def test_stalled_release_cleanup_does_not_block_imports_or_duplicate_claims(tmp_
     assert not cleanup.is_alive() and not importer.is_alive()
     # The claim is released even when the prior cleanup has finished.
     assert library.remove_released_staging(stage)
+
+
+def test_health_does_not_label_empty_stage_as_interrupted_or_delete_it(tmp_path):
+    from types import SimpleNamespace
+    from romarr.health import _check_orphans, orphan_folders
+    root = tmp_path / "roms"
+    stage = root / "gba" / ".romarr-import-empty"
+    stage.mkdir(parents=True)
+    old = time.time() - 7 * 3600
+    os.utime(stage, (old, old))
+    service = SimpleNamespace(game_libraries=[({"path": str(root)}, None)],
+                              library_root=lambda cfg: Path(cfg["path"]))
+    assert orphan_folders(service)["staging"][0]["empty"]
+    assert [f["id"] for f in _check_orphans(service, {})] == ["orphans:empty-staging"]
+    assert stage.exists()

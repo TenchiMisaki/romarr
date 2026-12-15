@@ -402,9 +402,9 @@ def test_slow_storage_does_not_block_the_health_report(service, monkeypatch):
     monkeypatch.setattr(health, "_write_probe", slow)
     monkeypatch.setattr(health, "_free_bytes", lambda _: (health.GIB, 100 * health.GIB))
     try:
-        for _ in range(2):
+        for expected in ("slow:storage", "pending-check:storage"):
             report = health.build_report(service, deadline=.1)
-            assert "slow:storage" in ids(report)
+            assert expected in ids(report)
             assert any(f["id"].startswith("disk:") and f["severity"] == "error"
                        for f in report["findings"])
         assert started.is_set()
@@ -760,7 +760,7 @@ def test_a_hung_probe_is_not_restarted_by_the_next_report(service):
     second = health.build_report(service, deadline=0.2)
     release.set()
     assert len(calls) == 1
-    assert "slow:clients" in ids(second)
+    assert "pending-check:clients" in ids(second)
 
 
 def test_a_download_the_client_says_is_alive_is_not_stalled(service, monkeypatch):
@@ -1309,7 +1309,7 @@ def test_reused_worker_cannot_publish_old_observation(service):
             return []
         service.libraries_status = later
         result = health.build_report(service, deadline=0.5)
-        assert "slow:clients" in ids(result)
+        assert "pending-check:clients" in ids(result)
         assert "unreachable:client:old" not in ids(result)
     finally:
         release.set()
@@ -1570,12 +1570,41 @@ def test_health_http_audit_sink_failure_does_not_change_response(served, monkeyp
     assert _call(url + "/api/v1/health/fix", method="POST", body={"id": "not-a-fix"}, key=KEY)[0] == 409
 
 
-def test_backup_probe_records_when_read_started(service, monkeypatch):
-    from datetime import datetime, timezone
-    stamp = []
-    def delayed(_service):
-        stamp.append(datetime.now(timezone.utc))
-        return None
-    monkeypatch.setattr(health_fixes, "backup_age_seconds", delayed)
+def test_backup_probe_records_when_age_is_measured(service, monkeypatch):
+    from types import SimpleNamespace
+    monkeypatch.setattr(health_fixes, "latest_backup", lambda _: Path("fixture"))
+    monkeypatch.setattr(health_fixes, "_backup_mtime", lambda _: 1200.5)
+    monkeypatch.setattr(health_fixes, "time", SimpleNamespace(time=lambda: 1234.5))
     result = health._backup_state(service)
-    assert datetime.fromisoformat(result["observed_at"]) <= stamp[0]
+    assert result["age_seconds"] == 34
+    assert datetime.fromisoformat(result["observed_at"]).timestamp() == 1234.5
+
+
+def test_health_download_paths_follow_import_mapping(service, tmp_path):
+    service.store.settings["download_clients"] = [
+        {"id": "own", "save_path": "/downloads/roms", "remote_path": "/downloads",
+         "local_path": str(tmp_path / "own")},
+        {"id": "global", "save_path": "/downloads/roms"}]
+    service.store.settings["remote_path_mappings"] = [
+        {"remote": "/downloads/roms", "local": str(tmp_path / "shared")}]
+    paths = health._watched_paths(service)
+    assert paths["download folder 1"] == tmp_path / "own" / "roms"
+    assert paths["download folder 2"] == tmp_path / "shared"
+
+
+def test_health_audit_deduplicates_each_report_outcome_and_logs_uncertainty(service, caplog):
+    import logging
+    from romarr import health_logging
+    caplog.set_level(logging.INFO, logger="romarr.health_logging")
+    audit = health_logging.HealthAudit(service)
+    path = "/api/v1/health/report"
+    warning = {"status": "warning", "checks_run": 2, "findings": [{"severity": "warning", "title": "Fixture warning"}]}
+    error = {"status": "error", "checks_run": 2, "findings": [{"severity": "error", "title": "Fixture error"}]}
+    for result in (warning, error, warning, error):
+        audit.record(path, 200, result)
+    audit.record("/api/v1/health/fix", 409,
+                 {"unknown_outcome": True, "message": "private fixture"}, action="backup")
+    lines = [r for r in caplog.records if r.name == "romarr.health_logging"]
+    assert len(lines) == 3
+    assert lines[-1].levelno == logging.ERROR and "outcome unknown" in lines[-1].message
+    assert "private fixture" not in lines[-1].message

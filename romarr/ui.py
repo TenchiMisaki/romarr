@@ -14969,7 +14969,7 @@ RENDER.health=async()=>{
       // The operation may have begun before its handler failed. Preserve the
       // server-issued attempt ID even when that outcome arrives as HTTP 409.
       if(body?.unknown_outcome===true&&options?.method==='POST')
-        return {body:null,detail:explain(body,response.status),unknown:true};
+        return {body:null,detail:explain(body,response.status),unknown:true,terminalUnknown:true};
       if(!response.ok)return {body:null,detail:explain(body,response.status),backupHint:body?.needs_backup===true?explain(body):'',busy:body?.busy===true,definitive:response.status===409&&body?.ok===false&&!body?.busy,unknown:options?.method==='POST'&&response.status>=500};
       if(!body||typeof body!=='object'||Array.isArray(body))return {body:null,detail:t('Invalid server response.'),unknown:options?.method==='POST'};
       return {body,detail:'',definitive:typeof body.ok==='boolean'};
@@ -15090,8 +15090,8 @@ RENDER.health=async()=>{
   const summary=$('#health-summary'),findings=$('#health-findings'),reportFeedback=$('#health-report-feedback');
   const recheck=$('#health-recheck'),actionResult=$('#health-action-result'),inlineBackupResult=$('#health-inline-backup-result');
   // A route change must not make an outstanding repair available a second time.
-  const newLane=()=>({pending:null,needsReport:false,serverPending:false,generation:0,feedbackTarget:null});
-  const repairState=RENDER._healthRepairState||(RENDER._healthRepairState={ordinary:newLane(),backup:newLane(),lastBackup:null,lastBackupGeneration:0,attempts:new Map()});
+  const newLane=()=>({pending:null,needsReport:false,serverPending:false,generation:0,feedbackTarget:null,lastResult:null});
+  const repairState=RENDER._healthRepairState||(RENDER._healthRepairState={ordinary:newLane(),backup:newLane(),lastBackup:null,lastBackupGeneration:0,attempts:new Map(),terminalAttempts:new Set()});
   const {ordinary,backup}=repairState;
   const laneFor=btn=>btn.dataset.fix==='create-backup'?backup:ordinary;
   const fixBusy=()=>Boolean(ordinary.pending||backup.pending);
@@ -15144,6 +15144,20 @@ RENDER.health=async()=>{
     recheck.hidden=reportBusy;recheck.disabled=reportBusy||fixBusy();
     for(const btn of fixButtons())btn.disabled=blocked(laneFor(btn));
   };
+  const showRepairResult=(out,result)=>{
+    if(!result)return;
+    const {res,detail,unconfirmed,backupHint,fixId}=result;
+    if(unconfirmed){paint(out,'warning','Unknown',detail);return;}
+    const ok=res?.ok===true;
+    const message=typeof res?.message==='string'?res.message:t('Done.');
+    if(ok&&fixId==='create-backup'){
+      paint(out,res.retention_warning?'warning':'current','Backup Saved');
+      out.innerHTML+='<p class="help health-feedback-hint">'+esc(message)+'</p>';
+    }else if(ok)paint(out,'current',message);
+    else paint(out,'failed',fixId==='create-backup'?'Backup Failed':'Action Failed',detail||explain(res));
+    if(!ok&&(backupHint||res?.needs_backup===true))
+      out.innerHTML+='<p class="help health-feedback-hint">'+esc(backupHint||explain(res))+'</p>';
+  };
   const bindFixes=()=>{
     for(const btn of fixButtons())btn.onclick=async()=>{
       const lane=laneFor(btn);
@@ -15155,10 +15169,19 @@ RENDER.health=async()=>{
       if(destructive&&!window.confirm((btn.dataset.confirm||'Run this repair?')
           +'\n\nIt cannot be undone automatically and needs a settings backup '
           +'less than a day old.'))return;
+      const fixId=btn.dataset.fix;
+      // A delivered terminal unknown result is different from a lost POST.
+      // Only an explicitly confirmed new attempt after a fresh report may
+      // replace that ID. Lost responses continue to replay the original ID.
+      if(repairState.terminalAttempts.has(fixId)){
+        if(!window.confirm('The previous repair outcome is unknown. Check its effects before starting a new attempt. Start a new attempt?'))return;
+        repairState.terminalAttempts.delete(fixId);
+        repairState.attempts.delete(fixId);
+      }
+      lane.lastResult=null;
       if(lane===ordinary)actionResult.textContent='';
       else{inlineBackupResult.textContent='';$('#health-backup-result').textContent='';lane.feedbackTarget=btn.dataset.feedbackTarget;}
       paint(out,'checking','Working…');
-      const fixId=btn.dataset.fix;
       // Reuse the same attempt after an unknown response, even across a route
       // change: a proxy may deliver the first POST after Check Again.
       const pending=(async()=>{
@@ -15175,7 +15198,7 @@ RENDER.health=async()=>{
           body:JSON.stringify({id:fixId,confirm:destructive,request_id:requestId})});
       })();
       lane.pending=pending;lane.generation++;syncControls();
-      const {body:res,detail,unknown,backupHint,busy,definitive}=await pending;
+      const {body:res,detail,unknown,terminalUnknown,backupHint,busy,definitive}=await pending;
       const unconfirmed=unknown||Boolean(res&&typeof res.ok!=='boolean');
       const ok=res?.ok===true;
       lane.pending=null;lane.generation++;
@@ -15183,27 +15206,24 @@ RENDER.health=async()=>{
       lane.serverPending=busy===true||res?.busy===true;
       // A pre-dispatch refusal (for example HTTP 429) says nothing about an
       // earlier uncertain attempt. Only a definitive endpoint result clears it.
-      if(definitive&&!lane.needsReport&&!lane.serverPending)repairState.attempts.delete(fixId);
+      if(terminalUnknown)repairState.terminalAttempts.add(fixId);
+      if(definitive&&!lane.needsReport&&!lane.serverPending){
+        repairState.attempts.delete(fixId);repairState.terminalAttempts.delete(fixId);
+      }
+      lane.lastResult={res,detail:unconfirmed?(detail||t('Invalid server response. Check again before retrying.')):detail,unconfirmed,backupHint,fixId};
       if(ok&&lane===backup){
-        const saved=res.backup_saved_at;
-        repairState.lastBackup=Number.isFinite(saved)&&saved>=0?saved*1000:null;
+        const ageSeconds=res.backup_age_seconds;
+        repairState.lastBackup=Number.isFinite(ageSeconds)&&ageSeconds>=0?Date.now()-ageSeconds*1000:null;
         repairState.lastBackupGeneration=lane.generation;
       }
       if(!current())return;
       if(unconfirmed){
         out.textContent='';
-        paint(lane===backup?out:actionResult,'warning','Unknown',detail||t('Invalid server response. Check again before retrying.'));
+        showRepairResult(lane===backup?out:actionResult,lane.lastResult);
         syncControls();return;
       }
       const message=typeof res?.message==='string'?res.message:t('Done.');
-      const failedLabel=btn.dataset.fix==='create-backup'?'Backup Failed':'Action Failed';
-      if(ok&&btn.dataset.fix==='create-backup'){
-        paint(out,res.retention_warning?'warning':'current','Backup Saved');
-        out.innerHTML+='<p class="help health-feedback-hint">'+esc(message)+'</p>';
-      }else if(ok)paint(out,'current',message);
-      else paint(out,'failed',failedLabel,detail||explain(res));
-      if(!ok&&(backupHint||res?.needs_backup===true))
-        out.innerHTML+='<p class="help health-feedback-hint">'+esc(backupHint||explain(res))+'</p>';
+      showRepairResult(out,lane.lastResult);
       if(ok&&btn.dataset.fix==='create-backup'){
         // A successful create-backup response means the server wrote a snapshot.
         // Do not re-run the expensive health report just to update its age.
@@ -15254,7 +15274,10 @@ RENDER.health=async()=>{
         [backup,backupGeneration,r.backup_pending]
       ]){
         if(lane.pending||lane.generation!==generation)continue;
-        if(lane.needsReport)paint(laneFeedback(lane),'warning','Unknown');
+        if(lane.needsReport){
+          if(lane.lastResult?.unconfirmed)lane.lastResult={...lane.lastResult,detail:''};
+          paint(laneFeedback(lane),'warning','Unknown');
+        }
         lane.needsReport=false;
         lane.serverPending=Boolean(pending);
       }
@@ -15350,6 +15373,7 @@ RENDER.health=async()=>{
       <summary class="doctor-compression-row">${savingsValue}<span class="btn ghost"><span class="doctor-compression-show">${esc(t('Review Compression'))}</span><span class="doctor-compression-hide">${esc(t('Hide Compression'))}</span></span></summary>
       <div class="doctor-eligible">
         <div class="doctor-eligible-title">${esc(t('Discs That Can Be Compressed'))} (${esc(candidateLabel)})</div>
+        <p class="help">${esc(t('Check eligibility in the Conversion preview.'))}</p>
         ${candidateRows?`<ul class="health-detail-list">${candidateRows}</ul>`:`<p class="help">${esc(t('No disc details were returned. Scan again.'))}</p>`}
         <a class="doctor-open-conversion" href="#conversion">${esc(t('Go to Conversion'))}</a>
       </div>
@@ -15412,10 +15436,10 @@ RENDER.health=async()=>{
   // A previous route may still own a request. Do not block the other lane
   // while waiting; synchronize controls as soon as that request settles.
   for(const lane of [ordinary,backup]){
-    if(lane.needsReport)paint(laneFeedback(lane),'warning','Unknown');
+    if(lane.lastResult)showRepairResult(laneFeedback(lane),lane.lastResult);
     if(lane.pending)lane.pending.then(({body:res})=>{
       if(!current())return;
-      if(lane.needsReport)paint(laneFeedback(lane),'warning','Unknown');
+      showRepairResult(laneFeedback(lane),lane.lastResult);
       syncControls();
       if(lane===ordinary&&res?.ok===true){
         if(reportBusy)refreshQueued=true;

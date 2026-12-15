@@ -172,3 +172,27 @@ def test_romm_fingerprint_is_two_single_row_queries():
     assert romm.fingerprint() == ((76064, 9, "updated_at"), (76064, 9, "id"))
     assert seen == [("http://romm:8080/api/roms", 1, "updated_at", "desc"),
                     ("http://romm:8080/api/roms", 1, "id", "desc")]
+
+
+def test_obsolete_refresh_cannot_publish_counts_or_scan_status():
+    server = Server()
+    service = make_service(server)
+    service._library_generation = 1
+    unknown = {"total": None, "on_disk": None, "catalogued": None}
+
+    def changed_during_count():
+        with service._library_snapshot_lock:
+            service._library_generation = 2
+            service.game_libraries = []
+            service._count_cache = (None, 0.0)
+            service._count_split = dict(unknown)
+            service._library_scan = {}
+            service._library_reasons = {}
+        return 2
+
+    server.count = changed_during_count
+    run(service, 1)
+    assert service._count_cache == (None, 0.0)
+    assert service._count_split == unknown
+    assert service._library_scan == service._library_reasons == {}
+    assert service._library_cache[0] is None

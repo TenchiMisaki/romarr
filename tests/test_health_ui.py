@@ -14,6 +14,8 @@ pytestmark = pytest.mark.skipif(shutil.which("node") is None, reason="node is no
     "health report timeout releases controls and permits retry",
     "unknown repair outcome requires a fresh report before retry",
     "server unknown repair outcome preserves the request ID",
+    "settled refusal is shown after navigation",
+    "backup age remains correct with a skewed browser clock",
     "Doctor has a separate longer deadline",
     "malformed repair and navigation retain repair guard",
     "ordinary repairs and backups have independent guards",

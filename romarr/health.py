@@ -237,7 +237,7 @@ def run_probes(service, deadline: float = PROBE_DEADLINE_SECONDS) -> dict:
         if name not in reused:
             thread.join(max(0.0, end - time.monotonic()))
     return {name: dict(thread.health_result) if name not in reused and not thread.is_alive()
-            else {"timed_out": True}
+            else {"overlapping": True} if name in reused else {"timed_out": True}
             for name, thread in active.items()}
 
 
@@ -248,6 +248,11 @@ def _value(probes: dict, name: str):
 
 def _probe_problem(probes: dict, name: str, label: str) -> list[dict]:
     probe = probes.get(name) or {}
+    if probe.get("overlapping"):
+        return [finding(
+            f"pending-check:{name}", "services", "warning", f"{label} is still being checked",
+            "A previous check is still running. Its result may describe different settings.",
+            "Check again after the previous check finishes.")]
     if probe.get("timed_out"):
         return [finding(
             f"slow:{name}", "services", "warning", f"{label} took too long to check",
@@ -665,7 +670,22 @@ def _watched_paths(service) -> dict[str, Path]:
             continue
     for n, row in enumerate(service.store.list_items("download_clients"), 1):
         if row.get("enable", True) and row.get("save_path"):
-            paths[f"download folder {n}"] = Path(row["save_path"])
+            from .library import map_remote_path
+            raw = str(row["save_path"])
+            # Use the same per-client precedence as imports, including a saved
+            # client whose backend could not be built.
+            client = next((c for c in getattr(service, "clients", [])
+                           if getattr(c, "romarr_id", None) == str(row.get("id") or "")), None)
+            if client is None:
+                from types import SimpleNamespace
+                client = SimpleNamespace(romarr_path_mapping={"remote": row.get("remote_path"),
+                                                              "local": row.get("local_path")})
+            try:
+                paths[f"download folder {n}"] = map_remote_path(raw, service._path_mappings_for(client, raw), check=False)
+            except (OSError, ValueError):
+                # A rejected mapping is not a safe path to probe. The client
+                # configuration check identifies malformed mappings separately.
+                continue
     extra = service.store.settings.get("decompress_path")
     if extra:
         paths["the decompress folder"] = Path(str(extra))
@@ -997,8 +1017,18 @@ def orphan_folders(service, *, now: float | None = None) -> dict:
                                 and remove_released_staging(Path(child.path),
                                     expected=(stage_stat.st_dev, stage_stat.st_ino))):
                             continue
+                        # An empty stage may be a completed import whose final
+                        # directory removal failed, or an interrupted setup. No
+                        # evidence distinguishes them after the last file is gone.
+                        empty = False
+                        if not releasing:
+                            try:
+                                with os.scandir(child.path) as entries:
+                                    empty = next(entries, None) is None
+                            except OSError:
+                                pass
                         staging.append({"path": str(Path(child.path)),
-                                        "hours": int(age // 3600), "released": releasing})
+                                        "hours": int(age // 3600), "released": releasing, "empty": empty})
                 continue
             unmapped.append({"path": str(Path(entry.path)), "name": name})
     unmapped.sort(key=lambda r: r["path"].lower())
@@ -1011,7 +1041,8 @@ def _check_orphans(service, _probes) -> list[dict]:
     found = orphan_folders(service)
     out = []
     unmapped = found["unmapped"]
-    staging = [row for row in found["staging"] if not row.get("released")]
+    staging = [row for row in found["staging"] if not row.get("released") and not row.get("empty")]
+    empty = [row for row in found["staging"] if row.get("empty")]
     released = [row for row in found["staging"] if row.get("released")]
     if released:
         out.append(finding(
@@ -1030,6 +1061,12 @@ def _check_orphans(service, _probes) -> list[dict]:
             "These folders do not match a platform ROMarr recognizes. Games in them may not appear in scans, upgrades, or RomM.",
             "Rename the folders to match their platforms, or map them under Platform Folder Overrides in Settings → Media Management.",
             detail=detail))
+    if empty:
+        out.append(finding(
+            "orphans:empty-staging", "disk", "info", "Empty import folders remain",
+            "These temporary folders are empty. ROMarr cannot tell whether the import finished or stopped before writing files.",
+            "Check that no import is running before removing the listed empty folders.",
+            detail="\n".join(row["path"] for row in empty[:ORPHAN_LIST_LIMIT])))
     if staging:
         shown = staging[:ORPHAN_LIST_LIMIT]
         more = len(staging) - len(shown)
@@ -1222,8 +1259,8 @@ def build_report(service, *, deadline: float = PROBE_DEADLINE_SECONDS) -> dict:
 
 
 def _backup_state(service) -> dict:
-    observed_at = datetime.now(timezone.utc).isoformat(timespec="milliseconds")
-    age = fixes.backup_age_seconds(service)
+    age, observed = fixes.backup_age_observation(service)
+    observed_at = datetime.fromtimestamp(observed, timezone.utc).isoformat(timespec="milliseconds")
     return {"exists": age is not None,
             "observed_at": observed_at,
             "age_seconds": None if age is None else int(age),

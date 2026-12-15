@@ -92,13 +92,14 @@ class HealthAudit:
     def _emit(self, path, action, code, level, summary, reason, elapsed, dedupe):
         message = f"Health: {summary} | HTTP {code}" + (f" | {reason}" if reason else "")
         if dedupe:
-            key = (path, action if action in ACTIONS else "", code in (401, 403, 429))
+            key = (path, action if action in ACTIONS else "", code, summary, reason)
             now = time.monotonic()
             with self._lock:
-                previous = self._last.get(key)
-                if previous and previous[0] == message and now - previous[1] < REPEAT_SECONDS:
+                for expired in [k for k, stamp in self._last.items() if now - stamp >= REPEAT_SECONDS]:
+                    del self._last[expired]
+                if key in self._last:
                     return
-                self._last[key] = (message, now)
+                self._last[key] = now
         log.log(level, "%s | duration_ms=%d", message, max(0, int(elapsed * 1000)))
 
     def record(self, path, code, payload=None, *, action="", target="", elapsed=0.0, exception=""):
@@ -109,7 +110,9 @@ class HealthAudit:
             payload = payload if isinstance(payload, dict) else {}
             operation = ACTIONS.get(action, OPERATIONS[path]) if path.endswith("/fix") else OPERATIONS[path]
             level, summary, reason = logging.INFO, f"{operation} completed", ""
-            if code >= 400:
+            if path.endswith("/fix") and payload.get("unknown_outcome") is True:
+                level, summary, reason = logging.ERROR, f"{operation} outcome unknown", "Check state before retrying"
+            elif code >= 400:
                 level = logging.ERROR if code >= 500 else logging.WARNING
                 summary = f"{operation} failed"
                 reason = (f"Unexpected server exception: {exception}" if exception else

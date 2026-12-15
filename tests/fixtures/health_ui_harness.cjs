@@ -67,16 +67,18 @@ function fixture({reports=[base],doctor,revision,repair,attempt,confirm=true,tra
     return value;
   };
   const fetch=async(url,options)=>{
-    const body=await (options?.signal?Promise.race([j(url,options,true),new Promise((_,reject)=>{
+    let body=await (options?.signal?Promise.race([j(url,options,true),new Promise((_,reject)=>{
       options.signal.addEventListener('abort',()=>reject(new Error('aborted')),{once:true});
     })]):j(url,options,true));
+    if(url.endsWith('/health/fix')&&body?.ok===true&&Number.isFinite(body.backup_saved_at)&&body.backup_age_seconds===undefined)
+      body={...body,backup_age_seconds:Math.max(0,Date.now()/1000-body.backup_saved_at)};
     const status=body?.httpStatus||(body?.ok===false&&url.endsWith('/health/fix')?409:200);
     return {ok:status>=200&&status<300,status,json:async()=>body};
   };
   let mode='simple',clockOffset=0,interval=null;
   class TestDate extends Date { static now(){return Date.now()+clockOffset;} }
   const ctx={crypto:require('node:crypto').webcrypto,ROMTHEME:{uiMode:()=>mode,setUiMode:value=>{mode=value;}},RENDER:{},activePage:'health',pageVersion:1,$:sel=>nodes.get(sel)||null,
-    document:{querySelectorAll:()=>[...buttons.values()]},window:{confirm:()=>confirm},
+    document:{querySelectorAll:()=>[...buttons.values()]},window:{confirm:message=>typeof confirm==='function'?confirm(message):confirm},
     j,fetch,esc,setTimeout:(fn,ms)=>{deadlines.push(ms);return setTimeout(fn,shortDeadline&&ms>=30000?5:ms);},clearTimeout,AbortController,fmtDateTime:s=>s,t:k=>translate[k]||k,fmt:n=>Number(n||0).toLocaleString('en-US'),fmtBytes:n=>n+' B'};
   if(clock){ctx.Date=TestDate;ctx.window.setInterval=fn=>{interval=fn;return 1;};ctx.window.clearInterval=()=>{interval=null;};}
   vm.createContext(ctx);
@@ -141,7 +143,9 @@ async function main(){
   });
   await test('server unknown repair outcome preserves the request ID',async()=>{
     const issue={...base,findings:[finding({fixes:[action('retry-task:FailedDownloads')]})]};
-    const f=fixture({reports:[issue,issue],repair:{ok:false,unknown_outcome:true,message:'The action outcome is unknown.'}});
+    let confirmed=false,requests=0;
+    const f=fixture({reports:[issue,issue],confirm:()=>confirmed,
+      repair:()=>++requests===1?{ok:false,unknown_outcome:true,message:'The action outcome is unknown.'}:{ok:true,message:'Done'}});
     await f.render();
     await f.buttons.get('findings:retry-task:FailedDownloads').onclick();
     assert(f.get('health-action-result').innerHTML.includes('Unknown'));
@@ -150,10 +154,35 @@ async function main(){
     assert.equal(f.calls.filter(c=>c.url.endsWith('/health/fix')).length,1);
     await f.click('health-recheck');
     await f.buttons.get('findings:retry-task:FailedDownloads').onclick();
+    assert.equal(f.calls.filter(c=>c.url.endsWith('/health/fix')).length,1);
+    confirmed=true;
+    await f.buttons.get('findings:retry-task:FailedDownloads').onclick();
     const repairs=f.calls.filter(c=>c.url.endsWith('/health/fix'));
-    assert.equal(repairs.length,2);assert.equal(repairs[0].body.request_id,repairs[1].body.request_id);
-    assert.equal(f.calls.filter(c=>c.url.endsWith('/health/attempt')).length,1);
-    assert(f.buttons.get('findings:retry-task:FailedDownloads').disabled);
+    assert.equal(repairs.length,2);assert.notEqual(repairs[0].body.request_id,repairs[1].body.request_id);
+    assert.equal(f.calls.filter(c=>c.url.endsWith('/health/attempt')).length,2);
+    assert(f.get('health-action-result').innerHTML.includes('Done'));
+  });
+  await test('settled refusal is shown after navigation',async()=>{
+    const held=deferred();
+    const f=fixture({reports:[base,base],repair:held.promise});
+    await f.render();
+    const pending=f.buttons.get('header:create-backup').onclick();
+    await new Promise(setImmediate);
+    f.ctx.pageVersion=2;
+    await f.render();
+    held.resolve({ok:false,message:'No persisted state.'});await pending;
+    await new Promise(setImmediate);
+    assert(f.get('health-backup-result').innerHTML.includes('Backup Failed'));
+    assert(f.get('health-backup-result').innerHTML.includes('No persisted state.'));
+  });
+  await test('backup age remains correct with a skewed browser clock',async()=>{
+    const f=fixture({clock:true,reports:[{...base,backup:{exists:true,age_seconds:3600}}],
+      repair:{ok:true,message:'Saved',backup_saved_at:Date.now()/1000,backup_age_seconds:0}});
+    f.tick(7200000);await f.render();
+    assert.notEqual(f.get('health-backup-age').textContent,'Just now');
+    await f.buttons.get('header:create-backup').onclick();
+    assert.equal(f.get('health-backup-age').textContent,'Just now');
+    assert.equal(f.get('health-backup-row-age').textContent,'Just now');
   });
   await test('Doctor has a separate longer deadline',async()=>{
     const held=deferred(),f=fixture({doctor:held.promise});
@@ -480,7 +509,7 @@ async function main(){
       repair:{ok:false,message:'Make a backup first.',needs_backup:true}});
     await refused.render();const lock=refused.buttons.get('findings:release-update-lock');await lock.onclick();
     assert.match(lock.result.innerHTML,/<p class="help health-feedback-hint">Make a backup first\.<\/p>/);
-    assert(!btn.disabled);
+    assert(!lock.disabled);
     // A definitive backup-required refusal ends the first attempt; a new
     // confirmed attempt after saving a backup must use a new server ID.
     const issue={...base,findings:[finding({fixes:[action('release-update-lock',true)]})]};
@@ -593,7 +622,7 @@ async function main(){
       if(!complete)assert(!f.get('doctor-out').innerHTML.includes('Possible duplicate savings'));
     }
   });
-  assert.equal(passed,process.argv[2]?1:36,'unknown or missing test case');
+  assert.equal(passed,process.argv[2]?1:38,'unknown or missing test case');
   console.log(passed+' passed');
 }
 main().catch(e=>{console.error(e);process.exitCode=1;});

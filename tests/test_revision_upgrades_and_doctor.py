@@ -507,3 +507,24 @@ def test_doctor_respects_cross_root_descriptor_ownership(tmp_path):
         assert not result["broken_cues"] and result["duplicate_detection_complete"]
         assert result["summary"]["duplicate_groups"] == 0
         assert result["summary"]["duplicate_reclaimable_bytes"] == 0
+
+
+def test_candidate_resolution_failure_marks_scan_partial(tmp_path, monkeypatch):
+    from pathlib import Path
+    from romarr.library_doctor import scan_library_health
+    platform = tmp_path / "gba"
+    platform.mkdir()
+    candidate = platform / "Game.gba"
+    candidate.write_bytes(b"rom")
+    real_resolve = Path.resolve
+
+    def resolve(self, *args, **kwargs):
+        if self == candidate:
+            raise PermissionError("fixture")
+        return real_resolve(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "resolve", resolve)
+    result = scan_library_health(tmp_path)
+    assert result["files_checked"] == 1 and result["partial"]
+    assert not result["duplicate_detection_complete"]
+    assert result["coverage_errors"] == [{"path": str(candidate), "reason": "PermissionError"}]

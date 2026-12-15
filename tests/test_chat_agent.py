@@ -569,10 +569,10 @@ def test_stalled_doctor_chat_scan_releases_session_and_bounds_workers(service, p
         # turn can finish; no worker is created for a duplicate scan.
         again = run(chat_agent.chat(service, "owner", "Are you there?"))
         assert again[-1]["type"] == "done"
-        ok, result = chat_agent.execute(service, tool, {}, "owner")
+        ok, result = chat_agent.execute(service, tool, {}, chat_agent.user_key("owner"))
         assert not ok and "still running" in result
         assert len(calls) == 1
-        ok, result = chat_agent.execute(service, tool, {}, "owner", deadline=time.monotonic()-1)
+        ok, result = chat_agent.execute(service, tool, {}, chat_agent.user_key("owner"), deadline=time.monotonic()-1)
         assert not ok and "deadline" in result
         assert len(calls) == 1
     finally:
@@ -581,6 +581,14 @@ def test_stalled_doctor_chat_scan_releases_session_and_bounds_workers(service, p
         # timed-out caller. Blocking here is bounded and test-only.
         assert slot.acquire(timeout=3)
         slot.release()
-    monkeypatch.setattr(library_doctor, "scan_configured_libraries",
-                        lambda _service, **kwargs: {"ok": True})
-    assert chat_agent.execute(service, tool, {}, "owner")[0]
+    assert chat_agent.execute(service, tool, {}, chat_agent.user_key("owner"))[0]
+    assert len(calls) == 1
+
+
+def test_chat_doctor_partial_duplicates_are_not_zero():
+    report = chat_agent._doctor_chat_report({"ok": True, "duplicate_detection_complete": False,
+                                           "summary": {"duplicate_groups": 0, "duplicate_reclaimable_bytes": 0}})
+    assert report["duplicate_detection_complete"] is False
+    assert report["summary"]["duplicate_groups"] is None
+    assert report["summary"]["duplicate_reclaimable_bytes"] is None
+    assert report["duplicate_groups"] is None

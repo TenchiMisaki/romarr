@@ -1785,7 +1785,13 @@ def staging_dir(target_dir: Path):
     # Register before yielding it to the importer, without holding a global
     # lock during a possibly stalled mkdir or stat on a network share.
     path = tempfile.mkdtemp(prefix=".romarr-import-", dir=target_dir)
-    observation = Path(path).lstat()
+    try:
+        observation = Path(path).lstat()
+    except OSError:
+        # The creation succeeded but its identity could not be observed.
+        # Do not delete by an unverified name on a shared filesystem.
+        log.warning("Could not verify new import staging directory; leaving it for inspection")
+        raise
     identity = (observation.st_dev, observation.st_ino)
     with _active_staging_lock:
         if identity in _cleanup_staging_ids:
@@ -2339,7 +2345,7 @@ def _set_name(primary: str) -> str:
     return Path(primary.replace("\\", "/")).stem
 
 
-def map_remote_path(path, mappings):
+def map_remote_path(path, mappings, *, check=True):
     """Translate a download client's path into one this process can open.
 
     The client reports paths in ITS filesystem. When it runs in a different
@@ -2361,10 +2367,12 @@ def map_remote_path(path, mappings):
             if best is None or len(remote) > len(best[0]):
                 best = (remote, local)
     if best is None:
-        return _checked(Path(text), text, mapped=False)
-    remote, local = best
-    rest = text[len(remote):].lstrip("/\\")
-    return _checked(Path(local) / rest if rest else Path(local), text, mapped=True)
+        result = Path(text)
+    else:
+        remote, local = best
+        rest = text[len(remote):].lstrip("/\\")
+        result = Path(local) / rest if rest else Path(local)
+    return _checked(result, text, mapped=best is not None) if check else result
 
 
 def mapped_download_members(download: Path, row: dict, mappings) -> list[Path] | None:

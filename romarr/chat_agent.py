@@ -105,6 +105,8 @@ _pending: dict[str, dict] = {}
 _found: dict[str, dict[str, dict]] = {}
 _no_native: set[tuple[str, str, str]] = set()
 _doctor_chat_slot = threading.BoundedSemaphore(1)
+_doctor_chat_recovery_lock = threading.Lock()
+DOCTOR_CHAT_RECOVERY_SECONDS = 300
 
 
 # -- configuration -------------------------------------------------------------
@@ -531,33 +533,74 @@ def _library_doctor_scan(service, args, user, *, deadline=None):
     if wait <= 0:
         raise ValueError("The chat reply deadline has been reached.")
     slot = _doctor_chat_slot
-    if not slot.acquire(blocking=False):
-        raise ValueError("A Library Doctor chat scan is still running. Try again later.")
-    future = Future()
+    from .library_doctor import configured_max_files
     max_files = args.get("max_files")
+    key = (user, getattr(service, "_library_generation", 0), str(getattr(service, "library", "")),
+           configured_max_files(max_files))
+    with _doctor_chat_recovery_lock:
+        previous = getattr(service, "_doctor_chat_recovery", None)
+        if previous is not None and previous[0] == key:
+            future = previous[1]
+            if not future.done():
+                raise ValueError("A Library Doctor chat scan is still running. Try again later.")
+            service._doctor_chat_recovery = None
+            rep, completed_at = future.result()
+            if time.monotonic() - completed_at <= DOCTOR_CHAT_RECOVERY_SECONDS:
+                return _doctor_chat_report(rep)
+        if not slot.acquire(blocking=False):
+            raise ValueError("A Library Doctor chat scan is still running. Try again later.")
+        future = Future()
+        service._doctor_chat_recovery = (key, future)
 
     def scan():
         try:
-            try:
-                rep = scan_configured_libraries(service, max_files=max_files)
-            finally:
-                slot.release()
+            rep = scan_configured_libraries(service, max_files=max_files)
+            future.set_result((rep, time.monotonic()))
         except Exception as exc:
             future.set_exception(exc)
-        else:
-            future.set_result(rep)
+        finally:
+            slot.release()
 
     try:
         threading.Thread(target=scan, daemon=True, name="chat-library-doctor").start()
     except Exception:
         slot.release()
+        with _doctor_chat_recovery_lock:
+            if getattr(service, "_doctor_chat_recovery", None) == (key, future):
+                service._doctor_chat_recovery = None
         raise
     if deadline is not None:
         wait = max(0, min(wait, deadline - time.monotonic()))
     try:
-        rep = future.result(timeout=wait)
+        rep, _completed_at = future.result(timeout=wait)
     except TimeoutError:
-        raise ValueError("Library Doctor scan timed out. Check the library storage and try again.") from None
+        if future.done() and future.exception() is not None:
+            # An actual storage TimeoutError is a completed failure.
+            with _doctor_chat_recovery_lock:
+                if getattr(service, "_doctor_chat_recovery", None) == (key, future):
+                    service._doctor_chat_recovery = None
+            raise
+        raise ValueError("Library Doctor scan timed out. Try again later to retrieve the result.") from None
+    except Exception:
+        with _doctor_chat_recovery_lock:
+            if getattr(service, "_doctor_chat_recovery", None) == (key, future):
+                service._doctor_chat_recovery = None
+        raise
+    with _doctor_chat_recovery_lock:
+        if getattr(service, "_doctor_chat_recovery", None) == (key, future):
+            service._doctor_chat_recovery = None
+    if key[1] != getattr(service, "_library_generation", 0):
+        raise ValueError("The library configuration changed. Run Library Doctor again.")
+    return _doctor_chat_report(rep)
+
+
+def _doctor_chat_report(rep):
+    """Keep partial duplicate estimates distinct from a completed zero check."""
+    summary = dict(rep.get("summary") or {})
+    complete = rep.get("duplicate_detection_complete")
+    if complete is False:
+        summary["duplicate_groups"] = None
+        summary["duplicate_reclaimable_bytes"] = None
     return {
         "ok": rep.get("ok"),
         "error": rep.get("error"),
@@ -569,8 +612,9 @@ def _library_doctor_scan(service, args, user, *, deadline=None):
         "total_files": rep.get("total_files"),
         "max_files": rep.get("max_files"),
         "truncated": rep.get("truncated"),
-        "summary": rep.get("summary"),
-        "duplicate_groups": (rep.get("duplicate_groups") or [])[:15],
+        "duplicate_detection_complete": complete,
+        "summary": summary,
+        "duplicate_groups": None if complete is False else (rep.get("duplicate_groups") or [])[:15],
         "broken_cues": (rep.get("broken_cues") or [])[:15],
     }
 

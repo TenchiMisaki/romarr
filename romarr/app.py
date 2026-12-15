@@ -1557,17 +1557,34 @@ class ROMarr:
             # every folder on a NAS, whether or not anything had changed. A
             # cheap change check now decides whether the read happens at all.
             fingerprint = self._library_fingerprint()
-            if self._library_unchanged(fingerprint):
-                self._library_scan = dict(self._library_scan, running=False,
-                                          stage="unchanged",
-                                          checked=time.monotonic())
-                self._wait(self.COUNT_TTL)
+            with self._library_snapshot_lock:
+                current = generation == getattr(self, "_library_generation", 0)
+                unchanged = current and self._library_unchanged(fingerprint)
+                if unchanged:
+                    self._library_scan = dict(self._library_scan, running=False,
+                                              stage="unchanged", checked=time.monotonic())
+                elif current:
+                    self._library_force = False
+            if not current or unchanged:
+                self._wait(self.COUNT_TTL if unchanged else 0)
                 continue
-            self._library_force = False
 
-            self._library_scan = {"running": True, "started": time.monotonic(),
-                                  "read": 0, "stage": "counting", "library": "",
-                                  "limit_reached": False}
+            scan = {"running": True, "started": time.monotonic(), "read": 0,
+                    "stage": "counting", "library": "", "limit_reached": False}
+
+            def publish_progress(split=None):
+                """Publish only current-generation counts and a copy of local scan state."""
+                with self._library_snapshot_lock:
+                    if generation != getattr(self, "_library_generation", 0):
+                        return False
+                    self._library_scan = dict(scan)
+                    if split is not None:
+                        self._count_split = split
+                    return True
+
+            if not publish_progress():
+                self._wait(0)
+                continue
             ok, total, shelf, failures = True, 0, [], []
             # Set when a library's count failed and its read stopped at
             # LIBRARY_MAX: the rows read are then a lower bound, so the
@@ -1621,14 +1638,17 @@ class ROMarr:
                 label = cfg.get("name") or getattr(backend, "name", "library")
                 library_id = str(cfg.get("id") or "")
                 reason_key = library_id or label
-                self._library_scan.update(library=label, stage="counting")
+                scan.update(library=label, stage="counting")
+                if not publish_progress():
+                    break
                 streamer = getattr(backend, "iter_games", None)
                 if callable(streamer):
                     # Folder backends can yield each file once. Counting then
                     # rewalking for every page is quadratic over a NAS tree.
                     from itertools import islice
 
-                    self._library_scan["stage"] = "reading"
+                    scan["stage"] = "reading"
+                    publish_progress()
                     stream = None
                     try:
                         stream = iter(streamer(limit=self.LIBRARY_MAX))
@@ -1650,16 +1670,17 @@ class ROMarr:
                                 total += len(batch)
                                 if on_disk is not None:
                                     on_disk += len(batch)
-                                self._library_scan["read"] = len(shelf)
-                                self._count_split = {"total": total, "on_disk": on_disk,
-                                                     "catalogued": catalogued, "partial": True}
+                                scan["read"] = len(shelf)
+                                if not publish_progress({"total": total, "on_disk": on_disk,
+                                                         "catalogued": catalogued, "partial": True}):
+                                    break
                                 self._publish_if_current(generation, shelf, "", partial=True)
                             if read_error is not None:
                                 raise read_error
                             if not batch:
                                 break
                         if read >= self.LIBRARY_MAX:
-                            self._library_scan["limit_reached"] = True
+                            scan["limit_reached"] = True
                     except Exception as err:
                         ok = False
                         failures.append(f"{label}: {err.__class__.__name__}")
@@ -1689,8 +1710,9 @@ class ROMarr:
                     # the server could say 166,548 in three requests. All
                     # three still come from the same place, which is the
                     # property that stops them disagreeing.
-                    self._count_split = {"total": total, "on_disk": on_disk,
-                                         "catalogued": catalogued, "partial": True}
+                    if not publish_progress({"total": total, "on_disk": on_disk,
+                                             "catalogued": catalogued, "partial": True}):
+                        break
                 except Exception as err:
                     # The count is a summary, not the read. A slow server-side
                     # count (issue #216: RomM's filtered total took 6-10 s on
@@ -1713,7 +1735,8 @@ class ROMarr:
                     # the page improves while the fetch runs instead of
                     # showing a spinner for the minutes a big RomM takes.
                     offset = 0
-                    self._library_scan["stage"] = "reading"
+                    scan["stage"] = "reading"
+                    publish_progress()
                     while offset < self.LIBRARY_MAX:
                         batch = backend.games(
                             limit=min(self.LIBRARY_PAGE, self.LIBRARY_MAX - offset),
@@ -1724,12 +1747,14 @@ class ROMarr:
                             replace(g, source=label if multiple else g.source,
                                     library_id=library_id) for g in batch)
                         offset += len(batch)
-                        self._library_scan["read"] = len(shelf)
+                        scan["read"] = len(shelf)
+                        if not publish_progress():
+                            break
                         self._publish_if_current(generation, shelf, "", partial=True)
                         if len(batch) < self.LIBRARY_PAGE:
                             break
                     if offset >= self.LIBRARY_MAX:
-                        self._library_scan["limit_reached"] = True
+                        scan["limit_reached"] = True
                     if count_failed:
                         if offset >= self.LIBRARY_MAX:
                             total_unknown = True
@@ -1742,21 +1767,29 @@ class ROMarr:
                     log.warning("library refresh failed for %s: %s",
                                 label, err.__class__.__name__)
 
-            self._library_reasons = reasons
-            self._library_scan.update(running=False, finished=time.monotonic(),
-                                      stage="complete" if ok else "error")
+            scan.update(running=False, finished=time.monotonic(),
+                        stage="complete" if ok else "error")
+            with self._library_snapshot_lock:
+                current = generation == getattr(self, "_library_generation", 0)
+                if current:
+                    self._library_reasons = reasons
+                    self._library_scan = dict(scan)
+                    if shelf or ok:
+                        if total_unknown:
+                            total = None
+                        self._count_cache = (total, time.monotonic())
+                        self._count_split = {"total": total, "on_disk": on_disk,
+                                             "catalogued": catalogued}
+                        if not ok:
+                            self._count_split["partial"] = True
+            if not current:
+                self._wait(0)
+                continue
             if shelf or ok:
-                if total_unknown:
-                    total = None
-                self._count_cache = (total, time.monotonic())
-                self._count_split = {"total": total, "on_disk": on_disk,
-                                     "catalogued": catalogued}
-                if not ok:
-                    self._count_split["partial"] = True
                 self._publish_if_current(generation, shelf, "; ".join(failures),
-                                         partial=not ok or self._library_scan["limit_reached"],
+                                         partial=not ok or scan["limit_reached"],
                                          terminal_success=ok)
-                complete = ok and not self._library_scan["limit_reached"]
+                complete = ok and not scan["limit_reached"]
                 with self._library_snapshot_lock:
                     if generation == getattr(self, "_library_generation", 0):
                         self._library_fingerprint_seen = fingerprint if complete else None
@@ -2101,6 +2134,11 @@ class ROMarr:
             self.game_libraries = built
             if changed:
                 self._library_generation = getattr(self, "_library_generation", 0) + 1
+                self._count_cache = (None, 0.0)
+                self._count_split = {"total": None, "on_disk": None, "catalogued": None}
+                self._library_reasons = {}
+                self._library_scan = {}
+                self._library_fingerprint_seen = None
                 self._library_partial = True
                 self._server_platforms = []
                 self._library_platforms = []
@@ -20587,6 +20625,10 @@ def make_handler(service: ROMarr):
                 result = health_fix_requests.run(
                     service, fix_id, confirm=body.get("confirm") is True,
                     request_id=body.get("request_id"), operation=health.apply_fix)
+                if result.get("ok") and isinstance(result.get("backup_saved_at"), (int, float)):
+                    # Calculate when sending, including replay of a saved result.
+                    # The browser does not need to share the server's wall clock.
+                    result = dict(result, backup_age_seconds=max(0.0, time.time() - result["backup_saved_at"]))
                 return self._json(200 if result.get("ok") else 409, result)
             if route.path == "/api/v1/command":
                 name = (body.get("name") or "").strip()

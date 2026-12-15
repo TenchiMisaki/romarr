@@ -264,7 +264,9 @@ def scan_library_health(root: Path, *, max_files: int | None = None,
 
         # Honor the global file cap even during descriptor pre-reading.
         batch = filenames[:max(0, limit - total_files)]
-        if any(Path(name).suffix.lower() in parsers for name in filenames[len(batch):]):
+        # The unvisited tail is already reflected by the truncated flag;
+        # do not inspect or allocate another copy of filenames outside the cap.
+        if len(batch) < len(filenames):
             duplicate_coverage_complete = False
         descriptors: dict[str, list[str]] = {}
         unreadable: set[str] = set()
@@ -365,8 +367,9 @@ def scan_library_health(root: Path, *, max_files: int | None = None,
             if ext not in (".cue", ".gdi", ".m3u", ".txt", ".nfo", ".xml", ".png", ".jpg", ".jpeg", ".webp", ".json"):
                 try:
                     resolved_file = os.path.normcase(str(fpath.resolve()))
-                except (OSError, RuntimeError, ValueError):
+                except (OSError, RuntimeError, ValueError) as exc:
                     duplicate_coverage_complete = False
+                    coverage_error(fpath, exc)
                     continue
                 subparts_lower = {part.lower() for part in rel_dir.parts[1:]}
                 is_extra_folder = bool(subparts_lower & {
@@ -423,7 +426,7 @@ def scan_library_health(root: Path, *, max_files: int | None = None,
         "files_checked": files_checked,
         "files_skipped": skipped_files,
         "directory_errors": directory_errors,
-        "partial": truncated or skipped_files > 0 or directory_errors > 0,
+        "partial": not duplicate_coverage_complete,
         "coverage_errors": coverage_errors,
         "duplicate_detection_complete": duplicate_coverage_complete,
         "max_files": limit,
