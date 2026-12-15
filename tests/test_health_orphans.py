@@ -100,3 +100,24 @@ def test_a_missing_library_root_is_not_an_error(service, tmp_path):
 
 def test_the_orphan_check_runs_in_the_full_report():
     assert ("orphans", health._check_orphans) in health.CHECKS
+
+
+def test_uninspectable_stage_has_no_deletion_instruction(service, monkeypatch):
+    root = _lib(service)
+    folder = root / "snes" / ".romarr-import-unknown"
+    folder.mkdir(parents=True)
+    (folder / "preserve.sfc").write_bytes(b"payload")
+    past = time.time() - health.STALE_STAGING_SECONDS - 60
+    os.utime(folder, (past, past))
+    real = os.scandir
+
+    def scandir(path):
+        if Path(path) == folder:
+            raise PermissionError("fixture")
+        return real(path)
+
+    monkeypatch.setattr(os, "scandir", scandir)
+    (finding,) = health._check_orphans(service, {})
+    assert finding["id"] == "orphans:unknown-staging"
+    assert "before removing anything" in finding["fix"]
+    assert (folder / "preserve.sfc").read_bytes() == b"payload"

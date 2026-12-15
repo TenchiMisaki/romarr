@@ -618,3 +618,20 @@ def test_revision_availability_reports_real_search_outage(tmp_path):
     service.indexers = []
     report = find_cached_game_upgrades(service, "10")
     assert not report["ok"] and "could not be completed" in report["error"]
+
+
+def test_malformed_descriptor_does_not_allow_duplicate_savings(tmp_path):
+    for name, contents in (
+        ("Game.gdi", '2\n1 0 4 2352 track01.bin 0\nmalformed second record\n'),
+        ("Game.cue", 'FILE "track01.bin" BINARY\nFILE "missing quote.bin BINARY\n'),
+        ("Short.gdi", '2\n1 0 4 2352 track01.bin 0\n'),
+    ):
+        root = tmp_path / name.replace(".", "-")
+        root.mkdir()
+        (root / name).write_text(contents)
+        (root / "Game (USA).bin").write_bytes(b"x")
+        (root / "Game (Europe).bin").write_bytes(b"x")
+        result = scan_library_health(root)
+        assert result["duplicate_detection_complete"] is False
+        assert result["files_skipped"] == 1
+        assert result["duplicate_groups"] == []

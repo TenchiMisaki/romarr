@@ -1603,27 +1603,26 @@ def staging_is_active(observation) -> bool:
 
 
 
-def only_releasing_files(folder: Path) -> bool:
-    """Whether all remaining names resemble filesystem release placeholders.
-    Names alone do not prove publication or permission to delete a file."""
+def staging_residue_kind(folder: Path) -> str:
+    """Classify a stage by its observed contents, never by assumed publication."""
     try:
-        return bool(_releasing_files(folder))
+        if not stat.S_ISDIR(folder.lstat().st_mode):
+            return "unknown"
+        count, release = 0, True
+        with os.scandir(folder) as entries:
+            for entry in entries:
+                count += 1
+                if ((entry.name != _RELEASE_CLEANUP_MARKER and not entry.name.startswith(RELEASING_PREFIXES))
+                        or not entry.is_file(follow_symlinks=False)):
+                    release = False
+        return "empty" if not count else "release" if release else "files"
     except OSError:
-        return False
+        return "unknown"
 
 
-def _releasing_files(folder: Path) -> list[Path]:
-    """Return only regular release placeholders, never links or directories."""
-    if not stat.S_ISDIR(folder.lstat().st_mode):
-        return []
-    with os.scandir(folder) as entries:
-        paths = []
-        for entry in entries:
-            if (entry.name != _RELEASE_CLEANUP_MARKER and not entry.name.startswith(RELEASING_PREFIXES)
-                    or not entry.is_file(follow_symlinks=False)):
-                return []
-            paths.append(Path(entry.path))
-    return paths
+def only_releasing_files(folder: Path) -> bool:
+    """Whether all remaining names resemble filesystem release placeholders."""
+    return staging_residue_kind(folder) == "release"
 
 
 def remove_staging(folder: Path, *, attempts: int = 5, delay: float = 0.2) -> bool:

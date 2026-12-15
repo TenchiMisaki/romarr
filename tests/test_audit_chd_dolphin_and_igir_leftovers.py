@@ -89,9 +89,9 @@ def test_662_audit_does_not_flag_sheet_referenced_tracks_as_duplicates(tmp_path:
 
     shared_audio = b"SHARED_REDUMP_AUDIO_TRACK" * 16
     (g1 / "track02.bin").write_bytes(shared_audio)
-    (g1 / "Deep Fighter.gdi").write_text('3\n1 0 4 2352 deep_fighter_t01.bin 0\n2 450 0 2352 track02.bin 0\n', encoding="utf-8")
+    (g1 / "Deep Fighter.gdi").write_text('2\n1 0 4 2352 deep_fighter_t01.bin 0\n2 450 0 2352 track02.bin 0\n', encoding="utf-8")
     (g2 / "track02.bin").write_bytes(shared_audio)
-    (g2 / "Hidden & Dangerous.gdi").write_text('3\n1 0 4 2352 hidden_dangerous_t01.bin 0\n2 450 0 2352 track02.bin 0\n', encoding="utf-8")
+    (g2 / "Hidden & Dangerous.gdi").write_text('2\n1 0 4 2352 hidden_dangerous_t01.bin 0\n2 450 0 2352 track02.bin 0\n', encoding="utf-8")
 
     svc = ROMarr({"ROMARR_DATA": str(tmp_path / "data"), "ROMARR_LIBRARY_DIR": str(lib)}, defer_dats=True)
     svc.library = lib
@@ -175,3 +175,23 @@ def test_664_failed_igir_run_reports_and_cleans_leftover_temps(tmp_path: Path, m
     assert res2["ok"] is False
     assert len(res2.get("leftover_temps", [])) == 1
     assert not (out / "Crisis Core.iso.a1b2c3d4").exists()
+
+
+def test_audit_continues_hashing_when_descriptor_ownership_is_unknown(tmp_path, monkeypatch):
+    from romarr import library_doctor
+    lib = tmp_path / "library"
+    folder = lib / "dc"
+    folder.mkdir(parents=True)
+    (folder / "Game.gdi").write_text("x" * 65)
+    for name in ("Game A.bin", "Game B.bin"):
+        (folder / name).write_bytes(b"same track data")
+    monkeypatch.setattr(library_doctor, "MAX_DESCRIPTOR_BYTES", 64)
+    svc = ROMarr({"ROMARR_DATA": str(tmp_path / "data"), "ROMARR_LIBRARY_DIR": str(lib)}, defer_dats=True)
+    svc.library = lib
+    svc.dats = _FakeDats({})
+    svc.audit_library("dc")
+    svc._audit_thread.join(5)
+    assert svc._audit_state["status"] == "done"
+    assert svc._audit_state["scanned"] >= 2
+    assert svc._audit_state["duplicate_detection_complete"] is False
+    assert svc._audit_state["duplicates"] == []

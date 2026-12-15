@@ -125,12 +125,20 @@ def _parse_gdi_tracks(gdi_path: Path, *, strict: bool = False) -> list[str]:
         if strict:
             raise
         return tracks
-    for line in lines[1:]:
+    records = [line for line in lines[1:] if line.strip()]
+    for line in records:
+        if strict and not re.fullmatch(r'\s*\d+\s+\d+\s+\d+\s+\d+\s+(?:"[^"]+"|[^"\s]+)\s+\d+\s*', line):
+            raise ValueError("Incomplete GDI track record")
         m = _GDI_FILE_RE.match(line)
         if m:
             ref = (m.group(1) or m.group(2) or "").strip()
             if ref:
                 tracks.append(ref)
+    if strict:
+        # A partial track table cannot establish ownership of every track.
+        if (not lines or not lines[0].strip().isdigit() or
+                len(tracks) != len(records) or int(lines[0].strip()) != len(tracks) or not tracks):
+            raise ValueError("Incomplete GDI track table")
     return tracks
 
 
@@ -171,10 +179,15 @@ def _parse_cue_tracks(cue_path: Path, *, strict: bool = False) -> list[str]:
         return tracks
     for line in text.splitlines():
         m = _CUE_FILE_RE.match(line)
+        if strict and re.match(r"^\s*FILE(?:\s|$)", line, re.I):
+            if not re.fullmatch(r'\s*FILE\s+(?:"[^"]+"|[^"\s]+)\s+\S+\s*', line, re.I):
+                raise ValueError("Incomplete CUE file record")
         if m:
             ref = (m.group(1) or m.group(2) or "").strip()
             if ref:
                 tracks.append(ref)
+    if strict and not tracks:
+        raise ValueError("Missing CUE file records")
     return tracks
 
 

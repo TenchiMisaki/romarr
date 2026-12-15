@@ -675,7 +675,8 @@ def _audit_status(service, args, user):
         "unknown": st.get("unknown", 0),
         "unavailable": st.get("unavailable", 0),
         "shared_tracks": st.get("shared_tracks", 0),
-        "duplicates_count": len(st.get("duplicates") or []),
+        "duplicate_detection_complete": st.get("duplicate_detection_complete", True),
+        "duplicates_count": None if st.get("duplicate_detection_complete") is False else len(st.get("duplicates") or []),
         "bad_files": (st.get("bad_files") or [])[:15],
         "unknown_files": (st.get("unknown_files") or [])[:15],
     }

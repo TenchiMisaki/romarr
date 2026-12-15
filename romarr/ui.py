@@ -9293,6 +9293,7 @@ RENDER.stats=async()=>{
       ${maintenanceMetric('Verified',a.verified)}${maintenanceMetric('Bad Dumps',a.bad,Boolean(a.bad))}
       ${maintenanceMetric('Unknown',a.unknown)}${a.unavailable?maintenanceMetric('Unavailable',a.unavailable,true):''}</dl>
       ${a.duplicate_groups_stale?'<p class="help">Run Audit again to refresh exact duplicates.</p>':''}
+      ${a.duplicate_detection_complete===false?'<p class="help warn">Exact duplicates are unavailable because disc track ownership could not be checked completely.</p>':''}
       ${a.archive_skipped?'<p class="help warn">Unable to read '
         +(a.archive_skipped===1?'one archive. It’s':(a.archive_skipped===2?'two':num(a.archive_skipped))+' archives. They’re')
         +' counted under Unknown.</p>':''}

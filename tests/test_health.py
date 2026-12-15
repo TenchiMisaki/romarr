@@ -369,7 +369,7 @@ def test_real_probe_cleans_up_after_write_error(tmp_path, monkeypatch):
 
 def test_directory_read_denied_is_not_reported_as_write_denied(service, monkeypatch, tmp_path):
     """An account can be allowed to write and still be unable to list files."""
-    monkeypatch.setattr(health, "_watched_paths", lambda _: {"library 1": tmp_path})
+    monkeypatch.setattr(health, "_watched_paths", lambda _, **kwargs: {"library 1": tmp_path})
     monkeypatch.setattr(health, "_read_probe", lambda _: PermissionError(errno.EACCES, "Permission denied"))
     monkeypatch.setattr(health, "_write_probe", lambda _: None)
     report = health.build_report(service)
@@ -379,7 +379,7 @@ def test_directory_read_denied_is_not_reported_as_write_denied(service, monkeypa
 
 def test_duplicate_paths_are_probed_once_and_storage_errors_are_precise(service, monkeypatch, tmp_path):
     """Multiple clients can share a path, and space errors are not permission errors."""
-    monkeypatch.setattr(health, "_watched_paths", lambda _: {"download folder 1": tmp_path,
+    monkeypatch.setattr(health, "_watched_paths", lambda _, **kwargs: {"download folder 1": tmp_path,
                                                          "download folder 2": tmp_path})
     attempts = []
 
@@ -1232,7 +1232,7 @@ def test_searchable_hub_plugin_is_a_search_source(service, monkeypatch):
 
 
 def test_missing_read_then_successful_write_is_not_a_missing_folder(service, monkeypatch):
-    monkeypatch.setattr(health, "_watched_paths", lambda _: {"download folder": Path("fixture")})
+    monkeypatch.setattr(health, "_watched_paths", lambda _, **kwargs: {"download folder": Path("fixture")})
     monkeypatch.setattr(health, "_read_probe", lambda _: FileNotFoundError())
     monkeypatch.setattr(health, "_write_probe", lambda _: None)
     assert health._storage_findings(service) == []
@@ -1637,12 +1637,14 @@ def test_missing_library_storage_retained_when_status_unavailable(service, monke
     path = service.library / "absent"
     monkeypatch.setattr(health, "_read_probe", lambda _: FileNotFoundError())
     monkeypatch.setattr(health, "_write_probe", lambda _: FileNotFoundError())
-    monkeypatch.setattr(health, "_watched_paths", lambda _: {"library Fixture": path})
+    monkeypatch.setattr(health, "_watched_paths", lambda _, **kwargs: {"library Fixture": path})
     storage = health._storage_findings(service)
     probes = {"storage": {"value": storage}, "libraries": {"timed_out": True}}
     # Use the actual probe result contract.
     assert any(f["id"] == "storage:missing:library-Fixture" for f in storage)
-    assert health._check_disk_and_permissions(service, probes) == storage
+    assert health._check_disk_and_permissions(service, probes) == [
+        {k: v for k, v in issue.items() if k != "_storage_path"} for issue in storage
+    ]
     probes["libraries"] = {"value": [{"path": str(path), "path_exists": False}]}
     assert not health._check_disk_and_permissions(service, probes)
 
@@ -1706,7 +1708,7 @@ def test_health_audit_retries_failed_reservation(monkeypatch):
 def test_missing_probe_file_does_not_mean_parent_is_missing(service, monkeypatch, tmp_path):
     """A disappearing temp file is a write-check warning, not a missing folder."""
     paths = {"library 1": tmp_path, "library 2": tmp_path / "absent"}
-    monkeypatch.setattr(health, "_watched_paths", lambda _: paths)
+    monkeypatch.setattr(health, "_watched_paths", lambda _, **kwargs: paths)
     monkeypatch.setattr(health, "_read_probe", lambda p: None if p == tmp_path else FileNotFoundError())
     monkeypatch.setattr(health, "_write_probe", lambda _: FileNotFoundError())
     findings = {row["id"] for row in health._storage_findings(service)}
@@ -1739,3 +1741,43 @@ def test_backup_age_remains_available_during_retention(service, monkeypatch):
         release.set()
         worker.join(5)
     assert not worker.is_alive() and result[0]["ok"]
+
+
+def test_health_rejects_mapped_parent_traversal_without_probing_escape(service, tmp_path, monkeypatch):
+    local = tmp_path / "mapped"
+    local.mkdir()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    service.store.settings["download_clients"] = [
+        {"id": "escape", "save_path": "/downloads/../outside"},
+        {"id": "windows", "save_path": "/downloads/..\\outside"},
+        {"id": "safe", "save_path": "/downloads/safe"}]
+    service.store.settings["remote_path_mappings"] = [{"remote": "/downloads", "local": str(local)}]
+    probed = []
+    monkeypatch.setattr(health, "_read_probe", lambda path: probed.append(path))
+    monkeypatch.setattr(health, "_write_probe", lambda path: probed.append(path))
+    findings = health._storage_findings(service)
+    assert outside not in probed
+    assert local / "safe" in probed
+    assert {f["id"] for f in findings} >= {"storage:mapping:download-folder-1", "storage:mapping:download-folder-2"}
+
+
+def test_storage_path_dedupe_does_not_match_redacted_home_names(service, monkeypatch):
+    # Redaction intentionally maps two distinct homes to the same display text.
+    path = Path("C:/Users/alice/roms")
+    other = Path("C:/Users/bob/roms")
+    monkeypatch.setattr(health, "_watched_paths", lambda _, **kwargs: {"library 1": path})
+    monkeypatch.setattr(health, "_read_probe", lambda _: FileNotFoundError())
+    monkeypatch.setattr(health, "_write_probe", lambda _: FileNotFoundError())
+    original_stat = Path.stat
+    def fake_stat(self, *args, **kwargs):
+        if self == path:
+            raise FileNotFoundError()
+        return original_stat(self, *args, **kwargs)
+    monkeypatch.setattr(Path, "stat", fake_stat)
+    storage = health._storage_findings(service)
+    probes = {"storage": {"value": storage}, "libraries": {"value": [{"path": str(other), "path_exists": False}]}}
+    found = health._check_disk_and_permissions(service, probes)
+    assert len(found) == 1 and "_storage_path" not in found[0]
+    probes["libraries"]["value"][0]["path"] = str(path)
+    assert not health._check_disk_and_permissions(service, probes)

@@ -3662,8 +3662,7 @@ class ROMarr:
             releases = _SearchResults()
             with ExitStack() as sessions:
                 for label, source in sources:
-                    if isinstance(source, Prowlarr) and not source._config.base_url:
-                        continue
+                    configured = not isinstance(source, Prowlarr) or bool(source._config.base_url)
                     client = source
                     t0 = time.monotonic()
                     try:
@@ -3675,7 +3674,10 @@ class ROMarr:
                             client._privacy = privacy
                         found = list(client.search(term) or [])
                         releases.extend(found)
-                        releases.successful_queries += 1
+                        # An unconfigured Prowlarr returns an empty list without
+                        # contacting a source. Preserve its normal call path.
+                        if configured or found:
+                            releases.successful_queries += 1
                         record_timing(label, int((time.monotonic() - t0) * 1000), len(found))
                     except Exception as err:
                         releases.failed_queries += 1
@@ -12306,7 +12308,7 @@ class ROMarr:
                  "audit_id": audit_id, "deep_chd": bool(deep_chd),
                  "scanned": 0, "total": 0, "current": "", "bytes_done": 0,
                  "verified": 0, "bad": 0, "unknown": 0, "unavailable": 0,
-                 "shared_tracks": 0,
+                 "shared_tracks": 0, "duplicate_detection_complete": True,
                  "bad_files": [], "unknown_files": [], "duplicates": [], "archive_skipped": 0,
                  "started": datetime.now(timezone.utc).isoformat()}
         self._audit_state = state
@@ -12328,37 +12330,39 @@ class ROMarr:
                 dolphin_cache = {}
                 self._dolphin_audit_cache = dolphin_cache
             seen: dict[tuple[str, int], tuple[str, str]] = {}
-            sheet_tracks_by_dir: dict[Path, set[str]] = {}
+            sheet_tracks_by_dir: dict[Path, tuple[set[str], bool]] = {}
 
-            def _is_sheet_referenced(fpath: Path) -> bool:
+            def _sheet_ownership(fpath: Path) -> bool | None:
+                """True for a known track, None if ownership could not be established."""
                 parent = fpath.parent
-                owned = sheet_tracks_by_dir.get(parent)
-                if owned is None:
-                    owned = set()
+                cached = sheet_tracks_by_dir.get(parent)
+                if cached is None:
+                    owned, complete = set(), True
+                    parsers = {".cue": _parse_cue_tracks, ".gdi": _parse_gdi_tracks, ".m3u": _parse_m3u_tracks}
                     try:
                         for entry in parent.iterdir():
-                            if not entry.is_file():
+                            parser = parsers.get(entry.suffix.lower())
+                            if parser is None:
                                 continue
-                            ext = entry.suffix.lower()
-                            refs: list[str] = []
-                            if ext == ".cue":
-                                refs = _parse_cue_tracks(entry)
-                            elif ext == ".gdi":
-                                refs = _parse_gdi_tracks(entry)
-                            elif ext == ".m3u":
-                                refs = _parse_m3u_tracks(entry)
-                            for trk in refs:
-                                try:
+                            try:
+                                # The parser verifies the opened file is regular;
+                                # do not silently ignore an unreadable descriptor.
+                                for trk in parser(entry, strict=True):
                                     owned.add(os.path.normcase(str((parent / trk).resolve())))
-                                except OSError:
-                                    pass
+                            except (OSError, OverflowError, RuntimeError, ValueError):
+                                complete = False
                     except OSError:
-                        pass
-                    sheet_tracks_by_dir[parent] = owned
+                        complete = False
+                    cached = sheet_tracks_by_dir[parent] = (owned, complete)
+                owned, complete = cached
+                if not complete:
+                    state["duplicate_detection_complete"] = False
                 try:
-                    return os.path.normcase(str(fpath.resolve())) in owned
-                except OSError:
-                    return False
+                    if os.path.normcase(str(fpath.resolve())) in owned:
+                        return True
+                except (OSError, RuntimeError, ValueError):
+                    return None
+                return False if complete else None
             verified_archives = {}
             # Replace this platform's hashes rather than accumulating them,
             # so a re-audit after a cleanup does not leave netplay offering
@@ -12485,8 +12489,11 @@ class ROMarr:
                         verdict.status == VERIFIED,
                         relative, physical_sha1=raw_sha)
                 if raw_sha:
-                    if _is_sheet_referenced(path):
+                    ownership = _sheet_ownership(path)
+                    if ownership is True:
                         state["shared_tracks"] += 1
+                    elif ownership is None:
+                        state["duplicate_detection_complete"] = False
                     else:
                         key = (raw_sha, raw_size)
                         cur_game = verdict.game or ""
@@ -12501,6 +12508,10 @@ class ROMarr:
                                     "size": raw_size})
                         else:
                             seen[key] = (relative, cur_game)
+            # Unknown ownership can invalidate a keeper or duplicate elsewhere.
+            # Retain hashes and ordinary audit results, but withhold cleanup candidates.
+            if not state["duplicate_detection_complete"]:
+                state["duplicates"].clear()
             self.hashes.save(strict=True)
             self._archive_audit_hashes[platform.slug] = verified_archives
             state["status"] = "done"

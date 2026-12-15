@@ -38,7 +38,7 @@ import sys
 import threading
 import time
 from datetime import datetime, timezone
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from tempfile import NamedTemporaryFile
 
 from . import health_fixes as fixes
@@ -670,7 +670,27 @@ def _valid_path_mapping(entry) -> bool:
                                            for k in ("remote", "local"))
 
 
-def _watched_paths(service) -> dict[str, Path]:
+def _mapped_probe_path(raw, mappings) -> Path:
+    """Translate a saved download folder without probing outside its mapped root."""
+    from .library import map_remote_path
+    matches = [(entry["remote"].rstrip("/\\"), entry["local"].rstrip("/\\"))
+               for entry in mappings]
+    matches = [(remote, local) for remote, local in matches
+               if raw == remote or raw.startswith((remote + "/", remote + "\\"))]
+    if not matches:
+        return map_remote_path(raw, mappings, check=False)
+    remote, local = max(matches, key=lambda pair: len(pair[0]))
+    rest = raw[len(remote):].lstrip("/\\")
+    if ".." in rest.replace("\\", "/").split("/") or PureWindowsPath(rest).drive:
+        raise ValueError("Mapped download folder leaves its configured root")
+    root = Path(local).resolve()
+    target = map_remote_path(raw, mappings, check=False).resolve()
+    if not target.is_relative_to(root):
+        raise ValueError("Mapped download folder leaves its configured root")
+    return target
+
+
+def _watched_paths(service, *, rejected=None) -> dict[str, Path]:
     """Labelled folders ROMarr must read and write."""
     paths = {"the data folder": Path(service.store.path).parent}
     for n, (cfg, _b) in enumerate(getattr(service, "game_libraries", []) or [], 1):
@@ -680,7 +700,6 @@ def _watched_paths(service) -> dict[str, Path]:
             continue
     for n, row in enumerate(service.store.list_items("download_clients"), 1):
         if row.get("enable", True) and row.get("save_path"):
-            from .library import map_remote_path
             raw = str(row["save_path"])
             # Use the same per-client precedence as imports, including a saved
             # client whose backend could not be built.
@@ -700,10 +719,11 @@ def _watched_paths(service) -> dict[str, Path]:
                     prefixes = [entry["remote"].rstrip("/\\") for entry in valid]
                     if not any(raw == prefix or raw.startswith((prefix + "/", prefix + "\\")) for prefix in prefixes):
                         continue
-                paths[f"download folder {n}"] = map_remote_path(raw, valid, check=False)
-            except (OSError, ValueError):
-                # A rejected mapping is not a safe path to probe. The client
-                # configuration check identifies malformed mappings separately.
+                paths[f"download folder {n}"] = _mapped_probe_path(raw, valid)
+            except (OSError, RuntimeError, ValueError):
+                # Do not test a rejected destination. Report lack of coverage.
+                if rejected is not None:
+                    rejected.append(n)
                 continue
     extra = service.store.settings.get("decompress_path")
     if extra:
@@ -740,7 +760,15 @@ def _storage_findings(service) -> list[dict]:
     """Check directory reads and writes for the configured folders."""
     out = []
     checked: dict[Path, tuple[OSError | None, OSError | None]] = {}
-    for label, path in _watched_paths(service).items():
+    rejected = []
+    paths = _watched_paths(service, rejected=rejected)
+    for n in rejected:
+        out.append(finding(
+            f"storage:mapping:download-folder-{n}", "config", "warning",
+            f"Download folder {n} could not be checked",
+            "ROMarr could not safely verify the mapped download folder.",
+            "Check the saved download folder and its remote and local paths under Settings → Download Clients and Media Management."))
+    for label, path in paths.items():
         slug = re.sub(r"\W+", "-", label).strip("-")
         if path not in checked:
             read_error = _read_probe(path)
@@ -770,12 +798,16 @@ def _storage_findings(service) -> list[dict]:
             except OSError:
                 pass
         if missing:
-            out.append(finding(
+            issue = finding(
                 f"storage:missing:{slug}", "config", "error",
                 f"{label.capitalize()} does not exist",
                 "ROMarr could not access the configured folder.",
                 "Check the path and mount, then create the folder if appropriate.",
-                detail=str(path)))
+                detail=str(path))
+            # Keep the exact identity private to probe reconciliation; the
+            # displayed detail has already redacted home and UNC paths.
+            issue["_storage_path"] = os.path.normcase(os.path.normpath(str(path)))
+            out.append(issue)
             continue
         if error is None:
             continue
@@ -801,10 +833,16 @@ def _storage_findings(service) -> list[dict]:
 
 def _check_disk_and_permissions(_service, probes) -> list[dict]:
     """Render the bounded storage check alongside the other health findings."""
-    reported_paths = {str(row.get("path") or "") for row in _value(probes, "libraries") or []
-                      if not row.get("path_exists", True)}
-    storage = [issue for issue in _value(probes, "storage") or []
-               if not (issue["id"].startswith("storage:missing:library-") and issue.get("detail") in reported_paths)]
+    reported_paths = {os.path.normcase(os.path.normpath(str(row["path"])))
+                      for row in _value(probes, "libraries") or []
+                      if row.get("path") and not row.get("path_exists", True)}
+    storage = []
+    for issue in _value(probes, "storage") or []:
+        clean = dict(issue)
+        path = clean.pop("_storage_path", None)
+        if issue["id"].startswith("storage:missing:library-") and path in reported_paths:
+            continue
+        storage.append(clean)
     return (_probe_problem(probes, "disk", "Free disk space") + (_value(probes, "disk") or [])
             + _probe_problem(probes, "storage", "Storage folders") + storage)
 
@@ -1036,24 +1074,16 @@ def orphan_folders(service, *, now: float | None = None) -> dict:
                         # resemble release placeholders. Neither the name nor age
                         # proves publication, even with exclusive deletion handles.
                         # Health is read-only for orphan stages on every platform.
-                        from .library import only_releasing_files, staging_is_active
+                        from .library import staging_is_active, staging_residue_kind
                         if staging_is_active(stage_stat):
                             continue
-                        releasing = only_releasing_files(Path(child.path))
+                        kind = staging_residue_kind(Path(child.path))
                         if callable(owned) and str(Path(child.path)) in owned():
                             continue
-                        # An empty stage may be a completed import whose final
-                        # directory removal failed, or an interrupted setup. No
-                        # evidence distinguishes them after the last file is gone.
-                        empty = False
-                        if not releasing:
-                            try:
-                                with os.scandir(child.path) as entries:
-                                    empty = next(entries, None) is None
-                            except OSError:
-                                pass
                         staging.append({"path": str(Path(child.path)),
-                                        "hours": int(age // 3600), "released": releasing, "empty": empty})
+                                        "hours": int(age // 3600),
+                                        "released": kind == "release", "empty": kind == "empty",
+                                        "inspection_failed": kind == "unknown"})
                 continue
             unmapped.append({"path": str(Path(entry.path)), "name": name})
     unmapped.sort(key=lambda r: r["path"].lower())
@@ -1066,7 +1096,15 @@ def _check_orphans(service, _probes) -> list[dict]:
     found = orphan_folders(service)
     out = []
     unmapped = found["unmapped"]
-    staging = [row for row in found["staging"] if not row.get("released") and not row.get("empty")]
+    staging = [row for row in found["staging"] if not row.get("released") and not row.get("empty")
+               and not row.get("inspection_failed")]
+    unknown = [row for row in found["staging"] if row.get("inspection_failed")]
+    if unknown:
+        out.append(finding(
+            "orphans:unknown-staging", "disk", "warning", "Import folders could not be inspected",
+            "ROMarr could not check the contents or confirm whether these imports finished.",
+            "Check access, the import outcome and the folder contents before removing anything.",
+            detail="\n".join(row["path"] for row in unknown[:ORPHAN_LIST_LIMIT])))
     empty = [row for row in found["staging"] if row.get("empty")]
     released = [row for row in found["staging"] if row.get("released")]
     if released:
@@ -1101,8 +1139,8 @@ def _check_orphans(service, _probes) -> list[dict]:
             "orphans:staging", "disk", "warning",
             f"{len(staging)} interrupted import{'s' if len(staging) != 1 else ''} "
             "left files behind",
-            "An interrupted import left temporary files behind. These files take up space and were not added to the library.",
-            "Once you confirm no import is running, delete only the temporary folders listed in Technical Details.",
+            "Temporary files remain from an import. ROMarr cannot confirm that the import finished.",
+            "Check that no import is running and the games are safely in the library before removing temporary files.",
             detail=detail))
     return out
 
