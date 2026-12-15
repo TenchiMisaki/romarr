@@ -15295,9 +15295,13 @@ RENDER.health=async()=>{
       const reportHasBackup=b.exists===true&&Number.isFinite(b.age_seconds)&&b.age_seconds>=0;
       // Compare publication with the actual report observation, not file mtime.
       // Older servers without the observation timestamp keep the former fallback.
-      backupServerTimestamp=typeof b.exists==='boolean'&&Number.isFinite(b.observed_timestamp)?b.observed_timestamp:
+      const validObservation=b.exists===false||reportHasBackup;
+      const observedCutoff=validObservation?(Number.isFinite(b.observed_timestamp)?b.observed_timestamp:
         Number.isFinite(b.saved_at)?b.saved_at:Number.isFinite(observed)?
-          observed/1000-(reportHasBackup?b.age_seconds:0):null;
+          observed/1000-(reportHasBackup?b.age_seconds:0):null):null;
+      // An unavailable backup probe is not a newer observation. Retain the
+      // previous cutoff so replay cannot restore already-deleted evidence.
+      if(observedCutoff!==null)backupServerTimestamp=observedCutoff;
       const newerBackup=repairState.lastBackup!==null&&Number.isFinite(repairState.lastBackupServer)&&
         (backupServerTimestamp!==null?repairState.lastBackupServer>backupServerTimestamp:
           repairState.lastBackupGeneration>backupGeneration);

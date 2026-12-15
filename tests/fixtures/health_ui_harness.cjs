@@ -699,17 +699,19 @@ async function main(){
     assert.equal(replay.get('health-backup-row-age').textContent,'None yet');
   });
   await test('failed recheck cannot restore a previously deleted backup receipt',async()=>{
-    const now=Date.now()/1000;
-    let calls=0;
-    const f=fixture({clock:true,reports:[{...base,backup:{exists:false,observed_timestamp:now+1}},new Error('offline'),base],
-      repair:()=>++calls===1?{httpStatus:429,error:'rate limited'}:{ok:true,message:'Saved before deletion',backup_published_at:now,backup_saved_at:now-600,backup_age_seconds:600}});
-    await f.render();
-    await f.buttons.get('header:create-backup').onclick();
-    await f.click('health-recheck');
-    assert.equal(f.get('health-backup-row-age').textContent,'Unknown');
-    await f.buttons.get('header:create-backup').onclick();
-    assert.equal(f.get('health-backup-row-age').textContent,'Unknown');
-    assert(f.get('health-backup-result').textContent.includes('Backup Previously Saved'));
+    for(const unavailable of [new Error('offline'),{...base,backup:{exists:null,age_seconds:null,fresh:false}}]){
+      const now=Date.now()/1000;
+      let calls=0;
+      const f=fixture({clock:true,reports:[{...base,backup:{exists:false,observed_timestamp:now+1}},unavailable,base],
+        repair:()=>++calls===1?{httpStatus:429,error:'rate limited'}:{ok:true,message:'Saved before deletion',backup_published_at:now,backup_saved_at:now-600,backup_age_seconds:600}});
+      await f.render();
+      await f.buttons.get('header:create-backup').onclick();
+      await f.click('health-recheck');
+      assert.equal(f.get('health-backup-row-age').textContent,'Unknown');
+      await f.buttons.get('header:create-backup').onclick();
+      assert.equal(f.get('health-backup-row-age').textContent,'Unknown');
+      assert(f.get('health-backup-result').textContent.includes('Backup Previously Saved'));
+    }
   });
   await test('busy and unavailable scan guidance is visible',async()=>{
     const f=fixture({doctor:{ok:false,busy:true},revision:{ok:false,cache_state:'unavailable'}});
