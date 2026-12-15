@@ -43,6 +43,7 @@ BACKUP_MAX_AGE_SECONDS = 24 * 3600
 BACKUPS_KEPT = 10
 _backup_guard = threading.Lock()
 _fix_guard = threading.Lock()
+_backup_fix_guard = threading.Lock()
 
 #: Fix kinds that need `confirm` and a fresh backup.
 DESTRUCTIVE = frozenset({"release-update-lock"})
@@ -413,9 +414,12 @@ def apply_fix(service, fix_id: str, *, confirm: bool = False) -> dict:
             return refusal("Make a backup first (less than a day old). Use "
                            "\"Back up settings\" on this page, then confirm again.",
                            needs_backup=True)
-    # The HTTP client can time out or reopen the page while a repair still
-    # runs. Serialize Health repairs on the server, not just in the UI.
-    if not _fix_guard.acquire(blocking=False):
+    # The HTTP client can time out while a repair still runs. Keep potentially
+    # conflicting repairs serialized, but allow a local atomic backup to finish
+    # even if a task is waiting on a remote library. A backup in progress does
+    # not satisfy the destructive repair prerequisite until it is published.
+    guard = _backup_fix_guard if kind == "create-backup" else _fix_guard
+    if not guard.acquire(blocking=False):
         return refusal("A Health repair is already running. Try again when it finishes.", busy=True)
     try:
         return handler(service, arg)
@@ -423,4 +427,4 @@ def apply_fix(service, fix_id: str, *, confirm: bool = False) -> dict:
         log.warning("health fix %s failed: %s", kind, exc.__class__.__name__)
         return refusal(f"The fix failed ({exc.__class__.__name__}).")
     finally:
-        _fix_guard.release()
+        guard.release()

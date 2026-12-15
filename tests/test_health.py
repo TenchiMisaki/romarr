@@ -1174,6 +1174,33 @@ def test_health_rejects_overlapping_repairs(service, monkeypatch):
     assert results == [{"ok": True, "message": "done"}]
 
 
+def test_health_backup_is_independent_of_a_blocked_import(service, monkeypatch):
+    started, release = threading.Event(), threading.Event()
+    results = []
+
+    def blocked_import(name):
+        assert name == "ImportCompleted"
+        started.set()
+        assert release.wait(5)
+        return {"ok": True, "message": "done"}
+
+    monkeypatch.setattr(service, "run_command", blocked_import)
+    Path(service.store.path).write_text("{}")
+    thread = threading.Thread(target=lambda: results.append(
+        health.apply_fix(service, "retry-task:ImportCompleted")))
+    thread.start()
+    try:
+        assert started.wait(2)
+        duplicate = health.apply_fix(service, "retry-task:ImportCompleted")
+        assert not duplicate["ok"] and duplicate["busy"]
+        backup = health.apply_fix(service, "create-backup")
+        assert backup["ok"] and health_fixes.latest_backup(service).read_text() == "{}"
+    finally:
+        release.set()
+        thread.join(5)
+    assert results == [{"ok": True, "message": "done"}]
+
+
 def test_health_audit_scrubs_bare_indexer_credentials(served, monkeypatch):
     service, url = served
     credential = "fixture-private-indexer-key-928"
