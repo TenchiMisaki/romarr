@@ -1122,11 +1122,12 @@ class Store:
         with self._lock:
             return [asdict(w) for w in self.wanted]
 
-    def note_failure(self, game: str, platform: str, reason: str) -> None:
+    def note_failure(self, game: str, platform: str, reason: str, *, count_attempt: bool = True) -> None:
         with self._lock:
             for item in self.wanted:
                 if item.game.lower() == game.lower() and item.platform == platform:
-                    item.attempts += 1
+                    if count_attempt:
+                        item.attempts += 1
                     item.last_error = reason
                     break
         self.save()

@@ -1982,6 +1982,14 @@ def test_incomplete_per_client_mapping_is_not_probed(service):
     assert rejected == [1]
 
 
+def test_incomplete_global_mapping_is_not_probed(service):
+    service.store.settings["download_clients"] = [{"id": "fixture", "save_path": "/downloads/jobs"}]
+    service.store.settings["remote_path_mappings"] = [{"remote": "/downloads"}]
+    rejected = []
+    assert "download folder 1" not in health._watched_paths(service, rejected=rejected)
+    assert rejected == [1]
+
+
 def test_mwm_configuration_rejects_invalid_ports():
     from romarr import scanners
     for port in ("invalid", "65536", "-1", "0"):

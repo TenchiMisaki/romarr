@@ -761,6 +761,25 @@ def test_linked_descriptor_never_reads_external_contents(tmp_path):
     assert library_doctor.audit_disc_ownership(root) == (set(), False)
 
 
+def test_doctor_does_not_traverse_directory_redirects(tmp_path):
+    import os
+    import subprocess
+    root = tmp_path / "library"
+    root.mkdir()
+    external = tmp_path / "external"
+    external.mkdir()
+    (external / "Game.sfc").write_bytes(b"external")
+    linked = root / "redirect"
+    if os.name == "nt":
+        subprocess.run(["cmd.exe", "/d", "/c", "mklink", "/J", str(linked), str(external)],
+                       check=True, capture_output=True, timeout=15)
+    else:
+        linked.symlink_to(external, target_is_directory=True)
+    report = scan_library_health(root)
+    assert report["files_checked"] == 0
+    assert not report["duplicate_detection_complete"]
+
+
 def test_modified_cue_invalidates_duplicate_estimates(tmp_path, monkeypatch):
     from romarr import library_doctor
     cue = tmp_path / "Game.cue"

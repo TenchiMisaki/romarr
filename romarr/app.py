@@ -4100,18 +4100,25 @@ class ROMarr:
                            parts=asked, preferred_group=self._preferred_group(game, platform),
                            dat_entry=self._dat_entry_for(platform))
         if pick is None:
+            incomplete = getattr(releases, "failed_queries", 0) > 0
+            detail = ("Search sources unavailable; try again" if incomplete and not getattr(releases, "successful_queries", 0)
+                      else "Search incomplete; no usable release found yet" if incomplete
+                      else f"no usable release among {len(releases)} result(s)")
             item = QueueItem(game, platform.slug, "", 0, "failed",
-                             f"no usable release among {len(releases)} result(s)",
+                             detail,
                              external_request_id=external_request_id)
             self.store.enqueue(item)
             self.store.want(game, platform.slug, parts=keep)
-            self.store.note_failure(game, platform.slug, item.detail)
+            if incomplete:
+                self.store.note_failure(game, platform.slug, item.detail, count_attempt=False)
+            else:
+                self.store.note_failure(game, platform.slug, item.detail)
             self.store.record(Event(kind="failed", game=game, platform=platform.slug,
                                     detail=item.detail))
             if external_request_id:
                 self.store.update_seerr_request(external_request_id,
                                                 error=item.detail, status="failed")
-            return {"ok": False, "error": item.detail}
+            return {"ok": False, "error": item.detail, **({"search_incomplete": True} if incomplete else {})}
 
         if not pick.download_url:
             # The release's own fault, and worth retiring: nothing about the
