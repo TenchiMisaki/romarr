@@ -26,6 +26,11 @@ pytestmark = pytest.mark.skipif(shutil.which("node") is None, reason="node is no
     "Doctor score and estimates distinguish incomplete and unhealthy scans",
     "Doctor root errors use plain language and preserve original diagnostics",
     "navigation prevents late scan write",
+    "malformed Doctor data recovers and scan error retains server reason",
+    "empty Doctor and fresh backup age are explicit",
+    "rejected action retains HTTP detail",
+    "finding status and optional context preserve actionability",
+    "unknown and credential findings preserve meaning and escape contents",
 ])
 def test_health_renderer_behaviour(case):
     """Run one controlled report, repair, scan or navigation regression."""

@@ -63,12 +63,19 @@ def backup_dir(service) -> Path:
 
 def latest_backup(service) -> Path | None:
     """The newest Health backup, or None."""
+    newest = None
+    mtime = float("-inf")
     try:
-        files = sorted(backup_dir(service).glob("romarr-*.json.bak"),
-                       key=lambda p: p.stat().st_mtime, reverse=True)
+        for path in backup_dir(service).glob("romarr-*.json.bak"):
+            try:
+                candidate_mtime = path.stat().st_mtime
+            except OSError:
+                continue
+            if candidate_mtime > mtime:
+                newest, mtime = path, candidate_mtime
     except OSError:
-        return None
-    return files[0] if files else None
+        return newest
+    return newest
 
 
 def backup_age_seconds(service) -> float | None:
@@ -93,6 +100,7 @@ def create_backup(service, _arg: str = "") -> dict:
         return refusal("There is no persisted state yet, so there is nothing to back up.")
     target_dir = backup_dir(service)
     tmp = None
+    retention_warning = ""
     try:
         target_dir.mkdir(parents=True, exist_ok=True)
         os.chmod(target_dir, 0o700)
@@ -114,10 +122,13 @@ def create_backup(service, _arg: str = "") -> dict:
         with _backup_guard:
             os.replace(tmp, target)
             tmp = None
-            old = sorted(target_dir.glob("romarr-*.json.bak"),
-                         key=lambda p: (p == target, p.stat().st_mtime), reverse=True)
-            for stale in old[BACKUPS_KEPT:]:
-                stale.unlink(missing_ok=True)
+            try:
+                old = sorted(target_dir.glob("romarr-*.json.bak"),
+                             key=lambda p: (p == target, p.stat().st_mtime), reverse=True)
+                for stale in old[BACKUPS_KEPT:]:
+                    stale.unlink(missing_ok=True)
+            except OSError:
+                retention_warning = " Older backups could not be removed. Check the backup folder permissions."
     except OSError as exc:
         return refusal(f"The backup could not be written ({exc.__class__.__name__}). "
                        "Check that the data folder is writable.")
@@ -129,9 +140,9 @@ def create_backup(service, _arg: str = "") -> dict:
                 pass
     note = (" This encrypted snapshot requires the original key, which is not included."
             if encrypted else "")
-    return {"ok": True, "message": f"Backup saved as {target.name} in the data folder.{note}",
+    return {"ok": True, "message": f"Backup saved as {target.name} in the data folder.{note}{retention_warning}",
             "backup": target.name, "encrypted": encrypted,
-            "contains_encryption_key": False}
+            "contains_encryption_key": False, "retention_warning": bool(retention_warning)}
 
 
 # --- the update lock --------------------------------------------------------
@@ -398,22 +409,16 @@ HANDLERS = {
 }
 
 
+def repair_pending() -> bool:
+    return _fix_guard.locked() or _backup_fix_guard.locked()
+
+
 def apply_fix(service, fix_id: str, *, confirm: bool = False) -> dict:
     """Run one fix by id (`kind` or `kind:argument`)."""
     kind, _, arg = str(fix_id or "").partition(":")
     handler = HANDLERS.get(kind)
     if handler is None:
         return refusal("That fix is not one ROMarr offers.")
-    if kind in DESTRUCTIVE:
-        if not confirm:
-            return refusal("This repair changes things that cannot be put back "
-                           "automatically. Confirm it to continue.",
-                           needs_confirmation=True)
-        age = backup_age_seconds(service)
-        if age is None or age > BACKUP_MAX_AGE_SECONDS:
-            return refusal("Make a backup first (less than a day old). Use "
-                           "\"Back up settings\" on this page, then confirm again.",
-                           needs_backup=True)
     # The HTTP client can time out while a repair still runs. Keep potentially
     # conflicting repairs serialized, but allow a local atomic backup to finish
     # even if a task is waiting on a remote library. A backup in progress does
@@ -422,6 +427,16 @@ def apply_fix(service, fix_id: str, *, confirm: bool = False) -> dict:
     if not guard.acquire(blocking=False):
         return refusal("A Health repair is already running. Try again when it finishes.", busy=True)
     try:
+        if kind in DESTRUCTIVE:
+            if not confirm:
+                return refusal("This repair changes things that cannot be put back "
+                               "automatically. Confirm it to continue.",
+                               needs_confirmation=True)
+            age = backup_age_seconds(service)
+            if age is None or age > BACKUP_MAX_AGE_SECONDS:
+                return refusal("Make a backup first (less than a day old). Use "
+                               "\"Back up settings\" on this page, then confirm again.",
+                               needs_backup=True)
         return handler(service, arg)
     except Exception as exc:  # noqa: BLE001 - a fix must answer, not crash the page
         log.warning("health fix %s failed: %s", kind, exc.__class__.__name__)

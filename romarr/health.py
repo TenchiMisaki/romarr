@@ -166,6 +166,8 @@ def run_probes(service, deadline: float = PROBE_DEADLINE_SECONDS) -> dict:
         "clients": service.download_clients,
         "libraries": service.libraries_status,
         "indexers": lambda: _indexer_probes(service),
+        "search_context": lambda: _search_context(service),
+        "affected_configs": lambda: _affected_configs(service),
         "ggrequestz": service.ggrequestz,
         "queue": lambda: _stalled_probe(service),
         "disk": lambda: _disk_findings(service),
@@ -199,6 +201,7 @@ def run_probes(service, deadline: float = PROBE_DEADLINE_SECONDS) -> dict:
 
     registry = service.__dict__.setdefault("_health_inflight", {})
     active = {}
+    reused = set()
     for name, fn in jobs.items():
         with _inflight_lock:
             thread = registry.get(name)
@@ -209,10 +212,13 @@ def run_probes(service, deadline: float = PROBE_DEADLINE_SECONDS) -> dict:
                 thread.health_result = result
                 registry[name] = thread
                 thread.start()
+            else:
+                reused.add(name)
             active[name] = thread
-    for thread in active.values():
-        thread.join(max(0.0, end - time.monotonic()))
-    return {name: dict(thread.health_result) if not thread.is_alive()
+    for name, thread in active.items():
+        if name not in reused:
+            thread.join(max(0.0, end - time.monotonic()))
+    return {name: dict(thread.health_result) if name not in reused and not thread.is_alive()
             else {"timed_out": True}
             for name, thread in active.items()}
 
@@ -319,11 +325,21 @@ def _check_libraries(service, probes) -> list[dict]:
     return out
 
 
-def _check_search_sources(service, probes) -> list[dict]:
-    out = _probe_problem(probes, "indexers", "Search sources")
-    results = _value(probes, "indexers") or {}
+def _search_context(service) -> dict:
+    from . import hub
+    configured = service.store.list_items("indexers")
     main_url = str(service.store.settings.get("_prowlarr_url") or "")
     has_key = bool(getattr(getattr(service.prowlarr, "_config", None), "api_key", ""))
+    has_hub = not configured and not main_url and hub.available() and bool(hub.searchable_plugins())
+    return {"configured": configured, "main_url": main_url, "has_key": has_key, "has_hub": has_hub}
+
+
+def _check_search_sources(service, probes) -> list[dict]:
+    out = _probe_problem(probes, "indexers", "Search sources")
+    out.extend(_probe_problem(probes, "search_context", "Search configuration"))
+    results = _value(probes, "indexers") or {}
+    context = _value(probes, "search_context") or {}
+    main_url, has_key = context.get("main_url"), context.get("has_key")
     if main_url and not has_key:
         out.append(finding(
             "config:prowlarr-key", "config", "warning", "Prowlarr has an address but no API key",
@@ -332,21 +348,16 @@ def _check_search_sources(service, probes) -> list[dict]:
     for ident, result in results.items():
         if result.get("ok"):
             continue
-        name = "Prowlarr" if ident == "prowlarr" else _indexer_name(service, ident)
+        cfg = next((c for c in context.get("configured", []) if str(c.get("id") or c.get("name") or c.get("url")) == ident), {})
+        name = "Prowlarr" if ident == "prowlarr" else str(cfg.get("name") or cfg.get("type") or "An indexer")
         out.append(_service_finding("indexer", ident, name, str(result.get("message") or "")))
-    if _value(probes, "indexers") is not None and not results:
-        configured = service.store.list_items("indexers")
-        if not configured and not main_url:
+    if context and _value(probes, "indexers") is not None and not results:
+        if not context["configured"] and not main_url and not context["has_hub"]:
             out.append(finding(
                 "config:no-search-source", "config", "info", "Nothing is set up to search with",
                 "ROMarr can import games manually, but it cannot search for downloads without a search source.",
                 "Add Prowlarr or an indexer under Settings → Indexers."))
     return out
-
-
-def _indexer_name(service, ident: str) -> str:
-    item = service.store.get_item("indexers", ident) or {}
-    return str(item.get("name") or item.get("type") or "An indexer")
 
 
 def _check_other_services(service, probes) -> list[dict]:
@@ -692,7 +703,7 @@ def _storage_findings(service) -> list[dict]:
                 "ROMarr could not open the folder to check its contents.",
                 "Check that the folder exists and that the drive or share is mounted.",
                 detail=str(path)))
-        if isinstance(read_error, FileNotFoundError) or isinstance(error, FileNotFoundError):
+        if isinstance(error, FileNotFoundError) or (isinstance(read_error, FileNotFoundError) and error is not None):
             # Library status already reports missing configured library paths.
             if not label.startswith("library "):
                 out.append(finding(
@@ -738,16 +749,18 @@ def _check_config(service, _probes) -> list[dict]:
     for key, label in (("download_clients", "download client"), ("indexers", "indexer"),
                        ("libraries", "library")):
         ids = []
-        for cfg in service.store.list_items(key):
+        for i, cfg in enumerate(service.store.list_items(key), 1):
             ident = str(cfg.get("id") or cfg.get("name") or "")
             ids.append(ident)
             url = str(cfg.get("url") or "").strip()
             if cfg.get("enable", True) and url and not _URL.match(url):
-                out.append(finding(
+                issue = finding(
                     f"config:url:{key}:{ident}", "config", "error",
                     f"A {label} has an address that is not a web address",
                     f"The address {scrub_text(url)} must start with http:// or https:// and include a host.",
-                    f"Correct the address under Settings → { {'download_clients': 'Download Clients', 'indexers': 'Indexers', 'libraries': 'Libraries'}[key]}."))
+                    f"Correct the address under Settings → { {'download_clients': 'Download Clients', 'indexers': 'Indexers', 'libraries': 'Libraries'}[key]}.")
+                issue["affected"] = _affected_label(key, i, cfg)
+                out.append(issue)
         dup = {i for i in ids if i and ids.count(i) > 1}
         for ident in sorted(dup):
             out.append(finding(
@@ -1060,29 +1073,43 @@ CHECKS = (
 )
 
 
-def _annotate_affected_instances(service, findings: list[dict]) -> None:
+_AFFECTED_LABELS = {"download_clients": "Download Client", "indexers": "Indexer",
+                    "libraries": "Library", "metadata_providers": "Metadata Provider"}
+
+
+def _affected_label(key, position, cfg):
+    name = str(cfg.get("name") or cfg.get("type") or "").strip()
+    return scrub_text(f"{_AFFECTED_LABELS[key]} {position}" + (f": {name}" if name else ""))
+
+
+def _affected_configs(service):
+    result = {}
+    for key in _AFFECTED_LABELS:
+        try:
+            result[key] = [cfg for cfg in service.store.list_items(key) if isinstance(cfg, dict)]
+        except Exception:  # noqa: BLE001 - optional labels must not hide findings
+            result[key] = []
+    return result
+
+
+def _annotate_affected_instances(cache, findings: list[dict]) -> None:
     """Identify ambiguous configured instances by name and settings position.
 
     Never derive labels from opaque IDs or URLs. The original finding ID and
     repair target remain authoritative. Config errors always show the entry;
     other findings show a label only if the instance could be ambiguous.
     """
-    labels = {"download_clients": "Download Client", "indexers": "Indexer",
-              "libraries": "Library", "metadata_providers": "Metadata Provider"}
-    cache = {}
+    labels = _AFFECTED_LABELS
 
     def configured(key):
-        if key not in cache:
-            try:
-                cache[key] = [c for c in service.store.list_items(key) if isinstance(c, dict)]
-            except Exception:  # noqa: BLE001 - optional context must not break the report
-                cache[key] = []
-        return cache[key]
+        return cache.get(key, [])
 
     def name(cfg):
         return str(cfg.get("name") or cfg.get("type") or "").strip()
 
     for finding_ in findings:
+        if "affected" in finding_:
+            continue
         fid = str(finding_.get("id") or "")
         parts = fid.split(":", 3)
         key = ident = ""
@@ -1114,16 +1141,14 @@ def _annotate_affected_instances(service, findings: list[dict]) -> None:
             continue
         descriptions = []
         for i, cfg in matched:
-            text = f"{labels[key]} {i}"
-            if name(cfg):
-                text += f": {name(cfg)}"
-            descriptions.append(text)
+            descriptions.append(_affected_label(key, i, cfg))
         finding_["affected"] = scrub_text("; ".join(descriptions))
 
 
 def build_report(service, *, deadline: float = PROBE_DEADLINE_SECONDS) -> dict:
     """Run every check and return the report."""
     started = time.monotonic()
+    repair_pending = fixes.repair_pending()
     probes = run_probes(service, deadline)
     found: list[dict] = []
     for name, check in CHECKS:
@@ -1140,7 +1165,7 @@ def build_report(service, *, deadline: float = PROBE_DEADLINE_SECONDS) -> dict:
                 "ROMarr could not complete this health check, so the result for this area is unknown.",
                 "Check again. If it keeps failing, download the support bundle, review it, and share it in the ROMarr Discord.", detail=exc.__class__.__name__))
     found.extend(_probe_problem(probes, "backup", "Settings backup"))
-    _annotate_affected_instances(service, found)
+    _annotate_affected_instances(_value(probes, "affected_configs") or {}, found)
     found.sort(key=lambda f: (_RANK[f["severity"]], f["category"], f["id"]))
     counts = {s: sum(1 for f in found if f["severity"] == s) for s in SEVERITIES}
     status = "error" if counts["error"] else "warning" if counts["warning"] else "ok"
@@ -1151,6 +1176,7 @@ def build_report(service, *, deadline: float = PROBE_DEADLINE_SECONDS) -> dict:
         "counts": counts,
         "findings": found,
         "checks_run": len(CHECKS),
+        "repair_pending": repair_pending or fixes.repair_pending(),
         "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "took_seconds": round(time.monotonic() - started, 2),
         "version": VERSION,

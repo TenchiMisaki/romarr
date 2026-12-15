@@ -342,3 +342,63 @@ def test_doctor_unavailable_configured_root_does_not_hide_valid_root(tmp_path):
     assert [root["ok"] for root in result["roots"]] == [False, True]
     service.game_libraries.pop()
     assert not scan_configured_libraries(service)["ok"]
+
+
+def test_doctor_inaccessible_root_is_not_missing(tmp_path, monkeypatch):
+    from pathlib import Path
+    original = Path.stat
+
+    def blocked(self, *args, **kwargs):
+        if self == tmp_path:
+            raise PermissionError()
+        return original(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "stat", blocked)
+    result = scan_library_health(tmp_path)
+    assert not result["ok"]
+    assert "could not be accessed" in result["error"]
+    assert result["directory_errors"] == 1
+    assert result["coverage_errors"][0]["reason"] == "PermissionError"
+
+
+def test_doctor_keeps_missing_tracks_after_access_error(tmp_path, monkeypatch):
+    from pathlib import Path
+    cue = tmp_path / "Game.cue"
+    cue.write_text('FILE "unreadable.bin" BINARY\nFILE "missing.bin" BINARY\nFILE "denied.bin" BINARY\n')
+    original = Path.stat
+
+    def blocked(self, *args, **kwargs):
+        if self.name in {"unreadable.bin", "denied.bin"}:
+            raise PermissionError()
+        return original(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "stat", blocked)
+    result = scan_library_health(tmp_path)
+    assert result["broken_cues"][0]["missing_tracks"] == ["missing.bin"]
+    assert result["files_skipped"] == 1 and result["files_checked"] == 0
+    assert result["duplicate_detection_complete"] is False
+
+
+def test_doctor_duplicate_coverage_incomplete_after_root_limit(tmp_path):
+    from types import SimpleNamespace
+    from romarr.library_doctor import scan_configured_libraries
+
+    a, b = tmp_path / "a", tmp_path / "b"
+    a.mkdir()
+    b.mkdir()
+    (a / "Game (USA).rom").write_bytes(b"x")
+    (a / "Game (Europe).rom").write_bytes(b"x")
+    (b / "Other.rom").write_bytes(b"x")
+    service = SimpleNamespace(library=a, game_libraries=[
+        ({"path": a}, None), ({"path": b}, None)], library_root=lambda cfg: cfg["path"])
+    result = scan_configured_libraries(service, max_files=2)
+    assert result["summary"]["duplicate_groups"] == 1
+    assert result["duplicate_detection_complete"] is False
+
+
+def test_supported_rom_extensions_do_not_change_base_identity():
+    from romarr.platforms import all_extensions
+    from romarr.revision_upgrades import normalize_base_title
+
+    for suffix in all_extensions():
+        assert normalize_base_title("Game (USA)" + suffix) == "game"

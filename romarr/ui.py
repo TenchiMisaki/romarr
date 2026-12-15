@@ -14963,7 +14963,7 @@ RENDER.health=async()=>{
     try{
       const response=await fetch(url,{...options,signal:controller.signal});
       const body=await response.json().catch(error=>{if(controller.signal.aborted)throw error;return null;});
-      if(!response.ok)return {body:null,detail:explain(body,response.status),unknown:options?.method==='POST'&&response.status>=500};
+      if(!response.ok)return {body:null,detail:explain(body,response.status),backupHint:body?.needs_backup===true?explain(body):'',unknown:options?.method==='POST'&&response.status>=500};
       if(!body||typeof body!=='object'||Array.isArray(body))return {body:null,detail:t('Invalid server response.'),unknown:options?.method==='POST'};
       return {body,detail:''};
     }catch(_){return {body:null,unknown:options?.method==='POST',detail:t(controller.signal.aborted?(options?.method==='POST'?'The action timed out. Its outcome is unknown. Check again before retrying.':'The request timed out. Try again.'):'The server could not be reached.')};}
@@ -15084,6 +15084,18 @@ RENDER.health=async()=>{
   // A route change must not make an outstanding repair available a second time.
   const repairState=RENDER._healthRepairState||(RENDER._healthRepairState={pending:null,needsReport:false});
   let reportBusy=false,fixBusy=Boolean(repairState.pending),supportBusy=false,needsReport=repairState.needsReport;
+  let backupTimestamp=null,backupAgeTimer=null;
+  const updateBackupAge=()=>{
+    if(!current()){
+      if(backupAgeTimer!==null)window.clearInterval(backupAgeTimer);
+      return;
+    }
+    if(backupTimestamp===null)return;
+    for(const id of ['#health-backup-age','#health-backup-row-age']){
+      const node=$(id);if(node)node.textContent=age(Math.max(0,(Date.now()-backupTimestamp)/1000));
+    }
+  };
+  if(typeof window.setInterval==='function')backupAgeTimer=window.setInterval(updateBackupAge,30000);
   const supportBtn=$('#health-support-download'),supportResult=$('#health-support-result');
   supportBtn.onclick=async()=>{
     if(supportBusy||!current())return;
@@ -15134,7 +15146,7 @@ RENDER.health=async()=>{
         headers:{'content-type':'application/json'},
         body:JSON.stringify({id:btn.dataset.fix,confirm:destructive})});
       repairState.pending=pending;
-      const {body:res,detail,unknown}=await pending;
+      const {body:res,detail,unknown,backupHint}=await pending;
       const unconfirmed=unknown||Boolean(res&&typeof res.ok!=='boolean');
       repairState.pending=null;
       repairState.needsReport=unconfirmed;
@@ -15148,15 +15160,17 @@ RENDER.health=async()=>{
       const ok=res?.ok===true;
       const message=typeof res?.message==='string'?res.message:t('Done.');
       const failedLabel=btn.dataset.fix==='create-backup'?'Backup Failed':'Action Failed';
-      if(ok)paint(out,'current',btn.dataset.fix==='create-backup'?'Backup Saved':message);
+      if(ok&&btn.dataset.fix==='create-backup'){
+        paint(out,res.retention_warning?'warning':'current','Backup Saved');
+        out.innerHTML+='<p class="help health-feedback-hint">'+esc(message)+'</p>';
+      }else if(ok)paint(out,'current',message);
       else paint(out,'failed',failedLabel,detail||explain(res));
+      if(!ok&&(backupHint||res?.needs_backup===true))
+        out.innerHTML+='<p class="help health-feedback-hint">'+esc(backupHint||explain(res))+'</p>';
       if(ok&&btn.dataset.fix==='create-backup'){
         // A successful create-backup response means the server wrote a snapshot.
         // Do not re-run the expensive health report just to update its age.
-        const backupAge=$('#health-backup-age');
-        if(backupAge)backupAge.textContent=t('Just now');
-        const backupRowAge=$('#health-backup-row-age');
-        if(backupRowAge)backupRowAge.textContent=t('Just now');
+        backupTimestamp=Date.now();updateBackupAge();
       }else if(ok){
         // Preserve feedback if the successful repair removes its finding.
         paint(actionResult,'current',message);
@@ -15183,14 +15197,16 @@ RENDER.health=async()=>{
       reportFeedback.innerHTML=feedbackDetails('failed','Health Check Failed',detail||t('Invalid health report.'));
       findings.innerHTML='';
       findings.hidden=true;
+      backupTimestamp=null;
       $('#health-backup-row-age').textContent=t('Unknown');
     }else{
       const b=r.backup||{};
+      backupTimestamp=b.exists===true&&Number.isFinite(b.age_seconds)&&b.age_seconds>=0?Date.now()-b.age_seconds*1000:null;
       const backupAgeText=b.exists===true?age(b.age_seconds):b.exists===false?t('None yet'):t('Unknown');
       $('#health-backup-row-age').textContent=backupAgeText;
       // A fresh report is required before repeating a repair with an unknown outcome.
       if(needsReport)paint(actionResult,'warning','Unknown');
-      needsReport=false;repairState.needsReport=false;
+      needsReport=Boolean(r.repair_pending);repairState.needsReport=needsReport;
       // After a fresh successful report, use its authoritative backup status.
       const state={ok:'current',warning:'warning',error:'failed'}[r.status];
       const counts=r.findings.reduce((acc,f)=>(acc[f.severity]++,acc),{error:0,warning:0,info:0});
@@ -15292,7 +15308,7 @@ RENDER.health=async()=>{
     <div class="status-metrics doctor-issues">
       ${issue('Broken Cue Sheets',s.broken_cues)}
       ${issue('Empty Files',s.empty_files)}
-      ${d.duplicate_detection_complete===false?metric('Duplicate Groups',t('Unavailable')):issue('Duplicate Groups',s.duplicate_groups)}
+      ${d.duplicate_detection_complete===false&&!s.duplicate_groups?metric('Duplicate Groups',t('Unavailable')):issue('Duplicate Groups',s.duplicate_groups)}
     </div>
     ${s.duplicate_reclaimable_bytes?`<p class="help health-result">Possible duplicate savings: ~${esc(fmtBytes(s.duplicate_reclaimable_bytes))}.</p>`:''}
     ${scannedMeta()}
@@ -18719,7 +18735,7 @@ JS += r"""
     // lines say what a thing is, the rest is there when somebody wants it.
     document.querySelectorAll('#page p.help:not([data-fold])').forEach(p=>{
       p.dataset.fold='1';
-      if((p.textContent||'').trim().length<220||p.closest('.modal,.stats-full-help'))return;
+      if((p.textContent||'').trim().length<220||p.closest('.modal,.stats-full-help,.health-technical,.health-technical-content'))return;
       p.classList.add('clamp');
       const b=document.createElement('button');b.type='button';b.className='help-more';b.textContent='More';
       b.onclick=()=>{const open=p.classList.toggle('clamp');b.textContent=open?'More':'Less';};

@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import os
 import re
+import stat
 from pathlib import Path
 
 from .revision_upgrades import normalize_base_title
@@ -167,9 +168,13 @@ def scan_library_health(root: Path, *, max_files: int | None = None,
     """Run a read-only Library Doctor health & storage audit on `root`."""
     base = Path(root)
     try:
-        root_is_directory = base.is_dir()
-    except OSError:
+        root_is_directory = stat.S_ISDIR(base.stat().st_mode)
+    except (FileNotFoundError, NotADirectoryError):
         root_is_directory = False
+    except OSError as exc:
+        return {"ok": False, "error": f"Library path could not be accessed: {base}",
+                "health_score": 0, "partial": True, "directory_errors": 1,
+                "coverage_errors": [{"path": str(base), "reason": type(exc).__name__}]}
     if not root_is_directory:
         return {
             "ok": False,
@@ -238,13 +243,22 @@ def scan_library_health(root: Path, *, max_files: int | None = None,
                 continue
             try:
                 refs = parser(cur_dir / fname, strict=True)
-                descriptors[fname] = refs
-                for trk in refs:
-                    owned_tracks.add(os.path.normcase(str((cur_dir / trk).resolve())))
             except (OSError, RuntimeError) as exc:
                 unreadable.add(fname)
                 duplicate_coverage_complete = False
                 coverage_error(cur_dir / fname, exc)
+                continue
+            descriptors[fname] = refs
+            for trk in refs:
+                try:
+                    owned_tracks.add(os.path.normcase(str((cur_dir / trk).resolve())))
+                except (OSError, RuntimeError) as exc:
+                    duplicate_coverage_complete = False
+                    # CUE checks also inspect the individual track paths below:
+                    # do not abandon the rest of a parsed descriptor.
+                    if Path(fname).suffix.lower() != ".cue":
+                        unreadable.add(fname)
+                        coverage_error(cur_dir / trk, exc)
 
         for fname in batch:
             total_files += 1
@@ -270,6 +284,7 @@ def scan_library_health(root: Path, *, max_files: int | None = None,
 
             if ext == ".cue":
                 missing = []
+                track_error = False
                 for trk in descriptors.get(fname, []):
                     try:
                         (cur_dir / trk).stat()
@@ -277,9 +292,10 @@ def scan_library_health(root: Path, *, max_files: int | None = None,
                         missing.append(trk)
                     except OSError as exc:
                         coverage_error(cur_dir / trk, exc)
-                        files_checked -= 1
-                        skipped_files += 1
-                        break
+                        track_error = True
+                if track_error:
+                    files_checked -= 1
+                    skipped_files += 1
                 if missing:
                     broken_cues.append({"cue": rel, "missing_tracks": missing})
 
@@ -379,7 +395,7 @@ def scan_library_health(root: Path, *, max_files: int | None = None,
         "directory_errors": directory_errors,
         "partial": truncated or skipped_files > 0 or directory_errors > 0,
         "coverage_errors": coverage_errors,
-        "duplicate_detection_complete": duplicate_coverage_complete,
+        "duplicate_detection_complete": duplicate_coverage_complete and not (truncated or skipped_files or directory_errors),
         "max_files": limit,
         "total_bytes": total_bytes,
         "truncated": truncated,
@@ -477,7 +493,7 @@ def scan_configured_libraries(service, *, max_files: int | None = None) -> dict:
                 "truncated": any(r["truncated"] for _, r in results) or any(
                     r.get("error") == "File limit reached" for r in summaries),
                 "partial": any(r["partial"] for r in summaries),
-                "duplicate_detection_complete": all(r.get("duplicate_detection_complete", False) for _, r in results),
+                "duplicate_detection_complete": len(results) == len(summaries) and all(r.get("duplicate_detection_complete", False) for _, r in results),
                 "directory_errors": directory_errors, "coverage_errors": coverage_errors}
     for key in ("total_files", "total_bytes", "files_checked", "files_skipped"):
         combined[key] = total(key)

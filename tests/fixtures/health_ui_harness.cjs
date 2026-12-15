@@ -15,7 +15,7 @@ const base = {status:'ok',summary:'Everything ROMarr can check looks healthy.',
 const finding = (over={})=>({id:'x',severity:'error',title:'T',explanation:'E',fix:'F',detail:'',fixes:[],...over});
 const action = (id,destructive=false)=>({id,label:id,destructive,confirm:'Sure?'});
 const deferred=()=>{let resolve;const promise=new Promise(r=>resolve=r);return {promise,resolve};};
-function fixture({reports=[base],doctor,revision,repair,confirm=true,translate={},shortDeadline=false}={}) {
+function fixture({reports=[base],doctor,revision,repair,confirm=true,translate={},shortDeadline=false,clock=false}={}) {
   const nodes=new Map(),buttons=new Map(),calls=[];
   const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
   function node(id) {
@@ -72,15 +72,17 @@ function fixture({reports=[base],doctor,revision,repair,confirm=true,translate={
     const status=body?.httpStatus||(body?.ok===false&&url.endsWith('/health/fix')?409:200);
     return {ok:status>=200&&status<300,status,json:async()=>body};
   };
-  let mode='simple';
+  let mode='simple',clockOffset=0,interval=null;
+  class TestDate extends Date { static now(){return Date.now()+clockOffset;} }
   const ctx={ROMTHEME:{uiMode:()=>mode,setUiMode:value=>{mode=value;}},RENDER:{},activePage:'health',pageVersion:1,$:sel=>nodes.get(sel)||null,
     document:{querySelectorAll:()=>[...buttons.values()]},window:{confirm:()=>confirm},
     j,fetch,esc,setTimeout:(fn,ms)=>setTimeout(fn,shortDeadline&&ms>=30000?5:ms),clearTimeout,AbortController,fmtDateTime:s=>s,t:k=>translate[k]||k,fmt:n=>Number(n||0).toLocaleString('en-US'),fmtBytes:n=>n+' B'};
+  if(clock){ctx.Date=TestDate;ctx.window.setInterval=fn=>{interval=fn;return 1;};ctx.window.clearInterval=()=>{interval=null;};}
   vm.createContext(ctx);
   // The test runs the checked-in renderer against a mock DOM. No caller can select the source file.
   vm.runInContext(renderer, ctx); // NOSONAR S1523: intentional execution of trusted test source.
   return {ctx,calls,buttons,nodes,page,render:()=>ctx.RENDER.health(),
-    get:id=>nodes.get('#'+id),click:id=>nodes.get('#'+id).onclick()};
+    get:id=>nodes.get('#'+id),click:id=>nodes.get('#'+id).onclick(),tick:ms=>{clockOffset+=ms;interval?.();}};
 }
 async function main(){
   let passed=0;
@@ -116,7 +118,7 @@ async function main(){
   await test('unknown repair outcome requires a fresh report before retry',async()=>{
     const held=deferred();
     const issue={...base,findings:[finding({fixes:[action('release-update-lock',true)]})]};
-    const f=fixture({reports:[issue,new Error('offline'),base],repair:held.promise,shortDeadline:true});
+    const f=fixture({reports:[issue,new Error('offline'),{...issue,repair_pending:true},base],repair:held.promise,shortDeadline:true});
     await f.render();
     const button=f.buttons.get('findings:release-update-lock');
     await button.onclick();
@@ -125,6 +127,8 @@ async function main(){
     assert.equal(f.get('health-recheck').disabled,false);
     await button.onclick();
     assert.equal(f.calls.filter(c=>c.url.endsWith('/health/fix')).length,1);
+    await f.click('health-recheck');
+    assert(f.buttons.get('header:create-backup').disabled);
     await f.click('health-recheck');
     assert(f.buttons.get('header:create-backup').disabled);
     await f.click('health-recheck');
@@ -186,16 +190,19 @@ async function main(){
   });
   await test('backup updates header and blocks duplicate clicks',async()=>{
     const d=deferred();
-    const f=fixture({reports:[{...base,findings:[finding({fixes:[action('create-backup')]})]}],repair:d.promise});
+    const f=fixture({reports:[{...base,findings:[finding({fixes:[action('create-backup')]})]}],repair:d.promise,clock:true});
     await f.render();const top=f.buttons.get('header:create-backup'),other=f.buttons.get('findings:create-backup');
     const pending=top.onclick();assert(top.disabled&&other.disabled);
-    await other.onclick();d.resolve({ok:true,message:'Settings backup created.',backup:'backup.json'});await pending;
+    await other.onclick();d.resolve({ok:true,message:'Settings backup created. Original key required.',backup:'backup.json',encrypted:true});await pending;
     assert.equal(f.get('health-backup-age').textContent,'Just now');
     assert.equal(f.get('health-backup-row-age').textContent,'Just now');
     assert(top.result.textContent.includes('Backup Saved'));
+    assert(top.result.textContent.includes('Original key required.'));
     assert.equal(f.calls.filter(c=>c.url.endsWith('/health/fix')).length,1);
     assert.deepEqual(f.calls.at(-1).body,{id:'create-backup',confirm:false});
     assert(!top.disabled&&!other.disabled);
+    f.tick(120000);assert.equal(f.get('health-backup-age').textContent,'2 min ago');
+    assert.equal(f.get('health-backup-row-age').textContent,'2 min ago');
   });
   await test('failed repair retains server refusal and backup age',async()=>{
     const f=fixture({repair:{ok:false,message:'No persisted state.'}});await f.render();
@@ -322,6 +329,10 @@ async function main(){
     const btn=f.buttons.get('header:create-backup');await btn.onclick();
     assert(btn.result.innerHTML.includes('Backup Failed'));
     assert(btn.result.innerHTML.includes('HTTP 403: Forbidden'));
+    const refused=fixture({reports:[{...base,findings:[finding({fixes:[action('release-update-lock',true)]})]}],
+      repair:{ok:false,message:'Make a backup first.',needs_backup:true}});
+    await refused.render();const lock=refused.buttons.get('findings:release-update-lock');await lock.onclick();
+    assert.match(lock.result.innerHTML,/<p class="help health-feedback-hint">Make a backup first\.<\/p>/);
     assert(!btn.disabled);
   });
   await test('finding status and optional context preserve actionability',async()=>{
@@ -366,7 +377,7 @@ async function main(){
     await f.render();const markup=f.get('health-findings').innerHTML;
     for(const value of ['Indexer &lt;X&gt;','Authentication Failed','Credentials refused','Check your key','Unfamiliar issue','Preserve explanation','Preserve action'])assert(markup.includes(value),value);
   });
-  assert.equal(passed,process.argv[2]?1:20,'unknown or missing test case');
+  assert.equal(passed,process.argv[2]?1:22,'unknown or missing test case');
   console.log(passed+' passed');
 }
 main().catch(e=>{console.error(e);process.exitCode=1;});

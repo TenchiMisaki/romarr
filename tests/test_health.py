@@ -181,7 +181,8 @@ def test_prowlarr_address_without_a_key_is_a_config_warning(service):
     assert "config:prowlarr-key" in ids(health.build_report(service))
 
 
-def test_no_search_source_is_a_note_not_an_error(service):
+def test_no_search_source_is_a_note_not_an_error(service, monkeypatch):
+    monkeypatch.setattr("romarr.hub.available", lambda: False)
     finding = by_id(health.build_report(service), "config:no-search-source")
     assert finding["severity"] == "info"
 
@@ -420,6 +421,7 @@ def test_invalid_configuration_is_reported(service):
     service.store.settings["stalled_timeout_minutes"] = -5
     report = health.build_report(service)
     assert "config:url:download_clients:c1" in ids(report)
+    assert by_id(report, "config:url:download_clients:c1")["affected"] == "Download Client 1: qbittorrent"
     assert "config:duplicate:download_clients:c1" in ids(report)
     assert "config:stall-timeout" in ids(report)
 
@@ -1217,3 +1219,105 @@ def test_health_audit_scrubs_bare_indexer_credentials(served, monkeypatch):
     assert any("Search Source Retest failed" in msg for msg in records)
     assert all("Connection refused" not in msg for msg in records)
     assert all(credential not in msg for msg in records)
+
+
+def test_searchable_hub_plugin_is_a_search_source(service, monkeypatch):
+    monkeypatch.setattr("romarr.hub.available", lambda: True)
+    monkeypatch.setattr("romarr.hub.searchable_plugins", lambda: ["fixture"])
+    assert "config:no-search-source" not in ids(health.build_report(service))
+
+
+def test_missing_read_then_successful_write_is_not_a_missing_folder(service, monkeypatch):
+    monkeypatch.setattr(health, "_watched_paths", lambda _: {"download folder": Path("fixture")})
+    monkeypatch.setattr(health, "_read_probe", lambda _: FileNotFoundError())
+    monkeypatch.setattr(health, "_write_probe", lambda _: None)
+    assert health._storage_findings(service) == []
+
+
+def test_backup_reader_ignores_disappearing_old_backups(service, monkeypatch):
+    Path(service.store.path).write_text("{}")
+    assert health_fixes.create_backup(service)["ok"]
+    fresh = health_fixes.latest_backup(service)
+    stale = fresh.parent / "romarr-old.json.bak"
+    stale.write_text("{}")
+    original = Path.stat
+
+    def missing(self, *args, **kwargs):
+        if self == stale:
+            raise FileNotFoundError()
+        return original(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "stat", missing)
+    assert health_fixes.latest_backup(service) == fresh
+    assert health_fixes.backup_age_seconds(service) < 60
+
+
+def test_published_backup_survives_retention_failure(service, monkeypatch):
+    Path(service.store.path).write_text("{}")
+    assert health_fixes.create_backup(service)["ok"]
+    original = Path.unlink
+    monkeypatch.setattr(health_fixes, "BACKUPS_KEPT", 1)
+
+    def refuse(self, *args, **kwargs):
+        if self.suffix == ".bak":
+            raise PermissionError()
+        return original(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "unlink", refuse)
+    result = health_fixes.create_backup(service)
+    assert result["ok"] and result["retention_warning"]
+    assert (health_fixes.backup_dir(service) / result["backup"]).is_file()
+
+
+def test_blocked_affected_config_read_obeys_shared_deadline(service, monkeypatch):
+    release = threading.Event()
+    original = service.store.list_items
+
+    def blocking(key):
+        if threading.current_thread().name == "health-affected_configs":
+            release.wait(5)
+        return original(key)
+
+    monkeypatch.setattr(service.store, "list_items", blocking)
+    start = time.monotonic()
+    try:
+        report = health.build_report(service, deadline=0.2)
+        assert report["checks_run"] == len(health.CHECKS)
+        assert time.monotonic() - start < 2
+    finally:
+        release.set()
+
+
+def test_reused_worker_cannot_publish_old_observation(service):
+    release = threading.Event()
+    started = threading.Event()
+
+    def old():
+        started.set()
+        release.wait(5)
+        return [{"id": "old", "name": "Old", "configured": True, "ok": False}]
+
+    service.download_clients = old
+    try:
+        health.build_report(service, deadline=0.1)
+        assert started.is_set()
+        # While an old worker is held, a new report must not consume that
+        # worker's observation even if it finishes during other probes.
+        def later():
+            release.set()
+            return []
+        service.libraries_status = later
+        result = health.build_report(service, deadline=0.5)
+        assert "slow:clients" in ids(result)
+        assert "unreachable:client:old" not in ids(result)
+    finally:
+        release.set()
+
+
+def test_report_marks_outstanding_repair(service):
+    assert health_fixes._fix_guard.acquire(blocking=False)
+    try:
+        assert health.build_report(service)["repair_pending"] is True
+    finally:
+        health_fixes._fix_guard.release()
+    assert health.build_report(service)["repair_pending"] is False
