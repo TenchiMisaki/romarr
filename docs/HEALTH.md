@@ -73,4 +73,4 @@ The bundle is a zip with `report.json`, `status.json`, `settings.json`, `tasks.j
 
 The settings database file itself is never included. Please read a bundle before sharing it: redaction is automatic, but you are the last check. The redaction is tested with fixtures that contain made-up secrets (`tests/test_support_bundle.py`).
 
-Review Compression on the Health page expands or collapses Eligible Discs from the current Library Doctor scan; it does not start a conversion or navigate. Open Conversion within the expanded list opens the Conversion planner.
+Review Compression on the Health page expands or collapses Discs That Can Be Compressed from the current Library Doctor scan; it does not start a conversion or navigate. Go to Conversion within the expanded list opens the Conversion planner.

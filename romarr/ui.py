@@ -14959,7 +14959,7 @@ RENDER.health=async()=>{
   const request=async(url,options)=>{
     const controller=new AbortController();
     // Include the response body in the deadline, not just its headers.
-    const timeout=setTimeout(()=>controller.abort(),url.includes('/health/report')?30000:120000);
+    const timeout=setTimeout(()=>controller.abort(),url.includes('/health/report')?60000:120000);
     try{
       const response=await fetch(url,{...options,signal:controller.signal});
       const body=await response.json().catch(error=>{if(controller.signal.aborted)throw error;return null;});
@@ -15081,7 +15081,9 @@ RENDER.health=async()=>{
   bindAdvancedToggle('health',current);
   const summary=$('#health-summary'),findings=$('#health-findings'),reportFeedback=$('#health-report-feedback');
   const recheck=$('#health-recheck'),actionResult=$('#health-action-result');
-  let reportBusy=false,fixBusy=false,supportBusy=false,needsReport=false;
+  // A route change must not make an outstanding repair available a second time.
+  const repairState=RENDER._healthRepairState||(RENDER._healthRepairState={pending:null,needsReport:false});
+  let reportBusy=false,fixBusy=Boolean(repairState.pending),supportBusy=false,needsReport=repairState.needsReport;
   const supportBtn=$('#health-support-download'),supportResult=$('#health-support-result');
   supportBtn.onclick=async()=>{
     if(supportBusy||!current())return;
@@ -15128,14 +15130,19 @@ RENDER.health=async()=>{
           +'less than a day old.'))return;
       fixBusy=true;syncControls();
       actionResult.textContent='';paint(out,'checking','Working…');
-      const {body:res,detail,unknown}=await request('/api/v1/health/fix',{method:'POST',
+      const pending=request('/api/v1/health/fix',{method:'POST',
         headers:{'content-type':'application/json'},
         body:JSON.stringify({id:btn.dataset.fix,confirm:destructive})});
+      repairState.pending=pending;
+      const {body:res,detail,unknown}=await pending;
+      const unconfirmed=unknown||Boolean(res&&typeof res.ok!=='boolean');
+      repairState.pending=null;
+      repairState.needsReport=unconfirmed;
       if(!current())return;
-      if(unknown){
+      if(unconfirmed){
         needsReport=true;
         out.textContent='';
-        paint(actionResult,'warning','Unknown',detail);
+        paint(actionResult,'warning','Unknown',detail||t('Invalid server response. Check again before retrying.'));
         fixBusy=false;syncControls();return;
       }
       const ok=res?.ok===true;
@@ -15162,6 +15169,7 @@ RENDER.health=async()=>{
   };
   const refreshReport=async()=>{
     if(!current()||reportBusy)return;
+    const restoreFocus=document.activeElement===recheck;
     reportBusy=true;syncControls();
     const scanStarted=Date.now();
     summary.innerHTML=statusMarkup('checking','Checking…','',false);
@@ -15170,7 +15178,7 @@ RENDER.health=async()=>{
     const remaining=1000-(Date.now()-scanStarted);
     if(remaining>0)await new Promise(resolve=>setTimeout(resolve,remaining));
     if(!current())return;
-    if(!r||!Array.isArray(r.findings)||!r.findings.every(f=>f&&typeof f.title==='string'&&['error','warning','info'].includes(f.severity)&&(!f.fixes||Array.isArray(f.fixes)&&f.fixes.every(x=>x&&typeof x.id==='string'&&typeof x.label==='string')))||!['ok','warning','error'].includes(r.status)){
+    if(!r||!Array.isArray(r.findings)||!r.findings.every(f=>f&&typeof f.title==='string'&&['error','warning','info'].includes(f.severity)&&(!f.fixes||Array.isArray(f.fixes)&&f.fixes.every(x=>x&&typeof x.id==='string'&&typeof x.label==='string')))||!['ok','warning','error'].includes(r.status)||!Number.isFinite(r.took_seconds)||r.took_seconds<0){
       summary.innerHTML=statusMarkup('failed','Health Check Failed','',false)+reportMeta(t('Checks: Unavailable'),t('Unknown'));
       reportFeedback.innerHTML=feedbackDetails('failed','Health Check Failed',detail||t('Invalid health report.'));
       findings.innerHTML='';
@@ -15182,7 +15190,7 @@ RENDER.health=async()=>{
       $('#health-backup-row-age').textContent=backupAgeText;
       // A fresh report is required before repeating a repair with an unknown outcome.
       if(needsReport)paint(actionResult,'warning','Unknown');
-      needsReport=false;
+      needsReport=false;repairState.needsReport=false;
       // After a fresh successful report, use its authoritative backup status.
       const state={ok:'current',warning:'warning',error:'failed'}[r.status];
       const counts=r.findings.reduce((acc,f)=>(acc[f.severity]++,acc),{error:0,warning:0,info:0});
@@ -15194,6 +15202,10 @@ RENDER.health=async()=>{
       findings.hidden=!r.findings.length;
     }
     bindFixes();reportBusy=false;syncControls();
+    // Keep the approved hidden-button loading state, but restore keyboard focus
+    // when the operator has not moved to another control in the meantime.
+    if(restoreFocus&&(document.activeElement===document.body||document.activeElement===recheck))
+      recheck.focus?.();
   };
   recheck.onclick=()=>{if(!fixBusy) return refreshReport();};
   const docBtn=$('#run-library-doctor');
@@ -15322,7 +15334,13 @@ RENDER.health=async()=>{
     }catch(_){if(current())paint(out,'failed','Revision Scan Failed',t('Invalid revision scan response.'));}
     finally{if(current())upBtn.disabled=false;}
   };
-  bindFixes();
+  bindFixes();syncControls();
+  if(repairState.pending){
+    await repairState.pending;
+    if(!current())return;
+    fixBusy=false;needsReport=repairState.needsReport;
+    if(needsReport)paint(actionResult,'warning','Unknown');
+  }
   await refreshReport();
 };
 

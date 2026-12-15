@@ -569,7 +569,7 @@
   "Scan Revision Upgrades": "Cerca aggiornamenti delle revisioni",
   "No games were available to scan.": "Nessun gioco disponibile per la scansione.",
   "Showing {shown} of {total} candidates.": "Visualizzati {shown} di {total} candidati.",
-  "No non-retail releases found in the scanned games.": "Nessuna versione non commerciale trovata nei giochi analizzati.",
+  "No non-retail releases found in the scanned games.": "Nei giochi analizzati non sono state trovate versioni diverse da quelle distribuite al dettaglio.",
   "Just now": "Proprio ora",
   "Back Up": "Esegui backup",
   "Back Up Settings": "Esegui backup delle impostazioni",

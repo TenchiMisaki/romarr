@@ -219,7 +219,7 @@ def _revision_identity(name: str) -> str:
     title = re.split(r"[\\/]", str(name or ""))[-1].strip()
     title = re.sub(r"\.(?:zip|7z|rar|iso|bin|img|chd|rvz|rom|sfc|smc|nes|gba|gbc|gb|z64|n64|v64|wad|nds|3ds|cia|xci|nsp|nsz|gdi|cue|md|gen|sms)$",
                    "", title, flags=re.IGNORECASE)
-    for pattern in (_BAD_RE, _DEMO_RE, _PROTO_RE, _BETA_RE, _UNL_RE,
+    for pattern in (re.compile(r"\[b\d*\]|\(bad\b[^)]*\)", re.IGNORECASE), _DEMO_RE, _PROTO_RE, _BETA_RE, _UNL_RE,
                     _REV_NUM_RE, _REV_ALPHA_RE, _VER_RE):
         title = pattern.sub("", title)
     return " ".join(title.casefold().split())
@@ -234,9 +234,11 @@ def find_cached_game_upgrades(service, game_id: str) -> dict:
     """
     from .platforms import resolve
 
-    cache = getattr(service, "_library_cache", None)
-    if (not cache or cache[0] is None or cache[2] or
-            getattr(service, "_library_partial", True) or
+    from contextlib import nullcontext
+    with getattr(service, "_library_snapshot_lock", nullcontext()):
+        cache = getattr(service, "_library_cache", None)
+        partial = getattr(service, "_library_partial", True)
+    if (not cache or cache[0] is None or cache[2] or partial or
             time.monotonic() - cache[1] >= getattr(service, "FULL_REFRESH_TTL", 6 * 3600)):
         return {"ok": False, "error": "Refresh the library before checking an upgrade."}
     if not str(game_id or "").strip():

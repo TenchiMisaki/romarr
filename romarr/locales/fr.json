@@ -569,7 +569,7 @@
   "Scan Revision Upgrades": "Rechercher les mises à niveau de révision",
   "No games were available to scan.": "Aucun jeu n’était disponible pour l’analyse.",
   "Showing {shown} of {total} candidates.": "Affichage de {shown} candidats sur {total}.",
-  "No non-retail releases found in the scanned games.": "Aucune version non commerciale trouvée dans les jeux analysés.",
+  "No non-retail releases found in the scanned games.": "Aucune version autre que les éditions de vente au détail n’a été trouvée dans les jeux analysés.",
   "Just now": "À l’instant",
   "Back Up": "Sauvegarder",
   "Back Up Settings": "Sauvegarder les paramètres",

@@ -30,7 +30,7 @@ function fixture({reports=[base],doctor,revision,repair,confirm=true,translate={
         else if(!inTag)n._text+=ch;
       }
       if(id==='page'){
-        nodes.clear();nodes.set(id,n);buttons.clear();
+        nodes.clear();nodes.set('#page',n);buttons.clear();
         for(const match of n._html.matchAll(/id="([^"]+)"/g))nodes.set('#'+match[1],node('#'+match[1]));
         parseButtons(n._html,'header');
       }else if(id==='#health-findings'){
@@ -132,6 +132,34 @@ async function main(){
     assert(!f.buttons.has('findings:release-update-lock'));
     assert(f.get('health-action-result').innerHTML.includes('Unknown'));
     assert(!f.get('health-action-result').innerHTML.includes('Check again before retrying.'));
+  });
+  await test('malformed repair and navigation retain repair guard',async()=>{
+    const issue={...base,findings:[finding({fixes:[action('release-update-lock',true)]})]};
+    const held=deferred(),f=fixture({reports:[issue,issue,base],repair:held.promise});
+    await f.render();
+    const pending=f.buttons.get('findings:release-update-lock').onclick();
+    f.ctx.pageVersion=2;
+    const returning=f.render();
+    assert(f.buttons.get('header:create-backup').disabled);
+    await f.buttons.get('header:create-backup').onclick();
+    assert.equal(f.calls.filter(c=>c.url.endsWith('/health/fix')).length,1);
+    held.resolve({});await pending;await returning;
+    assert(f.get('health-action-result').innerHTML.includes('Unknown'));
+    assert(!f.buttons.get('header:create-backup').disabled);
+    const malformed=fixture({reports:[issue,base],repair:{}});
+    await malformed.render();
+    await malformed.buttons.get('findings:release-update-lock').onclick();
+    assert(malformed.buttons.get('header:create-backup').disabled);
+    assert(malformed.get('health-action-result').innerHTML.includes('Unknown'));
+    await malformed.click('health-recheck');
+    assert(!malformed.buttons.get('header:create-backup').disabled);
+  });
+  await test('invalid report duration is rejected',async()=>{
+    for(const took_seconds of ['unknown',-1,null]){
+      const f=fixture({reports:[{...base,took_seconds}]});
+      await f.render();
+      assert(f.get('health-summary').innerHTML.includes('Health Check Failed'));
+    }
   });
   await test('report severity and escaping',async()=>{
     for(const [status,dot] of [['ok','current'],['warning','warning'],['error','failed']]){

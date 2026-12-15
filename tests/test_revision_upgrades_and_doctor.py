@@ -253,6 +253,9 @@ def test_explicit_revision_availability_checks_only_like_for_like_positive_resul
     assert [row["title"] for row in report["candidates"]] == ["Game (USA) (Rev 2).zip"]
     assert not report["payload_verified"] and not report["exhaustive"]
     assert report["results_examined"] == 5
+    game.file_name = "Game (USA) (Bad Dump).sfc"
+    assert [row["title"] for row in find_cached_game_upgrades(service, "10")["candidates"]] == [
+        "Game (USA) (Rev 2).zip"]
 
 
 def test_revision_availability_refuses_stale_or_ambiguous_owned_games_without_search():
