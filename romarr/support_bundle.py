@@ -141,31 +141,43 @@ def scrub_text(text: str, *, roots: dict | None = None,
     known from the configuration, removed verbatim. Safe to run twice.
     """
     out = str(text)
-    for start, end in reversed(_credential_spans(out, literals)):
-        out = out[:start] + REDACTED + out[end:]
-    out = _EMAIL.sub("<email>", out)
-    for real, placeholder in sorted((roots or {}).items(),
-                                    key=lambda kv: len(kv[0]), reverse=True):
+    # Collect on the original text: masking a credential within a configured
+    # path (e.g. "admin" in a Windows account name) must not prevent the full
+    # path from being recognized. Longest containing matches win; any partial
+    # overlap is masked as one span so neither sensitive value can leak.
+    spans = []
+    for real, placeholder in (roots or {}).items():
         if real:
-            out = _replace_root(out, real, placeholder)
-    out = _WINDOWS_HOME.sub(lambda m: m.group("head") + "<user>", out)
-    out = _UNIX_HOME.sub(lambda m: m.group("head") + "<user>", out)
-    out = _ROOT_HOME.sub("/<user-home>", out)
-    out = _UNC.sub(r"\\\\<host>\\<share>", out)
+            spans.extend((start, end, placeholder) for start, end in _root_spans(out, real))
+    spans.extend((start, end, REDACTED) for start, end in _credential_spans(out, literals))
+    spans.extend((m.start(), m.end(), "<email>") for m in _EMAIL.finditer(out))
+    for pattern in (_WINDOWS_HOME, _UNIX_HOME):
+        spans.extend((m.end("head"), m.end(), "<user>") for m in pattern.finditer(out))
+    spans.extend((m.start(), m.end(), "/<user-home>") for m in _ROOT_HOME.finditer(out))
+    spans.extend((m.start(), m.end(), r"\\<host>\<share>") for m in _UNC.finditer(out))
+    merged = []
+    for start, end, replacement in sorted(spans, key=lambda span: (span[0], -span[1])):
+        if merged and start < merged[-1][1]:
+            previous, previous_end, _replacement = merged[-1]
+            if end > previous_end:
+                merged[-1] = (previous, end, REDACTED)
+        else:
+            merged.append((start, end, replacement))
+    for start, end, replacement in reversed(merged):
+        out = out[:start] + replacement + out[end:]
     return out
 
 
-def _replace_root(text: str, real: str, placeholder: str) -> str:
-    """Swap a folder for its placeholder in both slash styles, case-blind on
-    Windows-looking paths, without touching a longer name that merely starts
-    the same way."""
+def _root_spans(text: str, real: str):
+    """Find a folder in either slash style without matching a longer name."""
     variants = {real, real.replace("\\", "/"), real.replace("/", "\\")}
     for variant in variants:
-        flags = re.I if re.match(r"^[A-Za-z]:", variant) else 0
-        pattern = re.compile(re.escape(variant.rstrip("/\\"))
-                             + r"(?=[\\/]|$|[\s\"'<>,;)])", flags)
-        text = pattern.sub(lambda _m: placeholder, text)
-    return text
+        folder = variant.rstrip("/\\")
+        if not folder:
+            continue
+        flags = re.I if re.match(r"^[A-Za-z]:", folder) else 0
+        pattern = re.compile(re.escape(folder) + r"(?=[\\/]|$|[\s\"'<>,;)])", flags)
+        yield from (match.span() for match in pattern.finditer(text))
 
 
 def redact_value(value, *, roots: dict | None = None,

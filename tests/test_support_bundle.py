@@ -265,3 +265,28 @@ def test_secret_containing_credential_label_is_removed_as_one_value(service):
     service.logring.add("WARNING", "romarr.test", f"rejected {secret}")
     for entry in _members(sb.build_bundle(service)).values():
         assert all(piece not in entry for piece in ("NorthWind!", "HiddenPart", "SouthWind!"))
+
+
+def test_path_and_credential_spans_are_combined_before_redaction():
+    """A bare URL username can also occur inside a configured folder."""
+    folder = r"C:\Users\runneradmin\AppData\Local\Temp\private-downloads"
+    roots = {folder: "<downloads>", r"C:\Users\runneradmin": "<home>"}
+    for path in (folder, folder.replace("\\", "/"), folder.upper()):
+        assert sb.scrub_text(path + "/Game.zip", roots=roots,
+                             literals=["admin"]) == "<downloads>/Game.zip"
+    assert sb.scrub_text(r"C:\Users\runneradmin\other", literals=["admin"]) == r"C:\Users\<user>\other"
+    assert sb.scrub_text("token=before/secret-dir/after",
+                         roots={"/secret-dir": "<downloads>"}) == "token=<redacted>"
+
+
+def test_windows_style_configured_folder_overlapping_url_login_is_private(service, monkeypatch):
+    """Exercise the real ZIP on every platform, including a Windows fixture path."""
+    folder = r"C:\Users\runneradmin\AppData\Local\Temp\private-downloads"
+    service.store.settings["download_path"] = folder
+    monkeypatch.setattr(service, "_host_roots", lambda: [])
+    service.logring.add("INFO", "romarr.import", f"scanning {folder}/Game.zip")
+    members = _members(sb.build_bundle(service))
+    assert json.loads(members["settings.json"])["download_path"] == "<downloads>"
+    assert "<downloads>/Game.zip" in members["logs.txt"]
+    for name, text in members.items():
+        assert "private-downloads" not in text, f"folder leaked into {name}"
