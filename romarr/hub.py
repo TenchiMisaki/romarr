@@ -264,6 +264,7 @@ def _inspect_registry(registry) -> tuple[dict, dict]:
                 problem = "ROMarr could not access the plugin files."
             broken[slug] = {
                 "broken": True,
+                "configured_enabled": not isinstance(entry, dict) or entry.get("enabled", True) is not False,
                 "repair_available": isinstance(entry, dict) and bool(entry.get("source")),
                 "problem": problem,
             }
@@ -1522,6 +1523,17 @@ def searchable_plugins() -> list[str]:
         return []
 
 
+def unavailable_search_plugins() -> list[str]:
+    """Enabled registry entries whose missing manifest prevents eligibility checks."""
+    try:
+        _, registry = _import()
+        _, broken = _inspect_registry(registry)
+        return sorted(slug for slug, item in (broken or {}).items()
+                      if item.get("configured_enabled", True))
+    except Exception:
+        return []
+
+
 def _search_platform(platform: str | None) -> str | None:
     """Translate ROMarr IDs/labels to the shared ROM Hub source vocabulary.
 
@@ -1576,7 +1588,11 @@ def search(query: str, platform: str | None = None, limit: int = 25,
     except Exception as exc:
         return SearchResults(failed_queries=1), f"ROM Hub is not installed: {exc}"
     try:
-        healthy, _ = _inspect_registry(_registry)
+        healthy, broken = _inspect_registry(_registry)
+        unavailable = sum(
+            1 for slug, item in (broken or {}).items()
+            if item.get("configured_enabled", True)
+            and (only is None or (slug == only if isinstance(only, str) else slug in only)))
         plugins = [p for p in healthy.values()
                    if getattr(p, "enabled", True)
                    and (only is None or (p.slug == only if isinstance(only, str) else p.slug in only))
@@ -1586,8 +1602,9 @@ def search(query: str, platform: str | None = None, limit: int = 25,
     except Exception as exc:
         return SearchResults(failed_queries=1), f"could not read the plugin registry: {exc}"
     if not plugins:
-        return SearchResults(), ""
-    successful_queries = failed_queries = 0
+        return SearchResults(failed_queries=unavailable), (
+            "An enabled ROM Hub plugin could not be loaded." if unavailable else "")
+    successful_queries, failed_queries = 0, unavailable
     # The fetcher gets the same budget as the call. Its own default (30s) is
     # shorter than some sources need -- MiNERVA measured 21-25s per query
     # live, and a ReadTimeout inside the plugin surfaced as a plugin failure
@@ -1603,7 +1620,7 @@ def search(query: str, platform: str | None = None, limit: int = 25,
     # ROM Hub shares a fetcher across all plugins in a search fanout.
     # Split only when IA auth is configured, so another plugin cannot use
     # the Archive.org cookies through an otherwise allowed archive.org URL.
-    auth_error = ""
+    auth_error = "An enabled ROM Hub plugin could not be loaded." if unavailable else ""
     if ia["error"] and any(p.slug == "archive-org" for p in plugins):
         # Never silently downgrade a configured but invalid account to
         # anonymous access. Other plugins should still return their results.

@@ -135,3 +135,22 @@ def test_hub_unselected_archive_auth_error_does_not_poison_search(dispatch, monk
         "configured": True, "external": False, "error": "fixture authentication error"})
     rows, err = hub.search("Sonic", platform="genesis", only="nointro-archive")
     assert err == "" and rows.successful_queries == 1 and rows.failed_queries == 0
+
+
+def test_enabled_broken_hub_registry_is_incomplete_search(dispatch, monkeypatch, tmp_path):
+    broken = {"archive-org": {"configured_enabled": True},
+              "disabled-source": {"configured_enabled": False}}
+    monkeypatch.setattr(hub, "_inspect_registry", lambda registry: ({}, broken))
+    monkeypatch.setattr(hub, "_import", lambda: (None, None))
+    monkeypatch.setattr(hub, "searchable_plugins", lambda: [])
+    assert hub.unavailable_search_plugins() == ["archive-org"]
+    rows, err = hub.search("Fixture", platform="snes")
+    assert rows == [] and rows.failed_queries == 1 and rows.successful_queries == 0 and err
+    rows, err = hub.search("Fixture", platform="snes", only="disabled-source")
+    assert not err and rows.failed_queries == 0
+    monkeypatch.setattr(ROMarr, "_refresh_counts", lambda self: None)
+    service = ROMarr({"ROMARR_DATA": str(tmp_path / "state.json")})
+    service.clients = [types.SimpleNamespace(protocol="hub", configured=True)]
+    result = service.search("Fixture", "snes")
+    assert not result["source_search_available"] and result["source_search_incomplete"]
+    assert not dispatch

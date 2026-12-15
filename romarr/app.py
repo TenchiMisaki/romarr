@@ -1606,6 +1606,8 @@ class ROMarr:
             # has not reached concludes it is unsupported.
             server_platforms: dict[str, int] = {}
             for _cfg, backend in libraries:
+                if not publish_progress():
+                    break
                 lister = getattr(backend, "platforms", None)
                 if not callable(lister):
                     continue
@@ -1649,12 +1651,15 @@ class ROMarr:
                     from itertools import islice
 
                     scan["stage"] = "reading"
-                    publish_progress()
+                    if not publish_progress():
+                        break
                     stream = None
                     try:
                         stream = iter(streamer(limit=self.LIBRARY_MAX))
                         read = 0
                         while read < self.LIBRARY_MAX:
+                            if not publish_progress():
+                                break
                             batch = []
                             read_error = None
                             try:
@@ -1737,8 +1742,11 @@ class ROMarr:
                     # showing a spinner for the minutes a big RomM takes.
                     offset = 0
                     scan["stage"] = "reading"
-                    publish_progress()
+                    if not publish_progress():
+                        break
                     while offset < self.LIBRARY_MAX:
+                        if not publish_progress():
+                            break
                         batch = backend.games(
                             limit=min(self.LIBRARY_PAGE, self.LIBRARY_MAX - offset),
                             offset=offset, timeout=backend.BACKGROUND_TIMEOUT)
@@ -2133,10 +2141,17 @@ class ROMarr:
         # server and selector remain identical. Keep this comparison private.
         credentials = tuple(tuple(str(cfg.get(k) or "") for k in ("username", "password", "api_key"))
                             for cfg, _backend in built)
+        # A registered driver receives the full stored configuration and can
+        # use its own fields as selectors or credentials. Keep those snapshots
+        # private and invalidate on any driver-specific configuration change.
+        external_settings = tuple(
+            deepcopy(cfg) if LIBRARY_TYPES.get(str(cfg.get("type") or "").lower(), {}).get("external") else None
+            for cfg, _backend in built)
         with self._library_snapshot_lock:
             cached = getattr(self, "_library_cache", None)
             changed = (getattr(self, "_library_identity", identity) != identity or
-                       getattr(self, "_library_read_credentials", credentials) != credentials)
+                       getattr(self, "_library_read_credentials", credentials) != credentials or
+                       getattr(self, "_library_external_settings", external_settings) != external_settings)
             self.game_libraries = built
             if changed:
                 self._library_generation = getattr(self, "_library_generation", 0) + 1
@@ -2154,6 +2169,7 @@ class ROMarr:
                 self._library_cache = (None, 0.0, "") if changed else (cached[0], cached[1], "")
             self._library_identity = identity
             self._library_read_credentials = credentials
+            self._library_external_settings = external_settings
         self._prune_portal_sessions()
         if getattr(self, "_refresh_now", None) is not None:
             self._refresh_now.set()
@@ -3486,7 +3502,7 @@ class ROMarr:
                    and getattr(c, "configured", False)
                    for c in self.clients):
             return False
-        return bool(hub.searchable_plugins())
+        return bool(hub.searchable_plugins() or hub.unavailable_search_plugins())
 
     def _selective_torrent_client(self):
         """Choose a configured torrent client that can select one exact file."""
@@ -3521,7 +3537,7 @@ class ROMarr:
         through ROM Hub's bounded FetchPlan lane.
         """
         if only is None and not self._hub_enabled():
-            searchable = hub.searchable_plugins()
+            searchable = hub.searchable_plugins() + hub.unavailable_search_plugins()
             ready: list[str] = []
             if self._minerva_search_ready(searchable):
                 ready.append("minerva-archive")
@@ -12328,39 +12344,53 @@ class ROMarr:
                 dolphin_cache = {}
                 self._dolphin_audit_cache = dolphin_cache
             seen: dict[tuple[str, int], tuple[str, str]] = {}
-            sheet_tracks_by_dir: dict[Path, tuple[set[str], bool]] = {}
+            # A descriptor anywhere in the platform can own a track in another
+            # subdirectory. Establish bounded, platform-wide ownership first;
+            # a partial traversal cannot safely identify quarantine candidates.
+            from .library_doctor import MAX_TRACK_REFERENCES
+            owned_tracks: set[str] = set()
+            reference_budget = MAX_TRACK_REFERENCES
+            entries = 0
+            parsers = {".cue": _parse_cue_tracks, ".gdi": _parse_gdi_tracks, ".m3u": _parse_m3u_tracks}
+
+            def ownership_error(_error):
+                state["duplicate_detection_complete"] = False
+
+            for dirpath, dirs, names in os.walk(root, onerror=ownership_error):
+                parent = Path(dirpath)
+                for name in list(dirs):
+                    folder = parent / name
+                    if name.startswith(".romarr-import-"):
+                        dirs.remove(name)
+                    elif folder.is_symlink() or getattr(folder, "is_junction", lambda: False)():
+                        dirs.remove(name)
+                        ownership_error(OSError("Linked directory not followed"))
+                if entries + len(names) + len(dirs) > 50_000:
+                    ownership_error(OverflowError("Descriptor coverage limit reached"))
+                    break
+                entries += len(names) + len(dirs)
+                for name in names:
+                    descriptor = parent / name
+                    parser = parsers.get(descriptor.suffix.lower())
+                    if parser is None:
+                        continue
+                    try:
+                        refs = parser(descriptor, strict=True)
+                        if len(refs) > reference_budget:
+                            raise OverflowError("Descriptor coverage limit reached")
+                        reference_budget -= len(refs)
+                        for track in refs:
+                            owned_tracks.add(os.path.normcase(str((parent / track).resolve())))
+                    except (OSError, OverflowError, RuntimeError, ValueError) as exc:
+                        ownership_error(exc)
 
             def _sheet_ownership(fpath: Path) -> bool | None:
-                """True for a known track, None if ownership could not be established."""
-                parent = fpath.parent
-                cached = sheet_tracks_by_dir.get(parent)
-                if cached is None:
-                    owned, complete = set(), True
-                    parsers = {".cue": _parse_cue_tracks, ".gdi": _parse_gdi_tracks, ".m3u": _parse_m3u_tracks}
-                    try:
-                        for entry in parent.iterdir():
-                            parser = parsers.get(entry.suffix.lower())
-                            if parser is None:
-                                continue
-                            try:
-                                # The parser verifies the opened file is regular;
-                                # do not silently ignore an unreadable descriptor.
-                                for trk in parser(entry, strict=True):
-                                    owned.add(os.path.normcase(str((parent / trk).resolve())))
-                            except (OSError, OverflowError, RuntimeError, ValueError):
-                                complete = False
-                    except OSError:
-                        complete = False
-                    cached = sheet_tracks_by_dir[parent] = (owned, complete)
-                owned, complete = cached
-                if not complete:
-                    state["duplicate_detection_complete"] = False
                 try:
-                    if os.path.normcase(str(fpath.resolve())) in owned:
+                    if os.path.normcase(str(fpath.resolve())) in owned_tracks:
                         return True
                 except (OSError, RuntimeError, ValueError):
                     return None
-                return False if complete else None
+                return False if state["duplicate_detection_complete"] else None
             verified_archives = {}
             # Replace this platform's hashes rather than accumulating them,
             # so a re-audit after a cleanup does not leave netplay offering

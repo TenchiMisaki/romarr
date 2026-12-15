@@ -214,3 +214,33 @@ def test_failed_refresh_keeps_completed_catalogue_counts():
     assert service._count_cache == (100, 1)
     assert service._count_split == original_split
     assert [game.id for game in service._library_cache[0]] == ["old"]
+
+
+def test_obsolete_platform_listing_does_not_probe_another_backend():
+    first, second = Server(), Server()
+    service = make_service(first)
+    calls = []
+
+    def invalidate():
+        service._library_generation = 1
+        return []
+
+    first.platforms = invalidate
+    second.platforms = lambda: calls.append("stale platform") or []
+    service.game_libraries.append(({"name": "Second"}, second))
+    run(service, 1)
+    assert calls == [] and first.reads == second.reads == 0
+
+
+def test_obsolete_failed_count_does_not_start_page_read():
+    server = Server()
+    service = make_service(server)
+
+    def invalidate():
+        service._library_generation = 1
+        raise TimeoutError("count failed after reconfiguration")
+
+    server.count = invalidate
+    run(service, 1)
+    assert server.reads == 0
+    assert service._library_cache[0] is None

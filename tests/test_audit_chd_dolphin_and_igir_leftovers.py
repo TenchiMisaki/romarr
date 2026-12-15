@@ -198,3 +198,24 @@ def test_audit_continues_hashing_when_descriptor_ownership_is_unknown(tmp_path, 
     assert svc._audit_state["scanned"] >= 2
     assert svc._audit_state["duplicate_detection_complete"] is False
     assert svc._audit_state["duplicates"] == []
+
+
+def test_audit_excludes_tracks_owned_by_descriptor_in_another_directory(tmp_path):
+    lib = tmp_path / "library"
+    folder = lib / "dc"
+    for name in ("backup", "tracks"):
+        (folder / name).mkdir(parents=True)
+    (folder / "Game.cue").write_text('FILE "tracks/track01.bin" BINARY\n TRACK 01 MODE1/2352\n', encoding="utf-8")
+    (folder / "backup" / "copy.bin").write_bytes(b"shared track")
+    (folder / "tracks" / "track01.bin").write_bytes(b"shared track")
+    for name in ("A.bin", "B.bin"):
+        (folder / name).write_bytes(b"independent duplicate")
+    svc = ROMarr({"ROMARR_DATA": str(tmp_path / "data"), "ROMARR_LIBRARY_DIR": str(lib)}, defer_dats=True)
+    svc.library = lib
+    svc.dats = _FakeDats({})
+    svc.audit_library("dc")
+    svc._audit_thread.join(5)
+    state = svc._audit_state
+    assert state["status"] == "done" and state["duplicate_detection_complete"]
+    assert state["shared_tracks"] >= 1
+    assert [(row["file"], row["same_as"]) for row in state["duplicates"]] == [("dc/B.bin", "dc/A.bin")]

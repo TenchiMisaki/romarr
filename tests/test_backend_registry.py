@@ -158,3 +158,29 @@ def test_a_broken_drop_in_is_skipped_not_fatal(tmp_path):
 
 def test_a_missing_directory_is_not_an_error():
     assert load_backend_plugins("/nonexistent/path/for/sure") == []
+
+
+def test_registered_driver_options_invalidate_catalogue(fake_backend, tmp_path, monkeypatch):
+    from romarr.app import ROMarr
+    from romarr.libraries import Game
+    monkeypatch.setattr(ROMarr, "_refresh_counts", lambda self: None)
+    svc = ROMarr({"ROMARR_DATA": str(tmp_path / "romarr.json")})
+    row = svc.store.put_item("libraries", {"type": fake_backend, "name": "Driver",
+                                          "url": "http://example.invalid", "collection": "first",
+                                          "token": "fixture-one"})
+    svc.reload_libraries()
+    generation = svc._library_generation
+    shelf = [Game(id="a", name="Old", platform="snes")]
+    svc._publish_if_current(generation, shelf, "", partial=False)
+    svc.reload_libraries()
+    assert svc._library_generation == generation and svc._library_cache[0] == shelf
+
+    new = svc.store.put_item("libraries", dict(row, collection="second"))
+    svc.reload_libraries()
+    assert svc._library_generation == generation + 1 and svc._library_cache[0] is None
+    svc._publish_if_current(generation + 1, shelf, "", partial=False)
+    svc.store.put_item("libraries", dict(new, token="fixture-two"))
+    svc.reload_libraries()
+    assert svc._library_generation == generation + 2 and svc._library_cache[0] is None
+    svc._publish_if_current(generation + 1, shelf, "", partial=False)
+    assert svc._library_cache[0] is None
