@@ -14959,10 +14959,17 @@ RENDER.health=async()=>{
   const request=async(url,options)=>{
     const controller=new AbortController();
     // Include the response body in the deadline, not just its headers.
-    const timeout=setTimeout(()=>controller.abort(),url.includes('/health/report')?60000:120000);
+    // An explicit file audit can walk a large network share; its separate
+    // bounded deadline must not lengthen ordinary Health checks or repairs.
+    const deadline=url==='/api/v1/doctor/scan'?600000:url.includes('/health/report')?60000:120000;
+    const timeout=setTimeout(()=>controller.abort(),deadline);
     try{
       const response=await fetch(url,{...options,signal:controller.signal});
       const body=await response.json().catch(error=>{if(controller.signal.aborted)throw error;return null;});
+      // The operation may have begun before its handler failed. Preserve the
+      // server-issued attempt ID even when that outcome arrives as HTTP 409.
+      if(body?.unknown_outcome===true&&options?.method==='POST')
+        return {body:null,detail:explain(body,response.status),unknown:true};
       if(!response.ok)return {body:null,detail:explain(body,response.status),backupHint:body?.needs_backup===true?explain(body):'',busy:body?.busy===true,definitive:response.status===409&&body?.ok===false&&!body?.busy,unknown:options?.method==='POST'&&response.status>=500};
       if(!body||typeof body!=='object'||Array.isArray(body))return {body:null,detail:t('Invalid server response.'),unknown:options?.method==='POST'};
       return {body,detail:'',definitive:typeof body.ok==='boolean'};

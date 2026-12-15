@@ -56,6 +56,12 @@ def refusal(message: str, **extra) -> dict:
     return {"ok": False, "message": message, **extra}
 
 
+def unknown_outcome(exc: Exception) -> dict:
+    """Report a possibly changed operation using only its exception class."""
+    return refusal(f"The Health repair outcome is unknown ({type(exc).__name__}). Check again.",
+                   unknown_outcome=True)
+
+
 # --- backups ----------------------------------------------------------------
 
 def backup_dir(service) -> Path:
@@ -492,10 +498,10 @@ class HealthFixRequests:
             self._attempts[request_id] = (identity, None, 0)
         try:
             result = operation(service, fix_id, confirm=confirm)
-        except Exception:
+        except Exception as exc:
             # An escaped exception may follow a state change. Cache the
-            # refusal rather than running the operation a second time.
-            result = refusal("The Health repair outcome is unknown. Check again.")
+            # unknown outcome rather than running the operation a second time.
+            result = unknown_outcome(exc)
         with self._lock:
             if result.get("busy") is True:
                 # The operation guard refused this attempt before execution.
@@ -534,6 +540,6 @@ def apply_fix(service, fix_id: str, *, confirm: bool = False) -> dict:
         return handler(service, arg)
     except Exception as exc:  # noqa: BLE001 - a fix must answer, not crash the page
         log.warning("health fix %s failed: %s", kind, exc.__class__.__name__)
-        return refusal(f"The fix failed ({exc.__class__.__name__}).")
+        return unknown_outcome(exc)
     finally:
         guard.release()

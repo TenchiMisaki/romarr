@@ -16,7 +16,7 @@ const finding = (over={})=>({id:'x',severity:'error',title:'T',explanation:'E',f
 const action = (id,destructive=false)=>({id,label:id,destructive,confirm:'Sure?'});
 const deferred=()=>{let resolve;const promise=new Promise(r=>resolve=r);return {promise,resolve};};
 function fixture({reports=[base],doctor,revision,repair,attempt,confirm=true,translate={},shortDeadline=false,clock=false}={}) {
-  const nodes=new Map(),buttons=new Map(),calls=[];
+  const nodes=new Map(),buttons=new Map(),calls=[],deadlines=[];
   const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
   function node(id) {
     const n={id,disabled:false,_html:'',_text:'',onclick:null};
@@ -77,12 +77,12 @@ function fixture({reports=[base],doctor,revision,repair,attempt,confirm=true,tra
   class TestDate extends Date { static now(){return Date.now()+clockOffset;} }
   const ctx={crypto:require('node:crypto').webcrypto,ROMTHEME:{uiMode:()=>mode,setUiMode:value=>{mode=value;}},RENDER:{},activePage:'health',pageVersion:1,$:sel=>nodes.get(sel)||null,
     document:{querySelectorAll:()=>[...buttons.values()]},window:{confirm:()=>confirm},
-    j,fetch,esc,setTimeout:(fn,ms)=>setTimeout(fn,shortDeadline&&ms>=30000?5:ms),clearTimeout,AbortController,fmtDateTime:s=>s,t:k=>translate[k]||k,fmt:n=>Number(n||0).toLocaleString('en-US'),fmtBytes:n=>n+' B'};
+    j,fetch,esc,setTimeout:(fn,ms)=>{deadlines.push(ms);return setTimeout(fn,shortDeadline&&ms>=30000?5:ms);},clearTimeout,AbortController,fmtDateTime:s=>s,t:k=>translate[k]||k,fmt:n=>Number(n||0).toLocaleString('en-US'),fmtBytes:n=>n+' B'};
   if(clock){ctx.Date=TestDate;ctx.window.setInterval=fn=>{interval=fn;return 1;};ctx.window.clearInterval=()=>{interval=null;};}
   vm.createContext(ctx);
   // The test runs the checked-in renderer against a mock DOM. No caller can select the source file.
   vm.runInContext(renderer, ctx); // NOSONAR S1523: intentional execution of trusted test source.
-  return {ctx,calls,buttons,nodes,page,render:()=>ctx.RENDER.health(),
+  return {ctx,calls,deadlines,buttons,nodes,page,render:()=>ctx.RENDER.health(),
     get:id=>nodes.get('#'+id),click:id=>nodes.get('#'+id).onclick(),tick:ms=>{clockOffset+=ms;interval?.();}};
 }
 async function main(){
@@ -138,6 +138,36 @@ async function main(){
     assert(!f.buttons.has('findings:release-update-lock'));
     assert(f.get('health-action-result').innerHTML.includes('Unknown'));
     assert(!f.get('health-action-result').innerHTML.includes('Check again before retrying.'));
+  });
+  await test('server unknown repair outcome preserves the request ID',async()=>{
+    const issue={...base,findings:[finding({fixes:[action('retry-task:FailedDownloads')]})]};
+    const f=fixture({reports:[issue,issue],repair:{ok:false,unknown_outcome:true,message:'The action outcome is unknown.'}});
+    await f.render();
+    await f.buttons.get('findings:retry-task:FailedDownloads').onclick();
+    assert(f.get('health-action-result').innerHTML.includes('Unknown'));
+    assert(f.buttons.get('findings:retry-task:FailedDownloads').disabled);
+    await f.buttons.get('findings:retry-task:FailedDownloads').onclick();
+    assert.equal(f.calls.filter(c=>c.url.endsWith('/health/fix')).length,1);
+    await f.click('health-recheck');
+    await f.buttons.get('findings:retry-task:FailedDownloads').onclick();
+    const repairs=f.calls.filter(c=>c.url.endsWith('/health/fix'));
+    assert.equal(repairs.length,2);assert.equal(repairs[0].body.request_id,repairs[1].body.request_id);
+    assert.equal(f.calls.filter(c=>c.url.endsWith('/health/attempt')).length,1);
+    assert(f.buttons.get('findings:retry-task:FailedDownloads').disabled);
+  });
+  await test('Doctor has a separate longer deadline',async()=>{
+    const held=deferred(),f=fixture({doctor:held.promise});
+    await f.render();
+    assert(f.deadlines.includes(60000));
+    const pending=f.click('run-library-doctor');
+    assert.equal(f.deadlines.at(-1),600000);
+    assert(f.get('run-library-doctor').disabled);
+    await f.click('run-library-doctor');
+    assert.equal(f.calls.filter(c=>c.url.endsWith('/doctor/scan')).length,1);
+    held.resolve({ok:true,total_files:1,health_score:100,summary:{}});
+    await pending;
+    assert(!f.get('run-library-doctor').disabled);
+    assert(f.get('doctor-out').innerHTML.includes('Health Score'));
   });
   await test('malformed repair and navigation retain repair guard',async()=>{
     const issue={...base,findings:[finding({fixes:[action('release-update-lock',true)]})]};
@@ -563,7 +593,7 @@ async function main(){
       if(!complete)assert(!f.get('doctor-out').innerHTML.includes('Possible duplicate savings'));
     }
   });
-  assert.equal(passed,process.argv[2]?1:34,'unknown or missing test case');
+  assert.equal(passed,process.argv[2]?1:36,'unknown or missing test case');
   console.log(passed+' passed');
 }
 main().catch(e=>{console.error(e);process.exitCode=1;});

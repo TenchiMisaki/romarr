@@ -718,6 +718,7 @@ def test_a_fix_that_raises_is_an_answer_not_a_crash(service, monkeypatch):
                         lambda s, a: (_ for _ in ()).throw(ValueError("nope")))
     result = health.apply_fix(service, "retry-task:x")
     assert result["ok"] is False and "ValueError" in result["message"]
+    assert result["unknown_outcome"] is True
 
 
 def test_backup_with_no_settings_file_is_refused(service):
@@ -1527,6 +1528,35 @@ def test_health_attempts_use_the_server_clock_and_never_retry_after_restart(serv
     mono[0] += 301
     assert not requests.run(service, "retry-task:FailedDownloads", request_id=unused, operation=operation)["ok"]
     assert len(calls) == 1
+
+
+@pytest.mark.parametrize("escaped", [False, True])
+def test_health_http_unknown_after_dispatch_replays_once(served, monkeypatch, escaped):
+    """Exceptions after possible state changes are not ordinary refusals."""
+    service, url = served
+    calls = []
+    def fail_after_mutation(*args, **kwargs):
+        calls.append("changed")
+        raise OSError("fixture storage failure")
+    if escaped:
+        monkeypatch.setattr(health, "apply_fix", fail_after_mutation)
+    else:
+        monkeypatch.setitem(health_fixes.HANDLERS, "retry-task", fail_after_mutation)
+    request_id = json.loads(_call(url + "/api/v1/health/attempt", key=KEY)[1])["request_id"]
+    body = {"id": "retry-task:FailedDownloads", "confirm": False, "request_id": request_id}
+    observed = []
+    for _ in range(2):
+        status, response, _ = _call(url + "/api/v1/health/fix", method="POST", body=body, key=KEY)
+        assert status == 409
+        result = json.loads(response)
+        assert result["ok"] is False and result["unknown_outcome"] is True
+        assert "fixture storage failure" not in result["message"]
+        observed.append(result)
+    assert observed[0] == observed[1] and calls == ["changed"]
+    if not escaped:
+        status, response, _ = _call(url + "/api/v1/health/fix", method="POST",
+                                    body={"id": "not-a-fix"}, key=KEY)
+        assert status == 409 and "unknown_outcome" not in json.loads(response)
 
 
 def test_health_http_audit_sink_failure_does_not_change_response(served, monkeypatch):

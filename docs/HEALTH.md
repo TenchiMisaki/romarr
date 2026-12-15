@@ -39,7 +39,7 @@ Each finding has a severity (`error`, `warning`, `info`), a title, an explanatio
 * `GET /api/v1/doctor/scan`: read-only audit of the distinct configured library roots (or the default root if no library is configured), with a shared file budget, including broken CUE sets, empty files, possible duplicate groups and estimated CHD/RVZ compression savings. Unreadable files, directory errors, skipped linked directories and the file cap make a score partial. The result lists roots, checked and skipped file counts, coverage errors and bounded examples. Duplicate counts and estimated savings are independent of display caps. Duplicate estimates are unavailable until descriptor coverage across all configured roots is complete. Copies in separate configured libraries are not grouped together, but descriptors can own tracks in another root. Estimates are not instructions to delete files.
 * `GET /api/v1/upgrades/revisions`: classify owned games in the cached catalogue by release tags and report non-retail candidates (up to 500 returned, 25 displayed). It reports cache freshness, completeness and unclassified items without filenames. It does not search indexers or verify whether a replacement exists; the separate compare endpoint compares supplied filenames. A failed scan or a scan with no games is not proof that all owned releases are retail.
 
-Health report refreshes leave the independent scan results available. Creating a settings backup updates the displayed backup age without running another full health report.
+Health report refreshes leave the independent scan results available. Library Doctor allows up to ten minutes for an explicit scan in the browser; shorter Health report and repair deadlines stay separate. Creating a settings backup updates the displayed backup age without running another full health report.
 
 ## One-click fixes
 
@@ -49,6 +49,8 @@ Connection retests and proven stale-lock cleanup run on one click. Task retries 
 * `retry-task:<name>`: run an intended scheduled task or supported diagnostic command. `UpdateCheck` only checks, `Decompress` is a dry run, and Health refuses direct application or plugin installation commands. Use the Tasks or Update page to deliberately install updates.
 * `create-backup`: write a uniquely named, privately staged and atomically published settings snapshot into `backups/` beside it (owner-only, newest 10 kept). Encrypted snapshots require the original separate key.
 * `clear-update-lock`: remove the self-update lock, but only when it is **provably stale**: an empty directory older than ten minutes, which means no worker was ever started.
+
+If a repair might have changed state before failing, the server reports an unknown outcome rather than a definitive refusal. Check again before retrying; the browser retains the original request ID so a replay cannot run the same repair twice.
 
 Destructive repairs need an explicit `confirm: true` **and** a settings backup less than a day old, otherwise they answer with `needs_confirmation` or `needs_backup` and change nothing:
 

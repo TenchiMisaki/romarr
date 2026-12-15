@@ -1661,10 +1661,11 @@ def remove_released_staging(folder: Path, *, expected=None) -> bool:
             return False
         _cleanup_staging_ids.add(identity)
     try:
-        return _remove_released_staging(folder, expected=identity)
+        removed = _remove_released_staging(folder, expected=identity)
     finally:
         with _active_staging_lock:
             _cleanup_staging_ids.discard(identity)
+    return removed
 
 
 def _remove_released_staging(folder: Path, *, expected) -> bool:
