@@ -29,8 +29,7 @@ def test_health_renderer_behaviour(case):
     """Run one controlled report, repair, scan or navigation regression."""
     tests = Path(__file__).resolve().parent
     result = subprocess.run(
-        ["node", str(tests / "fixtures" / "health_ui_harness.cjs"),
-         str(tests.parent / "romarr" / "ui.py"), case],
+        ["node", str(tests / "fixtures" / "health_ui_harness.cjs"), case],
         encoding="utf-8", capture_output=True, text=True, timeout=30,
     )
     assert result.returncode == 0, result.stdout + result.stderr

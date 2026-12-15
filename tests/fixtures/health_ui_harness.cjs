@@ -2,7 +2,8 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
-const source = fs.readFileSync(process.argv[2], 'utf8');
+const path = require('node:path');
+const source = fs.readFileSync(path.resolve(__dirname, '../../romarr/ui.py'), 'utf8');
 const start = source.indexOf('RENDER.health=async()=>{');
 const end = source.indexOf('RENDER.tasks=async()=>{', start);
 assert(start >= 0 && end > start);
@@ -69,13 +70,15 @@ function fixture({reports=[base],doctor,revision,repair,confirm=true,translate={
   const ctx={ROMTHEME:{uiMode:()=>mode,setUiMode:value=>{mode=value;}},RENDER:{},activePage:'health',pageVersion:1,$:sel=>nodes.get(sel)||null,
     document:{querySelectorAll:()=>[...buttons.values()]},window:{confirm:()=>confirm},
     j,fetch,esc,setTimeout:(fn,ms)=>setTimeout(fn,shortDeadline&&ms>=30000?5:ms),clearTimeout,AbortController,fmtDateTime:s=>s,t:k=>translate[k]||k,fmt:n=>Number(n||0).toLocaleString('en-US'),fmtBytes:n=>n+' B'};
-  vm.createContext(ctx);vm.runInContext(renderer,ctx);
+  vm.createContext(ctx);
+  // The test runs the checked-in renderer against a mock DOM. No caller can select the source file.
+  vm.runInContext(renderer, ctx); // NOSONAR S1523: intentional execution of trusted test source.
   return {ctx,calls,buttons,nodes,page,render:()=>ctx.RENDER.health(),
     get:id=>nodes.get('#'+id),click:id=>nodes.get('#'+id).onclick()};
 }
 async function main(){
   let passed=0;
-  async function test(name,fn){if(process.argv[3]&&process.argv[3]!==name)return;await fn();console.log('PASS '+name);passed++;}
+  async function test(name,fn){if(process.argv[2]&&process.argv[2]!==name)return;await fn();console.log('PASS '+name);passed++;}
   await test('shared Advanced control',async()=>{
     const f=fixture();await f.render();
     assert.match(f.page.innerHTML,/class="update-head"/);
@@ -323,7 +326,7 @@ async function main(){
     await f.render();const markup=f.get('health-findings').innerHTML;
     for(const value of ['Indexer &lt;X&gt;','Authentication Failed','Credentials refused','Check your key','Unfamiliar issue','Preserve explanation','Preserve action'])assert(markup.includes(value),value);
   });
-  assert.equal(passed,process.argv[3]?1:17,'unknown or missing test case');
+  assert.equal(passed,process.argv[2]?1:20,'unknown or missing test case');
   console.log(passed+' passed');
 }
 main().catch(e=>{console.error(e);process.exitCode=1;});
