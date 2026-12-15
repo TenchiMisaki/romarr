@@ -15302,8 +15302,11 @@ RENDER.health=async()=>{
       // An unavailable backup probe is not a newer observation. Retain the
       // previous cutoff so replay cannot restore already-deleted evidence.
       if(observedCutoff!==null)backupServerTimestamp=observedCutoff;
+      // Legacy reports without a timestamp use the in-flight generation.
+      // Do not confuse a just-applied receipt with a report observation.
+      const cutoff=validObservation?observedCutoff:backupServerTimestamp;
       const newerBackup=repairState.lastBackup!==null&&Number.isFinite(repairState.lastBackupServer)&&
-        (backupServerTimestamp!==null?repairState.lastBackupServer>backupServerTimestamp:
+        (cutoff!==null?repairState.lastBackupServer>cutoff:
           repairState.lastBackupGeneration>backupGeneration);
       if(newerBackup)backupServerTimestamp=repairState.lastBackupServer;
       backupTimestamp=newerBackup?repairState.lastBackup:reportHasBackup?receivedAt-b.age_seconds*1000-probeDelay:null;
