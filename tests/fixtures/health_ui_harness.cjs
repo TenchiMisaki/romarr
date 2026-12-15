@@ -662,6 +662,23 @@ async function main(){
     assert.notEqual(repairs[1].body.request_id,first);
     assert.equal(f.calls.filter(c=>c.url.endsWith('/health/attempt')).length,2);
   });
+  await test('overlapping report keeps the in-flight repair request ID',async()=>{
+    const storage=new Map(),held=deferred();
+    const issue={...base,findings:[finding({fixes:[action('retry-task:FailedDownloads')]})]};
+    const f=fixture({storage,reports:[issue,base],repair:held.promise});
+    await f.render();
+    const pending=f.buttons.get('findings:retry-task:FailedDownloads').onclick();
+    await new Promise(setImmediate);
+    const original=f.calls.find(c=>c.body?.id==='retry-task:FailedDownloads').body.request_id;
+    try{
+      f.ctx.pageVersion=2;await f.render();
+      const saved=JSON.parse(storage.get('romarr-health-attempts-v1'));
+      assert(saved.attempts.some(([fixId,requestId])=>
+        fixId==='retry-task:FailedDownloads'&&requestId===original));
+    }finally{
+      held.resolve({ok:true,message:'Done'});await pending;
+    }
+  });
   await test('advanced backup timeout clears only after a successful recheck',async()=>{
     const held=deferred(),f=fixture({reports:[base,new Error('offline'),base],repair:held.promise,shortDeadline:true});
     await f.render();await f.buttons.get('header:create-backup').onclick();

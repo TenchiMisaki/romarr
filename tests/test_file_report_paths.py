@@ -368,7 +368,7 @@ def test_windows_pinned_read_handle_allows_confined_rename(tmp_path):
             create_windows_parents=True)
         with pinned.open(source) as opened:
             assert opened.read() == b"reviewed fixture"
-            pinned.move(source, destination)
+            pinned.move(source, destination, opened=opened)
 
     assert not (root / "snes/game.rom").exists()
     assert (root / ".romarr-file-quarantine/snes/game.rom").read_bytes() == b"reviewed fixture"

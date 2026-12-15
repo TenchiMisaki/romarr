@@ -461,7 +461,10 @@ class _PinnedLibrary:
                 import ctypes
                 import msvcrt
                 from ctypes import wintypes
-                handle = _windows_handle(path / name, False, parent=descriptor)
+                # DELETE access lets the reviewed handle itself be renamed.
+                # Reopening by name after validation could otherwise move a
+                # replacement file placed at that path.
+                handle = _windows_handle(path / name, False, parent=descriptor, deleting=True)
                 try:
                     final = ctypes.WinDLL("kernel32", use_last_error=True).GetFinalPathNameByHandleW
                     final.argtypes = [wintypes.HANDLE, wintypes.LPWSTR, wintypes.DWORD, wintypes.DWORD]
@@ -514,11 +517,17 @@ class _PinnedLibrary:
         parent, _, name = self.parent(destination, create_windows_parents=create_parents)
         _windows_publish_new(parent, name, data, self.validate)
 
-    def move(self, source, destination):
+    def move(self, source, destination, *, opened=None):
         """Publish a non-replacing rename relative to the same pinned library root."""
         self.validate()
         if self.windows:
-            _move_no_replace(source[2], destination[2], source_dir_fd=source[0], destination_dir_fd=destination[0])
+            if opened is None:
+                _move_no_replace(source[2], destination[2],
+                                 source_dir_fd=source[0], destination_dir_fd=destination[0])
+            else:
+                import msvcrt
+                _windows_rename_handle(msvcrt.get_osfhandle(opened.fileno()),
+                                       destination[0], destination[2])
         else:
             _move_no_replace(source[2], destination[2], source_dir_fd=source[0], destination_dir_fd=destination[0])
             os.fsync(source[0]); os.fsync(destination[0])
@@ -800,16 +809,20 @@ class FileReports:
                 observation = pins.entry_stat(source)
                 if not stat.S_ISREG(observation.st_mode) or _object_id(observation) != list(before[:2]):
                     raise ValueError("File changed before quarantine or restore")
-            # Reopen the final source by its pinned parent for the native rename.
-            report["quarantine_state"] = "restoring" if restoring else "moving"
-            self._save(report)
-            pins.validate()
-            current = pins.entry_stat(source)
-            if not stat.S_ISREG(current.st_mode) or _stat_identity(current) != before:
-                raise ValueError("File changed before quarantine or restore")
-            pins.move(source, destination)
+                report["quarantine_state"] = "restoring" if restoring else "moving"
+                self._save(report)
+                pins.validate()
+                current = pins.entry_stat(source)
+                if not stat.S_ISREG(current.st_mode) or _stat_identity(current) != before:
+                    raise ValueError("File changed before quarantine or restore")
+                # Windows renames the exact handle whose bytes and identity
+                # were reviewed. POSIX keeps the parent-relative no-replace
+                # rename while the same read handle remains open.
+                pins.move(source, destination, opened=opened)
             try:
                 pins.validate()
+                if pins.exists(source):
+                    raise ValueError("The source name was replaced during the move")
                 with pins.open(destination) as moved:
                     moved_digest, moved_identity = _digest(moved)
                     if moved_identity[:4] != before[:4] or moved_digest != report["sha256"]:

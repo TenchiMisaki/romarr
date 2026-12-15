@@ -248,6 +248,17 @@ def test_url_only_credentials_are_removed_from_bare_log_values(service):
         assert token not in text and password not in text
 
 
+def test_secret_classified_dsn_also_redacts_bare_url_credentials(service):
+    username = "fixture-dsn-user-284"
+    password = "fixture-dsn-password-731"
+    service.store.settings["dsn"] = (
+        f"postgresql://{username}:{password}@database.invalid/catalog")
+    service.logring.add("WARNING", "romarr.test",
+                        f"Connection rejected {username} with {password}")
+    for entry in _members(sb.build_bundle(service)).values():
+        assert username not in entry and password not in entry
+
+
 def test_encoded_url_secrets_and_overlapping_credential_labels_are_removed(service):
     raw, decoded, labelled = "fixture%2Fencoded%2Btoken", "fixture/encoded+token", "temporary-credential-123"
     service.store.settings["indexers"] = [

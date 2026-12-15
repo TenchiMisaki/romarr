@@ -15469,6 +15469,11 @@ RENDER.health=async()=>{
         let retired=false;
         for(const fixId of [...repairState.attempts.keys()]){
           if(fixId==='create-backup'||offered.has(fixId))continue;
+          const lane=fixId==='create-backup'?backup:ordinary;
+          const observedGeneration=lane===backup?backupGeneration:ordinaryGeneration;
+          // A report that overlaps this attempt cannot retire its replay ID.
+          // Wait for a later fresh report after the lane has fully settled.
+          if(lane.pending||lane.generation!==observedGeneration||lane.needsReport||lane.serverPending)continue;
           repairState.attempts.delete(fixId);
           repairState.dispatchedAttempts.delete(fixId);
           repairState.terminalAttempts.delete(fixId);

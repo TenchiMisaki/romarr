@@ -12655,19 +12655,28 @@ class ROMarr:
                         indexed_dumps[row["file"]] = {
                             "sha1": entry.sha1, "name": entry.name,
                             "platform": entry.platform, "physical_sha1": row["sha1"]}
-            def check_ownership(source: Path, keeper: Path) -> None:
+            owned: set[str] = set()
+            ownership_complete = False
+
+            def refresh_ownership() -> None:
+                nonlocal owned, ownership_complete
                 from .library_doctor import audit_disc_ownership
-                owned, complete = audit_disc_ownership(root)
-                if not complete or any(os.path.normcase(str(path.resolve())) in owned
-                                       for path in (source, keeper)):
+                owned, ownership_complete = audit_disc_ownership(root)
+
+            def check_ownership(source: Path, keeper: Path) -> None:
+                if not ownership_complete or any(os.path.normcase(str(path.resolve())) in owned
+                                                 for path in (source, keeper)):
                     raise ValueError("Disc track ownership changed or is incomplete; run a new audit")
 
             try:
+                if kind == "duplicate":
+                    refresh_ownership()
                 self._quarantine_revision = getattr(self, "_quarantine_revision", 0) + 1
                 result = quarantine(library_root, root, candidates, allowed,
                                     require_keeper=kind == "duplicate",
                                     indexed_dumps=indexed_dumps,
-                                    check_ownership=check_ownership if kind == "duplicate" else None)
+                                    check_ownership=check_ownership if kind == "duplicate" else None,
+                                    refresh_ownership=refresh_ownership if kind == "duplicate" else None)
             except PartialQuarantineError as err:
                 result = {"error": str(err), "entries": err.entries}
             except (OSError, ValueError) as err:

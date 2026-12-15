@@ -931,6 +931,36 @@ def test_bad_dump_quarantine_checks_audit_category_and_raw_hash(tmp_path):
     assert not restored_entry.verified
 
 
+def test_duplicate_quarantine_reuses_two_platform_ownership_snapshots(
+        tmp_path, monkeypatch):
+    """A batch gets one initial and one completed-selection ownership walk."""
+    from romarr import library_doctor
+    from romarr.dat import DatIndex
+
+    svc = _svc(tmp_path)
+    svc.dats = DatIndex()
+    shelf = tmp_path / "lib" / "snes"
+    shelf.mkdir(parents=True)
+    for filename in ("Game.smc", "Copy One.smc", "Copy Two.smc"):
+        (shelf / filename).write_bytes(b"identical bytes")
+
+    assert "error" not in svc.audit_library("snes")
+    state = _wait_done(svc)
+    first, second = state["duplicates"]
+    actual = library_doctor.audit_disc_ownership
+    calls = []
+
+    def counted(root):
+        calls.append(root)
+        return actual(root)
+
+    monkeypatch.setattr(library_doctor, "audit_disc_ownership", counted)
+    result = svc.quarantine_duplicates(
+        "snes", [{"file": row["file"]} for row in (first, second)])
+    assert "error" not in result
+    assert calls == [shelf, shelf]
+
+
 @pytest.mark.parametrize("journal_fails", [False, True])
 def test_interrupted_quarantine_reconciles_only_the_files_already_moved(
         tmp_path, monkeypatch, journal_fails):
