@@ -221,9 +221,13 @@ jobs:
           test -c /dev/loop-control
           test -c /dev/mapper/control
           sudo dmsetup version
+          # AOSP libdm opens /dev/device-mapper, not Linux's /dev/mapper/control.
+          # Provide the same character device at the Android path from startup
+          # rather than relying on Android ueventd to create it in time.
           start_redroid() {
             docker run --detach --name romarr-android-arm64 --privileged \
               --device /dev/loop-control --device /dev/mapper/control \
+              --device /dev/mapper/control:/dev/device-mapper \
               --publish 127.0.0.1:5555:5555 \
               redroid/redroid@sha256:b21c57533662275928832602f7c09b83cb198aa9b271135ae49d978857d6795f \
               androidboot.use_memfd=true
