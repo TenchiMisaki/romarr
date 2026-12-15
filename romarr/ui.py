@@ -15101,14 +15101,14 @@ RENDER.health=async()=>{
   const recheck=$('#health-recheck'),actionResult=$('#health-action-result'),inlineBackupResult=$('#health-inline-backup-result');
   // A route change must not make an outstanding repair available a second time.
   const newLane=()=>({pending:null,needsReport:false,serverPending:false,generation:0,feedbackTarget:null,lastResult:null});
-  const repairState=RENDER._healthRepairState||(RENDER._healthRepairState={ordinary:newLane(),backup:newLane(),lastBackup:null,lastBackupServer:null,lastBackupGeneration:0,attempts:new Map(),terminalAttempts:new Set()});
+  const repairState=RENDER._healthRepairState||(RENDER._healthRepairState={ordinary:newLane(),backup:newLane(),lastBackup:null,lastBackupServer:null,lastBackupGeneration:0,backupObservation:null,attempts:new Map(),terminalAttempts:new Set()});
   const {ordinary,backup}=repairState;
   const laneFor=btn=>btn.dataset.fix==='create-backup'?backup:ordinary;
   const fixBusy=()=>Boolean(ordinary.pending||backup.pending);
   let reportBusy=false,supportBusy=false,refreshQueued=false;
   const blocked=lane=>reportBusy||Boolean(lane.pending)||lane.needsReport||lane.serverPending||(lane===ordinary&&refreshQueued);
   const laneFeedback=lane=>lane===ordinary?actionResult:lane.feedbackTarget==='health-backup-result'?$('#health-backup-result'):inlineBackupResult;
-  let backupTimestamp=null,backupServerTimestamp=null,backupAgeTimer=null;
+  let backupTimestamp=null,backupServerTimestamp=repairState.backupObservation,backupAgeTimer=null;
   const updateBackupAge=()=>{
     if(!current()){
       if(backupAgeTimer!==null)window.clearInterval(backupAgeTimer);
@@ -15179,7 +15179,7 @@ RENDER.health=async()=>{
       out.innerHTML+='<p class="help health-feedback-hint">'+esc(message)+'</p>';
     }else if(ok)paint(out,'current',message);
     else paint(out,'failed',fixId==='create-backup'?'Backup Failed':'Action Failed',detail||explain(res));
-    if(!ok&&res?.busy===true)
+    if(!ok&&(result.busy===true||res?.busy===true))
       out.innerHTML+='<p class="help health-feedback-hint">'+esc(t('Wait for the action to finish, then use Check Again.'))+'</p>';
     if(!ok&&(backupHint||res?.needs_backup===true))
       out.innerHTML+='<p class="help health-feedback-hint">'+esc(backupHint||explain(res))+'</p>';
@@ -15236,7 +15236,7 @@ RENDER.health=async()=>{
       if(definitive&&!lane.needsReport&&!lane.serverPending){
         repairState.attempts.delete(fixId);repairState.terminalAttempts.delete(fixId);
       }
-      lane.lastResult={res,detail:unconfirmed?(detail||t('Invalid server response. Check again before retrying.')):detail,unconfirmed,needsReport:unconfirmed,backupHint,fixId};
+      lane.lastResult={res,detail:unconfirmed?(detail||t('Invalid server response. Check again before retrying.')):detail,unconfirmed,needsReport:unconfirmed,backupHint,busy,fixId};
       if(ok&&lane===backup){
         const ageSeconds=res.backup_age_seconds;
         repairState.lastBackup=Number.isFinite(ageSeconds)&&ageSeconds>=0?Date.now()-ageSeconds*1000:null;
@@ -15301,7 +15301,10 @@ RENDER.health=async()=>{
           observed/1000-(reportHasBackup?b.age_seconds:0):null):null;
       // An unavailable backup probe is not a newer observation. Retain the
       // previous cutoff so replay cannot restore already-deleted evidence.
-      if(observedCutoff!==null)backupServerTimestamp=observedCutoff;
+      if(observedCutoff!==null){
+        repairState.backupObservation=observedCutoff;
+        backupServerTimestamp=observedCutoff;
+      }
       // Legacy reports without a timestamp use the in-flight generation.
       // Do not confuse a just-applied receipt with a report observation.
       const cutoff=validObservation?observedCutoff:backupServerTimestamp;
@@ -15334,6 +15337,12 @@ RENDER.health=async()=>{
       summary.innerHTML=statusMarkup(state,heading,'',false)+reportMeta(fmt(r.checks_run)+' '+t('checks completed in')+' '+r.took_seconds+' s',backupAgeText,r.generated_at);
       findings.innerHTML=r.findings.length?groupedFindings(r.findings):'';
       findings.hidden=!r.findings.length;
+      if(ordinary.lastResult&&!ordinary.lastResult.unconfirmed&&ordinary.lastResult.res?.ok!==true&&!ordinary.pending){
+        const prior=fixButtons().find(btn=>btn.dataset.fix===ordinary.lastResult.fixId);
+        const priorOut=prior?.parentElement?.querySelector('.fix-result')||
+          prior?.parentElement?.parentElement?.querySelector('.fix-result')||actionResult;
+        showRepairResult(priorOut,ordinary.lastResult);
+      }
     }
     bindFixes();reportBusy=false;
     if(refreshQueued){

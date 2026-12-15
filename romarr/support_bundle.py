@@ -186,7 +186,9 @@ def _root_spans(text: str, real: str):
         right = rf"(?=[\\/]|$|{delimiter}|\.(?=$|{delimiter}))"
         # Windows logs may mix slash styles within a single absolute path.
         if flags:
-            escaped = r"[\\/]".join(re.escape(part) for part in re.split(r"[\\/]", folder))
+            unc = bool(re.match(r"^[\\/]{2}", folder))
+            parts = re.split(r"[\\/]+", folder.lstrip("/\\") if unc else folder)
+            escaped = (r"[\\/]{2,}" if unc else "") + r"[\\/]+".join(re.escape(part) for part in parts)
         else:
             escaped = re.escape(folder)
         left = r"(?:(?<![\w.\\/-])|(?<=file://)|(?<=file:///))"

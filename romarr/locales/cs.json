@@ -576,5 +576,5 @@
   "Scan Library Doctor": "Spustit Library Doctor",
   "Support Bundle": "Balíček podpory",
   "Revision Scan Failed": "Kontrola revizí selhala.",
-  "Health Check Failed": "Zprávu o stavu nelze načíst."
+  "Health Check Failed": "Kontrola stavu se nezdařila"
 }

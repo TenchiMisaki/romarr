@@ -278,3 +278,17 @@ def test_prowlarr_partial_query_coverage(monkeypatch):
     monkeypatch.setattr(client, "_private_ids", lambda: {})
     result = client.search("Fixture")
     assert result == [] and result.successful_queries == 1 and result.failed_queries == 1
+
+
+@pytest.mark.parametrize("games, other", [({"error": "invalid"}, [{"title": "valid Other"}]),
+                                           ([{"title": "valid Games"}], [None])])
+def test_prowlarr_malformed_category_preserves_other_results(games, other, monkeypatch):
+    class Session:
+        def get(self, url, **kwargs):
+            return _FakeResponse(other if "categories=8000" in url else games)
+    client = Prowlarr(ProwlarrConfig(base_url="http://fixture.invalid", api_key="fixture"), Session())
+    monkeypatch.setattr(client, "_private_ids", lambda: {})
+    result = client.search("Fixture")
+    assert len(result) == 1
+    assert result[0].title.startswith("valid ")
+    assert (result.successful_queries, result.failed_queries) == (1, 1)

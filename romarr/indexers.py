@@ -350,6 +350,10 @@ class ProwlarrConfig:
     indexer_ids: tuple[int, ...] = ()
 
 
+class _InvalidSearchResponse(ValueError):
+    pass
+
+
 class Prowlarr:
     """Minimal Prowlarr client: search, and grab server-side."""
 
@@ -413,14 +417,18 @@ class Prowlarr:
         # limits requests per indexer: the Other query then hit the 60s
         # timeout and its results were lost, for little time saved (82s
         # against 93s on a 54-indexer install). In sequence each takes ~30s.
-        rows = self._search_rows(term, SEARCH_CATEGORIES, limit)
         failed = 0
+        try:
+            rows = self._search_rows(term, SEARCH_CATEGORIES, limit)
+        except _InvalidSearchResponse:
+            rows = []
+            failed += 1
         try:
             other = self._search_rows(term, OTHER_SEARCH_CATEGORIES, limit)
         except Exception as err:  # noqa: BLE001 - best effort; never costs the game results
             log.warning("prowlarr Other-category search failed: %s", err.__class__.__name__)
             other = []
-            failed = 1
+            failed += 1
         seen = {str(r.get("guid") or r.get("downloadUrl") or r.get("title")) for r in rows}
         rows += [r for r in other
                  if str(r.get("guid") or r.get("downloadUrl") or r.get("title")) not in seen]
@@ -438,8 +446,8 @@ class Prowlarr:
         )
         response.raise_for_status()
         body = response.json()
-        if not isinstance(body, list):
-            raise ValueError("Invalid Prowlarr search response")
+        if not isinstance(body, list) or any(not isinstance(row, dict) for row in body):
+            raise _InvalidSearchResponse("Invalid Prowlarr search response")
         return body
 
     def is_prowlarr_download_url(self, url: str) -> bool:

@@ -576,5 +576,5 @@
   "Scan Library Doctor": "Запустить Library Doctor",
   "Support Bundle": "Пакет поддержки",
   "Revision Scan Failed": "Не удалось выполнить поиск ревизий.",
-  "Health Check Failed": "Не удалось прочитать отчёт о состоянии."
+  "Health Check Failed": "Проверка состояния не удалась"
 }

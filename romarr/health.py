@@ -710,6 +710,12 @@ def _watched_paths(service, *, rejected=None) -> dict[str, Path]:
                 client = SimpleNamespace(romarr_path_mapping={"remote": row.get("remote_path"),
                                                               "local": row.get("local_path")})
             try:
+                remote = str(row.get("remote_path") or "").strip()
+                local = str(row.get("local_path") or "").strip()
+                if bool(remote) != bool(local):
+                    if rejected is not None:
+                        rejected.append(n)
+                    continue
                 mappings = service._path_mappings_for(client, raw)
                 valid = [entry for entry in mappings if _valid_path_mapping(entry)]
                 global_maps = service.store.settings.get("remote_path_mappings")
@@ -1009,9 +1015,9 @@ def _listing(path: Path, limit: int) -> list[os.DirEntry]:
 def orphan_folders(service, *, now: float | None = None) -> dict:
     """Folders in the libraries that nothing in ROMarr owns.
 
-    Two kinds, bounded to two directory levels. The existing #547 cleanup
-    removes completed staging directories containing only filesystem release
-    placeholders; no unfinished or published game files are removed:
+    Two kinds, bounded to two directory levels. Discovery is read-only:
+    the importer cleans up the staging directory it owns, while Health
+    reports stale stages without removing them or inferring publication:
 
     * `unmapped`: a top-level folder of a library that names no platform,
       neither by slug, RomM folder name, platform name or alias, nor by a
@@ -1019,7 +1025,7 @@ def orphan_folders(service, *, now: float | None = None) -> dict:
       upgraded, and RomM shows them under an unknown platform or not at all.
     * `staging`: an import's private `.romarr-import-*` folder left behind in a
       platform folder by a crash or a killed container, older than six hours.
-      It holds bytes that were never published.
+      Its contents and publication state require inspection.
     """
     from .platforms import resolve
     now = time.time() if now is None else now
@@ -1150,12 +1156,14 @@ def _check_orphans(service, _probes) -> list[dict]:
 def _romm_versions(service) -> list[dict]:
     """The version each connected RomM library reports, one unauthenticated call each."""
     out = []
-    for cfg, backend in list(getattr(service, "game_libraries", []) or []):
+    captured = list(getattr(service, "game_libraries", []) or [])
+    for position, (cfg, backend) in enumerate(captured, 1):
         ask = getattr(backend, "server_version", None)
         if not callable(ask):
             continue  # not a RomM library
         name = cfg.get("name") or getattr(backend, "name", "") or "RomM"
-        out.append({"id": str(cfg.get("id") or name), "name": name, "version": ask()})
+        label = _affected_label("libraries", position, cfg) if len(captured) > 1 else ""
+        out.append({"id": str(cfg.get("id") or name), "name": name, "affected": label, "version": ask()})
     return out
 
 
@@ -1170,6 +1178,7 @@ def _check_romm_version(_service, probes) -> list[dict]:
         seen = romm_compat.assess(row.get("version") or "")
         version, name, ident = seen["version"], row["name"], row["id"]
         status = seen["status"]
+        before = len(out)
         if status == "too_old":
             out.append(finding(
                 f"romm-version:{ident}", "services", "warning",
@@ -1192,6 +1201,8 @@ def _check_romm_version(_service, probes) -> list[dict]:
                 f"RomM {version} is {kind} ROMarr has not tested yet. The last tested stable version is {seen['tested_stable'] or 'unknown'}.",
                 "No action is needed unless you run into a RomM-related issue.",
                 detail=version))
+        if len(out) > before:
+            out[-1]["affected"] = row.get("affected", "")
     return out
 
 

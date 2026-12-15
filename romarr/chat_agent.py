@@ -668,7 +668,7 @@ def _audit_status(service, args, user):
     st = dict(getattr(service, "_audit_state", None) or {})
     if not st:
         return {"status": "never run"}
-    complete = st.get("status") != "running" and st.get("duplicate_detection_complete", True)
+    complete = st.get("status") == "done" and st.get("duplicate_detection_complete", True)
     return {
         "status": st.get("status"),
         "platform": st.get("platform"),

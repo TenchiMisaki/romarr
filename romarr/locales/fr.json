@@ -576,5 +576,5 @@
   "Scan Library Doctor": "Lancer le docteur de bibliothèque",
   "Support Bundle": "Dossier de support",
   "Revision Scan Failed": "Échec de l’analyse des révisions.",
-  "Health Check Failed": "Impossible de lire le rapport de santé."
+  "Health Check Failed": "Échec du contrôle de santé"
 }

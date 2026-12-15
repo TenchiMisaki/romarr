@@ -1604,7 +1604,7 @@ def search(query: str, platform: str | None = None, limit: int = 25,
     # Split only when IA auth is configured, so another plugin cannot use
     # the Archive.org cookies through an otherwise allowed archive.org URL.
     auth_error = ""
-    if ia["error"]:
+    if ia["error"] and any(p.slug == "archive-org" for p in plugins):
         # Never silently downgrade a configured but invalid account to
         # anonymous access. Other plugins should still return their results.
         auth_error = "Archive.org authentication: " + ia["error"]

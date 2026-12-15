@@ -127,3 +127,11 @@ def test_hub_empty_success_and_failed_plugin_have_distinct_coverage(dispatch, mo
     rows, err = hub.search("Fixture", platform="snes")
     assert rows == [] and rows.successful_queries == 1 and rows.failed_queries == 1
     assert err
+
+
+def test_hub_unselected_archive_auth_error_does_not_poison_search(dispatch, monkeypatch):
+    import romarr.ia_auth as ia_auth
+    monkeypatch.setattr(ia_auth, "status", lambda *args: {
+        "configured": True, "external": False, "error": "fixture authentication error"})
+    rows, err = hub.search("Sonic", platform="genesis", only="nointro-archive")
+    assert err == "" and rows.successful_queries == 1 and rows.failed_queries == 0

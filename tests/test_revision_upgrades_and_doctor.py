@@ -687,7 +687,8 @@ def test_doctor_reports_empty_unparseable_descriptors(tmp_path):
         (tmp_path / name).touch()
     report = scan_library_health(tmp_path)
     assert set(report["empty_files"]) == {"empty.cue", "empty.gdi", "empty.m3u", "empty.rom"}
-    assert not report["duplicate_detection_complete"]
+    assert report["duplicate_detection_complete"] and not report["partial"]
+    assert report["files_checked"] == 4 and report["files_skipped"] == 0
 
 
 def test_doctor_does_not_scan_disabled_saved_roots(tmp_path):

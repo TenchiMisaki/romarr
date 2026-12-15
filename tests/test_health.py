@@ -1243,6 +1243,7 @@ def test_health_audit_scrubs_bare_indexer_credentials(served, monkeypatch):
 
 def test_searchable_hub_plugin_is_a_search_source(service, monkeypatch):
     monkeypatch.setattr("romarr.hub.available", lambda: True)
+    monkeypatch.setattr("romarr.hub.plugins", lambda: [])
     monkeypatch.setattr("romarr.hub.searchable_plugins", lambda: ["fixture"])
     assert "config:no-search-source" not in ids(health.build_report(service))
 
@@ -1439,6 +1440,7 @@ def test_disabled_or_unaddressed_indexers_do_not_hide_missing_search(service, mo
     monkeypatch.setattr("romarr.hub.available", lambda: False)
     assert "config:no-search-source" in ids(health.build_report(service))
     monkeypatch.setattr("romarr.hub.available", lambda: True)
+    monkeypatch.setattr("romarr.hub.plugins", lambda: [])
     monkeypatch.setattr("romarr.hub.searchable_plugins", lambda: ["fixture"])
     assert "config:no-search-source" not in ids(health.build_report(service))
 
@@ -1911,3 +1913,11 @@ def test_backup_unknown_metadata_never_means_absent_or_fresh(service, monkeypatc
     result = health_fixes.create_backup(service)
     assert result["ok"] and result["retention_warning"]
     assert unreadable.exists()
+
+
+def test_incomplete_per_client_mapping_is_not_probed(service):
+    service.store.settings["download_clients"] = [
+        {"id":"fixture", "save_path":"/downloads", "remote_path":"/downloads", "local_path":""}]
+    rejected = []
+    assert "download folder 1" not in health._watched_paths(service, rejected=rejected)
+    assert rejected == [1]

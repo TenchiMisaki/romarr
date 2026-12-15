@@ -298,3 +298,10 @@ def test_configured_root_redaction_matches_log_punctuation_not_longer_paths():
         assert sb.scrub_text("Scan failed for /mnt/roms" + punctuation, roots=roots) == "Scan failed for <library>" + punctuation
     for path in ("/mnt/roms-old", "/mnt/romsX", "/mnt/roms.bak", "/var/data/x"):
         assert sb.scrub_text(path, roots=roots) == path
+
+
+def test_windows_repr_paths_are_redacted_with_repeated_separators():
+    for root in (r"D:\ROMs", r"\\nas\private_share"):
+        encoded = repr(root + r"\snes")
+        cleaned = sb.scrub_text("Could not inspect " + encoded, roots={root: "<library>"})
+        assert "<library>" in cleaned and "ROMs" not in cleaned and "private_share" not in cleaned

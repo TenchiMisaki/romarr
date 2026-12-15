@@ -322,6 +322,7 @@ def scan_library_health(root: Path, *, max_files: int | None = None,
                     raise OSError("Not a regular disc descriptor")
                 if descriptor_stat.st_size == 0:
                     empty_descriptors.add(fname)
+                    continue  # An empty descriptor owns no tracks.
                 if descriptor_stat.st_size > MAX_DESCRIPTOR_BYTES or track_budget[0] <= 0:
                     raise OverflowError("Descriptor coverage limit reached")
                 refs = parser(descriptor, strict=True)
@@ -359,8 +360,6 @@ def scan_library_health(root: Path, *, max_files: int | None = None,
             total_files += 1
             fpath = cur_dir / fname
             if fname in unreadable:
-                if fname in empty_descriptors:
-                    empty_files.append(str(fpath.relative_to(base)))
                 skipped_files += 1
                 continue
             try:
@@ -374,6 +373,10 @@ def scan_library_health(root: Path, *, max_files: int | None = None,
                 coverage_error(fpath, OSError("Not a regular file"))
                 continue
             size = int(st.st_size)
+            if fname in empty_descriptors and size != 0:
+                skipped_files += 1
+                coverage_error(fpath, OSError("Descriptor changed during scan"))
+                continue
             files_checked += 1
             total_bytes += size
             rel = str(fpath.relative_to(base))

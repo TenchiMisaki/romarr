@@ -649,6 +649,12 @@ def test_scan_failure_is_reported_as_tool_failure(service, monkeypatch):
     service._audit_state = {"status": "running", "duplicate_detection_complete": True, "duplicates": []}
     result = chat_agent._audit_status(service, {}, "owner")
     assert result["duplicate_detection_complete"] is False and result["duplicates_count"] is None
+    service._audit_state["status"] = "failed"
+    result = chat_agent._audit_status(service, {}, "owner")
+    assert not result["duplicate_detection_complete"] and result["duplicates_count"] is None
+    service._audit_state["status"] = "done"
+    result = chat_agent._audit_status(service, {}, "owner")
+    assert result["duplicate_detection_complete"] and result["duplicates_count"] == 0
 
 
 def test_timed_out_doctor_failure_starts_recovery_at_completion(service, monkeypatch):

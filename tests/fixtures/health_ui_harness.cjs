@@ -534,6 +534,11 @@ async function main(){
     const d=deferred(),f=fixture({revision:d.promise});await f.render();const pending=f.click('run-rev-upgrades');
     f.ctx.activePage='stats';f.ctx.pageVersion=2;d.resolve({scanned:1,upgradeable_count:0,opportunities:[]});await pending;
     assert(f.get('upgrades-out').innerHTML.includes('Scanning…'));
+    const held=deferred(),same=fixture({revision:held.promise});
+    await same.render();const old=same.get('run-rev-upgrades');const inFlight=same.click('run-rev-upgrades');
+    same.ctx.pageVersion=2;held.resolve({scanned:1,upgradeable_count:0,opportunities:[]});await inFlight;
+    assert(same.get('upgrades-out').innerHTML.includes('Scanning…'));
+    assert(old.disabled);
   });
   await test('malformed Doctor data recovers and scan error retains server reason',async()=>{
     for(const doctor of [{ok:true,total_files:10,roots:'bad'},{httpStatus:503,error:'Library storage unavailable'}]){
@@ -706,7 +711,7 @@ async function main(){
         repair:()=>++calls===1?{httpStatus:429,error:'rate limited'}:{ok:true,message:'Saved before deletion',backup_published_at:now,backup_saved_at:now-600,backup_age_seconds:600}});
       await f.render();
       await f.buttons.get('header:create-backup').onclick();
-      await f.click('health-recheck');
+      f.ctx.pageVersion=2;await f.render();
       assert.equal(f.get('health-backup-row-age').textContent,'Unknown');
       await f.buttons.get('header:create-backup').onclick();
       assert.equal(f.get('health-backup-row-age').textContent,'Unknown');
@@ -722,6 +727,17 @@ async function main(){
     assert(f.get('upgrades-out').innerHTML.includes('use Rescan'));
     assert(!f.get('upgrades-out').innerHTML.includes('Technical Details'));
   });
+  await test('busy repair guidance and retained refusal survive Check Again',async()=>{
+    const issue={...base,findings:[finding({fixes:[action('retry-task:FailedDownloads')]})]};
+    const busy=fixture({reports:[issue,issue],repair:{httpStatus:409,ok:false,busy:true,message:'Busy'}});
+    await busy.render();await busy.buttons.get('findings:retry-task:FailedDownloads').onclick();
+    assert(busy.get('health-action-result').innerHTML.includes('Use Check Again')||
+           busy.get('health-action-result').innerHTML.includes('use Check Again'));
+    const refused=fixture({reports:[issue,base],repair:{httpStatus:409,ok:false,message:'Fixture refusal'}});
+    await refused.render();await refused.buttons.get('findings:retry-task:FailedDownloads').onclick();
+    await refused.click('health-recheck');
+    assert(refused.get('health-action-result').innerHTML.includes('Fixture refusal'));
+  });
   await test('partial duplicate counts are scoped to scanned folders',async()=>{
     for(const [complete,count,label,value] of [[false,0,'Duplicate Groups','Unavailable'],[false,1,'Duplicate Groups','Unavailable'],[true,1,'Duplicate Groups','1']]){
       const f=fixture({doctor:{ok:true,total_files:2,files_checked:2,health_score:100,duplicate_detection_complete:complete,partial:!complete,summary:{duplicate_groups:count,duplicate_reclaimable_bytes:count*100},duplicate_groups:count?[{title:'Example',platform:'psx',count:2,files:['a','b'],reclaimable_bytes:100}]:[]}});
@@ -730,7 +746,7 @@ async function main(){
       if(!complete)assert(!f.get('doctor-out').innerHTML.includes('Possible duplicate savings'));
     }
   });
-  assert.equal(passed,process.argv[2]?1:41,'unknown or missing test case');
+  assert.equal(passed,process.argv[2]?1:42,'unknown or missing test case');
   console.log(passed+' passed');
 }
 main().catch(e=>{console.error(e);process.exitCode=1;});
