@@ -14957,13 +14957,17 @@ RENDER.health=async()=>{
     return [status?'HTTP '+status:'',value].filter(Boolean).join(': ');
   };
   const request=async(url,options)=>{
+    const controller=new AbortController();
+    // Include the response body in the deadline, not just its headers.
+    const timeout=setTimeout(()=>controller.abort(),url.includes('/health/report')?30000:120000);
     try{
-      const response=await fetch(url,options);
-      const body=await response.json().catch(()=>null);
+      const response=await fetch(url,{...options,signal:controller.signal});
+      const body=await response.json().catch(error=>{if(controller.signal.aborted)throw error;return null;});
       if(!response.ok)return {body:null,detail:explain(body,response.status)};
       if(!body||typeof body!=='object'||Array.isArray(body))return {body:null,detail:t('Invalid server response.')};
       return {body,detail:''};
-    }catch(_){return {body:null,detail:t('The server could not be reached.')};}
+    }catch(_){return {body:null,detail:t(controller.signal.aborted?(options?.method==='POST'?'The action timed out. Its outcome is unknown. Check again before retrying.':'The request timed out. Try again.'):'The server could not be reached.')};}
+    finally{clearTimeout(timeout);}
   };
   const item=(f,index=0,showTitle=true)=>{
     const view=findingPresentation(f);
@@ -15082,8 +15086,10 @@ RENDER.health=async()=>{
   supportBtn.onclick=async()=>{
     if(supportBusy||!current())return;
     supportBusy=true;supportBtn.disabled=true;paint(supportResult,'checking','Preparing…');
+    const controller=new AbortController();
+    const timeout=setTimeout(()=>controller.abort(),120000);
     try{
-      const response=await fetch('/api/v1/health/support-bundle');
+      const response=await fetch('/api/v1/health/support-bundle',{signal:controller.signal});
       if(!current())return;
       if(!response.ok){
         const body=await response.json().catch(()=>null);
@@ -15102,8 +15108,8 @@ RENDER.health=async()=>{
       a.href=url;a.download=name;document.body.append(a);a.click();a.remove();
       setTimeout(()=>URL.revokeObjectURL(url),1000);
       paint(supportResult,'current','Support Bundle Ready');
-    }catch(_){if(current())paint(supportResult,'failed','Support Bundle Failed',t('The download could not be completed.'));}
-    finally{if(current()){supportBusy=false;supportBtn.disabled=false;}}
+    }catch(_){if(current())paint(supportResult,'failed','Support Bundle Failed',t(controller.signal.aborted?'The download timed out. Try again.':'The download could not be completed.'));}
+    finally{clearTimeout(timeout);if(current()){supportBusy=false;supportBtn.disabled=false;}}
   };
   const fixButtons=()=>Array.from(document.querySelectorAll('#page [data-fix]'));
   const syncControls=()=>{

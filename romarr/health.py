@@ -945,7 +945,13 @@ def orphan_folders(service, *, now: float | None = None) -> dict:
                         releasing = only_releasing_files(Path(child.path))
                         if callable(owned) and str(Path(child.path)) in owned():
                             continue
-                        if releasing and remove_staging(Path(child.path), attempts=1):
+                        # Repack stages have stable names and may be claimed by
+                        # a new unpack after the ownership snapshot. Leave them
+                        # to the importer; only random one-use stages are safe
+                        # for background cleanup here.
+                        from .repack_unpack import STAGING_PREFIX
+                        if (releasing and not child.name.startswith(STAGING_PREFIX)
+                                and remove_staging(Path(child.path), attempts=1)):
                             continue
                         staging.append({"path": str(Path(child.path)),
                                         "hours": int(age // 3600), "released": releasing})

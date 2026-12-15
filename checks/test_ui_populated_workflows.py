@@ -190,3 +190,59 @@ def test_long_editor_cancels_delete_and_saves_the_full_path_with_keyboard(page, 
     expect(page.get_by_text("Saved", exact=True).last).to_be_visible()
     assert writes == [("POST", {"name": "Fixture indexer", "type": "fixture", "id": "fixture",
                               "path": path + "/Final", **{f"option_{i}": f"Value {i}" for i in range(1, 13)}})]
+
+
+@pytest.mark.parametrize("width", [390, 1366])
+def test_health_groups_actions_and_library_scan(page, origin, width):
+    """Exercise the actual Health renderer with check, repair and scan fixtures."""
+    page.set_viewport_size({"width": width, "height": 844})
+    def finding(fid, title, severity, detail="", fixes=None):
+        return {"id": fid, "title": title, "severity": severity, "category": "services",
+                "explanation": "Fixture explanation", "fix": "Fixture next step",
+                "detail": detail, "fixes": fixes or []}
+    report = {"status": "error", "checks_run": 14, "took_seconds": 0.4,
+              "generated_at": "2026-12-14T21:30:00Z", "backup": {"exists": False},
+              "findings": [finding("unknown-z", "Zulu", "warning"),
+                           finding("unknown-b", "Beta", "error", "Fixture details", [
+                               {"id": "retest-client:fixture", "label": "Test Again"}]),
+                           finding("unknown-a", "Alpha", "error")]}
+    page.route(f"{origin}/api/v1/health/report", lambda route: route.fulfill(json=report))
+    page.route(f"{origin}/api/v1/doctor/scan", lambda route: route.fulfill(json={
+        "ok": True, "total_files": 5, "files_checked": 5, "files_skipped": 0,
+        "health_score": 80, "summary": {"broken_cues": 1, "empty_files": 1,
+            "duplicate_groups": 1, "compressible_disc_count": 1,
+            "estimated_compression_savings_bytes": 100},
+        "roots": [{"path": "/fixture", "ok": True, "files_checked": 5}],
+        "broken_cues": [{"cue": "broken.cue", "missing_tracks": ["track.bin"]}],
+        "coverage_errors": [{"path": "/fixture/offline", "reason": "PermissionError"}],
+        "duplicate_groups": [{"platform": "gba", "title": "Fixture", "count": 2,
+                              "files": ["one.gba", "two.gba"], "reclaimable_bytes": 8}],
+        "empty_files": ["empty.gba"],
+        "compressible_discs": [{"path": "/fixture/disc.cue", "estimated_savings_bytes": 100}]}))
+    open_page(page, origin, "health")
+    expect(page.locator("#health-summary")).to_contain_text("Checking…")
+    expect(page.locator("#health-recheck")).to_be_hidden()
+    expect(page.locator("#health-recheck")).to_be_visible()
+    expect(page.locator("#health-summary")).to_contain_text("Last checked:")
+    assert page.locator("#health-findings .health-finding-title").all_text_contents() == ["Alpha", "Beta", "Zulu"]
+    row = page.locator('[data-finding="unknown-b"]')
+    details, action = row.get_by_text("Technical Details", exact=True), row.get_by_role("button", name="Test Again")
+    expect(details).to_be_visible()
+    expect(action).to_be_visible()
+    before = details.bounding_box()
+    details.click()
+    expect(row.get_by_text("Fixture details", exact=True)).to_be_visible()
+    assert abs(details.bounding_box()["y"] - before["y"]) < 2
+    if page.locator("#health-advanced-toggle").get_attribute("aria-expanded") != "true":
+        page.locator("#health-advanced-toggle").click()
+    page.locator("#run-library-doctor").click()
+    out = page.locator("#doctor-out")
+    expect(out).to_contain_text("Last scanned:")
+    assert "Skipped Files" not in out.inner_text()
+    summaries = out.locator("details > summary").all_text_contents()
+    assert [s.split(" (")[0] for s in summaries[1:]] == [
+        "Disc Set Issues", "Scan Issues", "Possible Duplicates", "Empty Files", "Library Folders"]
+    out.get_by_text("Review Compression", exact=True).click()
+    expect(out.get_by_text("Discs That Can Be Compressed (1)", exact=True)).to_be_visible()
+    expect(out.get_by_role("link", name="Go to Conversion")).to_have_attribute("href", "#conversion")
+    assert_shell_fits(page, "health")

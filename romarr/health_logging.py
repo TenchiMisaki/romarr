@@ -227,5 +227,9 @@ class HealthAudit:
             self._emit(path, action, code, level, summary, reason, elapsed,
                        path.endswith("/report") or code in (401, 403, 429))
         except Exception as exc:
-            log.warning("Health: %s diagnostic logging unavailable | HTTP %d | exception=%s",
-                        OPERATIONS[path], code, type(exc).__name__)
+            try:
+                log.warning("Health: %s diagnostic logging unavailable | HTTP %d | exception=%s",
+                            OPERATIONS[path], code, type(exc).__name__)
+            except Exception:
+                # A failed log sink must not replace an operation result.
+                pass

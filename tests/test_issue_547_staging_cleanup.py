@@ -90,3 +90,27 @@ def test_health_removes_a_staging_folder_holding_only_released_files(tmp_path):
     found = orphan_folders(Service())
     assert [Path(r["path"]).name for r in found["staging"]] == [".romarr-import-stopped"]
     assert not done.exists()
+
+
+def test_health_leaves_reusable_unpack_stages_to_the_importer(tmp_path):
+    """A stable unpack folder may be claimed after Health checks ownership."""
+    from romarr.health import orphan_folders
+    from romarr.repack_unpack import staging_key
+
+    root = tmp_path / "roms"
+    stage = root / "gba" / staging_key("fixture")
+    stage.mkdir(parents=True)
+    (stage / ".nfs000001").write_bytes(b"x")
+    old = time.time() - 7 * 3600
+    os.utime(stage, (old, old))
+
+    class Service:
+        game_libraries = [({"path": str(root)}, None)]
+
+        @staticmethod
+        def library_root(cfg):
+            return Path(cfg["path"])
+
+    found = orphan_folders(Service())
+    assert stage.exists()
+    assert found["staging"][0]["released"] is True

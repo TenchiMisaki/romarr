@@ -14,7 +14,7 @@ const base = {status:'ok',summary:'Everything ROMarr can check looks healthy.',
 const finding = (over={})=>({id:'x',severity:'error',title:'T',explanation:'E',fix:'F',detail:'',fixes:[],...over});
 const action = (id,destructive=false)=>({id,label:id,destructive,confirm:'Sure?'});
 const deferred=()=>{let resolve;const promise=new Promise(r=>resolve=r);return {promise,resolve};};
-function fixture({reports=[base],doctor,revision,repair,confirm=true,translate={}}={}) {
+function fixture({reports=[base],doctor,revision,repair,confirm=true,translate={},shortDeadline=false}={}) {
   const nodes=new Map(),buttons=new Map(),calls=[];
   const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
   function node(id) {
@@ -59,14 +59,16 @@ function fixture({reports=[base],doctor,revision,repair,confirm=true,translate={
     return value;
   };
   const fetch=async(url,options)=>{
-    const body=await j(url,options,true);
+    const body=await (options?.signal?Promise.race([j(url,options,true),new Promise((_,reject)=>{
+      options.signal.addEventListener('abort',()=>reject(new Error('aborted')),{once:true});
+    })]):j(url,options,true));
     const status=body?.httpStatus||(body?.ok===false&&url.endsWith('/health/fix')?409:200);
     return {ok:status>=200&&status<300,status,json:async()=>body};
   };
   let mode='simple';
   const ctx={ROMTHEME:{uiMode:()=>mode,setUiMode:value=>{mode=value;}},RENDER:{},activePage:'health',pageVersion:1,$:sel=>nodes.get(sel)||null,
     document:{querySelectorAll:()=>[...buttons.values()]},window:{confirm:()=>confirm},
-    j,fetch,esc,setTimeout,fmtDateTime:s=>s,t:k=>translate[k]||k,fmt:n=>Number(n||0).toLocaleString('en-US'),fmtBytes:n=>n+' B'};
+    j,fetch,esc,setTimeout:(fn,ms)=>setTimeout(fn,shortDeadline&&ms>=30000?5:ms),clearTimeout,AbortController,fmtDateTime:s=>s,t:k=>translate[k]||k,fmt:n=>Number(n||0).toLocaleString('en-US'),fmtBytes:n=>n+' B'};
   vm.createContext(ctx);vm.runInContext(renderer,ctx);
   return {ctx,calls,buttons,nodes,page,render:()=>ctx.RENDER.health(),
     get:id=>nodes.get('#'+id),click:id=>nodes.get('#'+id).onclick()};
@@ -95,6 +97,12 @@ async function main(){
     assert.equal(f.get('health-recheck').hidden,false);
     assert(f.get('health-summary').innerHTML.includes('Last checked:'));
     assert(!f.get('health-summary').innerHTML.includes('Unknown'));
+  });
+  await test('health report timeout releases controls and permits retry',async()=>{
+    const held=deferred(),f=fixture({reports:[held.promise,base],shortDeadline:true});
+    await f.render();assert.equal(f.get('health-recheck').hidden,false);
+    assert(f.get('health-report-feedback').innerHTML.includes('request timed out'));
+    await f.click('health-recheck');assert(f.get('health-summary').innerHTML.includes('All Checks Passed'));
   });
   await test('report severity and escaping',async()=>{
     for(const [status,dot] of [['ok','current'],['warning','warning'],['error','failed']]){

@@ -1135,3 +1135,16 @@ def test_health_affected_instances_preserve_repair_identity(service, monkeypatch
         finding = by_id(report, f"unreachable:client:{ident}")
         assert finding["affected"] == f"Download Client {number}: qBittorrent"
         assert fix_ids(finding) == {f"retest-client:{ident}"}
+
+
+def test_health_audit_log_failure_does_not_replace_operation_result(service, monkeypatch):
+    """Even a failing fallback log sink must not turn a repair into an HTTP failure."""
+    from romarr import health_logging
+
+    def broken(*args, **kwargs):
+        raise OSError("fixture log sink unavailable")
+
+    audit = health_logging.HealthAudit(service)
+    monkeypatch.setattr(audit, "_emit", broken)
+    monkeypatch.setattr(health_logging.log, "warning", broken)
+    audit.record("/api/v1/health/fix", 200, {"ok": True})

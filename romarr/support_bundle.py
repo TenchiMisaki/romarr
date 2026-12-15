@@ -32,6 +32,7 @@ import sys
 import threading
 import zipfile
 from pathlib import Path
+from urllib.parse import parse_qsl, unquote, urlsplit
 
 log = logging.getLogger(__name__)
 
@@ -196,6 +197,17 @@ def _collect_secrets(value, found: set) -> None:
     elif isinstance(value, (list, tuple)):
         for item in value:
             _collect_secrets(item, found)
+    elif isinstance(value, str) and "://" in value:
+        # Credentials can live solely in a URL, then appear unlabelled in logs.
+        try:
+            parts = urlsplit(value)
+            credentials = [parts.username, parts.password]
+            credentials.extend(v for k, v in parse_qsl(parts.query) if is_secret_key(k))
+            for credential in credentials:
+                if credential and len(credential) >= 4:
+                    found.update((credential, unquote(credential)))
+        except ValueError:
+            pass  # Malformed URLs are still scrubbed by shape.
 
 
 def known_secrets(service) -> list[str]:

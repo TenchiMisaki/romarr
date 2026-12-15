@@ -231,3 +231,15 @@ def test_repeated_bundles_do_not_stack_status_workers(service, monkeypatch):
     release.set()
     assert len(calls) == 1
     assert "TimeoutError" in members["status.json"]
+
+
+def test_url_only_credentials_are_removed_from_bare_log_values(service):
+    """A query token or URL password must not escape as an unlabelled log value."""
+    token, password = "fixture-indexer-credential-839", "fixture-url-password-497"
+    service.store.settings["indexers"] = [{"id": "url-only", "type": "torznab",
+        "url": f"https://fixture.invalid/api?apikey={token}"}]
+    service.store.settings["download_clients"] = [{"id": "url-only", "type": "qbittorrent",
+        "url": f"https://fixture:{password}@fixture.invalid"}]
+    service.logring.add("WARNING", "romarr.test", f"Request failed with {token} and {password}")
+    for text in _members(sb.build_bundle(service)).values():
+        assert token not in text and password not in text

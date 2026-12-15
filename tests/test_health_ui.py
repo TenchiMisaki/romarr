@@ -11,6 +11,7 @@ pytestmark = pytest.mark.skipif(shutil.which("node") is None, reason="node is no
 @pytest.mark.parametrize("case", [
     "shared Advanced control",
     "minimum health check display and timestamps",
+    "health report timeout releases controls and permits retry",
     "report severity and escaping",
     "healthy report and failed report recovery retain tools",
     "backup updates header and blocks duplicate clicks",
