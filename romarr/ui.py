@@ -927,7 +927,7 @@ html:not(.sidebar-ready):has(#fallback-accent-5:checked){--accent:#7bd88f;}
 .health-result:empty,.health-actions>.fix-result:empty{display:none}
 .health-report-meta{display:flex;flex-wrap:wrap;gap:4px 12px;color:var(--fg-2);font-size:.8125rem}
 #page .health-scanned-meta{justify-content:flex-end;text-align:right;margin-top:4px}
-#page #health-recheck[hidden]{display:inline-flex;visibility:hidden}
+#page #health-recheck[hidden]{display:inline-flex!important;visibility:hidden}
 .health-advanced details{margin-top:8px}
 #page .doctor-summary,#page .doctor-issues{grid-template-columns:repeat(2,minmax(0,1fr));margin-top:8px}
 #page .doctor-issues{grid-template-columns:repeat(3,minmax(0,1fr))}
@@ -15217,6 +15217,9 @@ RENDER.health=async()=>{
       backupTimestamp=repairState.lastBackup;backupAgeStale=false;updateBackupAge();
     }
   };
+  // A new Health view retains a locally acknowledged backup until the report
+  // confirms newer evidence. An unavailable report will mark that age stale.
+  applyBackupResult();
   if(typeof window.setInterval==='function')backupAgeTimer=window.setInterval(updateBackupAge,30000);
   const supportBtn=$('#health-support-download'),supportResult=$('#health-support-result');
   const nativeSupport=typeof navigator!=='undefined'&&/\bROMarr-Android\b/.test(navigator.userAgent||'');

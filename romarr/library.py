@@ -2366,15 +2366,20 @@ def map_remote_path(path, mappings, *, check=True):
         result = Path(text)
     else:
         remote, local = best
-        rest = text[len(remote):].lstrip("/\\")
         # The suffix uses the source client's separators, not the host's.
         # Preserve literal backslashes in a POSIX client's filenames.
-        if PureWindowsPath(remote).drive or "\\" in remote:
+        local_root = Path(local)
+        windows_source = bool(PureWindowsPath(remote).drive or "\\" in remote)
+        rest = text[len(remote):].lstrip("/\\" if windows_source else "/")
+        if windows_source or isinstance(local_root, PureWindowsPath):
             suffix = PureWindowsPath(rest)
-            if suffix.drive or ".." in suffix.parts:
+            if suffix.drive or suffix.root or ".." in suffix.parts:
                 raise ValueError("Unsafe relative download path")
-            rest = rest.replace("\\", "/")
-        result = Path(local) / rest if rest else Path(local)
+            if windows_source:
+                rest = rest.replace("\\", "/")
+        elif ".." in rest.split("/"):
+            raise ValueError("Unsafe relative download path")
+        result = local_root / rest if rest else local_root
     return _checked(result, text, mapped=best is not None) if check else result
 
 

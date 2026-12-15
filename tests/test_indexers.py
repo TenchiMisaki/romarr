@@ -267,6 +267,18 @@ def test_source_coverage_distinguishes_empty_feed_from_error_page(monkeypatch, t
     assert result["source_search_available"] and not result["source_search_incomplete"]
 
 
+def test_nonempty_unusable_rss_is_not_success():
+    from romarr.indexers import TorrentRss, TorrentRssConfig
+    rss = TorrentRss(TorrentRssConfig(url="https://fixture.invalid"))
+    for source in (torznab(), rss):
+        result = source.parse("<rss><channel><item/></channel></rss>")
+        assert (result.successful_queries, result.failed_queries) == (0, 1)
+        empty = source.parse("<rss><channel/></rss>")
+        assert (empty.successful_queries, empty.failed_queries) == (1, 0)
+    result = rss.parse("<rss><channel><item><title>Missing link</title></item></channel></rss>")
+    assert (result.successful_queries, result.failed_queries) == (0, 1)
+
+
 def test_prowlarr_partial_query_coverage(monkeypatch):
     from romarr.indexers import OTHER_SEARCH_CATEGORIES
     client = Prowlarr(ProwlarrConfig(base_url="http://fixture.invalid", api_key="fixture"))
@@ -275,7 +287,9 @@ def test_prowlarr_partial_query_coverage(monkeypatch):
             raise OSError("Fixture Other outage")
         return []
     monkeypatch.setattr(client, "_search_rows", rows)
-    monkeypatch.setattr(client, "_private_ids", lambda: {})
+    def unexpected_privacy_lookup():
+        pytest.fail("No release rows require privacy classification")
+    monkeypatch.setattr(client, "_private_ids", unexpected_privacy_lookup)
     result = client.search("Fixture")
     assert result == [] and result.successful_queries == 1 and result.failed_queries == 1
 

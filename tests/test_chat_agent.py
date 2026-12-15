@@ -641,6 +641,8 @@ def test_doctor_summary_precedes_bounded_root_examples():
     report = chat_agent._doctor_chat_report({"ok": True, "roots": roots, "summary": {"empty_files": 3}})
     assert report["root_count"] == 100 and report["roots_omitted"] == 95
     assert len(report["roots"]) == 5
+    assert [root["root_number"] for root in chat_agent._clean(report)["roots"]] == list(range(1, 6))
+    assert all("path" not in root for root in chat_agent._clean(report)["roots"])
     assert len(json.dumps(report)) < chat_agent.MAX_RESULT_CHARS
     assert json.dumps(report).index('"summary"') < json.dumps(report).index('"roots"')
 

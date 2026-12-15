@@ -16,7 +16,7 @@ const finding = (over={})=>({id:'x',severity:'error',title:'T',explanation:'E',f
 const action = (id,destructive=false)=>({id,label:id,destructive,confirm:'Sure?'});
 const deferred=()=>{let resolve;const promise=new Promise(r=>resolve=r);return {promise,resolve};};
 function fixture({reports=[base],doctor,revision,repair,attempt,confirm=true,translate={},language="en",shortDeadline=false,clock=false,storage=new Map()}={}) {
-  const nodes=new Map(),buttons=new Map(),calls=[],deadlines=[];
+  const nodes=new Map(),buttons=new Map(),renderedButtons=[],calls=[],deadlines=[];
   const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
   function node(id) {
     const n={id,disabled:false,_html:'',_text:'',onclick:null};
@@ -30,11 +30,12 @@ function fixture({reports=[base],doctor,revision,repair,attempt,confirm=true,tra
         else if(!inTag)n._text+=ch;
       }
       if(id==='page'){
-        nodes.clear();nodes.set('#page',n);buttons.clear();
+        nodes.clear();nodes.set('#page',n);buttons.clear();renderedButtons.length=0;
         for(const match of n._html.matchAll(/id="([^"]+)"/g))nodes.set('#'+match[1],node('#'+match[1]));
         parseButtons(n._html,'header');
       }else if(id==='#health-findings'){
         for(const key of buttons.keys())if(key.startsWith('findings:'))buttons.delete(key);
+        for(let i=renderedButtons.length-1;i>=0;i--)if(renderedButtons[i].group==='findings')renderedButtons.splice(i,1);
         parseButtons(n._html,'findings');
       }else if(id==='#health-summary'){
         nodes.delete('#health-backup-age');
@@ -66,6 +67,7 @@ function fixture({reports=[base],doctor,revision,repair,attempt,confirm=true,tra
         b.parentElement=stack.at(-1)||null;
         pending.push(b);
         buttons.set(group+':'+id,b);
+        renderedButtons.push({group,button:b});
       }
       for(const b of pending){
         const parent=b.parentElement, footer=parent?.parentElement;
@@ -106,7 +108,7 @@ function fixture({reports=[base],doctor,revision,repair,attempt,confirm=true,tra
   let mode='simple',clockOffset=0,interval=null;
   class TestDate extends Date { static now(){return Date.now()+clockOffset;} }
   const ctx={I18N:{language},crypto:require('node:crypto').webcrypto,ROMTHEME:{uiMode:()=>mode,setUiMode:value=>{mode=value;}},RENDER:{},activePage:'health',pageVersion:1,$:sel=>nodes.get(sel)||null,
-    document:{querySelectorAll:selector=>selector==='#page [data-fix]'?[...buttons.values()]:[]},window:{confirm:message=>typeof confirm==='function'?confirm(message):confirm},
+    document:{querySelectorAll:selector=>selector==='#page [data-fix]'?renderedButtons.map(entry=>entry.button):[]},window:{confirm:message=>typeof confirm==='function'?confirm(message):confirm},
     j,fetch,esc,setTimeout:(fn,ms)=>{deadlines.push(ms);return setTimeout(fn,shortDeadline&&ms>=30000?5:ms);},clearTimeout,AbortController,fmtDateTime:s=>s,t:k=>translate[k]||k,fmt:n=>Number(n||0).toLocaleString('en-US'),fmtBytes:n=>n+' B'};
   if(storage)ctx.sessionStorage={getItem:k=>storage.get(k)||null,setItem:(k,v)=>storage.set(k,v),removeItem:k=>storage.delete(k)};
   if(clock){ctx.Date=TestDate;ctx.window.setInterval=fn=>{interval=fn;return 1;};ctx.window.clearInterval=()=>{interval=null;};}
@@ -801,6 +803,30 @@ async function main(){
     assert.equal(reload.calls.find(c=>c.url.endsWith('/health/fix')).body.request_id,original);
     assert(!reload.calls.some(c=>c.url.endsWith('/health/attempt')));
     assert.equal(storage.size,0);
+  });
+  await test('reopening Health preserves an acknowledged backup when report fails',async()=>{
+    const now=Date.now()/1000,order=sequence=>({instance:'a'.repeat(32),sequence});
+    const first={...base,backup:{exists:false,observed_timestamp:now-1,backup_order:order(1)}};
+    const f=fixture({reports:[first,new Error('offline')],repair:{ok:true,message:'Saved',
+      backup_saved_at:now-600,backup_published_at:now,backup_age_seconds:600,backup_order:order(2)}});
+    await f.render();await f.buttons.get('header:create-backup').onclick();
+    assert.equal(f.get('health-backup-row-age').textContent,'10 min ago');
+    await f.render();
+    assert.equal(f.get('health-backup-row-age').textContent,'Last known: 10 min ago');
+  });
+  await test('duplicate repair buttons are all bound and disabled in flight',async()=>{
+    const held=deferred(), report={...base,findings:[
+      finding({id:'first',title:'First',fixes:[action('same')]}),
+      finding({id:'second',title:'Second',fixes:[action('same')]})]};
+    const f=fixture({reports:[report],repair:held.promise});
+    await f.render();
+    const buttons=f.ctx.document.querySelectorAll('#page [data-fix]').filter(b=>b.dataset.fix==='same');
+    assert.equal(buttons.length,2);
+    assert(buttons.every(b=>typeof b.onclick==='function'));
+    const pending=buttons[0].onclick();
+    await new Promise(resolve=>setImmediate(resolve));
+    assert(buttons.every(b=>b.disabled));
+    held.resolve({ok:true,message:'Done'});await pending;
   });
   await test('backup ordering survives clock rollback and unknown probes',async()=>{
     const now=Date.now()/1000,order=sequence=>({instance:'a'.repeat(32),sequence});

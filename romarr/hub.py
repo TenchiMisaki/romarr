@@ -1487,9 +1487,8 @@ PLATFORM_SCOPED_PLUGINS: dict[str, frozenset[str]] = {
 }
 
 
-def _plugin_supports_platform(plugin, platform: str | None) -> bool:
-    """Whether `plugin` can return game releases for `platform` when `only` is None."""
-    slug = str(getattr(plugin, "slug", "") or "")
+def _known_platform_eligible(slug: str, platform: str | None) -> bool:
+    """Apply only known built-in scope, including when a manifest is unavailable."""
     if slug in NON_GAME_PLUGINS:
         return False
     if not platform:
@@ -1500,8 +1499,21 @@ def _plugin_supports_platform(plugin, platform: str | None) -> bool:
         candidates.add(resolved.slug.lower())
     candidates.discard("")
     scoped = PLATFORM_SCOPED_PLUGINS.get(slug)
-    if scoped is not None and not (candidates & scoped):
+    return scoped is None or bool(candidates & scoped)
+
+
+def _plugin_supports_platform(plugin, platform: str | None) -> bool:
+    """Whether `plugin` can return game releases for `platform` when `only` is None."""
+    slug = str(getattr(plugin, "slug", "") or "")
+    if not _known_platform_eligible(slug, platform):
         return False
+    if not platform:
+        return True
+    resolved = resolve(platform)
+    candidates = {str(platform).lower(), str(_search_platform(platform) or "").lower()}
+    if resolved is not None:
+        candidates.add(resolved.slug.lower())
+    candidates.discard("")
     manifest_plats = getattr(getattr(plugin, "manifest", None), "platforms", None) or ()
     if manifest_plats:
         declared = {str(p).strip().lower() for p in manifest_plats if str(p).strip()}
@@ -1604,7 +1616,8 @@ def search(query: str, platform: str | None = None, limit: int = 25,
         unavailable = sum(
             1 for slug, item in (broken or {}).items()
             if item.get("configured_enabled", True)
-            and (only is None or (slug == only if isinstance(only, str) else slug in only)))
+            and (_known_platform_eligible(slug, platform) if only is None
+                 else (slug == only if isinstance(only, str) else slug in only)))
         plugins = [p for p in healthy.values()
                    if getattr(p, "enabled", True)
                    and (only is None or (p.slug == only if isinstance(only, str) else p.slug in only))

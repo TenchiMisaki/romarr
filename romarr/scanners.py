@@ -57,7 +57,8 @@ def _mwm_configuration_problem(url: str, token: str) -> str:
     try:
         parts = urlsplit(url)
         local = parts.hostname in ("localhost", "127.0.0.1", "::1")
-        if (not token or not parts.hostname or
+        port = parts.port  # Validate a supplied port before accepting the URL.
+        if (port == 0 or not token or not parts.hostname or
                 parts.username or parts.password or parts.query or parts.fragment
                 or parts.scheme not in ("https", "http") or (parts.scheme == "http" and not local)):
             return problem

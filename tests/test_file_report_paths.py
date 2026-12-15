@@ -281,6 +281,34 @@ def test_quarantine_remains_restorable_when_original_name_is_reused(fixture, mon
 
 
 @pytest.mark.usefixtures("secure_report_move")
+def test_interrupted_quarantine_recovers_when_original_is_reused(fixture, monkeypatch):
+    service, root, outside, seen, pending = fixture
+    row = review(fixture)
+    original = root / "snes/game.rom"
+    held = root / ".romarr-file-quarantine" / row["id"]
+    real_save = service._save
+    def interrupted(report):
+        if report.get("quarantine_state") == "quarantined":
+            original.write_bytes(b"replacement import")
+            raise OSError("simulated interruption before final journal update")
+        real_save(report)
+    monkeypatch.setattr(service, "_save", interrupted)
+    with pytest.raises(OSError, match="simulated interruption"):
+        service.quarantine(row["id"])
+    monkeypatch.setattr(service, "_save", real_save)
+    assert held.read_bytes() == b"reviewed fixture"
+    assert original.read_bytes() == b"replacement import"
+    recovered = service._read(row["id"])
+    assert recovered["quarantine_state"] == "quarantined" and recovered["quarantined"]
+    with pytest.raises(ValueError, match="destination exists"):
+        service.restore(row["id"])
+    assert original.read_bytes() == b"replacement import"
+    original.unlink()
+    assert not service.restore(row["id"])["quarantined"]
+    assert original.read_bytes() == b"reviewed fixture"
+
+
+@pytest.mark.usefixtures("secure_report_move")
 def test_destination_race_never_overwrites_either_file(fixture, monkeypatch):
     service, root, outside, seen, pending = fixture
     row = review(fixture)

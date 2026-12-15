@@ -130,7 +130,7 @@ def _parse_gdi_tracks(gdi_path: Path, *, strict: bool = False) -> list[str]:
     tracks: list[str] = []
     try:
         lines = _read_descriptor(gdi_path, strict=strict).splitlines()
-    except OSError:
+    except (OSError, OverflowError):
         if strict:
             raise
         return tracks
@@ -155,7 +155,7 @@ def _parse_m3u_tracks(m3u_path: Path, *, strict: bool = False) -> list[str]:
     tracks: list[str] = []
     try:
         lines = _read_descriptor(m3u_path, strict=strict).splitlines()
-    except OSError:
+    except (OSError, OverflowError):
         if strict:
             raise
         return tracks
@@ -182,7 +182,7 @@ def _parse_cue_tracks(cue_path: Path, *, strict: bool = False) -> list[str]:
     tracks: list[str] = []
     try:
         text = _read_descriptor(cue_path, strict=strict)
-    except OSError:
+    except (OSError, OverflowError):
         if strict:
             raise
         return tracks

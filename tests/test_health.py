@@ -1958,3 +1958,12 @@ def test_incomplete_per_client_mapping_is_not_probed(service):
     rejected = []
     assert "download folder 1" not in health._watched_paths(service, rejected=rejected)
     assert rejected == [1]
+
+
+def test_mwm_configuration_rejects_invalid_ports():
+    from romarr import scanners
+    for port in ("invalid", "65536", "-1", "0"):
+        assert scanners.mwm_configuration_problem({"scanner_mwm_url": "https://example.invalid:" + port},
+                                                  {"ROMARR_MWM_TOKEN": "fixture"})
+    assert not scanners.mwm_configuration_problem({"scanner_mwm_url": "https://example.invalid:443"},
+                                                  {"ROMARR_MWM_TOKEN": "fixture"})

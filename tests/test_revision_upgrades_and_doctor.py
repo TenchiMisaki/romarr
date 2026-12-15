@@ -577,6 +577,20 @@ def test_failed_doctor_report_marks_duplicate_coverage_incomplete(tmp_path):
     assert report["ok"] is False and report["duplicate_detection_complete"] is False
 
 
+def test_non_strict_oversized_descriptor_returns_no_tracks(tmp_path, monkeypatch):
+    import pytest
+    from romarr import library_doctor
+    monkeypatch.setattr(library_doctor, "MAX_DESCRIPTOR_BYTES", 32)
+    for suffix, parser in ((".cue", library_doctor._parse_cue_tracks),
+                           (".gdi", library_doctor._parse_gdi_tracks),
+                           (".m3u", library_doctor._parse_m3u_tracks)):
+        path = tmp_path / ("oversized" + suffix)
+        path.write_text("x" * 33)
+        assert parser(path) == []
+        with pytest.raises(OverflowError):
+            parser(path, strict=True)
+
+
 def test_descriptor_growth_after_stat_is_bounded(tmp_path, monkeypatch):
     from romarr import library_doctor
     path = tmp_path / "Game.cue"

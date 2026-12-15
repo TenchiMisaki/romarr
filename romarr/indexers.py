@@ -439,7 +439,7 @@ class Prowlarr:
             log.warning("prowlarr Other-category search failed: %s", err.__class__.__name__)
             other = []
             failed += 1
-        privacy = self._private_ids()
+        privacy = self._private_ids() if rows or other else {}
         # Decode independently before deduplication: a malformed row in one
         # category must not discard usable releases from either category.
         def decode(category_rows):
@@ -811,7 +811,10 @@ class Torznab:
             if not item.tag.endswith("item"):
                 continue
             out.append(self._item_to_release(item))
-        return SearchResults((r for r in out if r.title), successful_queries=1)
+        usable = [r for r in out if r.title]
+        if out and not usable:
+            return SearchResults(failed_queries=1)
+        return SearchResults(usable, successful_queries=1)
 
     def _item_to_release(self, item) -> Release:
         def text(tag: str) -> str:
@@ -967,7 +970,8 @@ class TorrentRss:
             return SearchResults(failed_queries=1)
 
         out = []
-        for item in root.iter("item"):
+        items = list(root.iter("item"))
+        for item in items:
             title = (item.findtext("title") or "").strip()
             enclosure = item.find("enclosure")
             link = ""
@@ -992,6 +996,8 @@ class TorrentRss:
                 indexer=self.name, private=True,
                 published=published_iso(item.findtext("pubDate")),
             ))
+        if items and not out:
+            return SearchResults(failed_queries=1)
         return SearchResults(out, successful_queries=1)
 
 

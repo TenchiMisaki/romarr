@@ -137,6 +137,18 @@ def test_hub_unselected_archive_auth_error_does_not_poison_search(dispatch, monk
     assert err == "" and rows.successful_queries == 1 and rows.failed_queries == 0
 
 
+def test_broken_known_platform_scope_is_respected(dispatch, monkeypatch):
+    broken = {"snes-central": {"configured_enabled": True},
+              "unknown-source": {"configured_enabled": True}}
+    monkeypatch.setattr(hub, "_inspect_registry", lambda registry: ({}, broken))
+    rows, err = hub.search("Fixture", platform="psx")
+    assert rows.failed_queries == 1 and err
+    rows, err = hub.search("Fixture", platform="snes")
+    assert rows.failed_queries == 2 and err
+    rows, err = hub.search("Fixture", platform="psx", only="snes-central")
+    assert rows.failed_queries == 1 and err
+
+
 def test_enabled_broken_hub_registry_is_incomplete_search(dispatch, monkeypatch, tmp_path):
     broken = {"archive-org": {"configured_enabled": True},
               "disabled-source": {"configured_enabled": False}}

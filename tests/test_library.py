@@ -207,6 +207,14 @@ def test_nested_windows_remote_path_maps_to_native_components():
 
 
 
+def test_posix_mapping_refuses_parent_traversal():
+    mappings = [{"remote": "/downloads", "local": "/mnt/dl"}]
+    with pytest.raises(ValueError, match="Unsafe relative"):
+        map_remote_path("/downloads/../etc/x", mappings, check=False)
+    with pytest.raises(ValueError, match="Unsafe relative"):
+        map_remote_path("/downloads/sub/../x", mappings, check=False)
+
+
 def test_mapping_preserves_windows_drive_root(monkeypatch):
     from pathlib import PureWindowsPath
     import romarr.library as library
@@ -214,6 +222,9 @@ def test_mapping_preserves_windows_drive_root(monkeypatch):
     assert library.map_remote_path("/downloads", [{"remote": "/downloads", "local": "D:/"}], check=False) == PureWindowsPath("D:/")
     assert library.map_remote_path("/downloads/Game", [{"remote": "/downloads", "local": "D:/"}], check=False) == PureWindowsPath("D:/Game")
     assert library.mapping_destination("D:/Incoming/") == "D:/Incoming"
+    for suffix in (r"sub\..\escape", "C:/escape", r"\escape"):
+        with pytest.raises(ValueError, match="Unsafe relative"):
+            library.map_remote_path("/downloads/" + suffix, [{"remote": "/downloads", "local": "D:/"}], check=False)
 
 
 def test_an_unopenable_result_warns_and_names_both_paths(caplog):

@@ -689,9 +689,10 @@ def _doctor_chat_report(rep):
         "root_count": len(rep.get("roots") or []),
         "roots_omitted": max(0, len(rep.get("roots") or []) - 5),
         "roots": [{**{k: row.get(k) for k in ("ok", "partial", "files_checked")},
+                   "root_number": index + 1,
                    "path": str(row.get("path") or "")[:180],
                    "error": str(row.get("error") or "")[:120]}
-                  for row in (rep.get("roots") or [])[:5]],
+                  for index, row in enumerate((rep.get("roots") or [])[:5])],
         "duplicate_groups": None if not complete else (rep.get("duplicate_groups") or [])[:15],
         "broken_cues": (rep.get("broken_cues") or [])[:15],
     }

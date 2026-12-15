@@ -628,6 +628,14 @@ class FileReports:
                     original = pins.parent(report["file"])
                     held_exists, original_exists = pins.exists(held), pins.exists(original)
                     candidate = held if held_exists and not original_exists else original if original_exists and not held_exists else None
+                    expected = report.get("_transfer_identity")
+                    # A crash after quarantine can leave a new import at the old
+                    # name. Only recover the held object if the moving journal
+                    # identified it before the rename, not merely by equal bytes.
+                    if (held_exists and original_exists and report["quarantine_state"] == "moving"
+                            and isinstance(expected, list) and len(expected) == 4
+                            and _object_id(pins.entry_stat(original)) != expected[:2]):
+                        candidate = held
                     if candidate is not None:
                         with pins.open(candidate) as source:
                             digest, identity = _digest(source)
@@ -635,8 +643,10 @@ class FileReports:
                             if not stat.S_ISREG(observation.st_mode) or _object_id(observation) != list(identity[:2]):
                                 raise ValueError("Recovery entry changed")
                         pins.validate()
-                        if digest == report.get("sha256"):
+                        if (digest == report.get("sha256")
+                                and (expected is None or expected == list(identity[:4]))):
                             report.update(quarantined=held_exists, quarantine_state="quarantined" if held_exists else "restored")
+                            report.pop("_transfer_identity", None)
                             self._save(report)
             except (OSError, ValueError):
                 # Preserve both bytes and the unresolved state; never hash a newly linked path.
@@ -815,6 +825,7 @@ class FileReports:
                 if not stat.S_ISREG(observation.st_mode) or _object_id(observation) != list(before[:2]):
                     raise ValueError("File changed before quarantine or restore")
                 report["quarantine_state"] = "restoring" if restoring else "moving"
+                report["_transfer_identity"] = list(before[:4])
                 self._save(report)
                 pins.validate()
                 current = pins.entry_stat(source)
@@ -846,6 +857,7 @@ class FileReports:
                 self._save(report)
                 raise ValueError("Move conflict: preserved bytes require manual review") from exc
             report.update(quarantined=not restoring, quarantine_state="restored" if restoring else "quarantined")
+            report.pop("_transfer_identity", None)
             self._save(report)
             return self._public(report)
 
