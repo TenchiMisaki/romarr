@@ -402,3 +402,15 @@ def test_supported_rom_extensions_do_not_change_base_identity():
 
     for suffix in all_extensions():
         assert normalize_base_title("Game (USA)" + suffix) == "game"
+
+
+def test_doctor_invalid_track_path_does_not_abort_scan(tmp_path):
+    cue = tmp_path / "Game.cue"
+    cue.write_text('FILE "invalid\x00.bin" BINARY\nFILE "missing.bin" BINARY\n')
+    (tmp_path / "Another.rom").write_bytes(b"x")
+    result = scan_library_health(tmp_path)
+    assert result["ok"]
+    assert result["files_skipped"] == 1 and result["files_checked"] == 1
+    assert result["broken_cues"][0]["missing_tracks"] == ["missing.bin"]
+    assert result["duplicate_detection_complete"] is False
+    assert result["coverage_errors"] == [{"path": str(cue), "reason": "ValueError"}]

@@ -237,22 +237,32 @@ def scan_library_health(root: Path, *, max_files: int | None = None,
         owned_tracks: set[str] = set()
         descriptors: dict[str, list[str]] = {}
         unreadable: set[str] = set()
+        invalid_refs: set[str] = set()
         for fname in batch:
             parser = parsers.get(Path(fname).suffix.lower())
             if parser is None:
                 continue
             try:
                 refs = parser(cur_dir / fname, strict=True)
-            except (OSError, RuntimeError) as exc:
+            except (OSError, RuntimeError, ValueError) as exc:
                 unreadable.add(fname)
                 duplicate_coverage_complete = False
                 coverage_error(cur_dir / fname, exc)
                 continue
-            descriptors[fname] = refs
+            valid_refs = []
+            descriptors[fname] = valid_refs
             for trk in refs:
+                if "\0" in trk:
+                    duplicate_coverage_complete = False
+                    invalid_refs.add(fname)
+                    coverage_error(cur_dir / fname, ValueError("Invalid track path"))
+                    if Path(fname).suffix.lower() != ".cue":
+                        unreadable.add(fname)
+                    continue
+                valid_refs.append(trk)
                 try:
                     owned_tracks.add(os.path.normcase(str((cur_dir / trk).resolve())))
-                except (OSError, RuntimeError) as exc:
+                except (OSError, RuntimeError, ValueError) as exc:
                     duplicate_coverage_complete = False
                     # CUE checks also inspect the individual track paths below:
                     # do not abandon the rest of a parsed descriptor.
@@ -284,13 +294,13 @@ def scan_library_health(root: Path, *, max_files: int | None = None,
 
             if ext == ".cue":
                 missing = []
-                track_error = False
+                track_error = fname in invalid_refs
                 for trk in descriptors.get(fname, []):
                     try:
                         (cur_dir / trk).stat()
                     except FileNotFoundError:
                         missing.append(trk)
-                    except OSError as exc:
+                    except (OSError, ValueError) as exc:
                         coverage_error(cur_dir / trk, exc)
                         track_error = True
                 if track_error:

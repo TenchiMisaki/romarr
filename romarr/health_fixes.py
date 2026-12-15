@@ -20,6 +20,7 @@ from __future__ import annotations
 import logging
 import os
 import shutil
+import stat
 import subprocess
 import tempfile
 import threading
@@ -61,6 +62,13 @@ def backup_dir(service) -> Path:
     return service.store.path.parent / "backups"
 
 
+def _backup_mtime(path: Path) -> float:
+    info = path.lstat()
+    if not stat.S_ISREG(info.st_mode):
+        raise OSError("Not a regular backup file")
+    return info.st_mtime
+
+
 def latest_backup(service) -> Path | None:
     """The newest Health backup, or None."""
     newest = None
@@ -68,7 +76,7 @@ def latest_backup(service) -> Path | None:
     try:
         for path in backup_dir(service).glob("romarr-*.json.bak"):
             try:
-                candidate_mtime = path.stat().st_mtime
+                candidate_mtime = _backup_mtime(path)
             except OSError:
                 continue
             if candidate_mtime > mtime:
@@ -83,7 +91,7 @@ def backup_age_seconds(service) -> float | None:
     if newest is None:
         return None
     try:
-        return max(0.0, time.time() - newest.stat().st_mtime)
+        return max(0.0, time.time() - _backup_mtime(newest))
     except OSError:
         return None
 
@@ -123,9 +131,15 @@ def create_backup(service, _arg: str = "") -> dict:
             os.replace(tmp, target)
             tmp = None
             try:
-                old = sorted(target_dir.glob("romarr-*.json.bak"),
-                             key=lambda p: (p == target, p.stat().st_mtime), reverse=True)
-                for stale in old[BACKUPS_KEPT:]:
+                candidates = []
+                for path in target_dir.glob("romarr-*.json.bak"):
+                    try:
+                        candidates.append((path == target, _backup_mtime(path), path))
+                    except OSError:
+                        continue
+                candidates.sort(key=lambda item: item[:2], reverse=True)
+                for _, _, stale in candidates[BACKUPS_KEPT:]:
+                    _backup_mtime(stale)
                     stale.unlink(missing_ok=True)
             except OSError:
                 retention_warning = " Older backups could not be removed. Check the backup folder permissions."
@@ -409,8 +423,13 @@ HANDLERS = {
 }
 
 
+def repair_activity() -> tuple[bool, bool]:
+    """Report ordinary and backup activity independently."""
+    return _fix_guard.locked(), _backup_fix_guard.locked()
+
+
 def repair_pending() -> bool:
-    return _fix_guard.locked() or _backup_fix_guard.locked()
+    return any(repair_activity())
 
 
 def apply_fix(service, fix_id: str, *, confirm: bool = False) -> dict:

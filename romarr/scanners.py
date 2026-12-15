@@ -48,11 +48,16 @@ def _files(target: Path) -> list[Path]:
 
 def mwm_configuration_problem(settings: dict, env: dict) -> str:
     """Check MWM configuration without sending a scan request or exposing secrets."""
+    return _mwm_configuration_problem(str(settings.get("scanner_mwm_url") or "").rstrip("/"),
+                                      str(env.get("ROMARR_MWM_TOKEN") or ""))
+
+
+def _mwm_configuration_problem(url: str, token: str) -> str:
     problem = "Set an HTTPS MWM URL and ROMARR_MWM_TOKEN on the ROMarr host"
     try:
-        parts = urlsplit(str(settings.get("scanner_mwm_url") or "").rstrip("/"))
+        parts = urlsplit(url)
         local = parts.hostname in ("localhost", "127.0.0.1", "::1")
-        if (not env.get("ROMARR_MWM_TOKEN") or not parts.hostname or
+        if (not token or not parts.hostname or
                 parts.username or parts.password or parts.query or parts.fragment
                 or parts.scheme not in ("https", "http") or (parts.scheme == "http" and not local)):
             return problem
@@ -63,11 +68,11 @@ def mwm_configuration_problem(settings: dict, env: dict) -> str:
 
 def mwm_call(settings: dict, env: dict, command: str, arguments: dict, session=None):
     """Call the user's authenticated MWM installation using its documented API."""
-    problem = mwm_configuration_problem(settings, env)
-    if problem:
-        raise ScanUnavailable(problem)
     url = str(settings.get("scanner_mwm_url") or "").rstrip("/")
     token = str(env.get("ROMARR_MWM_TOKEN") or "")
+    problem = _mwm_configuration_problem(url, token)
+    if problem:
+        raise ScanUnavailable(problem)
     try:
         with (session or requests).post(url + "/api/" + command, json=arguments,
                 headers={"X-MWM-Token": token}, timeout=(5, 120),

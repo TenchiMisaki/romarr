@@ -971,7 +971,7 @@ def orphan_folders(service, *, now: float | None = None) -> dict:
                         # the filesystem was still releasing (#547). Those
                         # bytes were published, so remove it quietly rather
                         # than report an interrupted import.
-                        from .library import only_releasing_files, remove_staging
+                        from .library import only_releasing_files, remove_released_staging
                         releasing = only_releasing_files(Path(child.path))
                         if callable(owned) and str(Path(child.path)) in owned():
                             continue
@@ -981,7 +981,7 @@ def orphan_folders(service, *, now: float | None = None) -> dict:
                         # for background cleanup here.
                         from .repack_unpack import STAGING_PREFIX
                         if (releasing and not child.name.startswith(STAGING_PREFIX)
-                                and remove_staging(Path(child.path), attempts=1)):
+                                and remove_released_staging(Path(child.path))):
                             continue
                         staging.append({"path": str(Path(child.path)),
                                         "hours": int(age // 3600), "released": releasing})
@@ -1165,7 +1165,7 @@ def _annotate_affected_instances(cache, findings: list[dict]) -> None:
 def build_report(service, *, deadline: float = PROBE_DEADLINE_SECONDS) -> dict:
     """Run every check and return the report."""
     started = time.monotonic()
-    repair_pending = fixes.repair_pending()
+    ordinary_pending, backup_pending = fixes.repair_activity()
     probes = run_probes(service, deadline)
     found: list[dict] = []
     for name, check in CHECKS:
@@ -1187,13 +1187,18 @@ def build_report(service, *, deadline: float = PROBE_DEADLINE_SECONDS) -> dict:
     counts = {s: sum(1 for f in found if f["severity"] == s) for s in SEVERITIES}
     status = "error" if counts["error"] else "warning" if counts["warning"] else "ok"
     from .version import VERSION
+    ordinary_now, backup_now = fixes.repair_activity()
+    ordinary_pending = ordinary_pending or ordinary_now
+    backup_pending = backup_pending or backup_now
     return {
         "status": status,
         "summary": _summary(status, counts),
         "counts": counts,
         "findings": found,
         "checks_run": len(CHECKS),
-        "repair_pending": repair_pending or fixes.repair_pending(),
+        "repair_pending": ordinary_pending or backup_pending,
+        "nonbackup_repair_pending": ordinary_pending,
+        "backup_pending": backup_pending,
         "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "took_seconds": round(time.monotonic() - started, 2),
         "version": VERSION,

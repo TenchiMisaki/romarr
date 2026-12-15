@@ -1593,10 +1593,38 @@ def only_releasing_files(folder: Path) -> bool:
     filesystem is still releasing. An empty folder does not count: that is an
     interrupted import, not a finished one."""
     try:
-        names = [entry.name for entry in os.scandir(folder)]
+        return bool(_releasing_files(folder))
     except OSError:
         return False
-    return bool(names) and all(name.startswith(RELEASING_PREFIXES) for name in names)
+
+
+def _releasing_files(folder: Path) -> list[Path]:
+    """Return only regular release placeholders, never links or directories."""
+    if not stat.S_ISDIR(folder.lstat().st_mode):
+        return []
+    with os.scandir(folder) as entries:
+        paths = []
+        for entry in entries:
+            if not entry.name.startswith(RELEASING_PREFIXES) or not entry.is_file(follow_symlinks=False):
+                return []
+            paths.append(Path(entry.path))
+    return paths
+
+
+def remove_released_staging(folder: Path) -> bool:
+    """Remove only release placeholders; never recurse into unowned stages."""
+    try:
+        paths = _releasing_files(folder)
+        if not paths:
+            return False
+        for path in paths:
+            if not stat.S_ISDIR(folder.lstat().st_mode) or not stat.S_ISREG(path.lstat().st_mode):
+                return False
+            path.unlink()
+        folder.rmdir()  # refuse any newly created entry
+        return True
+    except OSError:
+        return False
 
 
 def remove_staging(folder: Path, *, attempts: int = 5, delay: float = 0.2) -> bool:

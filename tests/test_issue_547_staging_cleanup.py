@@ -114,3 +114,22 @@ def test_health_leaves_reusable_unpack_stages_to_the_importer(tmp_path):
     found = orphan_folders(Service())
     assert stage.exists()
     assert found["staging"][0]["released"] is True
+
+
+def test_health_does_not_remove_staging_directory_with_release_name(tmp_path):
+    from romarr.health import orphan_folders
+    from types import SimpleNamespace
+
+    root = tmp_path / "roms"
+    stage = root / "gba" / ".romarr-import-stopped"
+    embedded = stage / ".nfs000001"
+    embedded.mkdir(parents=True)
+    unpublished = embedded / "Game.gba"
+    unpublished.write_bytes(b"unpublished")
+    old = time.time() - 7 * 3600
+    os.utime(stage, (old, old))
+    service = SimpleNamespace(game_libraries=[({"path": str(root)}, None)],
+                              library_root=lambda cfg: Path(cfg["path"]))
+    found = orphan_folders(service)
+    assert unpublished.read_bytes() == b"unpublished"
+    assert found["staging"][0]["released"] is False

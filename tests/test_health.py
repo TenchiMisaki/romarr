@@ -1240,14 +1240,14 @@ def test_backup_reader_ignores_disappearing_old_backups(service, monkeypatch):
     fresh = health_fixes.latest_backup(service)
     stale = fresh.parent / "romarr-old.json.bak"
     stale.write_text("{}")
-    original = Path.stat
+    original = Path.lstat
 
     def missing(self, *args, **kwargs):
         if self == stale:
             raise FileNotFoundError()
         return original(self, *args, **kwargs)
 
-    monkeypatch.setattr(Path, "stat", missing)
+    monkeypatch.setattr(Path, "lstat", missing)
     assert health_fixes.latest_backup(service) == fresh
     assert health_fixes.backup_age_seconds(service) < 60
 
@@ -1343,3 +1343,60 @@ def test_mdm_remote_client_does_not_require_local_executable(service, monkeypatc
     service.clients.append(local)
     assert "capability:mdm" in ids(health.build_report(service))
     assert calls == ["local-path"]
+
+
+def test_backup_ignores_nonregular_entries(service, monkeypatch):
+    import stat
+    from types import SimpleNamespace
+    folder = health_fixes.backup_dir(service)
+    folder.mkdir()
+    (folder / "romarr-directory.json.bak").mkdir()
+    link = folder / "romarr-link.json.bak"
+    link.touch()
+    original = Path.lstat
+
+    def entry_info(self):
+        if self == link:
+            return SimpleNamespace(st_mode=stat.S_IFLNK, st_mtime=9e12)
+        return original(self)
+
+    monkeypatch.setattr(Path, "lstat", entry_info)
+    assert health_fixes.latest_backup(service) is None
+    assert health_fixes.backup_age_seconds(service) is None
+    Path(service.store.path).write_text("{}")
+    monkeypatch.setattr(health_fixes, "BACKUPS_KEPT", 1)
+    saved = health_fixes.create_backup(service)
+    assert saved["ok"]
+    assert health_fixes.latest_backup(service).name == saved["backup"]
+    assert link.exists() and (folder / "romarr-directory.json.bak").is_dir()
+
+
+def test_mwm_uses_the_same_url_for_validation_and_dispatch():
+    from unittest.mock import MagicMock
+    from romarr.scanners import mwm_call
+
+    settings = MagicMock()
+    settings.get.side_effect = ["https://example.invalid", "http://other.invalid"]
+    session = MagicMock()
+    response = session.post.return_value.__enter__.return_value
+    response.status_code = 200
+    response.json.return_value = {"ok": True}
+    assert mwm_call(settings, {"ROMARR_MWM_TOKEN": "dummy"}, "scan", {}, session) == {"ok": True}
+    settings.get.assert_called_once_with("scanner_mwm_url")
+    assert session.post.call_args.args[0] == "https://example.invalid/api/scan"
+    assert session.post.call_args.kwargs["allow_redirects"] is False
+
+
+def test_report_marks_backup_and_ordinary_repairs_independently(service):
+    for guard, ordinary, backup in (
+        (health_fixes._fix_guard, True, False),
+        (health_fixes._backup_fix_guard, False, True),
+    ):
+        assert guard.acquire(blocking=False)
+        try:
+            result = health.build_report(service)
+            assert result["repair_pending"]
+            assert result["nonbackup_repair_pending"] is ordinary
+            assert result["backup_pending"] is backup
+        finally:
+            guard.release()

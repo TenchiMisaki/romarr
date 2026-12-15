@@ -61,7 +61,7 @@ function fixture({reports=[base],doctor,revision,repair,confirm=true,translate={
     if(url.endsWith('/health/report'))value=reports[Math.min(reportIndex++,reports.length-1)];
     else if(url.endsWith('/doctor/scan'))value=doctor;
     else if(url.endsWith('/upgrades/revisions'))value=revision;
-    else if(url.endsWith('/health/fix'))value=repair;
+    else if(url.endsWith('/health/fix'))value=typeof repair==='function'?repair(JSON.parse(options.body).id):repair;
     if(value instanceof Error)throw value;
     return value;
   };
@@ -128,9 +128,10 @@ async function main(){
     await button.onclick();
     assert.equal(f.calls.filter(c=>c.url.endsWith('/health/fix')).length,1);
     await f.click('health-recheck');
-    assert(f.buttons.get('header:create-backup').disabled);
+    assert(!f.buttons.get('header:create-backup').disabled);
     await f.click('health-recheck');
-    assert(f.buttons.get('header:create-backup').disabled);
+    assert(!f.buttons.get('header:create-backup').disabled);
+    assert(f.buttons.get('findings:release-update-lock').disabled);
     await f.click('health-recheck');
     assert(!f.buttons.get('header:create-backup').disabled);
     assert(!f.buttons.has('findings:release-update-lock'));
@@ -147,16 +148,37 @@ async function main(){
     assert(f.buttons.get('header:create-backup').disabled);
     await f.buttons.get('header:create-backup').onclick();
     assert.equal(f.calls.filter(c=>c.url.endsWith('/health/fix')).length,1);
-    held.resolve({});await pending;await returning;
+    await returning;
+    assert(!f.buttons.get('header:create-backup').disabled);
+    assert(f.buttons.get('findings:release-update-lock').disabled);
+    held.resolve({});await pending;
     assert(f.get('health-action-result').innerHTML.includes('Unknown'));
     assert(!f.buttons.get('header:create-backup').disabled);
     const malformed=fixture({reports:[issue,base],repair:{}});
     await malformed.render();
     await malformed.buttons.get('findings:release-update-lock').onclick();
-    assert(malformed.buttons.get('header:create-backup').disabled);
+    assert(!malformed.buttons.get('header:create-backup').disabled);
+    assert(malformed.buttons.get('findings:release-update-lock').disabled);
     assert(malformed.get('health-action-result').innerHTML.includes('Unknown'));
     await malformed.click('health-recheck');
     assert(!malformed.buttons.get('header:create-backup').disabled);
+  });
+  await test('ordinary repairs and backups have independent guards',async()=>{
+    const ordinary=deferred(),backup=deferred();
+    const issue={...base,findings:[finding({fixes:[action('retest-client:one'),action('create-backup')]})]};
+    const f=fixture({reports:[issue,base],repair:id=>id==='create-backup'?backup.promise:ordinary.promise});
+    await f.render();
+    const normal=f.buttons.get('findings:retest-client:one'),top=f.buttons.get('header:create-backup');
+    const p=normal.onclick();
+    assert(normal.disabled&&!top.disabled);
+    const b=top.onclick();
+    assert(normal.disabled&&top.disabled);
+    await f.buttons.get('findings:create-backup').onclick();
+    assert.equal(f.calls.filter(c=>c.url.endsWith('/health/fix')).length,2);
+    backup.resolve({ok:true,message:'Backup saved.'});await b;
+    assert(normal.disabled&&!top.disabled);
+    ordinary.resolve({ok:false,message:'Still unavailable'});await p;
+    assert(!normal.disabled&&!top.disabled);
   });
   await test('invalid report duration is rejected',async()=>{
     for(const took_seconds of ['unknown',-1,null]){

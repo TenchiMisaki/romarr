@@ -15082,8 +15082,13 @@ RENDER.health=async()=>{
   const summary=$('#health-summary'),findings=$('#health-findings'),reportFeedback=$('#health-report-feedback');
   const recheck=$('#health-recheck'),actionResult=$('#health-action-result');
   // A route change must not make an outstanding repair available a second time.
-  const repairState=RENDER._healthRepairState||(RENDER._healthRepairState={pending:null,needsReport:false});
-  let reportBusy=false,fixBusy=Boolean(repairState.pending),supportBusy=false,needsReport=repairState.needsReport;
+  const newLane=()=>({pending:null,needsReport:false,generation:0});
+  const repairState=RENDER._healthRepairState||(RENDER._healthRepairState={ordinary:newLane(),backup:newLane(),lastBackup:null});
+  const {ordinary,backup}=repairState;
+  const laneFor=btn=>btn.dataset.fix==='create-backup'?backup:ordinary;
+  const fixBusy=()=>Boolean(ordinary.pending||backup.pending);
+  let reportBusy=false,supportBusy=false;
+  const blocked=lane=>reportBusy||Boolean(lane.pending)||lane.needsReport;
   let backupTimestamp=null,backupAgeTimer=null;
   const updateBackupAge=()=>{
     if(!current()){
@@ -15127,12 +15132,13 @@ RENDER.health=async()=>{
   };
   const fixButtons=()=>Array.from(document.querySelectorAll('#page [data-fix]'));
   const syncControls=()=>{
-    recheck.hidden=reportBusy;recheck.disabled=reportBusy||fixBusy;
-    for(const btn of fixButtons())btn.disabled=reportBusy||fixBusy||needsReport;
+    recheck.hidden=reportBusy;recheck.disabled=reportBusy||fixBusy();
+    for(const btn of fixButtons())btn.disabled=blocked(laneFor(btn));
   };
   const bindFixes=()=>{
     for(const btn of fixButtons())btn.onclick=async()=>{
-      if(!current()||reportBusy||fixBusy||needsReport)return;
+      const lane=laneFor(btn);
+      if(!current()||blocked(lane))return;
       const out=(btn.dataset.feedbackTarget==='health-backup-result'
         ?$('#health-backup-result')
         :btn.parentElement?.querySelector('.fix-result')||btn.parentElement?.parentElement?.querySelector('.fix-result'))||actionResult;
@@ -15140,24 +15146,24 @@ RENDER.health=async()=>{
       if(destructive&&!window.confirm((btn.dataset.confirm||'Run this repair?')
           +'\n\nIt cannot be undone automatically and needs a settings backup '
           +'less than a day old.'))return;
-      fixBusy=true;syncControls();
-      actionResult.textContent='';paint(out,'checking','Working…');
+      if(lane===ordinary)actionResult.textContent='';
+      paint(out,'checking','Working…');
       const pending=request('/api/v1/health/fix',{method:'POST',
         headers:{'content-type':'application/json'},
         body:JSON.stringify({id:btn.dataset.fix,confirm:destructive})});
-      repairState.pending=pending;
+      lane.pending=pending;lane.generation++;syncControls();
       const {body:res,detail,unknown,backupHint}=await pending;
       const unconfirmed=unknown||Boolean(res&&typeof res.ok!=='boolean');
-      repairState.pending=null;
-      repairState.needsReport=unconfirmed;
+      const ok=res?.ok===true;
+      lane.pending=null;lane.generation++;
+      lane.needsReport=unconfirmed||res?.busy===true;
+      if(ok&&lane===backup)repairState.lastBackup=Date.now();
       if(!current())return;
       if(unconfirmed){
-        needsReport=true;
         out.textContent='';
-        paint(actionResult,'warning','Unknown',detail||t('Invalid server response. Check again before retrying.'));
-        fixBusy=false;syncControls();return;
+        paint(lane===backup?$('#health-backup-result'):actionResult,'warning','Unknown',detail||t('Invalid server response. Check again before retrying.'));
+        syncControls();return;
       }
-      const ok=res?.ok===true;
       const message=typeof res?.message==='string'?res.message:t('Done.');
       const failedLabel=btn.dataset.fix==='create-backup'?'Backup Failed':'Action Failed';
       if(ok&&btn.dataset.fix==='create-backup'){
@@ -15170,7 +15176,7 @@ RENDER.health=async()=>{
       if(ok&&btn.dataset.fix==='create-backup'){
         // A successful create-backup response means the server wrote a snapshot.
         // Do not re-run the expensive health report just to update its age.
-        backupTimestamp=Date.now();updateBackupAge();
+        backupTimestamp=repairState.lastBackup;updateBackupAge();
       }else if(ok){
         // Preserve feedback if the successful repair removes its finding.
         paint(actionResult,'current',message);
@@ -15178,7 +15184,7 @@ RENDER.health=async()=>{
         await refreshReport();
       }
       if(!current())return;
-      fixBusy=false;syncControls();
+      syncControls();
     };
   };
   const refreshReport=async()=>{
@@ -15186,6 +15192,7 @@ RENDER.health=async()=>{
     const restoreFocus=document.activeElement===recheck;
     reportBusy=true;syncControls();
     const scanStarted=Date.now();
+    const ordinaryGeneration=ordinary.generation,backupGeneration=backup.generation;
     summary.innerHTML=statusMarkup('checking','Checking…','',false);
     reportFeedback.textContent='';
     const {body:r,detail}=await request('/api/v1/health/report');
@@ -15201,12 +15208,19 @@ RENDER.health=async()=>{
       $('#health-backup-row-age').textContent=t('Unknown');
     }else{
       const b=r.backup||{};
-      backupTimestamp=b.exists===true&&Number.isFinite(b.age_seconds)&&b.age_seconds>=0?Date.now()-b.age_seconds*1000:null;
-      const backupAgeText=b.exists===true?age(b.age_seconds):b.exists===false?t('None yet'):t('Unknown');
+      const newerBackup=repairState.lastBackup!==null&&repairState.lastBackup>=scanStarted;
+      backupTimestamp=newerBackup?repairState.lastBackup:b.exists===true&&Number.isFinite(b.age_seconds)&&b.age_seconds>=0?Date.now()-b.age_seconds*1000:null;
+      const backupAgeText=newerBackup?age(Math.max(0,(Date.now()-backupTimestamp)/1000)):b.exists===true?age(b.age_seconds):b.exists===false?t('None yet'):t('Unknown');
       $('#health-backup-row-age').textContent=backupAgeText;
       // A fresh report is required before repeating a repair with an unknown outcome.
-      if(needsReport)paint(actionResult,'warning','Unknown');
-      needsReport=Boolean(r.repair_pending);repairState.needsReport=needsReport;
+      for(const [lane,generation,pending,out] of [
+        [ordinary,ordinaryGeneration,r.nonbackup_repair_pending??r.repair_pending,actionResult],
+        [backup,backupGeneration,r.backup_pending,$('#health-backup-result')]
+      ]){
+        if(lane.pending||lane.generation!==generation)continue;
+        if(lane.needsReport)paint(out,'warning','Unknown');
+        lane.needsReport=Boolean(pending);
+      }
       // After a fresh successful report, use its authoritative backup status.
       const state={ok:'current',warning:'warning',error:'failed'}[r.status];
       const counts=r.findings.reduce((acc,f)=>(acc[f.severity]++,acc),{error:0,warning:0,info:0});
@@ -15223,7 +15237,7 @@ RENDER.health=async()=>{
     if(restoreFocus&&(document.activeElement===document.body||document.activeElement===recheck))
       recheck.focus?.();
   };
-  recheck.onclick=()=>{if(!fixBusy) return refreshReport();};
+  recheck.onclick=()=>{if(!fixBusy()) return refreshReport();};
   const docBtn=$('#run-library-doctor');
   docBtn.onclick=async()=>{
     if(docBtn.disabled||!current())return;
@@ -15351,11 +15365,19 @@ RENDER.health=async()=>{
     finally{if(current())upBtn.disabled=false;}
   };
   bindFixes();syncControls();
-  if(repairState.pending){
-    await repairState.pending;
-    if(!current())return;
-    fixBusy=false;needsReport=repairState.needsReport;
-    if(needsReport)paint(actionResult,'warning','Unknown');
+  // A previous route may still own a request. Do not block the other lane
+  // while waiting; synchronize controls as soon as that request settles.
+  for(const [lane,out] of [[ordinary,actionResult],[backup,$('#health-backup-result')]]){
+    if(lane.needsReport)paint(out,'warning','Unknown');
+    if(lane.pending)lane.pending.then(()=>{
+      if(!current())return;
+      if(lane.needsReport)paint(out,'warning','Unknown');
+      syncControls();
+      if(!reportBusy&&!lane.needsReport&&lane===ordinary)refreshReport();
+      if(lane===backup&&repairState.lastBackup!==null){
+        backupTimestamp=repairState.lastBackup;updateBackupAge();
+      }
+    });
   }
   await refreshReport();
 };
