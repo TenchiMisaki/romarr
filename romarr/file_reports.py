@@ -118,7 +118,8 @@ def _windows_handle(path, directory, parent=None, create=False, *, deleting=Fals
         if deleting:
             raise ValueError("A pinned parent is required for deletion")
         handle = create_file(str(path), 0xa0 if directory else 0x80000000,
-                        3 if directory else 1, None, 3, 0x00200000 | (0x02000000 if directory else 0), None)
+                        3 if directory else 5, None, 3,
+                        0x00200000 | (0x02000000 if directory else 0), None)
     if handle == wintypes.HANDLE(-1).value:
         raise ctypes.WinError(ctypes.get_last_error())
     class Information(ctypes.Structure):
@@ -176,7 +177,9 @@ def _windows_relative_open(parent, name, directory, *, create=False, deleting=Fa
     if exclusive_write:
         access = 0x40000000 | 0x10000 | 0x100000  # GENERIC_WRITE | DELETE | SYNCHRONIZE
     options = 0x00200000 | 0x20 | (1 if directory else 0x40)
-    share = 0 if exclusive_write else (3 if directory else 1)
+    # Regular read handles share DELETE as well as READ. The later
+    # handle-relative rename keeps that pinned read handle open on Windows.
+    share = 0 if exclusive_write else (3 if directory else 5)
     disposition = 2 if exclusive_write else (3 if create else 1)  # FILE_CREATE, never overwrite
     status = open_file(ctypes.byref(handle), access, ctypes.byref(attributes), ctypes.byref(io), None,
                        0, share, disposition, options, None, 0)

@@ -9315,7 +9315,7 @@ RENDER.stats=async()=>{
         +'<span class="update-check-icon" data-state="checking" aria-hidden="true"></span>Auditing… · '+prog+cur+'</span></div>';
       return;
     }
-    const badFiles=a.bad_files||[], allDupes=a.duplicates||[];
+    const badFiles=a.bad_files||[], allDupes=a.duplicate_detection_complete===false?[]:(a.duplicates||[]);
     for(const [selected,rows] of [[selectedBadFiles,badFiles],[selectedDuplicateFiles,allDupes]]){
       const available=new Set(rows.map(row=>row.file));
       for(const file of selected){if(!available.has(file))selected.delete(file);}
@@ -15460,6 +15460,21 @@ RENDER.health=async()=>{
         }
         lane.needsReport=false;
         lane.serverPending=Boolean(pending);
+      }
+      // Once a fresh report says a finding is gone and no repair is still
+      // running, its retained request ID must not replay if that finding recurs.
+      if(!Boolean(r.nonbackup_repair_pending??r.repair_pending)){
+        const offered=new Set(r.findings.flatMap(f=>
+          Array.isArray(f.fixes)?f.fixes.map(fix=>fix.id):[]));
+        let retired=false;
+        for(const fixId of [...repairState.attempts.keys()]){
+          if(fixId==='create-backup'||offered.has(fixId))continue;
+          repairState.attempts.delete(fixId);
+          repairState.dispatchedAttempts.delete(fixId);
+          repairState.terminalAttempts.delete(fixId);
+          retired=true;
+        }
+        if(retired)saveRepairState();
       }
       // After a fresh successful report, use its authoritative backup status.
       const state={ok:'current',warning:'warning',error:'failed'}[r.status];

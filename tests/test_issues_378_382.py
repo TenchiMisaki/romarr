@@ -65,6 +65,24 @@ def test_issue_378_disabling_prowlarr_clears_active_client(tmp_path):
     assert svc.prowlarr._config.base_url == ""
 
 
+def test_invalid_legacy_mapping_does_not_block_other_client_reload(tmp_path, monkeypatch):
+    svc = Service(env={"ROMARR_DATA": str(tmp_path / "romarr.json")})
+    svc.store.put_item("download_clients", {
+        "type": "qbittorrent", "name": "Fixture", "enable": True,
+    })
+    client = SimpleNamespace(path_mappings=["stale"])
+    monkeypatch.setattr(svc, "_build_client", lambda _: client)
+    monkeypatch.setattr(
+        svc, "_path_mappings_for",
+        lambda *_: (_ for _ in ()).throw(ValueError("relative mapping")),
+    )
+
+    svc.reload_clients()
+
+    assert svc.clients == [client]
+    assert client.path_mappings == []
+
+
 # --- #380: Debrid automatic importer reconciles valid cached completions ----
 
 def test_issue_380_debrid_completed_fetch_true_reconciles_cached_rows():

@@ -5,6 +5,7 @@ import hashlib
 import json
 import logging
 import queue
+import re
 import threading
 import time
 
@@ -72,6 +73,17 @@ def _diagnostic_unavailable(path, code, error_name):
 
 def _count(value):
     return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else 0
+
+
+_SAFE_EXCEPTION = re.compile(
+    r"[A-Za-z_][A-Za-z0-9_]*(?: at [A-Za-z0-9_.-]+:[0-9]+ \([A-Za-z_][A-Za-z0-9_]*\))?"
+)
+
+
+def _safe_exception(value):
+    """Keep only the class and bounded source location supplied by the guard."""
+    text = str(value or "")
+    return text if _SAFE_EXCEPTION.fullmatch(text) else "UnexpectedError"
 
 
 def _valid_report(p):
@@ -164,7 +176,7 @@ class HealthAudit:
             elif code >= 400:
                 level = logging.ERROR if code >= 500 else logging.WARNING
                 summary = f"{operation} failed"
-                reason = (f"Unexpected server exception: {exception}" if exception else
+                reason = (f"Unexpected server exception: {_safe_exception(exception)}" if exception else
                           {401: "Authentication required", 403: "Access denied",
                            429: "Request rate limit reached"}.get(code, "Request rejected"))
             elif path.endswith("/report") and not _valid_report(payload):

@@ -355,6 +355,25 @@ def test_windows_stat_identity_ignores_incompatible_ctime_only(monkeypatch):
     assert reports._stat_identity(first) != reports._stat_identity(other)
 
 
+@pytest.mark.skipif(os.name != "nt", reason="Native Windows read-handle sharing proof")
+def test_windows_pinned_read_handle_allows_confined_rename(tmp_path):
+    root = tmp_path / "library"
+    (root / "snes").mkdir(parents=True)
+    (root / "snes/game.rom").write_bytes(b"reviewed fixture")
+
+    with reports._PinnedLibrary(root) as pinned:
+        source = pinned.parent("snes/game.rom")
+        destination = pinned.parent(
+            ".romarr-file-quarantine/snes/game.rom", create_quarantine=True,
+            create_windows_parents=True)
+        with pinned.open(source) as opened:
+            assert opened.read() == b"reviewed fixture"
+            pinned.move(source, destination)
+
+    assert not (root / "snes/game.rom").exists()
+    assert (root / ".romarr-file-quarantine/snes/game.rom").read_bytes() == b"reviewed fixture"
+
+
 @pytest.mark.skipif(os.name != "nt", reason="Native Windows directory-handle rename proof")
 def test_windows_native_rename_survives_both_parent_replacements(tmp_path):
     """Even rename-permitting parent handles must never redirect either side outside."""

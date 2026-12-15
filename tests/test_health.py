@@ -1591,6 +1591,15 @@ def test_health_http_unknown_after_dispatch_replays_once(served, monkeypatch, es
         assert status == 409 and "unknown_outcome" not in json.loads(response)
 
 
+def test_health_audit_sanitises_untrusted_exception_details():
+    from romarr import health_logging
+
+    assert health_logging._safe_exception("ValueError at app.py:12 (handler)") == (
+        "ValueError at app.py:12 (handler)")
+    assert health_logging._safe_exception(
+        "ValueError: failed for /private/library?api_key=secret") == "UnexpectedError"
+
+
 def test_health_http_audit_sink_failure_does_not_change_response(served, monkeypatch):
     from romarr import health_logging
     service, url = served

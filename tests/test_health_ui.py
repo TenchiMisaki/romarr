@@ -43,6 +43,7 @@ pytestmark = pytest.mark.skipif(shutil.which("node") is None, reason="node is no
     "finding status and optional context preserve actionability",
     "unknown and credential findings preserve meaning and escape contents",
     "rate limited retry preserves the original attempt ID",
+    "resolved finding retires its retained repair ID before recurrence",
     "advanced backup timeout clears only after a successful recheck",
     "another tab repair activity does not display an unknown outcome",
     "replayed backup uses the saved timestamp",

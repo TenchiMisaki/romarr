@@ -1556,7 +1556,10 @@ class ROMarr:
         client becomes the reason nothing else can read either.
         """
         delay = 15
-        # getattr: tests build bare services with __new__ and drive this loop.
+        # Tests and small embedders can drive this loop on a bare service.
+        # Give that instance the same serialization before the first read.
+        if getattr(self, "_library_snapshot_lock", None) is None:
+            self._library_snapshot_lock = threading.Lock()
         closed = getattr(self, "_closed", None)
         while closed is None or not closed.is_set():
             with self._library_snapshot_lock:
@@ -2721,7 +2724,14 @@ class ROMarr:
                     # here, where both are in scope, instead of being duplicated
                     # into every configuration that might need it.
                     if hasattr(client, "path_mappings"):
-                        client.path_mappings = self._path_mappings_for(client)
+                        try:
+                            client.path_mappings = self._path_mappings_for(client)
+                        except ValueError:
+                            # A legacy relative destination must not prevent the
+                            # remaining configured clients from loading.
+                            log.warning("Ignoring invalid path mapping for download client %s",
+                                        client.romarr_name or client.romarr_id or type(client).__name__)
+                            client.path_mappings = []
                     clients.append(client)
             self.clients = clients
 
@@ -4771,8 +4781,8 @@ class ROMarr:
         if torrent.get("_romarr_selection_error"):
             return {"error": torrent["_romarr_selection_error"]}
         raw_queue_path = str(torrent.get("content_path") or torrent.get("save_path", ""))
-        client_maps = self._path_mappings_for(source_client, raw_queue_path)
         try:
+            client_maps = self._path_mappings_for(source_client, raw_queue_path)
             path = map_remote_path(raw_queue_path, client_maps)
             members = None
             if ((getattr(item, "file_selection_required", False) or getattr(item, "selected_file", None)
@@ -15339,13 +15349,14 @@ class ROMarr:
             # trigger path mapping logs on every sweep (#110).
             source_client = torrent.get("_romarr_client")
             raw_download_path = str(torrent.get("content_path") or torrent.get("save_path") or "")
-            client_maps = self._path_mappings_for(source_client, raw_download_path)
             try:
+                client_maps = self._path_mappings_for(source_client, raw_download_path)
                 path = map_remote_path(raw_download_path, client_maps)
             except ValueError as err:
                 detail = str(err)
                 if queue_item is not None:
                     queue_item.state = "import-failed"
+                    queue_item.release_fault = False
                     queue_item.detail = detail
                     self.store.record(Event(kind="failed", game=queue_item.game,
                                             platform=platform.slug, detail=detail))

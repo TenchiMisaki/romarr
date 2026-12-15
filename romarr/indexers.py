@@ -460,9 +460,13 @@ class Prowlarr:
         others, other_malformed = decode(other)
         failed += int(games_malformed) + int(other_malformed)
         seen = {identity for identity, _ in games}
-        return SearchResults([release for _, release in games] +
-                             [release for identity, release in others if identity not in seen],
-                             successful_queries=2-failed, failed_queries=failed)
+        converted = ([release for _, release in games] +
+                     [release for identity, release in others if identity not in seen])
+        # A partially malformed response can still contribute verified rows.
+        # Preserve that successful coverage even when the other category failed.
+        successful = max(2 - failed, int(bool(converted)))
+        return SearchResults(converted, successful_queries=successful,
+                             failed_queries=failed)
 
     def _search_rows(self, term: str, categories, limit: int) -> list:
         indexer_ids = list(self._config.indexer_ids) if self._config.indexer_ids else None

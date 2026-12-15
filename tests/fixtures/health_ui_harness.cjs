@@ -648,6 +648,20 @@ async function main(){
     assert(reload.get('health-backup-result').textContent.includes('Backup Saved'));
     assert(!reload.get('health-backup-result').textContent.includes('Backup Previously Saved'));
   });
+  await test('resolved finding retires its retained repair ID before recurrence',async()=>{
+    const issue={...base,findings:[finding({fixes:[action('retry-task:FailedDownloads')]})]};
+    const f=fixture({reports:[issue,base,issue],repair:{httpStatus:429,error:'rate limited'}});
+    await f.render();
+    await f.buttons.get('findings:retry-task:FailedDownloads').onclick();
+    const first=f.calls.filter(c=>c.body?.id==='retry-task:FailedDownloads').at(-1).body.request_id;
+    await f.click('health-recheck');
+    await f.click('health-recheck');
+    await f.buttons.get('findings:retry-task:FailedDownloads').onclick();
+    const repairs=f.calls.filter(c=>c.body?.id==='retry-task:FailedDownloads');
+    assert.equal(repairs.length,2);
+    assert.notEqual(repairs[1].body.request_id,first);
+    assert.equal(f.calls.filter(c=>c.url.endsWith('/health/attempt')).length,2);
+  });
   await test('advanced backup timeout clears only after a successful recheck',async()=>{
     const held=deferred(),f=fixture({reports:[base,new Error('offline'),base],repair:held.promise,shortDeadline:true});
     await f.render();await f.buttons.get('header:create-backup').onclick();
@@ -809,7 +823,7 @@ async function main(){
       if(!complete)assert(!f.get('doctor-out').innerHTML.includes('Possible duplicate savings'));
     }
   });
-  assert.equal(passed,process.argv[2]?1:46,'unknown or missing test case');
+  assert.equal(passed,process.argv[2]?1:47,'unknown or missing test case');
   console.log(passed+' passed');
 }
 main().catch(e=>{console.error(e);process.exitCode=1;});
