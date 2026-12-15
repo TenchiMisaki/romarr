@@ -15341,7 +15341,7 @@ RENDER.health=async()=>{
       }
       // Legacy reports without a timestamp use the in-flight generation.
       // Do not confuse a just-applied receipt with a report observation.
-      const cutoff=validObservation?observedCutoff:backupServerTimestamp;
+      const cutoff=validObservation?observedCutoff:repairState.backupObservation;
       const newerBackup=repairState.lastBackup!==null&&Number.isFinite(repairState.lastBackupServer)&&
         (cutoff!==null?repairState.lastBackupServer>cutoff:
           repairState.lastBackupGeneration>backupGeneration);
@@ -15435,7 +15435,8 @@ RENDER.health=async()=>{
     const truncBanner=d.truncated?`<p class="help warn" style="margin:0 0 8px">Stopped after ${esc(fmt(d.total_files))} files (limit ${esc(fmt(d.max_files||d.total_files))}); this score covers only part of the library. Increase the scan limit (ROMARR_DOCTOR_MAX_FILES) to check more files.</p>`:'';
     const score=Number(d.health_score);
     const checked=d.files_checked??d.total_files;
-    const partial=Boolean(d.partial||d.truncated);
+    const partial=Boolean(d.partial||d.truncated||d.duplicate_detection_complete===false||
+      (d.roots||[]).some(r=>!r.ok));
     const validScore=checked>0&&typeof d.health_score==='number'&&Number.isFinite(score)&&score>=0&&score<=100;
     const hasIssues=[s.broken_cues,s.empty_files,d.duplicate_detection_complete===false?0:s.duplicate_groups].some(count=>count>0);
     const scoreColor=!validScore||partial?'':hasIssues?'warn':'ok';

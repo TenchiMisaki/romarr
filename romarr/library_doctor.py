@@ -581,7 +581,7 @@ def _scan_selected_libraries(selection, limit: int) -> dict:
             continue
         remaining -= report.get("total_files", 0)
         summaries.append({"path": str(root), "ok": report["ok"],
-                          "partial": report.get("partial", not report["ok"]),
+                          "partial": not report["ok"] or report.get("partial", False),
                           "files_checked": report.get("files_checked", 0),
                           **({"error": report["error"]} if not report["ok"] else {})})
         attempted.append((root, report))
@@ -620,7 +620,7 @@ def _scan_selected_libraries(selection, limit: int) -> dict:
                 "health_score": score, "summary": summary,
                 "truncated": any(r["truncated"] for _, r in results) or any(
                     r.get("error") == "File limit reached" for r in summaries),
-                "partial": any(r["partial"] for r in summaries),
+                "partial": not duplicates_complete or any(r["partial"] for r in summaries),
                 "duplicate_detection_complete": duplicates_complete,
                 "directory_errors": directory_errors, "coverage_errors": coverage_errors}
     for key in ("total_files", "total_bytes", "files_checked", "files_skipped"):

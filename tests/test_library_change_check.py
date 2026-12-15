@@ -213,4 +213,4 @@ def test_failed_refresh_keeps_completed_catalogue_counts():
     run(service, 1)
     assert service._count_cache == (100, 1)
     assert service._count_split == original_split
-    assert service._library_cache[0][0].id == "old"
+    assert [game.id for game in service._library_cache[0]] == ["old"]

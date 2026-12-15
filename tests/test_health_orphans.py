@@ -79,8 +79,9 @@ def test_only_stale_import_staging_is_reported(service):
     found = health.orphan_folders(service)
     paths = [Path(r["path"]).name for r in found["staging"]]
     assert sorted(paths) == [".romarr-import-abc", ".romarr-import-deep"]
-    ids = {f["id"] for f in health._check_orphans(service, {})}
-    assert ids == {"orphans:staging"}
+    (finding,) = health._check_orphans(service, {})
+    assert finding["id"] == "orphans:staging"
+    assert finding["title"] == "Temporary import files remain"
 
 
 def test_long_lists_are_capped_in_the_finding(service):

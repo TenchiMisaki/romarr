@@ -617,11 +617,14 @@ def test_revision_availability_reports_real_search_outage(tmp_path, monkeypatch)
     service._library_cache = ([game], time.monotonic(), "")
     service._library_partial = False
 
+    calls = []
     def offline(_term):
+        calls.append(_term)
         raise TimeoutError("fixture")
     service.prowlarr = SimpleNamespace(search=offline)
     service.indexers = []
     report = find_cached_game_upgrades(service, "10")
+    assert calls
     assert not report["ok"] and "could not be completed" in report["error"]
 
 

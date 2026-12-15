@@ -683,3 +683,23 @@ def test_timed_out_doctor_failure_starts_recovery_at_completion(service, monkeyp
         slot.release()
     ok, response = chat_agent.execute(service, tool, {"scan_id": scan_id}, "owner")
     assert not ok and "Fixture scan failed" in response
+
+
+def test_native_tool_batch_does_not_dispatch_after_deadline(monkeypatch):
+    now = [0.0]
+    invoked = []
+    def execute(_service, tool, _args, _user, *, deadline):
+        invoked.append(tool["name"])
+        now[0] = deadline + 1
+        return True, '{"scan_id":"recover"}'
+    monkeypatch.setattr(chat_agent.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(chat_agent, "execute", execute)
+    calls = [{"id": str(i), "name": name, "arguments": {}}
+             for i, name in enumerate(("library_doctor_scan", "health_check"))]
+    defs = {c["name"]: {"name": c["name"], "parameters": {"properties": {}, "required": []}, "confirm": False}
+            for c in calls}
+    history = []
+    events = list(chat_agent._run_calls(None, "fixture", calls, defs, history, deadline=1))
+    assert invoked == ["library_doctor_scan"]
+    assert len(history) == 2 and "recover" in history[0]["content"] and "skipped" in history[1]["content"]
+    assert events[-1]["ok"] is False

@@ -276,7 +276,8 @@ def test_path_and_credential_spans_are_combined_before_redaction():
         assert sb.scrub_text(path + "/Game.zip", roots=roots,
                              literals=["admin"]) == "<downloads>/Game.zip"
     assert sb.scrub_text(r"C:\Users\runneradmin\other", literals=["admin"]) == r"C:\Users\<user>\other"
-    assert sb.scrub_text("token=before/secret-dir/after",
+    assert sb.scrub_text("/secret-dir/after", roots={"/secret-dir": "<downloads>"}) == "<downloads>/after"
+    assert sb.scrub_text("token=/secret-dir/after",
                          roots={"/secret-dir": "<downloads>"}) == "token=<redacted>"
 
 
@@ -294,7 +295,7 @@ def test_windows_style_configured_folder_overlapping_url_login_is_private(servic
 
 def test_configured_root_redaction_matches_log_punctuation_not_longer_paths():
     roots = {"/mnt/roms": "<library>", "/data": "<data>"}
-    for punctuation in (":", ".", "]", "}", "="):
+    for punctuation in (":", ".", "]", "}", "=", "…", "?", "!", "|", "&", "*", "#", "(", "[", "{", "@"):
         assert sb.scrub_text("Scan failed for /mnt/roms" + punctuation, roots=roots) == "Scan failed for <library>" + punctuation
     for path in ("/mnt/roms-old", "/mnt/romsX", "/mnt/roms.bak", "/var/data/x"):
         assert sb.scrub_text(path, roots=roots) == path

@@ -115,7 +115,7 @@ from .downloaders import (
 )
 from .indexers import INDEXER_TYPES, build_indexer, indexer_timeout, merge_indexer_secrets, redact_indexer
 from .indexers import Prowlarr, ProwlarrConfig, ProwlarrDownloadError, parse_prowlarr_indexer_ids
-from .library import _custom_platform_folder, import_rom, map_remote_path, mapped_download_members, platform_dir
+from .library import _custom_platform_folder, import_rom, map_remote_path, mapped_download_members, mapping_destination, platform_dir
 from .selective_import import selected_import_path
 from .collections import is_translation
 from . import account_roles
@@ -2626,7 +2626,7 @@ class ROMarr:
             per_client = getattr(client, "romarr_path_mapping", None)
             if isinstance(per_client, dict):
                 remote = str(per_client.get("remote") or "").strip().rstrip("/\\")
-                local = str(per_client.get("local") or "").strip().rstrip("/\\")
+                local = mapping_destination(str(per_client.get("local") or "").strip())
                 if remote and local:
                     entry = {"remote": remote, "local": local}
                     if path:

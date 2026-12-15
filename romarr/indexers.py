@@ -445,7 +445,10 @@ class Prowlarr:
             timeout=self._config.timeout,
         )
         response.raise_for_status()
-        body = response.json()
+        try:
+            body = response.json()
+        except ValueError as err:
+            raise _InvalidSearchResponse("Invalid Prowlarr search response") from err
         if not isinstance(body, list) or any(not isinstance(row, dict) for row in body):
             raise _InvalidSearchResponse("Invalid Prowlarr search response")
         return body
@@ -1034,6 +1037,8 @@ class TorrentPotato:
                 download_url=link, protocol="torrent",
                 indexer=self.name, private=self._config.private,
             ))
+        if rows and not out:
+            return SearchResults(failed_queries=1)
         return SearchResults(out, successful_queries=1)
 
 

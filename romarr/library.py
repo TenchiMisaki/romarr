@@ -2219,6 +2219,14 @@ def _set_name(primary: str) -> str:
     return Path(primary.replace("\\", "/")).stem
 
 
+def mapping_destination(value: str) -> str:
+    """Trim redundant separators without turning a Windows root drive-relative."""
+    trimmed = value.rstrip("/\\")
+    if len(trimmed) == 2 and trimmed[0].isascii() and trimmed[0].isalpha() and trimmed[1] == ":" and len(value) > 2:
+        return trimmed + value[2]
+    return trimmed
+
+
 def map_remote_path(path, mappings, *, check=True):
     """Translate a download client's path into one this process can open.
 
@@ -2234,7 +2242,7 @@ def map_remote_path(path, mappings, *, check=True):
     best = None
     for entry in mappings or []:
         remote = str(entry.get("remote", "")).rstrip("/\\")
-        local = str(entry.get("local", "")).rstrip("/\\")
+        local = mapping_destination(str(entry.get("local", "")))
         if not remote or not local:
             continue
         if text == remote or text.startswith(remote + "/") or text.startswith(remote + "\\"):

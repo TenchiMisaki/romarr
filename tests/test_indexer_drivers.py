@@ -191,6 +191,8 @@ def test_torrentpotato_survives_junk():
     assert client.parse({}) == []
     assert client.parse({"results": "nonsense"}) == []
     assert client.parse(None) == []
+    assert client.parse({"results": [None]}).failed_queries == 1
+    assert client.parse({"results": []}).successful_queries == 1
 
 
 # --- the driver lookup the service uses ------------------------------------

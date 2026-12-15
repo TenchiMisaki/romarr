@@ -356,8 +356,12 @@ def _search_context(service) -> dict:
     available = any(cfg.get("enable", True) and cfg.get("url") for cfg in configured)
     main_url = str(service.store.settings.get("_prowlarr_url") or "")
     has_key = bool(getattr(getattr(service.prowlarr, "_config", None), "api_key", ""))
-    has_hub = not available and not main_url and hub.available() and bool(hub.searchable_plugins())
-    return {"configured": configured, "available": available, "main_url": main_url, "has_key": has_key, "has_hub": has_hub}
+    searchable = hub.searchable_plugins() if not available and not main_url and hub.available() else []
+    has_hub = bool(searchable and (service._hub_enabled() or
+                                   service._minerva_search_ready(searchable) or
+                                   service._repacks_search_ready(searchable)))
+    return {"configured": configured, "available": available, "main_url": main_url, "has_key": has_key,
+            "has_hub": has_hub, "hub_plugins": bool(searchable)}
 
 
 def _check_search_sources(service, probes) -> list[dict]:
@@ -383,7 +387,9 @@ def _check_search_sources(service, probes) -> list[dict]:
             out.append(finding(
                 "config:no-search-source", "config", "info", "Nothing is set up to search with",
                 "ROMarr can import games manually, but it cannot search for downloads without a search source.",
-                "Add Prowlarr or an indexer under Settings → Indexers."))
+                ("Configure a compatible download client under Settings → Download Clients for the enabled ROM Hub plugins, "
+                 "or add an indexer under Settings → Indexers." if context.get("hub_plugins") else
+                 "Add Prowlarr or an indexer under Settings → Indexers.")))
     return out
 
 
@@ -672,8 +678,8 @@ def _valid_path_mapping(entry) -> bool:
 
 def _mapped_probe_path(raw, mappings) -> Path:
     """Translate a saved download folder without probing outside its mapped root."""
-    from .library import map_remote_path
-    matches = [(entry["remote"].rstrip("/\\"), entry["local"].rstrip("/\\"))
+    from .library import map_remote_path, mapping_destination
+    matches = [(entry["remote"].rstrip("/\\"), mapping_destination(entry["local"]))
                for entry in mappings]
     matches = [(remote, local) for remote, local in matches
                if raw == remote or raw.startswith((remote + "/", remote + "\\"))]
@@ -1145,8 +1151,7 @@ def _check_orphans(service, _probes) -> list[dict]:
             f"\n... and {more} more" if more else "")
         out.append(finding(
             "orphans:staging", "disk", "warning",
-            f"{len(staging)} interrupted import{'s' if len(staging) != 1 else ''} "
-            "left files behind",
+            "Temporary import files remain",
             "Temporary files remain from an import. ROMarr cannot confirm that the import finished.",
             "Check that no import is running and the games are safely in the library before removing temporary files.",
             detail=detail))

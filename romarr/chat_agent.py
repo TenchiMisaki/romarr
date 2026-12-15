@@ -1224,7 +1224,9 @@ def _run_calls(service, user, calls, defs, messages, *, deadline=None):
     for index, call in enumerate(calls):
         tool, args = defs.get(call["name"]), None
         yield {"type": "tool_call", "id": call["id"], "name": call["name"], "arguments": call["arguments"]}
-        if tool is None:
+        if deadline is not None and time.monotonic() >= deadline:
+            ok, text = False, _bounded({"skipped": "The chat reply deadline has been reached."})
+        elif tool is None:
             ok, text = False, _bounded({"error": f"unknown tool {call['name']!r}"})
         else:
             try:

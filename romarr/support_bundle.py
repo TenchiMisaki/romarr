@@ -180,10 +180,9 @@ def _root_spans(text: str, real: str):
         if not folder:
             continue
         flags = re.I if re.match(r"^[A-Za-z]:|^[\\\\/]{2}", folder) else 0
-        # Punctuation after a complete path is a boundary, except a dot
-        # followed by a filename suffix (e.g. /roms.bak).
-        delimiter = r"[\s\"'<>,;:)\]}=]"
-        right = rf"(?=[\\/]|$|{delimiter}|\.(?=$|{delimiter}))"
+        # Reject a longer folder name without letting unfamiliar punctuation
+        # reveal a configured path in a diagnostic.
+        right = r"(?![\w-]|\.(?=[\w.-]))"
         # Windows logs may mix slash styles within a single absolute path.
         if flags:
             unc = bool(re.match(r"^[\\/]{2}", folder))

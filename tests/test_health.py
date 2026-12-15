@@ -1245,6 +1245,8 @@ def test_searchable_hub_plugin_is_a_search_source(service, monkeypatch):
     monkeypatch.setattr("romarr.hub.available", lambda: True)
     monkeypatch.setattr("romarr.hub.plugins", lambda: {"items": []})
     monkeypatch.setattr("romarr.hub.searchable_plugins", lambda: ["fixture"])
+    assert "config:no-search-source" in ids(health.build_report(service))
+    monkeypatch.setattr(service, "_hub_enabled", lambda: True)
     assert "config:no-search-source" not in ids(health.build_report(service))
 
 
@@ -1442,6 +1444,8 @@ def test_disabled_or_unaddressed_indexers_do_not_hide_missing_search(service, mo
     monkeypatch.setattr("romarr.hub.available", lambda: True)
     monkeypatch.setattr("romarr.hub.plugins", lambda: {"items": []})
     monkeypatch.setattr("romarr.hub.searchable_plugins", lambda: ["fixture"])
+    assert "config:no-search-source" in ids(health.build_report(service))
+    monkeypatch.setattr(service, "_hub_enabled", lambda: True)
     assert "config:no-search-source" not in ids(health.build_report(service))
 
 
@@ -1645,11 +1649,16 @@ def test_health_audit_deduplicates_each_report_outcome_and_logs_uncertainty(capl
     error = {"status": "error", "checks_run": 2, "findings": [{"severity": "error", "title": "Fixture error"}]}
     for result in (warning, warning, error, warning, error, error):
         audit.record(path, 200, result)
+    audit.record(path, 500)
+    audit.record(path, 500)
+    audit.record(path, 200, error)
     audit.record("/api/v1/health/fix", 409,
                  {"unknown_outcome": True, "message": "private fixture"}, action="backup")
     _wait_health_logs()
     lines = [r for r in caplog.records if r.name == "romarr.health_logging"]
-    assert len(lines) == 5
+    assert len(lines) == 7
+    assert "HTTP 500" in lines[-3].message
+    assert "HTTP 200" in lines[-2].message
     assert lines[-1].levelno == logging.ERROR and "outcome unknown" in lines[-1].message
     assert "private fixture" not in lines[-1].message
 

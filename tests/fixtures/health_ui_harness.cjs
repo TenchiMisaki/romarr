@@ -511,6 +511,7 @@ async function main(){
     assert(markup.includes('Review Compression'));
     assert(markup.indexOf('doctor-compression')<markup.indexOf('Library Folders (2)'));
     assert(markup.includes('Library Folders (2)'));
+    assert(markup.includes('Partial Health Score'));
     assert(markup.includes('<b>game.cue</b>'));
     assert(markup.includes('<b>game.iso</b>'));
     assert(markup.includes('<span>Access Denied</span>'));

@@ -199,6 +199,15 @@ def test_a_windows_style_remote_path_maps(tmp_path):
     assert map_remote_path("D:\\torrents\\Game", mappings) == Path("/downloads/Game")
 
 
+def test_mapping_preserves_windows_drive_root(monkeypatch):
+    from pathlib import PureWindowsPath
+    import romarr.library as library
+    monkeypatch.setattr(library, "Path", PureWindowsPath)
+    assert library.map_remote_path("/downloads", [{"remote": "/downloads", "local": "D:/"}], check=False) == PureWindowsPath("D:/")
+    assert library.map_remote_path("/downloads/Game", [{"remote": "/downloads", "local": "D:/"}], check=False) == PureWindowsPath("D:/Game")
+    assert library.mapping_destination("D:/Incoming/") == "D:/Incoming"
+
+
 def test_an_unopenable_result_warns_and_names_both_paths(caplog):
     """The warning is the only place both paths appear together, and the
     difference between them is the entire diagnosis."""
