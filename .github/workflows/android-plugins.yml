@@ -221,11 +221,14 @@ jobs:
           test -c /dev/loop-control
           test -c /dev/mapper/control
           sudo dmsetup version
-          docker run --detach --name romarr-android-arm64 --privileged \
-            --device /dev/loop-control --device /dev/mapper/control \
-            --publish 127.0.0.1:5555:5555 \
-            redroid/redroid@sha256:b21c57533662275928832602f7c09b83cb198aa9b271135ae49d978857d6795f \
-            androidboot.use_memfd=true
+          start_redroid() {
+            docker run --detach --name romarr-android-arm64 --privileged \
+              --device /dev/loop-control --device /dev/mapper/control \
+              --publish 127.0.0.1:5555:5555 \
+              redroid/redroid@sha256:b21c57533662275928832602f7c09b83cb198aa9b271135ae49d978857d6795f \
+              androidboot.use_memfd=true
+          }
+          start_redroid
           diagnose() {
             docker inspect --format '{{json .State}}' romarr-android-arm64
             docker exec romarr-android-arm64 /system/bin/getprop sys.boot_completed || true
@@ -233,9 +236,22 @@ jobs:
             docker exec romarr-android-arm64 /system/bin/logcat -d -t 80 || true
             sudo dmesg | grep -Ei 'binder|android|redroid|cgroup|audit.*denied|oom' | tail -45 || true
           }
+          retried=0
           for attempt in {1..90}; do
-            if [[ "$(docker inspect --format '{{.State.Running}}' romarr-android-arm64)" != true ]]; then
+            state=$(docker inspect --format '{{.State.Running}}|{{.State.ExitCode}}|{{.State.OOMKilled}}' romarr-android-arm64)
+            if [[ "$state" != true\|* ]]; then
               diagnose
+              # Retry only the observed early boot failure, not OOMs or test failures.
+              # Keep the original total probe limit, with a single fresh runtime.
+              if [[ "$state" == 'false|129|false' && "$retried" == 0 && "$attempt" -lt 90 ]]; then
+                retried=1
+                echo 'Redroid exited during boot (129); starting one fresh runtime after 60 seconds.'
+                timeout 5s adb disconnect 127.0.0.1:5555 || true
+                docker rm --force romarr-android-arm64
+                sleep 60
+                start_redroid
+                continue
+              fi
               exit 1
             fi
             timeout 5s adb connect 127.0.0.1:5555 || true
