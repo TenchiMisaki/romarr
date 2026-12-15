@@ -379,6 +379,7 @@ def scan_library_health(root: Path, *, max_files: int | None = None,
         "directory_errors": directory_errors,
         "partial": truncated or skipped_files > 0 or directory_errors > 0,
         "coverage_errors": coverage_errors,
+        "duplicate_detection_complete": duplicate_coverage_complete,
         "max_files": limit,
         "total_bytes": total_bytes,
         "truncated": truncated,
@@ -438,6 +439,7 @@ def scan_configured_libraries(service, *, max_files: int | None = None) -> dict:
 
     summaries = list(unavailable)
     results = []
+    attempted = []
     remaining = limit
     for root in roots:
         if remaining <= 0:
@@ -451,11 +453,18 @@ def scan_configured_libraries(service, *, max_files: int | None = None) -> dict:
                           "partial": report.get("partial", not report["ok"]),
                           "files_checked": report.get("files_checked", 0),
                           **({"error": report["error"]} if not report["ok"] else {})})
+        attempted.append((root, report))
         if report["ok"]:
             results.append((root, report))
+    directory_errors = sum(r.get("directory_errors", 0) for _, r in attempted)
+    coverage_errors = [
+        {**item, "path": str(root / item["path"])}
+        for root, report in attempted for item in report.get("coverage_errors", [])
+    ][:50]
     if not results:
         return {"ok": False, "error": "No configured library root could be scanned.",
-                "roots": summaries, "partial": True, "health_score": 0}
+                "roots": summaries, "partial": True, "health_score": 0,
+                "directory_errors": directory_errors, "coverage_errors": coverage_errors}
     total = lambda key: sum(report.get(key, 0) for _, report in results)
     summary = {key: sum(report["summary"].get(key, 0) for _, report in results)
                for key in results[0][1]["summary"]}
@@ -467,10 +476,12 @@ def scan_configured_libraries(service, *, max_files: int | None = None) -> dict:
                 "health_score": score, "summary": summary,
                 "truncated": any(r["truncated"] for _, r in results) or any(
                     r.get("error") == "File limit reached" for r in summaries),
-                "partial": any(r["partial"] for r in summaries)}
-    for key in ("total_files", "total_bytes", "files_checked", "files_skipped", "directory_errors"):
+                "partial": any(r["partial"] for r in summaries),
+                "duplicate_detection_complete": all(r.get("duplicate_detection_complete", False) for _, r in results),
+                "directory_errors": directory_errors, "coverage_errors": coverage_errors}
+    for key in ("total_files", "total_bytes", "files_checked", "files_skipped"):
         combined[key] = total(key)
-    for key in ("broken_cues", "empty_files", "duplicate_groups", "compressible_discs", "coverage_errors"):
+    for key in ("broken_cues", "empty_files", "duplicate_groups", "compressible_discs"):
         items = []
         for root, report in results:
             for item in report[key]:
@@ -484,5 +495,5 @@ def scan_configured_libraries(service, *, max_files: int | None = None) -> dict:
                     if "files" in row:
                         row["files"] = [str(root / name) for name in row["files"]]
                     items.append(row)
-        combined[key] = items[:50 if key == "coverage_errors" else 200]
+        combined[key] = items[:200]
     return combined

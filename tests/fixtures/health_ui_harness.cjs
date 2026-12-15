@@ -22,7 +22,13 @@ function fixture({reports=[base],doctor,revision,repair,confirm=true,translate={
     const n={id,disabled:false,_html:'',_text:'',onclick:null};
     Object.defineProperty(n,'textContent',{get(){return n._text;},set(v){n._text=String(v);n._html=esc(v);}});
     Object.defineProperty(n,'innerHTML',{get(){return n._html;},set(v){
-      n._html=String(v);n._text=(n._html.match(/<[^>]*>|[^<]+|</g)||[]).filter(part=>!part.startsWith('<')).join('');
+      n._html=String(v);n._text='';
+      let inTag=false;
+      for(const ch of n._html){
+        if(ch==='<')inTag=true;
+        else if(ch==='>'&&inTag)inTag=false;
+        else if(!inTag)n._text+=ch;
+      }
       if(id==='page'){
         nodes.clear();nodes.set(id,n);buttons.clear();
         for(const match of n._html.matchAll(/id="([^"]+)"/g))nodes.set('#'+match[1],node('#'+match[1]));
@@ -124,6 +130,8 @@ async function main(){
     await f.click('health-recheck');
     assert(!f.buttons.get('header:create-backup').disabled);
     assert(!f.buttons.has('findings:release-update-lock'));
+    assert(f.get('health-action-result').innerHTML.includes('Unknown'));
+    assert(!f.get('health-action-result').innerHTML.includes('Check again before retrying.'));
   });
   await test('report severity and escaping',async()=>{
     for(const [status,dot] of [['ok','current'],['warning','warning'],['error','failed']]){
@@ -256,6 +264,10 @@ async function main(){
     for(const [raw,label] of errors)assert(markup.includes('<span>'+label+'</span>'),raw);
     assert(markup.includes('Scan Issues (9 shown)'));assert(markup.includes('&lt;unknown&gt;'));
     assert.equal((markup.match(/PermissionError/g)||[]).length,1);
+    const failed=fixture({doctor:{ok:false,error:'No configured library root could be scanned.',roots:[{path:'/unavailable',ok:false,error:'PermissionError'}]}});
+    await failed.render();await failed.click('run-library-doctor');
+    assert(failed.get('doctor-out').innerHTML.includes('/unavailable'));
+    assert(failed.get('doctor-out').innerHTML.includes('PermissionError'));
   });
   await test('navigation prevents late scan write',async()=>{
     const d=deferred(),f=fixture({revision:d.promise});await f.render();const pending=f.click('run-rev-upgrades');

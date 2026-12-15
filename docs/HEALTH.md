@@ -24,7 +24,7 @@ The report shares a 25-second budget across potentially slow checks, including s
 
 Health performs an actual temporary-file create/write/delete probe for writable storage. The existing completed-import cleanup removes only filesystem release placeholders in stale, unowned staging directories; unfinished imports and released staging residue that could not be removed are reported separately.
 
-7-Zip and other optional RAR readers do not produce a finding just because they are absent. An active failed queue row with an explicit missing-reader diagnosis produces a warning while the required reader is unavailable. Retry the import after installing a compatible reader.
+7-Zip and other optional RAR readers do not produce a finding just because they are absent. An active failed queue row with an explicit missing-reader diagnosis produces a warning while the required reader is unavailable. Restart ROMarr after installing a compatible reader, then retry the import.
 
 Each finding has a severity (`error`, `warning`, `info`), a title, an explanation, a recommended fix and zero or more one-click fixes.
 

@@ -571,6 +571,7 @@
   "Showing {shown} of {total} candidates.": "Näytetään {shown}/{total} ehdokasta.",
   "No non-retail releases found in the scanned games.": "Tarkistetuista peleistä ei löytynyt muita kuin myyntiversioita.",
   "Just now": "Juuri nyt",
+  "Back Up": "Varmuuskopioi",
   "Back Up Settings": "Varmuuskopioi asetukset",
   "Scan Library Doctor": "Suorita Library Doctor",
   "Support Bundle": "Tukipaketti",

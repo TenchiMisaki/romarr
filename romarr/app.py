@@ -1316,6 +1316,7 @@ class ROMarr:
         # that waits its turn is a page that never paints. Fetched here,
         # retried until it lands, then served from memory.
         self._library_scan: dict = {}
+        self._library_snapshot_lock = threading.Lock()
         self._library_cache: tuple[list | None, float, str] = (None, 0.0, "")
         self._count_thread = threading.Thread(target=self._refresh_counts, daemon=True)
         self._count_thread.start()
@@ -9153,8 +9154,9 @@ class ROMarr:
         # read and must always be complete.
         self._library_sources = dict(
             Counter(g.provenance or "local" for g in snapshot))
-        self._library_partial = partial
-        self._library_cache = (snapshot, time.monotonic(), error)
+        with self._library_snapshot_lock:
+            self._library_partial = partial
+            self._library_cache = (snapshot, time.monotonic(), error)
 
     def counts(self) -> dict:
         """Badge numbers for the nav rail.
@@ -15699,7 +15701,10 @@ def make_handler(service: ROMarr):
         def _send(self, code: int, body: bytes, content_type: str, headers=()):
             """Answer with `body`; `headers` are extra (name, value) pairs."""
             media_type = content_type.split(";", 1)[0].strip().lower()
-            health_path = getattr(self, "path", "").partition("?")[0]
+            try:
+                health_path = urlparse(getattr(self, "path", "")).path
+            except ValueError:
+                health_path = ""
             if health_path in HEALTH_OPERATIONS:
                 payload = None
                 if media_type == "application/json":
@@ -20830,9 +20835,15 @@ def make_handler(service: ROMarr):
             # GG Requestz credential has to live in that target because the
             # sender cannot attach an authentication header, so redact it
             # before it can reach either stdout or the in-app log ring.
-            message = redact_query_credentials(fmt % args)
-            if getattr(self, "path", "").partition("?")[0] in HEALTH_OPERATIONS:
-                message = re.sub(r'(/api/v1/(?:health/(?:report|fix|support-bundle)|doctor/scan|upgrades/revisions))\?[^\s"]*', r"\1?[REDACTED]", message)
+            message = fmt % args
+            target = getattr(self, "path", "")
+            try:
+                health_path = urlparse(target).path
+            except ValueError:
+                health_path = ""
+            if health_path in HEALTH_OPERATIONS and "?" in target:
+                message = message.replace(target, target.partition("?")[0] + "?[REDACTED]")
+            message = redact_query_credentials(message)
             if "/api/v1/cloud/oauth/callback" in message:
                 # An authorization code and its state are credentials too.
                 message = re.sub(r"(/api/v1/cloud/oauth/callback)\?[^\s\"]*",

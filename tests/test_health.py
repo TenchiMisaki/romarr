@@ -1028,6 +1028,7 @@ def test_health_operation_diagnostics_logs_and_bundle(served, monkeypatch, caplo
     assert _call(url + "/api/v1/health/fix", method="POST",
                  body={"id": "create-backup"}, key=KEY)[0] == 200
     assert _call(url + "/api/v1/doctor/scan?token=private-query-secret", key=KEY)[0] == 200
+    assert _call(url + "/api/v1/doctor/scan;v=1?token=private-query-secret", key=KEY)[0] == 200
     assert _call(url + "/api/v1/upgrades/revisions", key=KEY)[0] == 200
     report = {"status": "ok", "checks_run": 14, "counts": {}, "findings": []}
     assert _call(url + "/api/v1/health/report", key=KEY)[0] == 200
@@ -1080,6 +1081,7 @@ def test_health_http_exception_and_rate_limit_diagnostics(served, monkeypatch, c
         assert _call(url + "/api/v1/health/report", key=KEY)[0] == 429
     records = [r for r in service.logring.tail(limit=1000)["items"] if r["name"] == "romarr.health_logging"]
     assert any(r["level"] == "ERROR" and "HTTP 500" in r["message"] and "Unexpected server exception" in r["message"] for r in records)
+    assert any("RuntimeError" in r["message"] and "test_health.py:" in r["message"] for r in records)
     assert any(r["level"] == "WARNING" and "HTTP 429" in r["message"] for r in records)
     assert not any("private-exception-value" in r["message"] or KEY in r["message"] for r in records)
 

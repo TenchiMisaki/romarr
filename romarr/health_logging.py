@@ -112,7 +112,7 @@ class HealthAudit:
             if code >= 400:
                 level = logging.ERROR if code >= 500 else logging.WARNING
                 summary = f"{operation} failed"
-                reason = ("Unexpected server exception" if exception else
+                reason = (f"Unexpected server exception: {exception}" if exception else
                           {401: "Authentication required", 403: "Access denied",
                            429: "Request rate limit reached"}.get(code, "Request rejected"))
             elif path.endswith("/report") and not _valid_report(payload):

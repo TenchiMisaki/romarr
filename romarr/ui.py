@@ -15181,6 +15181,7 @@ RENDER.health=async()=>{
       const backupAgeText=b.exists===true?age(b.age_seconds):b.exists===false?t('None yet'):t('Unknown');
       $('#health-backup-row-age').textContent=backupAgeText;
       // A fresh report is required before repeating a repair with an unknown outcome.
+      if(needsReport)paint(actionResult,'warning','Unknown');
       needsReport=false;
       // After a fresh successful report, use its authoritative backup status.
       const state={ok:'current',warning:'warning',error:'failed'}[r.status];
@@ -15203,7 +15204,12 @@ RENDER.health=async()=>{
     try{
     const {body:d,detail}=await request('/api/v1/doctor/scan');
     if(!current())return;
-    if(d?.ok!==true){paint(out,'failed','Library Scan Failed',detail||explain(d));return;}
+    if(d?.ok!==true){
+      paint(out,'failed','Library Scan Failed',detail||explain(d));
+      const failedRoots=(Array.isArray(d?.roots)?d.roots:[]).filter(r=>r&&!r.ok);
+      if(failedRoots.length)out.innerHTML+=`<details class="doctor-detail" open><summary>${esc(t('Library Folders'))} (${esc(fmt(failedRoots.length))})</summary><ul>${failedRoots.map(r=>`<li><code>${esc(r.path)}</code> — ${esc(r.error||t('Path Not Checked'))}</li>`).join('')}</ul></details>`;
+      return;
+    }
     const arrayKeys=['roots','duplicate_groups','compressible_discs','broken_cues','empty_files','coverage_errors'];
     if(!Number.isInteger(d.files_checked??d.total_files)||(d.files_checked??d.total_files)<0||
         (d.summary!=null&&(typeof d.summary!=='object'||Array.isArray(d.summary)))||
@@ -15227,8 +15233,10 @@ RENDER.health=async()=>{
     const scoreMetric=metric(validScore&&partial?'Partial Health Score':'Health Score',
       validScore?score+'/100':t('Unavailable'),scoreColor);
     const dupGroups=Array.isArray(d.duplicate_groups)?d.duplicate_groups:[];
-    const dupMore=(s.duplicate_groups||dupGroups.length)>Math.min(50,dupGroups.length)?`<p class="help">Showing ${esc(fmt(Math.min(50,dupGroups.length)))} of ${esc(fmt(s.duplicate_groups||dupGroups.length))} duplicate groups.</p>`:'';
-    const dupHtml=dupGroups.length?`<details style="margin-top:8px"><summary>${esc(t('Possible Duplicates'))} (${esc(fmt(dupGroups.length))})</summary><ul>${dupGroups.slice(0,50).map(g=>`<li><b>${esc(g.platform)}</b> — ${esc(g.title)} (${esc(fmt(g.count))} files, ~${esc(fmtBytes(g.reclaimable_bytes||0))}): ${g.files.map(f=>`<code>${esc(f)}</code>`).join(', ')}</li>`).join('')}</ul>${dupMore}</details>`:'';
+    const dupShown=Math.min(50,dupGroups.length),dupTotal=Math.max(dupGroups.length,Number(s.duplicate_groups)||0);
+    const dupLabel=dupShown<dupTotal?`${fmt(dupShown)} ${t('of')} ${fmt(dupTotal)}`:fmt(dupShown);
+    const dupMore=dupTotal>dupShown?`<p class="help">Showing ${esc(fmt(Math.min(50,dupGroups.length)))} of ${esc(fmt(s.duplicate_groups||dupGroups.length))} duplicate groups.</p>`:'';
+    const dupHtml=dupGroups.length?`<details style="margin-top:8px"><summary>${esc(t('Possible Duplicates'))} (${esc(dupLabel)})</summary><ul>${dupGroups.slice(0,50).map(g=>`<li><b>${esc(g.platform)}</b> — ${esc(g.title)} (${esc(fmt(g.count))} files, ~${esc(fmtBytes(g.reclaimable_bytes||0))}): ${g.files.map(f=>`<code>${esc(f)}</code>`).join(', ')}</li>`).join('')}</ul>${dupMore}</details>`:'';
     const coverage=partial&&!d.truncated?'<p class="help warn">Some files or folders could not be checked. The score is partial.</p>':'';
     const detailRow=(name,sub,value)=>`<li><div class="health-detail-info"><b>${esc(name)}</b><span>${esc(sub)}</span></div><b class="health-detail-value">${esc(value)}</b></li>`;
     const coverageLabel=reason=>{
@@ -15272,7 +15280,7 @@ RENDER.health=async()=>{
     <div class="status-metrics doctor-issues">
       ${issue('Broken Cue Sheets',s.broken_cues)}
       ${issue('Empty Files',s.empty_files)}
-      ${issue('Duplicate Groups',s.duplicate_groups)}
+      ${d.duplicate_detection_complete===false?metric('Duplicate Groups',t('Unavailable')):issue('Duplicate Groups',s.duplicate_groups)}
     </div>
     ${s.duplicate_reclaimable_bytes?`<p class="help health-result">Possible duplicate savings: ~${esc(fmtBytes(s.duplicate_reclaimable_bytes))}.</p>`:''}
     ${scannedMeta()}
@@ -15290,7 +15298,7 @@ RENDER.health=async()=>{
     const {body:u,detail}=await request('/api/v1/upgrades/revisions');
     if(!current())return;
     if(u?.cache_state==='unavailable'){
-      paint(out,'failed','Revision Scan Failed',explain(u)||t('Library catalogue unavailable.'));return;
+      paint(out,'failed','Revision Scan Failed',t('Wait for the library to finish loading. If it stays unavailable, check library status and use Rescan.'));return;
     }
     if(!u||u.ok===false||u.error||!Number.isInteger(u.scanned)||u.scanned<0
         ||!Number.isInteger(u.upgradeable_count)||u.upgradeable_count<0

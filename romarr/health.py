@@ -458,7 +458,7 @@ def _check_tools(service, _probes) -> list[dict]:
             out.append(finding(
                 "tool:rar-blocked", "tools", "warning", "Archive reader required",
                 "One or more RAR downloads could not be imported because a compatible archive reader is missing.",
-                "Install 7-Zip with RAR support or unar, then retry the failed imports in Queue.",
+                "Install 7-Zip with RAR support or unar, restart ROMarr, then retry the failed imports in Queue.",
                 detail=blocked[0]))
     from . import compressatorium_plugin
     try:

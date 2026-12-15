@@ -183,14 +183,17 @@ def scan_upgrade_candidates(games: Iterable[Mapping[str, object]]) -> dict:
 
 def scan_cached_library(service) -> dict:
     """Classify the cached shelf with explicit freshness and coverage metadata."""
-    cache = getattr(service, "_library_cache", None)
+    from contextlib import nullcontext
+    with getattr(service, "_library_snapshot_lock", nullcontext()):
+        cache = getattr(service, "_library_cache", None)
+        partial = getattr(service, "_library_partial", True)
     if not cache or cache[0] is None:
         return {"ok": False, "cache_state": "unavailable", "scanned": 0,
                 "upgradeable_count": 0, "opportunities": [],
                 "error": "The library catalogue is not available yet."}
     games, observed, error = cache
     age = max(0, int(time.monotonic() - observed))
-    partial = bool(getattr(service, "_library_partial", True) or error)
+    partial = bool(partial or error)
     stale = age >= getattr(service, "FULL_REFRESH_TTL", 6 * 3600)
     rows = []
     unknown = 0

@@ -281,9 +281,11 @@ def test_doctor_omits_duplicates_when_descriptor_is_outside_file_cap(tmp_path, m
     limited = scan_library_health(tmp_path, max_files=2)
     assert limited["partial"] and limited["files_checked"] == 2
     assert limited["duplicate_groups"] == []
+    assert limited["duplicate_detection_complete"] is False
     assert limited["summary"]["duplicate_reclaimable_bytes"] == 0
     full = scan_library_health(tmp_path, max_files=3)
     assert not full["partial"] and full["duplicate_groups"] == []
+    assert full["duplicate_detection_complete"] is True
 
 
 def test_doctor_unlistable_root_fails_but_empty_root_passes(tmp_path, monkeypatch):
@@ -312,6 +314,12 @@ def test_doctor_unlistable_root_fails_but_empty_root_passes(tmp_path, monkeypatc
     mixed = scan_configured_libraries(service)
     assert mixed["ok"] and mixed["partial"]
     assert [root["ok"] for root in mixed["roots"]] == [False, True]
+    assert mixed["directory_errors"] == 1
+    assert mixed["coverage_errors"] == [{"path": str(blocked), "reason": "PermissionError"}]
+    service.game_libraries = [({"path": blocked}, None), ({"path": blocked / "missing"}, None)]
+    failed = scan_configured_libraries(service)
+    assert not failed["ok"] and failed["directory_errors"] == 1
+    assert failed["coverage_errors"][0]["reason"] == "PermissionError"
 
 
 def test_doctor_unavailable_configured_root_does_not_hide_valid_root(tmp_path):

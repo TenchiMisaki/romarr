@@ -199,10 +199,13 @@ def test_declared_credential_fields_are_removed_even_when_bare_in_a_log(service)
         assert npsso not in text, f"npsso leaked into {name}"
 
 
-def test_global_download_folders_become_placeholders(service, tmp_path):
+def test_global_download_folders_become_placeholders(service, tmp_path, monkeypatch):
     private = tmp_path / "private-downloads"
     private.mkdir()
     service.store.settings["download_path"] = str(private)
+    # Privacy does not depend on whether a configured path is allowed by the
+    # host file-confinement policy (e.g. ProgramData on Windows).
+    monkeypatch.setattr(service, "_host_roots", lambda: [])
     service.logring.add("INFO", "romarr.import", f"scanning {private}/Game.zip")
     members = _members(sb.build_bundle(service))
     for name, text in members.items():

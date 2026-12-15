@@ -269,6 +269,10 @@ def known_roots(service) -> dict[str, str]:
     except Exception:  # noqa: BLE001
         pass
     try:
+        # Redaction is intentionally broader than filesystem access confinement:
+        # a configured path is private even if it is not an allowed host root.
+        for key in ("download_path", "downloads_path", "complete_path"):
+            add(service.store.settings.get(key), "<downloads>")
         add(service.store.settings.get("decompress_path"), "<decompress>")
         add(Path.home(), "<home>")
     except Exception:  # noqa: BLE001
