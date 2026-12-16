@@ -169,23 +169,28 @@ def test_an_unmapped_path_is_returned_unchanged():
     assert map_remote_path("/downloads/x", None) == Path("/downloads/x")
 
 
-def test_a_mapping_rewrites_only_the_prefix():
-    mappings = [{"remote": "/downloads", "local": "/mnt/dl"}]
+def test_a_mapping_rewrites_only_the_prefix(tmp_path):
+    """A remote prefix maps to an absolute destination on the local host."""
+    local = tmp_path / "dl"
+    mappings = [{"remote": "/downloads", "local": str(local)}]
     assert map_remote_path("/downloads/complete/Game.zip", mappings) \
-        == Path("/mnt/dl/complete/Game.zip")
+        == local / "complete" / "Game.zip"
     # An exact match maps to the local root rather than appending an empty part.
-    assert map_remote_path("/downloads", mappings) == Path("/mnt/dl")
+    assert map_remote_path("/downloads", mappings) == local
 
 
-def test_the_longest_matching_prefix_wins_regardless_of_order():
+def test_the_longest_matching_prefix_wins_regardless_of_order(tmp_path):
+    """Prefer the most specific remote prefix with native absolute roots."""
     # Otherwise a broad mapping added first shadows the specific one that was
     # added to correct it.
+    general = tmp_path / "all"
+    specific = tmp_path / "done"
     mappings = [
-        {"remote": "/downloads", "local": "/mnt/all"},
-        {"remote": "/downloads/complete", "local": "/mnt/done"},
+        {"remote": "/downloads", "local": str(general)},
+        {"remote": "/downloads/complete", "local": str(specific)},
     ]
-    assert map_remote_path("/downloads/complete/G", mappings) == Path("/mnt/done/G")
-    assert map_remote_path("/downloads/incomplete/G", mappings) == Path("/mnt/all/incomplete/G")
+    assert map_remote_path("/downloads/complete/G", mappings) == specific / "G"
+    assert map_remote_path("/downloads/incomplete/G", mappings) == general / "incomplete" / "G"
 
 
 def test_incomplete_mapping_rows_are_ignored():
@@ -201,24 +206,40 @@ def test_relative_mapping_does_not_shadow_a_valid_absolute_destination(tmp_path)
 
 
 def test_a_windows_style_remote_path_maps(tmp_path):
-    mappings = [{"remote": "D:\\torrents", "local": "/downloads"}]
-    assert map_remote_path("D:\\torrents\\Game", mappings) == Path("/downloads/Game")
+    """Map a Windows-client path to an absolute local host directory."""
+    local = tmp_path / "downloads"
+    mappings = [{"remote": r"D:\torrents", "local": str(local)}]
+    assert map_remote_path(r"D:\torrents\Game", mappings) == local / "Game"
 
 
-def test_nested_windows_remote_path_maps_to_native_components():
-    mappings = [{"remote": r"D:\torrents", "local": "/downloads"}]
-    assert map_remote_path(r"D:\torrents\Complete\NES", mappings, check=False) == Path("/downloads/Complete/NES")
+def test_nested_windows_remote_path_maps_to_native_components(tmp_path):
+    """Preserve nested components while rejecting source traversal."""
+    local = tmp_path / "downloads"
+    mappings = [{"remote": r"D:\torrents", "local": str(local)}]
+    assert map_remote_path(r"D:\torrents\Complete\NES", mappings, check=False) == local / "Complete" / "NES"
     with pytest.raises(ValueError, match="Unsafe relative"):
         map_remote_path(r"D:\torrents\..\NES", mappings, check=False)
 
 
-
-def test_posix_mapping_refuses_parent_traversal():
-    mappings = [{"remote": "/downloads", "local": "/mnt/dl"}]
+def test_posix_mapping_refuses_parent_traversal(tmp_path):
+    """Refuse parent traversal from a POSIX client on any local host."""
+    mappings = [{"remote": "/downloads", "local": str(tmp_path / "dl")}]
     with pytest.raises(ValueError, match="Unsafe relative"):
         map_remote_path("/downloads/../etc/x", mappings, check=False)
     with pytest.raises(ValueError, match="Unsafe relative"):
         map_remote_path("/downloads/sub/../x", mappings, check=False)
+
+
+@pytest.mark.parametrize("invalid", ["/downloads", r"\downloads", "D:downloads", "relative"])
+def test_windows_mapping_rejects_nonabsolute_local_destinations(monkeypatch, invalid):
+    """Reject current-drive and relative roots before choosing the best mapping."""
+    from pathlib import PureWindowsPath
+    import romarr.library as library
+    monkeypatch.setattr(library, "Path", PureWindowsPath)
+    assert library.mapping_destination(invalid) == ""
+    mappings = [{"remote": "/downloads", "local": invalid},
+                {"remote": "/downloads", "local": "D:/Incoming"}]
+    assert library.map_remote_path("/downloads/Game", mappings, check=False) == PureWindowsPath("D:/Incoming/Game")
 
 
 def test_posix_mapping_preserves_literal_backslashes(monkeypatch):
@@ -242,7 +263,7 @@ def test_mapping_preserves_windows_drive_root(monkeypatch):
             library.map_remote_path("/downloads/" + suffix, [{"remote": "/downloads", "local": "D:/"}], check=False)
 
 
-def test_an_unopenable_result_warns_and_names_both_paths(caplog):
+def test_an_unopenable_result_warns_and_names_both_paths(tmp_path, caplog):
     """The warning is the only place both paths appear together, and the
     difference between them is the entire diagnosis."""
     with caplog.at_level(logging.WARNING):
@@ -251,12 +272,13 @@ def test_an_unopenable_result_warns_and_names_both_paths(caplog):
     assert "no remote path mapping covers it" in caplog.text
 
     caplog.clear()
+    local = tmp_path / "dl"
     with caplog.at_level(logging.WARNING):
-        map_remote_path("/downloads/G", [{"remote": "/downloads", "local": "/mnt/dl"}])
+        map_remote_path("/downloads/G", [{"remote": "/downloads", "local": str(local)}])
     # Both the reported path and what the mapping made of it, so a mapping whose
     # local side is wrong is distinguishable from a missing mount.
     assert "/downloads/G" in caplog.text
-    assert str(Path("/mnt/dl/G")) in caplog.text
+    assert str(local / "G") in caplog.text
 
 
 def test_a_path_that_does_exist_warns_about_nothing(tmp_path, caplog):
