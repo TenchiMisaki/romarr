@@ -7633,6 +7633,20 @@ class ROMarr:
                 # visible, so even an exception invalidates ownership proofs.
                 self._library_publication_revision += 1
 
+    def _import_destination(self, cfg):
+        """Snapshot the routing inputs used by both preview and import."""
+        return (cfg.get("id"), cfg.get("type"), self.library_root(cfg),
+                self.library_layout(cfg), self.platform_folders(cfg),
+                self._package_folders(cfg))
+
+    @contextmanager
+    def _import_publication(self, platform_slug, destination):
+        with self._library_publication():
+            current = self.library_for(platform_slug)
+            if current is None or self._import_destination(current[0]) != destination:
+                raise ValueError("Import destination changed; retry with the current library settings")
+            yield
+
     @contextmanager
     def _scanned_manual_source(self, source: Path, platform):
         """Scan private copies of every selected loose disc member before import."""
@@ -7747,13 +7761,15 @@ class ROMarr:
         from .sniff import disagrees_with
 
         mismatch = disagrees_with(source, platform.slug)
-        target = self.library_for(platform.slug)
-        if target is None:
-            return {"ok": False,
-                    "reason": "no library configured to import into"}
-        target_cfg, target_lib = target
+        with self._metadata_lock:
+            target = self.library_for(platform.slug)
+            if target is None:
+                return {"ok": False,
+                        "reason": "no library configured to import into"}
+            target_cfg, target_lib = target
+            destination = self._import_destination(target_cfg)
         label = target_cfg.get("name") or getattr(target_lib, "name", "library")
-        target_folders = self.platform_folders(target_cfg)
+        _, _, target_root, target_layout, target_folders, target_packages = destination
         requested_game = friend_request[0] if friend_request and not friend_request[2] else None
         catalog_platforms = ({dat.name: self._dat_platform(dat.name) for dat in self.dats.dats}
                              if requested_game else None)
@@ -7786,21 +7802,21 @@ class ROMarr:
                     return {**scan_refusal, "refused": [{
                         "file": source.name, "reason": scan_refusal["reason"],
                         "needs_force": False}], "imported": []}
-                outcomes = import_rom(staged_source, import_platform, self.library_root(target_cfg),
+                outcomes = import_rom(staged_source, import_platform, target_root,
                                       dats=self.dats,
                                       require_verified=require_verified,
                                       disc_client=self._disc_match_client(platform.slug),
                                       rename=bool(self.store.settings.get("rename_on_import", True)),
                         prefer_hardlinks=staged_source == source and bool(self.store.settings.get("prefer_hardlinks", False)),
                                       switch_extras=bool(self.store.settings.get("switch_attach_extras", True)),
-                                      package_folders=self._package_folders(target_cfg),
-                                      layout=self.library_layout(target_cfg),
+                                      package_folders=target_packages,
+                                      layout=target_layout,
                                       translation=is_translation(source.name),
                                       platform_folders=target_folders,
                                       requested_game=requested_game,
                                       catalog_platforms=catalog_platforms,
                                       staged_scan=self._extracted_scanner(source.name, platform, None),
-                                      publication_guard=self._library_publication,
+                                      publication_guard=lambda: self._import_publication(platform.slug, destination),
                                       **self._import_hash_options())
         except (OSError, ValueError) as err:
             reason = f"could not prepare scanned import: {err}"
@@ -16129,7 +16145,10 @@ class ROMarr:
             # Which library this platform belongs to. A platform rule wins over
             # the default, so "PSX goes to Gaseous" is one row in the Libraries
             # page rather than a second ROMarr.
-            target = self.library_for(platform.slug)
+            with self._metadata_lock:
+                target = self.library_for(platform.slug)
+                if target is not None:
+                    destination = self._import_destination(target[0])
             if target is None:
                 # Nothing to import into. Recorded rather than skipped: a
                 # finished download with nowhere to go is a configuration
@@ -16143,6 +16162,7 @@ class ROMarr:
                     queue_item.state = "import-failed"
                 continue
             target_cfg, target_lib = target
+            _, _, target_root, target_layout, target_folders, target_packages = destination
             label = target_cfg.get("name") or getattr(target_lib, "name", "library")
 
             # A FitGirl or DODI repack, with the unpacker turned on, becomes
@@ -16156,7 +16176,6 @@ class ROMarr:
             if unpacked is not None:
                 path, members = unpacked, None
 
-            target_folders = self.platform_folders(target_cfg)
             selected_primaries = None
             bundle_routes = None
             if queue_item is not None and path.exists():
@@ -16167,18 +16186,18 @@ class ROMarr:
                 import zipfile
                 import subprocess
                 try:
-                    preview = preview_import(path, platform, self.library_root(target_cfg),
-                                             layout=self.library_layout(target_cfg),
+                    preview = preview_import(path, platform, target_root,
+                                             layout=target_layout,
                                              platform_folders=target_folders,
                                              queue_identity=queue_identity(queue_item),
                                              member_paths=members,
                                              switch_extras=bool(self.store.settings.get("switch_attach_extras", True)),
-                                             package_folders=self._package_folders(target_cfg),
+                                             package_folders=target_packages,
                                              game_title=getattr(queue_item, "game", "") or "",
                                              package_roles=reviewed_roles(queue_item.import_intent) or None,
                                              selected_primaries=reviewed_selection(queue_item.import_intent))
-                    preview = decorate_preview(preview, platform, self.library_root(target_cfg),
-                                               kind=target_cfg.get("type", ""), layout=self.library_layout(target_cfg),
+                    preview = decorate_preview(preview, platform, target_root,
+                                               kind=target_cfg.get("type", ""), layout=target_layout,
                                                platform_folders=target_folders, translation=is_translation(name))
                 except (OSError, ValueError, RuntimeError, MissingArchiveTool,
                         UnsupportedNestedArchive,
@@ -16247,7 +16266,7 @@ class ROMarr:
             from .library import UnsupportedNestedArchive
             try:
                 outcomes = import_rom(
-                    path, platform, self.library_root(target_cfg),
+                    path, platform, target_root,
                     dats=self.dats,
                     require_verified=self._require_verified_import(platform),
                     disc_client=self._disc_match_client(platform.slug),
@@ -16257,15 +16276,15 @@ class ROMarr:
                     prefer_hardlinks=(unpacked is not None
                                       or bool(self.store.settings.get("prefer_hardlinks", False))),
                     switch_extras=bool(self.store.settings.get("switch_attach_extras", True)),
-                    package_folders=self._package_folders(target_cfg),
+                    package_folders=target_packages,
                     game_title=getattr(queue_item, "game", "") or "",
                     package_roles=package_roles,
-                    layout=self.library_layout(target_cfg),
+                    layout=target_layout,
                     translation=is_translation(name),
                     platform_folders=target_folders,
                     member_paths=members,
                     staged_scan=self._extracted_scanner(name, platform, queue_item),
-                    publication_guard=self._library_publication,
+                    publication_guard=lambda: self._import_publication(platform.slug, destination),
                     **self._import_hash_options(),
                     **({"selected_primaries": selected_primaries} if selected_primaries is not None else {}),
                     **({"bundle_routes": bundle_routes} if bundle_routes is not None else {}))
@@ -16324,7 +16343,7 @@ class ROMarr:
                     queue_item.release_fault = True
                 continue
 
-            outcomes = confirm_in_library(outcomes, self.library_root(target_cfg))
+            outcomes = confirm_in_library(outcomes, target_root)
             if str((target_cfg or {}).get("type") or "").lower() == "gamevault":
                 outcomes = gamevault.rename_outcomes(
                     outcomes, platform.slug,
@@ -21894,7 +21913,8 @@ def make_handler(service: ROMarr):
                 # Folder-map/default-root writes and backend publication share
                 # the library metadata lock; keep the updater lock out of
                 # backend construction.
-                metadata_change = "platform_folders" in body or "library_path" in body
+                metadata_change = any(key in body for key in (
+                    "platform_folders", "library_path", "library_layout", "game_package_folders"))
                 try:
                     with (service._metadata_lock if metadata_change else nullcontext()):
                         with service._lock:

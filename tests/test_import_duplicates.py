@@ -140,6 +140,65 @@ def test_scheduled_duplicate_keeps_queue_failed_and_source_untouched(tmp_path):
     assert not (root / "gb" / "new.gb").exists()
 
 
+@pytest.mark.parametrize("scheduled", [False, True])
+@pytest.mark.parametrize("change", ["root", "layout", "folder", "unchanged"])
+def test_import_destination_is_revalidated_after_staging(tmp_path, monkeypatch, scheduled, change):
+    app, root = service(tmp_path)
+    incoming = tmp_path / "routing.gb"
+    incoming.write_bytes(PAYLOAD)
+    new_root = tmp_path / "new-library"
+    new_root.mkdir()
+    changed = False
+
+    def change_route(_path):
+        nonlocal changed
+        if changed:
+            return
+        changed = True
+        # The settings and library API use the same metadata lock.
+        with app._metadata_lock:
+            if change == "root":
+                cfg, _ = app.library_for("gb")
+                app.store.put_item("libraries", {**cfg, "path": str(new_root)})
+                app.reload_libraries()
+            elif change == "layout":
+                app.store.settings["library_layout"] = "nested"
+            elif change == "folder":
+                app.store.settings["platform_folders"] = {"gb": "GameBoy"}
+    monkeypatch.setattr(app, "_extracted_scanner", lambda *_: change_route)
+
+    if scheduled:
+        item = QueueItem("Routing", "gb", "release", 1, "grabbed", download_id="qbit-tag:route")
+        app.queue.append(item)
+        class Client:
+            configured = True
+            def completed(self):
+                return [{"id": "qbit-tag:route", "name": "release", "content_path": str(incoming)}]
+        app.clients = [Client()]
+        first = app.import_finished()[0]
+        reason = first.get("reason", "")
+    else:
+        first = app.adopt(str(incoming), "gb")
+        reason = " ".join(row["reason"] for row in first["refused"])
+
+    assert changed
+    if change == "unchanged":
+        assert first["ok"] and (root / "gb" / "routing.gb").is_file()
+        return
+    assert not first["ok"] and "Import destination changed" in reason
+    assert not list(root.rglob("*.gb")) and not list(new_root.rglob("*.gb"))
+    assert incoming.read_bytes() == PAYLOAD
+    if scheduled:
+        assert item.state == "import-failed" and not item.release_fault
+        second = app.import_finished()[0]
+    else:
+        second = app.adopt(str(incoming), "gb")
+    assert second["ok"]
+    expected = {"root": new_root / "gb", "layout": root / "gb" / "roms",
+                "folder": root / "GameBoy"}[change]
+    assert (expected / "routing.gb").read_bytes() == PAYLOAD
+
+
 def test_staged_payload_is_checked_again_before_publication(tmp_path, monkeypatch):
     """A download replaced during staging cannot introduce an indexed duplicate."""
     from romarr import library
