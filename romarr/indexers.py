@@ -471,6 +471,8 @@ class Prowlarr:
         but cannot synthesize magnets.
         """
         cached = self._privacy
+        if getattr(self, "_privacy_lookup_deferred", False):
+            return cached or {}
         if cached is not None and needed_ids.issubset(cached):
             return cached
         if deadline is None:

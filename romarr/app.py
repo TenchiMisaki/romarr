@@ -3987,6 +3987,9 @@ class ROMarr:
                             client._session = sessions.enter_context(requests.Session())
                         if isinstance(client, Prowlarr) and source is prowlarr:
                             client._privacy = privacy
+                            # A failed shared lookup retries on the next search,
+                            # rather than once per parallel term in this search.
+                            client._privacy_lookup_deferred = privacy_lookup_deferred
                         found = client.search(term)
                         # Empty result lists can still carry explicit coverage;
                         # never discard their metadata via a truthiness fallback.
@@ -4019,11 +4022,13 @@ class ROMarr:
         with ThreadPoolExecutor(max_workers=3) as pool:
             hub_search = pool.submit(timed_hub)
             privacy = {}
+            privacy_lookup_deferred = False
             if isinstance(prowlarr, Prowlarr) and prowlarr._config.base_url:
                 try:
                     privacy = prowlarr._private_ids()
                 except Exception as err:
                     log.warning("prowlarr privacy lookup failed: %r", err)
+                privacy_lookup_deferred = prowlarr._privacy is None
             searches = [pool.submit(search_term, game), hub_search]
             if platform is not None:
                 searches.insert(1, pool.submit(search_term, f"{game} {platform.name}"))
