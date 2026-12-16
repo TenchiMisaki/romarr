@@ -408,7 +408,10 @@ public class StandaloneTest {
   android.webkit.WebView web=(android.webkit.WebView)webField.get(activity);
   java.util.concurrent.atomic.AtomicInteger rendered=new java.util.concurrent.atomic.AtomicInteger();
   java.util.concurrent.atomic.AtomicReference<String> destinationMethod=new java.util.concurrent.atomic.AtomicReference<>("");
-  String form="<html><body><form method='POST' action='https://form-identity.example.invalid/consume'><input name='fixture' value='harmless'></form><script>document.forms[0].submit()</script></body></html>";
+  String retryForm="<html><title>Retry sign-in fixture</title><body><form method='POST' action='https://form-identity.example.invalid/consume'><input name='fixture' value='harmless'></form></body></html>";
+  String form=retryForm.replace("Retry sign-in fixture","Initial sign-in fixture").replace("</body>","<script>document.forms[0].submit()</script></body>");
+  java.util.concurrent.atomic.AtomicBoolean returning=new java.util.concurrent.atomic.AtomicBoolean();
+  java.util.concurrent.CountDownLatch returned=new java.util.concurrent.CountDownLatch(1);
   inst.runOnMainSync(() -> {
    try {
     remote.invoke(activity,"https://form-server.example.invalid");
@@ -417,9 +420,15 @@ public class StandaloneTest {
     web.setWebViewClient(new android.webkit.WebViewClient() {
      @Override public boolean shouldOverrideUrlLoading(android.webkit.WebView v,android.webkit.WebResourceRequest r) {return production.shouldOverrideUrlLoading(v,r);}
      @Override public void onPageStarted(android.webkit.WebView v,String url,android.graphics.Bitmap icon) {production.onPageStarted(v,url,icon);}
+     @Override public void onPageFinished(android.webkit.WebView v,String url) {
+      if(returning.get() && "form-server.example.invalid".equals(android.net.Uri.parse(url).getHost())
+          && "Retry sign-in fixture".equals(v.getTitle())) returned.countDown();
+     }
      @Override public android.webkit.WebResourceResponse shouldInterceptRequest(android.webkit.WebView v,android.webkit.WebResourceRequest r) {
       android.webkit.WebResourceResponse blocked=production.shouldInterceptRequest(v,r);
       if(blocked!=null) return blocked;
+      if(r.isForMainFrame() && "form-server.example.invalid".equals(r.getUrl().getHost()))
+       return new android.webkit.WebResourceResponse("text/html","UTF-8",new ByteArrayInputStream(retryForm.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
       if("form-identity.example.invalid".equals(r.getUrl().getHost())) {
        if(!r.isForMainFrame()) return new android.webkit.WebResourceResponse("text/plain","UTF-8",new ByteArrayInputStream(new byte[0]));
        destinationMethod.set(r.getMethod());rendered.incrementAndGet();
@@ -443,9 +452,13 @@ public class StandaloneTest {
   java.util.concurrent.CountDownLatch probed=new java.util.concurrent.CountDownLatch(1);
   inst.runOnMainSync(() -> web.evaluateJavascript("document.title",value -> {title.set(value);probed.countDown();}));
   assertTrue(probed.await(5,java.util.concurrent.TimeUnit.SECONDS));assertNotEquals("\"Approved destination\"",title.get());
-  inst.runOnMainSync(() -> {try{((android.app.AlertDialog)promptField.get(activity)).getButton(android.app.AlertDialog.BUTTON_POSITIVE).performClick();}catch(Exception e){throw new RuntimeException(e);}});
-  inst.waitForIdleSync();
-  inst.runOnMainSync(() -> web.loadDataWithBaseURL("https://form-server.example.invalid",form,"text/html","UTF-8",null));
+  inst.runOnMainSync(() -> {try{returning.set(true);((android.app.AlertDialog)promptField.get(activity)).getButton(android.app.AlertDialog.BUTTON_POSITIVE).performClick();}catch(Exception e){throw new RuntimeException(e);}});
+  // Approval returns to the selected server asynchronously. Wait for the
+  // actual fixture page rather than racing that navigation with another load.
+  assertTrue("Approval returned to the server form",returned.await(30,java.util.concurrent.TimeUnit.SECONDS));
+  assertEquals("Approval does not replay the blocked POST",0,rendered.get());
+  inst.runOnMainSync(() -> web.evaluateJavascript("document.forms[0].submit()",null));
+  deadline=android.os.SystemClock.elapsedRealtime()+30000;
   while(rendered.get()==0 && android.os.SystemClock.elapsedRealtime()<deadline) Thread.sleep(25);
   assertEquals("Explicitly retried approved POST reaches destination",1,rendered.get());
   assertEquals("POST",destinationMethod.get());
