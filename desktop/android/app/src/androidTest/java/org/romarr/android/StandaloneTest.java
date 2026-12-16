@@ -212,6 +212,46 @@ public class StandaloneTest {
   }finally{source.delete();}
  }
 
+ @Test public void cancelsBlockedSupportProviderPipeAndReleasesWorker() throws Exception {
+  android.os.ParcelFileDescriptor[] pipe=android.os.ParcelFileDescriptor.createPipe();
+  java.util.concurrent.ExecutorService worker=java.util.concurrent.Executors.newSingleThreadExecutor();
+  java.net.HttpURLConnection connection=new java.net.HttpURLConnection(new URL("http://127.0.0.1/")) {
+   public void connect(){}
+   public void disconnect(){}
+   public boolean usingProxy(){return false;}
+  };
+  MainActivity.SupportTransfer transfer=new MainActivity.SupportTransfer(connection);
+  android.os.ParcelFileDescriptor read=pipe[0];
+  FileOutputStream out=new android.os.ParcelFileDescriptor.AutoCloseOutputStream(pipe[1]);
+  java.util.concurrent.ExecutorService watchdog=java.util.concurrent.Executors.newSingleThreadExecutor();
+  try {
+   java.nio.channels.FileChannel channel=out.getChannel();
+   transfer.attach(channel);
+   java.util.concurrent.CountDownLatch started=new java.util.concurrent.CountDownLatch(1);
+   java.util.concurrent.Future<Boolean> blocked=worker.submit(() -> {
+    started.countDown();
+    try{
+     java.nio.ByteBuffer data=java.nio.ByteBuffer.allocate(4*1024*1024);
+     while(data.hasRemaining())channel.write(data);
+     return false;
+    }catch(IOException cancelled){return true;}
+   });
+   assertTrue(started.await(5,java.util.concurrent.TimeUnit.SECONDS));
+   try {blocked.get(200,java.util.concurrent.TimeUnit.MILLISECONDS);fail("undrained provider pipe did not block");}
+   catch(java.util.concurrent.TimeoutException expected){}
+   // Cancellation runs off the blocked worker, as the native watchdog does.
+   watchdog.submit(transfer::cancel).get(5,java.util.concurrent.TimeUnit.SECONDS);
+   assertTrue(blocked.get(5,java.util.concurrent.TimeUnit.SECONDS));
+   assertEquals("next save can use the worker","ready",worker.submit(() -> "ready").get(5,java.util.concurrent.TimeUnit.SECONDS));
+  }finally{
+   try {read.close();}finally {
+    worker.shutdownNow();
+    watchdog.shutdownNow();
+    out.close();
+   }
+  }
+ }
+
  @Test public void localPendingSupportSelectionSurvivesRecreation() throws Exception {
   Context c=InstrumentationRegistry.getInstrumentation().getTargetContext();
   File library=new File(c.getFilesDir(),"library");library.mkdirs();

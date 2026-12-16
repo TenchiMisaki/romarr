@@ -34,7 +34,26 @@ public final class MainActivity extends androidx.activity.ComponentActivity {
  static final int SUPPORT_DOCUMENT_REQUEST=13;
  private static final long SUPPORT_MAX_BYTES=64L*1024L*1024L;
  private static final long SUPPORT_MAX_MILLIS=180000L;
- private volatile java.net.HttpURLConnection activeSupportConnection;
+ private volatile SupportTransfer activeSupportTransfer;
+ // FileChannel implements InterruptibleChannel: closing it from the watchdog
+ // releases a worker blocked on a document provider's write pipe.
+ static final class SupportTransfer {
+  final java.net.HttpURLConnection connection;
+  final CancellationSignal openCancellation=new CancellationSignal();
+  private java.nio.channels.FileChannel output;
+  private boolean cancelled;
+  SupportTransfer(java.net.HttpURLConnection connection){this.connection=connection;}
+  synchronized void attach(java.nio.channels.FileChannel channel) throws IOException {
+   if(cancelled)throw new IOException("Support transfer cancelled");
+   output=channel;
+  }
+  void cancel(){
+   java.nio.channels.FileChannel channel;
+   synchronized(this){cancelled=true;channel=output;}
+   try {if(channel!=null)channel.close();}catch(IOException ignored){}
+   try {connection.disconnect();}finally{openCancellation.cancel();}
+  }
+ }
  private final java.util.concurrent.ExecutorService supportWorker=java.util.concurrent.Executors.newSingleThreadExecutor();
  private final java.util.concurrent.ScheduledExecutorService supportWatchdog=java.util.concurrent.Executors.newSingleThreadScheduledExecutor();
  private volatile String pendingSupportUrl="",pendingSupportOrigin="",pendingSupportUserAgent="";
@@ -519,8 +538,8 @@ public final class MainActivity extends androidx.activity.ComponentActivity {
   return !destroyed && generation==navigationGeneration && profile.equals(origin);
  }
  private void cancelSupportTransfer() {
-  java.net.HttpURLConnection connection=activeSupportConnection;
-  if(connection!=null) supportWatchdog.execute(connection::disconnect);
+  SupportTransfer transfer=activeSupportTransfer;
+  if(transfer!=null) supportWatchdog.execute(transfer::cancel);
  }
  private void checkSupportTransfer(String profile,int generation,long deadline) throws IOException {
   if(!supportContextCurrent(profile,generation) || android.os.SystemClock.elapsedRealtime()>=deadline) throw new IOException();
@@ -532,11 +551,12 @@ public final class MainActivity extends androidx.activity.ComponentActivity {
        || !"/api/v1/health/support-bundle".equals(Uri.parse(url).getPath())) throw new IOException();
    checkSupportTransfer(profile,generation,deadline);
    java.net.HttpURLConnection connection=(java.net.HttpURLConnection)new java.net.URL(url).openConnection();
-   activeSupportConnection=connection;
+   SupportTransfer transfer=new SupportTransfer(connection);
+   activeSupportTransfer=transfer;
    java.util.concurrent.ScheduledFuture<?> expiry=null;
    try {
     checkSupportTransfer(profile,generation,deadline);
-    expiry=supportWatchdog.schedule(connection::disconnect,
+    expiry=supportWatchdog.schedule(transfer::cancel,
       Math.max(0L,deadline-android.os.SystemClock.elapsedRealtime()),java.util.concurrent.TimeUnit.MILLISECONDS);
     connection.setInstanceFollowRedirects(false);connection.setConnectTimeout(15000);connection.setReadTimeout(120000);
     if(cookie!=null&&!cookie.isEmpty())connection.setRequestProperty("Cookie",cookie);
@@ -546,30 +566,35 @@ public final class MainActivity extends androidx.activity.ComponentActivity {
     long declared=connection.getContentLengthLong();
     if(type==null || !type.toLowerCase(java.util.Locale.ROOT).startsWith("application/zip")
         || declared==0 || declared>SUPPORT_MAX_BYTES)throw new IOException();
-    try(InputStream raw=connection.getInputStream();BufferedInputStream in=new BufferedInputStream(raw);
-        OutputStream out=getContentResolver().openOutputStream(target,"w")) {
-     if(out==null)throw new IOException();
-     byte[] signature=new byte[4];int read=0;
-     while(read<signature.length) {
+    try(InputStream raw=connection.getInputStream();BufferedInputStream in=new BufferedInputStream(raw)) {
+     ParcelFileDescriptor descriptor=getContentResolver().openFileDescriptor(target,"w",transfer.openCancellation);
+     if(descriptor==null)throw new IOException();
+     try(FileOutputStream out=new ParcelFileDescriptor.AutoCloseOutputStream(descriptor)) {
+      java.nio.channels.FileChannel channel=out.getChannel();
+      transfer.attach(channel);
+      byte[] signature=new byte[4];int read=0;
+      while(read<signature.length) {
+       checkSupportTransfer(profile,generation,deadline);
+       int count=in.read(signature,read,signature.length-read);if(count<0)break;read+=count;
+      }
       checkSupportTransfer(profile,generation,deadline);
-      int count=in.read(signature,read,signature.length-read);if(count<0)break;read+=count;
-     }
-     checkSupportTransfer(profile,generation,deadline);
-     boolean zip=read==4&&signature[0]=='P'&&signature[1]=='K'&&
-       ((signature[2]==3&&signature[3]==4)||(signature[2]==5&&signature[3]==6)||(signature[2]==7&&signature[3]==8));
-     if(!zip)throw new IOException();
-     out.write(signature);long total=4;byte[] buffer=new byte[65536];int count;
-     while((count=in.read(buffer))!=-1) {
+      boolean zip=read==4&&signature[0]=='P'&&signature[1]=='K'&&
+        ((signature[2]==3&&signature[3]==4)||(signature[2]==5&&signature[3]==6)||(signature[2]==7&&signature[3]==8));
+      if(!zip)throw new IOException();
+      writeSupportBytes(channel,signature,signature.length,profile,generation,deadline);
+      long total=4;byte[] buffer=new byte[65536];int count;
+      while((count=in.read(buffer))!=-1) {
+       checkSupportTransfer(profile,generation,deadline);
+       total+=count;if(total>SUPPORT_MAX_BYTES)throw new IOException();
+       writeSupportBytes(channel,buffer,count,profile,generation,deadline);
+      }
       checkSupportTransfer(profile,generation,deadline);
-      total+=count;if(total>SUPPORT_MAX_BYTES)throw new IOException();
-      out.write(buffer,0,count);
+      if(total<4 || (declared>=0 && total!=declared))throw new IOException();
      }
-     checkSupportTransfer(profile,generation,deadline);
-     if(total<4 || (declared>=0 && total!=declared))throw new IOException();
     }
     checkSupportTransfer(profile,generation,deadline);
    } finally {
-    activeSupportConnection=null;
+    activeSupportTransfer=null;
     if(expiry!=null)expiry.cancel(false);
     connection.disconnect();
    }
@@ -581,6 +606,14 @@ public final class MainActivity extends androidx.activity.ComponentActivity {
    runOnUiThread(() -> {
     if(supportContextCurrent(profile,generation))supportDownloadResult("failed","The ZIP could not be saved. Try again.");
    });
+  }
+ }
+ private void writeSupportBytes(java.nio.channels.FileChannel channel,byte[] bytes,int count,
+     String profile,int generation,long deadline) throws IOException {
+  java.nio.ByteBuffer buffer=java.nio.ByteBuffer.wrap(bytes,0,count);
+  while(buffer.hasRemaining()) {
+   checkSupportTransfer(profile,generation,deadline);
+   channel.write(buffer);
   }
  }
  private void supportDownloadResult(String state,String detail) {

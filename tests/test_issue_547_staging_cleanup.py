@@ -53,6 +53,25 @@ def test_staging_dir_is_removed_normally(tmp_path):
     assert not Path(staging).exists()
 
 
+def test_staging_setup_preserves_replacement_before_observation(tmp_path, monkeypatch):
+    import pytest
+    real = library.tempfile.mkdtemp
+
+    def replace_before_observation(*args, **kwargs):
+        stage = Path(real(*args, **kwargs))
+        stage.rename(tmp_path / "renamed-original")
+        stage.mkdir()
+        (stage / "existing.bin").write_bytes(b"unrelated")
+        return str(stage)
+
+    monkeypatch.setattr(library.tempfile, "mkdtemp", replace_before_observation)
+    with pytest.raises(OSError, match="staging directory changed"):
+        with staging_dir(tmp_path):
+            pytest.fail("replacement must not be registered for import or cleanup")
+    stage, = tmp_path.glob(".romarr-import-*")
+    assert (stage / "existing.bin").read_bytes() == b"unrelated"
+
+
 def test_staging_cleanup_preserves_replacement_before_exit(tmp_path):
     with staging_dir(tmp_path) as staging:
         stage = Path(staging)

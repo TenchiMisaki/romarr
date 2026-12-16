@@ -881,6 +881,7 @@ class FileReports:
                 # were reviewed. POSIX keeps the parent-relative no-replace
                 # rename while the same read handle remains open.
                 pins.move(source, destination, opened=opened)
+            returned_replacement = False
             try:
                 pins.validate()
                 # The original library name can legitimately be reused after
@@ -891,6 +892,23 @@ class FileReports:
                 with pins.open(destination) as moved:
                     moved_digest, moved_identity = _digest(moved)
                     if moved_identity[:4] != before[:4] or moved_digest != report["sha256"]:
+                        # POSIX can rename a replacement at the final name. Return
+                        # that different inode only if its binding remains current and
+                        # the original slot is free; never overwrite a concurrent writer.
+                        if not pins.windows and moved_identity[:2] != before[:2]:
+                            try:
+                                pins.validate()
+                                entry = pins.regular_entry_stat(destination)
+                                if (_regular_unlinked(entry)
+                                        and _stat_identity(entry) == moved_identity
+                                        and not pins.exists(source)):
+                                    pins.move(destination, source)
+                                    pins.validate()
+                                    returned_replacement = (
+                                        _object_id(pins.regular_entry_stat(source)) == list(moved_identity[:2])
+                                        and not pins.exists(destination))
+                            except (OSError, ValueError):
+                                pass  # Keep conflict evidence, including any retained bytes.
                         raise ValueError("Directory entry changed during the move")
                     observation = pins.regular_entry_stat(destination)
                     if _stat_identity(observation) != moved_identity or not stat.S_ISREG(observation.st_mode):
@@ -910,8 +928,11 @@ class FileReports:
             except (OSError, ValueError) as exc:
                 # A hostile final-name replacement may itself have been moved. Preserve it;
                 # never assign the reviewed file's scanner verdict to these different bytes.
+                detail = ("An unreviewed replacement was returned to its previous name; re-review required"
+                          if returned_replacement else
+                          "The moved entry changed; bytes were preserved for manual review")
                 report.update(quarantined=False, quarantine_state="conflict", action_conflict=True,
-                              action_detail="The moved entry changed; bytes were preserved for manual review")
+                              action_detail=detail)
                 self._save(report)
                 raise ValueError("Move conflict: preserved bytes require manual review") from exc
             report.update(quarantined=not restoring, quarantine_state="restored" if restoring else "quarantined")

@@ -276,7 +276,8 @@ def test_final_symlink_race_moves_link_itself_and_preserves_unproven_bytes(fixtu
 
 
 @pytest.mark.usefixtures("secure_report_move")
-def test_final_regular_file_race_does_not_inherit_reviewed_evidence(fixture, monkeypatch):
+@pytest.mark.parametrize("source_reused", [False, True])
+def test_final_regular_file_race_does_not_inherit_reviewed_evidence(fixture, monkeypatch, source_reused):
     service, root, outside, seen, pending = fixture
     row = review(fixture)
     original = root / "snes/game.rom"
@@ -285,6 +286,10 @@ def test_final_regular_file_race_does_not_inherit_reviewed_evidence(fixture, mon
     attempted = []
     def race():
         """Replace the checked source with different bytes if the host allows it."""
+        if attempted:
+            if source_reused:
+                original.write_bytes(b"concurrent writer")
+            return
         try:
             original.rename(saved)
         except PermissionError:
@@ -309,7 +314,12 @@ def test_final_regular_file_race_does_not_inherit_reviewed_evidence(fixture, mon
         with pytest.raises(ValueError, match="conflict"):
             service.quarantine(row["id"])
         assert attempted == [True] and saved.read_bytes() == b"reviewed fixture"
-        assert destination.read_bytes() == b"unreviewed replacement"
+        if source_reused:
+            assert original.read_bytes() == b"concurrent writer"
+            assert destination.read_bytes() == b"unreviewed replacement"
+        else:
+            assert original.read_bytes() == b"unreviewed replacement"
+            assert not destination.exists()
         assert service._read(row["id"])["action_conflict"]
 
 

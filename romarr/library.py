@@ -1797,7 +1797,10 @@ def staging_dir(target_dir: Path):
     # lock during a possibly stalled mkdir or stat on a network share.
     path = tempfile.mkdtemp(prefix=".romarr-import-", dir=target_dir)
     try:
-        observation = Path(path).lstat()
+        folder = Path(path)
+        observation = folder.lstat()
+        if staging_residue_kind(folder, observation) != "empty":
+            raise OSError("New import staging directory changed or contains existing files")
     except OSError:
         # The creation succeeded but its identity could not be observed.
         # Do not delete by an unverified name on a shared filesystem.
