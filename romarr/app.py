@@ -11152,7 +11152,7 @@ class ROMarr:
             return None, (f"{peer.name}'s address {peer.url!r} is not a URL "
                           "ROMarr can call -- set a public address like "
                           "https://their.server")
-        lan = set(url_candidates(getattr(peer, "lan_url", ""), lan=True))
+        lan = set(url_candidates(getattr(peer, "lan_url", "")))
         last_err = ""
         for base in candidates:
             url = base.rstrip("/") + path
@@ -11734,7 +11734,7 @@ class ROMarr:
         import requests as _rq
         from .federation import url_candidates
 
-        lan = set(url_candidates(peer.lan_url, lan=True))
+        lan = set(url_candidates(peer.lan_url))
         last = ""
         for base in peer.addresses():
             try:
@@ -12265,7 +12265,7 @@ class ROMarr:
         import requests as _rq
         from .federation import url_candidates
 
-        lan = set(url_candidates(peer.lan_url, lan=True))
+        lan = set(url_candidates(peer.lan_url))
         last = ""
         for base in bases:
             try:
@@ -12349,7 +12349,7 @@ class ROMarr:
         with self._lock:
             job["filename"] = label
             job["bytes_total"] = total
-        lan = set(url_candidates(peer.lan_url, lan=True))
+        lan = set(url_candidates(peer.lan_url))
         started = time.monotonic()
         done_before = 0
         for index, (rel, size) in enumerate(files, 1):
@@ -12409,7 +12409,7 @@ class ROMarr:
         else:
             qs = f"/api/v1/peer/shelf?download=1&{game_query}"
         raw = staging_dir / "single.download"
-        lan = set(url_candidates(peer.lan_url, lan=True))
+        lan = set(url_candidates(peer.lan_url))
         started = time.monotonic()
 
         def progress(done):
