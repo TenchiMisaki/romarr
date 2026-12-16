@@ -194,6 +194,7 @@ def create_backup(service, _arg: str = "") -> dict:
                 published_order = _next_backup_order()
             try:
                 candidates = []
+                retention_observed = time.time()
                 for path in target_dir.iterdir():
                     if not path.match("romarr-*.json.bak"):
                         continue
@@ -202,9 +203,9 @@ def create_backup(service, _arg: str = "") -> dict:
                         # A forged or badly skewed future mtime must not evict
                         # a usable backup. The just-published target is kept by
                         # its explicit publication marker, not by its clock.
-                        rank_time = (observed if observed <= published_at + 300
+                        rank_time = (observed if observed <= retention_observed
                                      else float("-inf"))
-                        candidates.append((path == target, rank_time, observed, path))
+                        candidates.append((path == target, rank_time, path))
                     except (FileNotFoundError, _NotRegularBackup):
                         continue
                     except OSError:

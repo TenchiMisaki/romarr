@@ -2027,13 +2027,14 @@ def test_mwm_configuration_rejects_invalid_ports():
                                                   {"ROMARR_MWM_TOKEN": "fixture"})
 
 
-def test_future_backups_cannot_displace_usable_backups(service, monkeypatch):
+@pytest.mark.parametrize("future_seconds", [30, 86400])
+def test_future_backups_cannot_displace_usable_backups(service, monkeypatch, future_seconds):
     Path(service.store.path).write_text("{}")
     monkeypatch.setattr(health_fixes, "BACKUPS_KEPT", 2)
     normal = health_fixes.create_backup(service)
     future = health_fixes.create_backup(service)
     directory = health_fixes.backup_dir(service)
-    stamp = time.time() + 86400
+    stamp = time.time() + future_seconds
     os.utime(directory / future["backup"], (stamp, stamp))
     newest = health_fixes.create_backup(service)
     assert normal["ok"] and future["ok"] and newest["ok"]
