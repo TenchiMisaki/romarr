@@ -152,14 +152,18 @@ def _read_descriptor(path: Path, *, strict: bool = False) -> str:
     return raw.decode("utf-8-sig", errors="strict" if strict else "replace")
 
 
-def _parse_gdi_tracks(gdi_path: Path, *, strict: bool = False) -> list[str]:
-    tracks: list[str] = []
+def _descriptor_lines(path: Path, *, strict: bool) -> list[str]:
     try:
-        lines = _read_descriptor(gdi_path, strict=strict).splitlines()
+        return _read_descriptor(path, strict=strict).splitlines()
     except (OSError, OverflowError):
         if strict:
             raise
-        return tracks
+        return []
+
+
+def _parse_gdi_tracks(gdi_path: Path, *, strict: bool = False) -> list[str]:
+    tracks: list[str] = []
+    lines = _descriptor_lines(gdi_path, strict=strict)
     records = [line for line in lines[1:] if line.strip()]
     for line in records:
         if strict and not re.fullmatch(r'\s*\d+\s+\d+\s+\d+\s+\d+\s+(?:"[^"]+"|[^"\s]+)\s+\d+\s*', line):
@@ -178,18 +182,8 @@ def _parse_gdi_tracks(gdi_path: Path, *, strict: bool = False) -> list[str]:
 
 
 def _parse_m3u_tracks(m3u_path: Path, *, strict: bool = False) -> list[str]:
-    tracks: list[str] = []
-    try:
-        lines = _read_descriptor(m3u_path, strict=strict).splitlines()
-    except (OSError, OverflowError):
-        if strict:
-            raise
-        return tracks
-    for line in lines:
-        s = line.strip()
-        if s and not s.startswith("#"):
-            tracks.append(s)
-    return tracks
+    return [line for raw in _descriptor_lines(m3u_path, strict=strict)
+            if (line := raw.strip()) and not line.startswith("#")]
 
 # Uncompressed optical disc extensions -> recommended modern lossless format & typical ratio saved
 _COMPRESSIBLE_DISC_EXTS: dict[str, tuple[str, float]] = {
@@ -206,13 +200,7 @@ _MIN_COMPRESSIBLE_BYTES = 10 * 1024 * 1024  # 10 MiB threshold so tiny cartridge
 
 def _parse_cue_tracks(cue_path: Path, *, strict: bool = False) -> list[str]:
     tracks: list[str] = []
-    try:
-        text = _read_descriptor(cue_path, strict=strict)
-    except (OSError, OverflowError):
-        if strict:
-            raise
-        return tracks
-    for line in text.splitlines():
+    for line in _descriptor_lines(cue_path, strict=strict):
         m = _CUE_FILE_RE.match(line)
         if strict and re.match(r"^\s*FILE(?:\s|$)", line, re.I):
             if not re.fullmatch(r'\s*FILE\s+(?:"[^"]+"|[^"\s]+)\s+\S+\s*', line, re.I):
@@ -450,6 +438,12 @@ def _duplicate_estimates(duplicate_candidates, owned_tracks):
                 })
 
     return duplicate_groups, duplicate_group_count, duplicate_reclaim_bytes
+
+
+def _health_score(broken_cues, empty_files, duplicate_groups, savings):
+    return max(0, 100 - (
+        min(40, broken_cues * 10) + min(25, empty_files * 5)
+        + min(20, duplicate_groups * 2) + (10 if savings > 1024 ** 3 else 0)))
 
 
 def scan_library_health(root: Path, *, max_files: int | None = None,
@@ -704,14 +698,7 @@ def scan_library_health(root: Path, *, max_files: int | None = None,
         _duplicate_estimates(duplicate_candidates, owned_tracks)
         if duplicate_coverage_complete and _duplicate_records is None else ([], 0, 0))
 
-    # Compute transparent 0-100 health score
-    penalty = (
-        min(40, broken_cue_count * 10)
-        + min(25, len(empty_files) * 5)
-        + min(20, duplicate_group_count * 2)
-        + (10 if estimated_savings_bytes > 1024 * 1024 * 1024 else 0)
-    )
-    score = max(0, 100 - penalty)
+    score = _health_score(broken_cue_count, len(empty_files), duplicate_group_count, estimated_savings_bytes)
 
     return {
         "ok": True,
@@ -871,10 +858,9 @@ def _scan_selected_libraries(selection, limit: int) -> dict:
     total = lambda key: sum(report.get(key, 0) for _, report in results)
     summary = {key: sum(report["summary"].get(key, 0) for _, report in results)
                for key in results[0][1]["summary"]}
-    score = max(0, 100 - (
-        min(40, summary["broken_cues"] * 10) + min(25, summary["empty_files"] * 5)
-        + (min(20, summary["duplicate_groups"] * 2) if duplicates_complete else 0)
-        + (10 if summary["estimated_compression_savings_bytes"] > 1024 ** 3 else 0)))
+    score = _health_score(summary["broken_cues"], summary["empty_files"],
+                          summary["duplicate_groups"] if duplicates_complete else 0,
+                          summary["estimated_compression_savings_bytes"])
     combined = {"ok": True, "root": str(roots[0]), "roots": summaries, "max_files": limit,
                 "health_score": score, "summary": summary,
                 "truncated": any(r["truncated"] for _, r in results) or any(

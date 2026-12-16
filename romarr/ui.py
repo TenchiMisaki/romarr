@@ -15622,14 +15622,19 @@ RENDER.health=async()=>{
     const count=all.length>rows.length?`${fmt(rows.length)} ${t('of')} ${fmt(all.length)} shown`:`${fmt(rows.length)} shown`;
     return rows.length?`<details class="health-coverage-errors"${open?' open':''}><summary>${esc(t('Scan Issues'))} (${esc(count)})</summary><ul>${rows.map(r=>`<li><code>${esc(r.path)}</code> — ${esc(coverageLabel(r.reason))}${r.reason?` <code>${esc(r.reason)}</code>`:''}</li>`).join('')}</ul></details>`:'';
   };
-  const docBtn=$('#run-library-doctor');
-  docBtn.onclick=async()=>{
-    if(docBtn.disabled||!current())return;
-    const out=$('#doctor-out');
-    docBtn.disabled=true;paint(out,'checking','Scanning…');
-    try{
-    const {body:d,detail}=await request('/api/v1/doctor/scan');
-    if(!current())return;
+  const bindScan=(button,outId,url,failed,invalid,render)=>{
+    button.onclick=async()=>{
+      if(button.disabled||!current())return;
+      const out=$(outId);
+      button.disabled=true;paint(out,'checking','Scanning…');
+      try{
+        const {body,detail}=await request(url);
+        if(current())render(out,body,detail);
+      }catch(_){if(current())paint(out,'failed',failed,t(invalid));}
+      finally{if(current())button.disabled=false;}
+    };
+  };
+  bindScan($('#run-library-doctor'),'#doctor-out','/api/v1/doctor/scan','Library Scan Failed','Invalid library scan response.',(out,d,detail)=>{
     if(d?.busy===true){
       out.innerHTML=statusMarkup('warning','Library Scan In Progress','',false)
         +'<p class="help health-feedback-hint">'+esc(t('Wait for the other scan to finish, then try again.'))+'</p>';return;
@@ -15716,17 +15721,8 @@ RENDER.health=async()=>{
     ${scannedMeta()}
     ${compressionPanel}
     ${brokenDetails}${scanDetails}${d.duplicate_detection_complete!==false?dupHtml:''}${emptyDetails}${coverageDetails}`;
-    }catch(_){if(current())paint(out,'failed','Library Scan Failed',t('Invalid library scan response.'));}
-    finally{if(current())docBtn.disabled=false;}
-  };
-  const upBtn=$('#run-rev-upgrades');
-  upBtn.onclick=async()=>{
-    if(upBtn.disabled||!current())return;
-    const out=$('#upgrades-out');
-    upBtn.disabled=true;paint(out,'checking','Scanning…');
-    try{
-    const {body:u,detail}=await request('/api/v1/upgrades/revisions');
-    if(!current())return;
+  });
+  bindScan($('#run-rev-upgrades'),'#upgrades-out','/api/v1/upgrades/revisions','Revision Scan Failed','Invalid revision scan response.',(out,u,detail)=>{
     if(u?.cache_state==='unavailable'){
       out.innerHTML=statusMarkup('failed','Revision Scan Failed','',false)
         +'<p class="help health-feedback-hint">'+esc(t('Wait for the library to finish loading. If it stays unavailable, check library status and use Rescan.'))+'</p>';return;
@@ -15750,9 +15746,7 @@ RENDER.health=async()=>{
       <div><b>${esc(fmt(u.scanned))}</b><span>${esc(t('Games Checked'))}</span></div>
       <div><b${u.upgradeable_count>0?' style="color:var(--warn)"':''}>${esc(fmt(u.upgradeable_count))}</b><span>${esc(t('Potential Upgrades'))}</span></div>
     </div>${scannedMeta()}${rows?`<ul class="health-revision-list">${rows}</ul>${limit}`:'<p class="help health-result">'+esc(t('No non-retail releases found in the scanned games.'))+'</p>'}`;
-    }catch(_){if(current())paint(out,'failed','Revision Scan Failed',t('Invalid revision scan response.'));}
-    finally{if(current())upBtn.disabled=false;}
-  };
+  });
   bindFixes();syncControls();
   // A previous route may still own a request. Do not block the other lanes
   // while waiting; synchronize controls as soon as that request settles.
