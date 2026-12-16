@@ -30,3 +30,22 @@ def test_ci_artifact_download_requires_https(workflow, target):
     assert "--proto" in command and "--proto-redir" in command
     assert command[command.index("--proto") + 1] == "=https"
     assert command[command.index("--proto-redir") + 1] == "=https"
+
+
+@pytest.mark.parametrize(("workflow", "lock"), [
+    ("docker.yml", "ci.txt"),
+    ("docker.yml", "coverage.txt"),
+    ("snyk.yml", "ci.txt"),
+    ("state-properties.yml", "extra-checks.txt"),
+    ("ui-browser-smoke.yml", "extra-checks.txt"),
+])
+def test_ci_installs_hash_pinned_wheels_with_only_the_rom_hub_source_exception(workflow, lock):
+    """Require wheels except the explicitly pinned ROM Hub source archive."""
+    lines = [
+        line for line in (WORKFLOWS / workflow).read_text(encoding="utf-8").splitlines()
+        if "pip install " in line and f"-r locks/{lock}" in line
+    ]
+    assert len(lines) == 1
+    assert "--only-binary=:all:" in lines[0]
+    assert "--require-hashes" in lines[0]
+    assert ("--no-binary=rom-hub" in lines[0]) == (lock == "ci.txt")

@@ -11117,11 +11117,10 @@ class ROMarr:
         """One request to a friend's server, as a server rather than a user.
 
         Their address may have been typed without a scheme, so every candidate
-        `url_candidates` offers is tried in order (https first, then http for
-        a scheme-less address) and the first that answers wins. A
-        `MissingSchema` -- the old failure -- cannot happen, because a
-        scheme-less address now produces two absolute URLs instead of one
-        un-sendable string.
+        `url_candidates` offers is tried in order (HTTPS first, with HTTP
+        fallback only for a LAN address) and the first that answers wins.
+        A scheme-less public address is HTTPS-only; an explicit scheme is
+        honored, so the `MissingSchema` failure cannot happen.
         """
         import requests as _rq
         from .federation import url_candidates
@@ -11132,7 +11131,7 @@ class ROMarr:
             return None, (f"{peer.name}'s address {peer.url!r} is not a URL "
                           "ROMarr can call -- set a public address like "
                           "https://their.server")
-        lan = set(url_candidates(getattr(peer, "lan_url", "")))
+        lan = set(url_candidates(getattr(peer, "lan_url", ""), lan=True))
         last_err = ""
         for base in candidates:
             url = base.rstrip("/") + path
@@ -11143,9 +11142,8 @@ class ROMarr:
                                        json=payload,
                                        timeout=(3, timeout) if base in lan else timeout)
             except _rq.RequestException as err:
-                # This candidate did not answer. Try the next scheme before
-                # giving up -- an https-only guess that hits a plain-http LAN
-                # box is exactly the case this loop exists for.
+                # This candidate did not answer. Try another authorized
+                # address; public scheme-less peers cannot downgrade to HTTP.
                 last_err = f"could not reach {peer.name}: {err}"
                 continue
             if response.status_code == 401:
@@ -11715,7 +11713,7 @@ class ROMarr:
         import requests as _rq
         from .federation import url_candidates
 
-        lan = set(url_candidates(peer.lan_url))
+        lan = set(url_candidates(peer.lan_url, lan=True))
         last = ""
         for base in peer.addresses():
             try:
@@ -12246,7 +12244,7 @@ class ROMarr:
         import requests as _rq
         from .federation import url_candidates
 
-        lan = set(url_candidates(peer.lan_url))
+        lan = set(url_candidates(peer.lan_url, lan=True))
         last = ""
         for base in bases:
             try:
@@ -12330,7 +12328,7 @@ class ROMarr:
         with self._lock:
             job["filename"] = label
             job["bytes_total"] = total
-        lan = set(url_candidates(peer.lan_url))
+        lan = set(url_candidates(peer.lan_url, lan=True))
         started = time.monotonic()
         done_before = 0
         for index, (rel, size) in enumerate(files, 1):
@@ -12390,7 +12388,7 @@ class ROMarr:
         else:
             qs = f"/api/v1/peer/shelf?download=1&{game_query}"
         raw = staging_dir / "single.download"
-        lan = set(url_candidates(peer.lan_url))
+        lan = set(url_candidates(peer.lan_url, lan=True))
         started = time.monotonic()
 
         def progress(done):
