@@ -4,7 +4,9 @@ from __future__ import annotations
 import io
 import json
 import threading
+from http.client import HTTPConnection
 from http.server import ThreadingHTTPServer
+from urllib.parse import urlsplit
 
 import pytest
 import requests
@@ -42,6 +44,22 @@ def send(server, message, **kwargs):
     return requests.post(base + mcp.PATH, json=message, headers=headers, timeout=5, **kwargs)
 
 
+def early_refusal(base, *, headers=None, suffix="", length=None):
+    """Prove header rejection before sending a body (no TCP close/write race)."""
+    origin = urlsplit(base)
+    connection = HTTPConnection(origin.hostname, origin.port, timeout=5)
+    try:
+        declared = len(json.dumps(rpc("ping")).encode()) if length is None else length
+        connection.request("POST", mcp.PATH + suffix, headers={
+            "Content-Type": "application/json", "Content-Length": str(declared),
+            **(headers or {}),
+        })
+        response = connection.getresponse()
+        return response.status, json.loads(response.read())
+    finally:
+        connection.close()
+
+
 @pytest.mark.parametrize("version", mcp.VERSIONS)
 def test_initialize_and_notification_http(server, version):
     message = rpc("initialize", {"protocolVersion": version, "clientInfo": {"name": "fixture", "version": "1"}, "capabilities": {}})
@@ -57,8 +75,8 @@ def test_http_auth_cannot_be_disabled_and_does_not_accept_cookie_or_query(server
     service.auth.enabled = False
     for suffix, headers in [("", {}), ("?apikey=mcp-fixture-key", {}),
                             ("", {"Cookie": "romarr_session=" + service.auth.issue_session()})]:
-        answer = requests.post(base + mcp.PATH + suffix, json=rpc("ping"), headers=headers, timeout=5)
-        assert answer.status_code == 401
+        status, body = early_refusal(base, headers=headers, suffix=suffix)
+        assert status == 401 and "requires X-Api-Key" in body["error"]
     answer = requests.post(base + mcp.PATH, json=rpc("ping"),
                            headers={"Authorization": "Bearer mcp-fixture-key"}, timeout=5)
     assert answer.json()["result"] == {}
@@ -66,7 +84,8 @@ def test_http_auth_cannot_be_disabled_and_does_not_accept_cookie_or_query(server
 
 def test_origin_check_and_no_sse_stream(server):
     base, service = server
-    assert send(server, rpc("ping"), headers={"Origin": "https://untrusted.invalid"}).status_code == 403
+    status, body = early_refusal(base, headers={"X-Api-Key": "mcp-fixture-key", "Origin": "https://untrusted.invalid"})
+    assert status == 403 and body["error"] == "MCP Origin is not allowed"
     service._env["ROMARR_MCP_ORIGINS"] = "https://owner.example"
     assert send(server, rpc("ping"), headers={"Origin": "https://owner.example"}).status_code == 200
     stream = requests.get(base + mcp.PATH, headers={"X-Api-Key": "mcp-fixture-key", "Accept": "text/event-stream"}, timeout=5)
@@ -76,27 +95,14 @@ def test_origin_check_and_no_sse_stream(server):
 
 def test_requests_are_bounded_and_json_errors_have_no_private_details(server):
     base, _ = server
-    # An oversized declared body must be rejected before the server reads it.
-    # Do not race an unnecessary payload write against the server's early
-    # connection close: Windows can abort that TCP exchange before requests
-    # receives the already-generated 413.
-    from http.client import HTTPConnection
-    from urllib.parse import urlsplit
-    origin = urlsplit(base)
-    connection = HTTPConnection(origin.hostname, origin.port, timeout=5)
-    try:
-        connection.request("POST", mcp.PATH, headers={"X-Api-Key": "mcp-fixture-key",
-                           "Content-Type": "application/json", "Content-Length": str(mcp.MAX_BODY + 1)})
-        response = connection.getresponse()
-        assert response.status == 413
-        assert "exceeds" in json.loads(response.read())["error"]
-    finally:
-        connection.close()
+    status, body = early_refusal(base, headers={"X-Api-Key": "mcp-fixture-key"}, length=mcp.MAX_BODY + 1)
+    assert status == 413 and "exceeds" in body["error"]
     invalid = requests.post(base + mcp.PATH, data=b'{bad private input',
                             headers={"X-Api-Key": "mcp-fixture-key", "Content-Type": "application/json"}, timeout=5)
     assert invalid.status_code == 400 and invalid.json()["error"]["code"] == -32700
     assert "private input" not in invalid.text
-    assert send(server, rpc("ping"), headers={"MCP-Protocol-Version": "nope"}).status_code == 400
+    status, body = early_refusal(base, headers={"X-Api-Key": "mcp-fixture-key", "MCP-Protocol-Version": "nope"})
+    assert status == 400 and body["error"] == "Unsupported MCP protocol version"
 
 
 def test_tools_are_cached_readonly_bounded_and_redact_diagnostics(server, monkeypatch):
