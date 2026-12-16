@@ -29,7 +29,7 @@ import stat
 import tempfile
 import threading
 import time
-from dataclasses import asdict, dataclass, field, fields as dataclass_fields, is_dataclass
+from dataclasses import asdict, dataclass, field, fields as dataclass_fields, is_dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -258,6 +258,8 @@ class SeerrRequest:
     created_at: str = field(default_factory=now_iso)
     updated_at: str = field(default_factory=now_iso)
     retryable_search: bool = False
+    manual_retry_search: bool = False
+    search_attempt: str = ""
 
 
 _UPDATE_TOGGLES = ("update_check", "auto_update", "auto_update_plugins")
@@ -1799,27 +1801,54 @@ class Store:
             created_at=row.get("created_at", ""),
             updated_at=row.get("updated_at", ""),
             retryable_search=row.get("retryable_search") is True,
+            manual_retry_search=row.get("manual_retry_search") is True,
+            search_attempt=str(row.get("search_attempt") or ""),
         )
 
     def claim_seerr_request(self, row: "SeerrRequest") -> bool:
         """Atomically claim a new request or its verified pre-dispatch retry."""
+        return self.claim_seerr_search_attempt(row) is not None
+
+    def claim_seerr_search_attempt(self, row: "SeerrRequest", *,
+                                   manual: bool = False) -> str | None:
+        """Return the identity of the acquired search, not a later claim.
+
+        A peer may repeat transient failures. An explicit Activity retry
+        may also repeat a definitive pre-dispatch miss, never a handoff.
+        """
+        from uuid import uuid4
         with self._lock:
             existing = self._row_for_integration(row.external_request_id)
+            attempt = uuid4().hex
             if existing is not None:
-                if (existing.get("status") != "failed"
-                        or existing.get("retryable_search") is not True
+                allowed = (existing.get("retryable_search") is True
+                           or (manual and existing.get("manual_retry_search") is True))
+                if (existing.get("status") != "failed" or not allowed
                         or existing.get("game") != row.game
                         or existing.get("platform") != row.platform):
-                    return False
-                # A prior search failure is before handoff. Still refuse a
-                # retry if later work has attached an active or imported row.
+                    return None
                 if any(q.external_request_id == row.external_request_id
                        and q.state in ("queued", "grabbed", "import-review", "imported")
                        for q in self.queue):
-                    return False
-                self.update_seerr_request(row.external_request_id, status="searching")
-                return True
-            self.put_seerr_request(row)
+                    return None
+                existing.update(status="searching", error="", updated_at=now_iso(),
+                                retryable_search=False, manual_retry_search=False,
+                                search_attempt=attempt)
+                self.save()
+            else:
+                self.put_seerr_request(replace(row, search_attempt=attempt))
+            return attempt
+
+    def settle_seerr_search_attempt(self, external_request_id: str, attempt: str, *,
+                                    error: str, retryable: bool = False) -> bool:
+        """Settle only the still-searching attempt that owns this fallback."""
+        with self._lock:
+            current = self._row_for_integration(external_request_id)
+            if (current is None or current.get("status") != "searching"
+                    or not attempt or current.get("search_attempt") != attempt):
+                return False
+            self.update_seerr_request(external_request_id, status="failed", error=error,
+                                      retryable_search=retryable, manual_retry_search=True)
             return True
 
     def put_seerr_request(self, row: "SeerrRequest") -> "SeerrRequest":
@@ -1851,6 +1880,9 @@ class Store:
                 "assets": list(row.assets),
                 "created_at": row.created_at or now_iso(),
                 "updated_at": row.updated_at or now_iso(),
+                "retryable_search": row.retryable_search,
+                "manual_retry_search": row.manual_retry_search,
+                "search_attempt": row.search_attempt,
             }
             if target is None:
                 items.append(stored)
@@ -1877,7 +1909,8 @@ class Store:
                               game: str = "",
                               platform: str = "",
                               only_if_not_cancelled: bool = False,
-                              retryable_search: bool = False) -> "SeerrRequest | None":
+                              retryable_search: bool = False,
+                              manual_retry_search: bool = False) -> "SeerrRequest | None":
         """Update the row's status/error in place; persist before releasing lock.
 
         ``only_if_not_cancelled`` lets a dispatch pipeline that is racing a
@@ -1895,6 +1928,7 @@ class Store:
                 item["status"] = status
                 item["error"] = error
                 item["retryable_search"] = status == "failed" and retryable_search
+                item["manual_retry_search"] = status == "failed" and manual_retry_search
                 if assets is not None:
                     item["assets"] = assets
                 if name:

@@ -270,20 +270,81 @@ def test_unknown_tracker_privacy_does_not_charge_or_retire_release(server, monke
     assert service.clients[0].added == [METROID.download_url]
 
 
-def test_activity_retry_preserves_external_id_and_peer_cannot_duplicate(server, monkeypatch):
+@pytest.mark.parametrize("incomplete", [True, False])
+def test_activity_retry_preserves_external_id_and_peer_cannot_duplicate(server, monkeypatch, incomplete):
     from romarr.selection import SearchResults
     service, call = server
     body = {"name": "Super Metroid", "platform": "snes", "externalRequestId": "activity-peer"}
-    monkeypatch.setattr(service, "_search_releases", lambda *args: SearchResults([], failed_queries=1))
+    monkeypatch.setattr(service, "_search_releases", lambda *args: SearchResults(
+        [], failed_queries=int(incomplete), successful_queries=int(not incomplete)))
     _, row = call("POST", "/api/v1/integration/requests", body)
-    assert row["status"] == "failed" and row["retryable_search"] is True
+    assert row["status"] == "failed" and row["retryable_search"] is incomplete
     monkeypatch.setattr(service, "_search_releases",
                         lambda *args: SearchResults([METROID], successful_queries=1))
+    if not incomplete:
+        # A complete miss is not a reason for an automatic peer retry.
+        _, row = call("POST", "/api/v1/integration/requests", body)
+        assert row["status"] == "failed" and not service.clients[0].added
     assert service.queue_action(0, "retry")["ok"]
     assert service.queue[-1].external_request_id == "activity-peer"
     _, row = call("POST", "/api/v1/integration/requests", body)
     assert row["status"] == "downloading" and row["retryable_search"] is False
     assert service.clients[0].added == [METROID.download_url]
+
+
+def test_pre_dispatch_exception_settles_peer_claim_and_can_retry(server, monkeypatch):
+    service, call = server
+    def fail_search(*_):
+        raise RuntimeError("indexer failed")
+    monkeypatch.setattr(service, "_search_releases", fail_search)
+    body = {"name": "Super Metroid", "platform": "snes", "externalRequestId": "exception-peer"}
+    status, row = call("POST", "/api/v1/integration/requests", body)
+    assert status == 202 and row["status"] == "failed" and row["retryable_search"]
+    assert not service.clients[0].added
+    monkeypatch.setattr(service, "_search_releases", lambda *_: [METROID])
+    status, row = call("POST", "/api/v1/integration/requests", body)
+    assert status == 202 and row["status"] == "downloading"
+    assert service.clients[0].added == [METROID.download_url]
+
+
+def test_dispatching_exception_cannot_be_changed_to_retryable_search(server, monkeypatch):
+    service, call = server
+    def uncertain(*_, external_request_id):
+        assert service.store.mark_seerr_dispatching(external_request_id)
+        raise RuntimeError("handoff outcome unknown")
+    monkeypatch.setattr(service, "request", uncertain)
+    body = {"name": "Super Metroid", "platform": "snes", "externalRequestId": "uncertain-peer"}
+    status, _ = call("POST", "/api/v1/integration/requests", body)
+    assert status == 500
+    status, row = call("POST", "/api/v1/integration/requests", body)
+    assert status == 202 and row["status"] == "dispatching" and not row["retryable_search"]
+
+
+def test_late_fallback_cannot_settle_new_peer_attempt(server, monkeypatch):
+    service, _ = server
+    row = SeerrRequest("racing-peer", "snes", game="Super Metroid", status="searching")
+    first = service.store.claim_seerr_search_attempt(row)
+    assert first
+    later = []
+    def finish_and_reclaim(*_, external_request_id):
+        assert external_request_id == row.external_request_id
+        assert service.store.settle_seerr_search_attempt(
+            external_request_id, first, error="temporarily unavailable", retryable=True)
+        second = service.store.claim_seerr_search_attempt(row)
+        assert second and second != first
+        later.append(second)
+        return {"ok": False, "error": "stale failure"}
+    monkeypatch.setattr(service, "request", finish_and_reclaim)
+    result = service._run_claimed_integration_request(
+        row.game, row.platform, row.external_request_id, first)
+    assert not result["ok"]
+    current = service.store.get_seerr_request(row.external_request_id)
+    assert current.status == "searching" and current.search_attempt == later[0]
+    assert service.store.settle_seerr_search_attempt(
+        row.external_request_id, later[0], error="still unavailable", retryable=True)
+    assert not service.store.settle_seerr_search_attempt(
+        row.external_request_id, first, error="stale failure")
+    assert service.store.get_seerr_request(row.external_request_id).retryable_search
 
 
 def test_auto_linkless_exact_title_chooses_cartridge_not_compilation(server, monkeypatch):

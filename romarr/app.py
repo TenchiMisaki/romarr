@@ -4308,6 +4308,7 @@ class ROMarr:
                 self.store.update_seerr_request(external_request_id,
                                                 error=item.detail, status="failed",
                                                 retryable_search=incomplete,
+                                                manual_retry_search=True,
                                                 only_if_not_cancelled=True)
             return {"ok": False, "error": item.detail, **({"search_incomplete": True} if incomplete else {})}
 
@@ -4329,19 +4330,29 @@ class ROMarr:
                                     release=pick.title, detail=item.detail))
             if external_request_id:
                 self.store.update_seerr_request(external_request_id,
-                                                error=item.detail, status="failed")
+                                                error=item.detail, status="failed",
+                                                manual_retry_search=True,
+                                                only_if_not_cancelled=True)
             return {"ok": False, "error": item.detail}
 
         return self.grab(pick, game, platform.slug,
                           external_request_id=external_request_id, parts=asked)
 
-    def _run_claimed_integration_request(self, game, platform, external_id):
-        result = self.request(game, platform, external_request_id=external_id)
-        row = self.store.get_seerr_request(external_id)
-        if not result.get("ok") and row is not None and row.status == "searching":
-            self.store.update_seerr_request(
-                external_id, status="failed", error=str(result.get("error") or ""),
-                only_if_not_cancelled=True)
+    def _run_claimed_integration_request(self, game, platform, external_id, attempt):
+        try:
+            result = self.request(game, platform, external_request_id=external_id)
+        except Exception as exc:
+            # Only pre-handoff exceptions can safely be retried. Preserve
+            # dispatching/active rows for normal uncertain-handoff recovery.
+            error = "Search could not finish; try again"
+            if self.store.settle_seerr_search_attempt(
+                    external_id, attempt, error=error, retryable=True):
+                log.warning("Integration search raised before handoff: %s", type(exc).__name__)
+                return {"ok": False, "error": error, "search_incomplete": True}
+            raise
+        if not result.get("ok"):
+            self.store.settle_seerr_search_attempt(
+                external_id, attempt, error=str(result.get("error") or ""))
         return result
 
     def _reserve_automatic_grab(self, game: str, platform_slug: str):
@@ -5374,13 +5385,15 @@ class ROMarr:
                 if external_id:
                     row = self.store.get_seerr_request(external_id)
                     if (row is None or row.game != item.game
-                            or resolve(row.platform) != resolve(item.platform)
-                            or not self.store.claim_seerr_request(row)):
+                            or resolve(row.platform) != resolve(item.platform)):
+                        return {"ok": False, "error": "external request is not eligible for a search retry"}
+                    attempt = self.store.claim_seerr_search_attempt(row, manual=True)
+                    if attempt is None:
                         return {"ok": False, "error": "external request is not eligible for a search retry"}
                 self.queue = [q for q in self.queue if q is not item]
             if not external_id:
                 return self.request(item.game, item.platform)
-            return self._run_claimed_integration_request(row.game, row.platform, external_id)
+            return self._run_claimed_integration_request(row.game, row.platform, external_id, attempt)
         return {"ok": False, "error": f"unknown action {action!r}"}
 
     def clear_queue(self, state: str = "") -> dict:
@@ -21172,9 +21185,10 @@ def make_handler(service: ROMarr):
                     return self._json(400, {"error": "externalRequestId is longer than 64 characters"})
                 # The claim is atomic: two concurrent POSTs with one id must
                 # not both reach a download client.
-                if service.store.claim_seerr_request(SeerrRequest(
-                        ext_id, platform, game=game, name=game, status="searching")):
-                    service._run_claimed_integration_request(game, platform, ext_id)
+                attempt = service.store.claim_seerr_search_attempt(SeerrRequest(
+                    ext_id, platform, game=game, name=game, status="searching"))
+                if attempt is not None:
+                    service._run_claimed_integration_request(game, platform, ext_id, attempt)
                 return self._json(202, integration_view(
                     service.store.get_seerr_request(ext_id)))
             if route.path == "/api/v1/wanted/add":
