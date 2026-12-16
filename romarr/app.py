@@ -4144,12 +4144,9 @@ class ROMarr:
                         if getattr(source, "_owns_session", False):
                             client._session = sessions.enter_context(requests.Session())
                         if isinstance(client, Prowlarr) and source is prowlarr:
-                            client._privacy = privacy
+                            client._privacy_for_search = privacy_lookup
                             client._privacy_shared_for_search = True
                             client._search_deadline = prowlarr_deadline
-                            # A failed shared lookup retries on the next search,
-                            # rather than once per parallel term in this search.
-                            client._privacy_lookup_deferred = privacy_lookup_deferred
                         found = client.search(term)
                         # Empty result lists can still carry explicit coverage;
                         # never discard their metadata via a truthiness fallback.
@@ -4179,19 +4176,19 @@ class ROMarr:
         # same titles, scored by the same rules, grabbable from the same
         # Interactive Search page. One query, not per-term: the Hub's own
         # fan-out already merges every plugin's answer for it.
-        with ThreadPoolExecutor(max_workers=3) as pool:
+        def read_privacy():
+            try:
+                return prowlarr._private_ids(deadline=prowlarr_deadline, refresh_public=True)
+            except Exception as err:
+                log.warning("prowlarr privacy lookup failed: %s", type(err).__name__)
+                return {ident: private for ident, private in (prowlarr._privacy or {}).items() if private}
+
+        # The bounded metadata worker can run for the *whole* deadline,
+        # alongside the two term workers and Hub. Both terms use its result
+        # once; an unavailable classification is never treated as public.
+        with ThreadPoolExecutor(max_workers=4 if prowlarr_deadline is not None else 3) as pool:
             hub_search = pool.submit(timed_hub)
-            privacy = {}
-            privacy_lookup_deferred = False
-            if isinstance(prowlarr, Prowlarr) and prowlarr._config.base_url:
-                try:
-                    remaining = max(0.0, prowlarr_deadline - time.monotonic())
-                    privacy = prowlarr._private_ids(
-                        deadline=time.monotonic() + remaining / 4,
-                        refresh_public=True)
-                except Exception as err:
-                    log.warning("prowlarr privacy lookup failed: %r", err)
-                privacy_lookup_deferred = prowlarr._privacy is None or privacy is not prowlarr._privacy
+            privacy_lookup = pool.submit(read_privacy) if prowlarr_deadline is not None else None
             searches = [pool.submit(search_term, game), hub_search]
             if platform is not None:
                 searches.insert(1, pool.submit(search_term, f"{game} {platform.name}"))

@@ -98,6 +98,8 @@ class _IndexerRequests:
         # Other has its own bounded reserve: expired Game workers may still
         # be draining responses when the caller reaches its Other deadline.
         self._other_json_slots = BoundedSemaphore(2)
+        # The one shared metadata lookup must not occupy a term's Game slot.
+        self._privacy_json_slots = BoundedSemaphore(1)
 
     @staticmethod
     def _delay(response, failures: int) -> float:
@@ -138,7 +140,7 @@ class _IndexerRequests:
         return response
 
     def json_until(self, session, url: str, *, deadline: float,
-                   other_category: bool = False, **kwargs):
+                   other_category: bool = False, privacy_lookup: bool = False, **kwargs):
         """Bound callers even if a peer keeps an HTTP response active.
 
         Copies of a Prowlarr client share this limiter. A timed-out worker
@@ -147,7 +149,8 @@ class _IndexerRequests:
         """
         if deadline <= time.monotonic():
             raise requests.Timeout("Prowlarr search deadline expired")
-        slots = self._other_json_slots if other_category else self._json_slots
+        slots = (self._privacy_json_slots if privacy_lookup else
+                 self._other_json_slots if other_category else self._json_slots)
         if not slots.acquire(blocking=False):
             raise requests.Timeout("Prowlarr search requests are still in flight")
         result = Future()
@@ -514,8 +517,16 @@ class Prowlarr:
             return cached or {}
 
         cached = self._privacy
-        if getattr(self, "_privacy_lookup_deferred", False):
-            return fallback(cached)
+        shared = getattr(self, "_privacy_for_search", None)
+        if shared is not None:
+            # Both term workers consume this logical search's single
+            # refresh; stale public classifications never authorize links.
+            if deadline is None:
+                deadline = time.monotonic() + self._config.timeout
+            try:
+                return shared.result(timeout=max(0.0, deadline - time.monotonic()))
+            except TimeoutError:
+                return {ident: private for ident, private in (cached or {}).items() if private}
         if usable(cached):
             return cached
         if deadline is None:
@@ -534,7 +545,8 @@ class Prowlarr:
             try:
                 url = f"{self._config.base_url.rstrip('/')}/api/v1/indexer"
                 rows = self._requests.json_until(self._session,
-                    url, headers={"X-Api-Key": self._config.api_key}, deadline=deadline)
+                    url, headers={"X-Api-Key": self._config.api_key}, deadline=deadline,
+                    privacy_lookup=True)
                 if not isinstance(rows, list):
                     raise ValueError("Invalid Prowlarr privacy response")
                 for row in rows:
@@ -617,7 +629,8 @@ class Prowlarr:
         refresh_public = not getattr(self, "_privacy_shared_for_search", False)
         refreshed = bool(game_ids.difference(privacy) or
                          (refresh_public and any(privacy.get(ident) is False for ident in game_ids)))
-        if refreshed:
+        shared_privacy = getattr(self, "_privacy_for_search", None)
+        if refreshed and shared_privacy is None:
             remaining = max(0.0, deadline - time.monotonic())
             privacy = self._private_ids(deadline=time.monotonic() + remaining / 4,
                                         needed_ids=game_ids, refresh_public=refresh_public)
@@ -627,7 +640,11 @@ class Prowlarr:
             log.warning("prowlarr Other-category search failed: %s", err.__class__.__name__)
             other = []
             failed += 1
-        if refreshed:
+        if shared_privacy is not None:
+            # The shared metadata request has been running alongside both
+            # categories. Wait only for the remaining logical search budget.
+            privacy = self._private_ids(deadline=deadline) if rows or other else {}
+        elif refreshed:
             # Do not retry the same missing Game IDs in this search. A new
             # Other-category ID may still use the remaining shared budget.
             other_ids = self._result_indexer_ids(other) - game_ids

@@ -351,4 +351,49 @@ def test_logical_search_shares_deadline_with_all_prowlarr_terms(tmp_path, monkey
     service._search_releases("Fixture", resolve("psx"))
     assert len(privacy_deadlines) == 1 and len(search_deadlines) == 2
     assert search_deadlines[0] == search_deadlines[1]
-    assert privacy_deadlines[0] < search_deadlines[0]
+    assert privacy_deadlines[0] == search_deadlines[0]
+
+
+def test_logical_search_recovers_slow_public_privacy_within_full_budget(tmp_path):
+    import time
+    from threading import Lock
+
+    calls = []
+    terms_started = Event()
+    lock = Lock()
+    class Response:
+        def __init__(self, body):
+            self.body = body
+        def raise_for_status(self):
+            pass
+        def json(self):
+            return self.body
+
+    class Session:
+        def get(self, url, **kwargs):
+            if "/indexer" in url:
+                with lock:
+                    calls.append("privacy")
+                # Longer than the previous quarter-budget preflight, but
+                # comfortably within the common deadline. Require term work
+                # to actually proceed before the privacy response arrives.
+                assert terms_started.wait(0.6)
+                time.sleep(0.35)
+                return Response([{"id": 11, "privacy": "public"}])
+            if "categories=8000" in url:
+                return Response([])
+            with lock:
+                calls.append("game")
+                if calls.count("game") == 2:
+                    terms_started.set()
+            return Response([{"title": "Fixture", "indexerId": 11, "infoHash": "AB" * 20}])
+
+    service = ROMarr({"ROMARR_DATA": str(tmp_path / "state.json")})
+    service.prowlarr = Prowlarr(ProwlarrConfig(base_url="http://fixture.invalid",
+                                             api_key="fixture", timeout=1.0), Session())
+    service.indexers = []
+    service._hub_releases = lambda *args: []
+    results = service._search_releases("Fixture", resolve("psx"))
+    assert terms_started.is_set() and calls.count("privacy") == 1
+    assert results and all(r.download_url.startswith("magnet:") for r in results)
+    assert not any(r.privacy_lookup_incomplete for r in results)
