@@ -190,7 +190,11 @@ def test_transient_search_can_retry_same_external_request_without_duplicate(serv
     monkeypatch.setattr(service, "_search_releases", lambda *a: failed)
     body = {"name": "Super Metroid", "platform": "snes", "externalRequestId": "transient-peer"}
     _, row = call("POST", "/api/v1/integration/requests", body)
-    assert row["status"] == "failed" and "try again" in row["error"]
+    assert row["status"] == "failed"
+    if privacy_failure == "linkless":
+        assert row["error"] == "Search incomplete; no usable release found yet"
+    else:
+        assert "try again" in row["error"]
     assert service.clients[0].added == []
     assert not service.store.wanted
     assert not service.queue[-1].release_fault
