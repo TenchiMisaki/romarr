@@ -113,7 +113,7 @@ def test_interactive_search_candidates_applies_platform_profiles_per_release(ser
 
     monkeypatch.setattr(service.prowlarr, "search",
                         lambda game: [switch_tiny, switch_good, nes_good, nes_oversized])
-    monkeypatch.setattr(service, "_hub_releases", lambda game, plat: [])
+    monkeypatch.setattr(service, "_hub_releases", lambda game, plat, **kwargs: [])
 
     # Global search (platform="")
     res = service.candidates("super mario", "")

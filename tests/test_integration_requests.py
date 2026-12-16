@@ -233,7 +233,7 @@ def test_minerva_resolution_failure_keeps_peer_request_retryable(server, monkeyp
     monkeypatch.setattr(hub, "search", lambda *a, **k: ([row], ""))
     # A resolver refusal leaves the exact-file row unresolved; never grab
     # its raw collection magnet. Search coverage remains incomplete.
-    monkeypatch.setattr(hub, "resolve_torrents", lambda rows: rows)
+    monkeypatch.setattr(hub, "resolve_torrents", lambda rows, **kwargs: rows)
     body = {"name": "Super Metroid", "platform": "snes",
             "externalRequestId": "minerva-peer"}
     status, result = call("POST", "/api/v1/integration/requests", body)

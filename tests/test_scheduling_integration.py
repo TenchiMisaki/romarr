@@ -179,7 +179,7 @@ def test_auto_search_outage_is_not_a_completed_miss(tmp_path, monkeypatch):
     s = svc(tmp_path)
     monkeypatch.setattr(s, "downloads_allowed", lambda: True)
     monkeypatch.setattr(s, "_automatic_downloads_allowed", lambda: True)
-    monkeypatch.setattr(s, "_hub_releases", lambda *args: SearchResults())
+    monkeypatch.setattr(s, "_hub_releases", lambda *args, **kwargs: SearchResults())
     source = Torznab(TorznabConfig(base_url="https://fixture.invalid", api_key="fixture", name="Fixture"))
     s.indexers = [source]
     body = ["<html>upstream error</html>"]

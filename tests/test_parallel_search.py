@@ -37,7 +37,7 @@ def test_three_searches_overlap_and_preserve_duplicate_precedence(tmp_path):
         qualified_done.set()
         return [duplicate, qualified]
 
-    def hub_search(*args):
+    def hub_search(*args, **kwargs):
         """Synchronize hub search worker with indexer query workers."""
         barrier.wait()
         hub_done.set()
@@ -62,7 +62,7 @@ def test_failed_query_and_hub_leave_successful_results(tmp_path):
             raise TimeoutError("source timeout")
         return [found]
 
-    def hub_search(*args):
+    def hub_search(*args, **kwargs):
         """Simulate a hub search failure."""
         raise RuntimeError("hub failure")
 
@@ -133,7 +133,7 @@ def test_prowlarr_workers_use_own_sessions_and_warm_shared_privacy(tmp_path, mon
     monkeypatch.setattr(shared_session, "get", get_privacy)
     service.prowlarr = prowlarr
     service.indexers = []
-    service._hub_releases = lambda *args: []
+    service._hub_releases = lambda *args, **kwargs: []
     monkeypatch.setattr(app.requests, "Session", Session)
 
     assert [r.title for r in service._search_releases("Game", resolve("psx"))] == ["Game"]
@@ -163,7 +163,7 @@ def test_failed_direct_indexer_does_not_hide_other_sources(tmp_path):
     service.prowlarr = SimpleNamespace(search=lambda term: [found])
     service.indexers = [SimpleNamespace(name="broken", search=broken),
                         SimpleNamespace(name="working", search=lambda term: [direct])]
-    service._hub_releases = lambda *args: []
+    service._hub_releases = lambda *args, **kwargs: []
     assert service._search_releases("Game", resolve("psx")) == [found, direct]
 
 
@@ -216,7 +216,7 @@ def test_search_terms_share_privacy_and_retry_on_the_next_search(tmp_path, monke
     service.prowlarr = Prowlarr(config, None if owns_session else Session())
     service.indexers = []
 
-    def hub_search(*args):
+    def hub_search(*args, **kwargs):
         """Signal that the hub task started concurrently before privacy resolves."""
         hub_started.set()
         return []
@@ -287,7 +287,7 @@ def test_mid_search_prowlarr_reload_uses_captured_client_privacy(tmp_path):
 
     service.prowlarr = old_prowlarr
     service.indexers = ReloadingIndexers(service, new_prowlarr)
-    service._hub_releases = lambda *args: []
+    service._hub_releases = lambda *args, **kwargs: []
 
     results = service._search_releases("Game", resolve("psx"))
     assert len(results) == 2
@@ -321,7 +321,7 @@ def test_shared_search_refreshes_cached_public_privacy_once(tmp_path, visibility
     service.prowlarr = Prowlarr(ProwlarrConfig(base_url="http://fixture.invalid", api_key="fixture"), Session())
     service.prowlarr._privacy = {11: False}
     service.indexers = []
-    service._hub_releases = lambda *args: []
+    service._hub_releases = lambda *args, **kwargs: []
     result = service._search_releases("Fixture", resolve("psx"))
     assert calls == ["privacy"]
     assert len(result) == 1
@@ -335,7 +335,7 @@ def test_logical_search_shares_deadline_with_all_prowlarr_terms(tmp_path, monkey
     service.prowlarr = Prowlarr(ProwlarrConfig(base_url="http://fixture.invalid",
                                              api_key="fixture"))
     service.indexers = []
-    service._hub_releases = lambda *args: []
+    service._hub_releases = lambda *args, **kwargs: []
     privacy_deadlines, search_deadlines = [], []
 
     def privacy(self, *, deadline=None, refresh_public=False):
@@ -392,8 +392,73 @@ def test_logical_search_recovers_slow_public_privacy_within_full_budget(tmp_path
     service.prowlarr = Prowlarr(ProwlarrConfig(base_url="http://fixture.invalid",
                                              api_key="fixture", timeout=1.0), Session())
     service.indexers = []
-    service._hub_releases = lambda *args: []
+    service._hub_releases = lambda *args, **kwargs: []
     results = service._search_releases("Fixture", resolve("psx"))
     assert terms_started.is_set() and calls.count("privacy") == 1
     assert results and all(r.download_url.startswith("magnet:") for r in results)
     assert not any(r.privacy_lookup_incomplete for r in results)
+
+
+
+def test_full_deadline_preserves_early_results_and_bounds_unfinished_workers(tmp_path):
+    import time
+    from threading import Lock
+    from romarr.indexers import Torznab, TorznabConfig
+
+    release_stalls = Event()
+    lock = Lock()
+    direct_timeouts, hub_deadlines = [], []
+
+    class Response:
+        def __init__(self, body):
+            self.body = body
+        def raise_for_status(self):
+            pass
+        def json(self):
+            return self.body
+
+    class ProwlarrSession:
+        def get(self, url, **kwargs):
+            if "/indexer" in url or "categories=8000" in url:
+                return Response([])
+            return Response([{"title": "Fixture",
+                              "downloadUrl": "https://fixture.invalid/early"}])
+
+    class StalledDirectSession:
+        def get(self, _url, **kwargs):
+            with lock:
+                direct_timeouts.append(kwargs["timeout"])
+            assert release_stalls.wait(5)
+            raise requests.Timeout()
+
+    service = ROMarr({"ROMARR_DATA": str(tmp_path / "state.json")})
+    service.prowlarr = Prowlarr(ProwlarrConfig(base_url="http://fixture.invalid",
+                                             api_key="fixture", timeout=0.5), ProwlarrSession())
+    service.indexers = [Torznab(TorznabConfig(base_url="http://direct.invalid", api_key="fixture",
+                                            timeout=60), StalledDirectSession())]
+
+    def stalled_hub(*args, deadline):
+        with lock:
+            hub_deadlines.append(deadline)
+        assert release_stalls.wait(5)
+        return []
+
+    service._hub_releases = stalled_hub
+    started = time.monotonic()
+    try:
+        result = service._search_releases("Fixture", resolve("psx"))
+        assert time.monotonic() - started < 1.5
+        assert not release_stalls.is_set()
+        assert [r.download_url for r in result] == ["https://fixture.invalid/early"]
+        assert result.failed_queries == 3  # stalled Hub and two direct calls
+        assert len(direct_timeouts) == 2
+        assert all(0 < t <= 0.5 for t in direct_timeouts)
+        assert len(hub_deadlines) == 1 and 0 < hub_deadlines[0] - started < 0.6
+        # An additional request cannot accumulate more than four active
+        # service workers; the original three stalled workers still own
+        # their slots. The next request must report incomplete coverage.
+        again = service._search_releases("Fixture", resolve("psx"))
+        assert again.failed_queries > 0
+        assert len(direct_timeouts) + len(hub_deadlines) <= 4
+    finally:
+        release_stalls.set()

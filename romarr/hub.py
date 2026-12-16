@@ -1607,6 +1607,7 @@ def search(query: str, platform: str | None = None, limit: int = 25,
     plugins remain in the result and the SearchResults counters identify the
     successful and failed plugin queries.
     """
+    deadline = time.monotonic() + timeout
     try:
         from rom_hub import registry as _registry
         from rom_hub.broker.fetcher import HttpxFetcher
@@ -1668,9 +1669,14 @@ def search(query: str, platform: str | None = None, limit: int = 25,
     for group, auth_slug in batches:
         if not group:
             continue
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            failed_queries += len(group)
+            auth_error = "ROM Hub search deadline expired"
+            continue
         try:
             transport = archive_transport(auth_slug, HOME) if auth_slug else None
-            fetcher = _build_fetcher(HttpxFetcher, timeout=max(60.0, timeout), transport=transport)
+            fetcher = _build_fetcher(HttpxFetcher, timeout=remaining, transport=transport)
         except Exception as exc:
             auth_error = f"Archive.org authentication setup failed: {type(exc).__name__}: {exc}"
             failed_queries += len(group)
@@ -1678,7 +1684,8 @@ def search(query: str, platform: str | None = None, limit: int = 25,
         try:
             outcome = search_all(group, fetcher=fetcher, query=query,
                                  secrets_for=_plugin_secrets,
-                                 platform=_search_platform(platform), limit=call_limit, timeout=timeout,
+                                 platform=_search_platform(platform), limit=call_limit,
+                                 timeout=max(0.001, deadline - time.monotonic()),
                                  allow_unsandboxed=_unsandboxed())
         except Exception as exc:
             auth_error = f"ROM Hub search failed: {type(exc).__name__}: {exc}"
@@ -1745,7 +1752,7 @@ def search(query: str, platform: str | None = None, limit: int = 25,
     return SearchResults(rows, successful_queries=successful_queries, failed_queries=failed_queries), auth_error
 
 
-def resolve_torrents(rows: list[dict]) -> list[dict]:
+def resolve_torrents(rows: list[dict], *, deadline: float | None = None) -> list[dict]:
     """Resolve plugin torrent rows through the plugin's validated capability.
 
     Rows are grouped by plugin so one sandboxed subprocess handles a batch.
@@ -1780,9 +1787,16 @@ def resolve_torrents(rows: list[dict]) -> list[dict]:
     if not by_plugin:
         return rows
 
-    fetcher = HttpxFetcher(timeout=90.0)
+    def budget():
+        return 90.0 if deadline is None else max(0.0, deadline - time.monotonic())
+
+    if budget() <= 0:
+        return rows
+    fetcher = HttpxFetcher(timeout=min(90.0, budget()))
     try:
         for slug, plugin_rows in by_plugin.items():
+            if budget() <= 0:
+                break
             try:
                 plugin = _registry.Registry(HOME).get(slug)
             except Exception as exc:
@@ -1798,10 +1812,15 @@ def resolve_torrents(rows: list[dict]) -> list[dict]:
                 with PluginProcess(
                         plugin_dir=plugin.path, manifest=manifest,
                         config=getattr(plugin, "config", {}) or {},
-                        fetcher=fetcher, timeout=90.0,
+                        fetcher=fetcher, timeout=min(90.0, budget()),
                         secrets=_plugin_secrets(plugin),
                         allow_unsandboxed=_unsandboxed()) as proc:
                     for row in plugin_rows:
+                        remaining = budget()
+                        if remaining <= 0:
+                            break
+                        if deadline is not None:
+                            proc.timeout = min(90.0, remaining)
                         raw = raw_magnet(row)
                         try:
                             result = SearchResult(**{

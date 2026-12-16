@@ -40,7 +40,7 @@ import inspect
 import dataclasses
 import json
 from collections import OrderedDict
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor, wait
 from contextlib import ExitStack, contextmanager, nullcontext, suppress
 from copy import copy, deepcopy
 import logging
@@ -115,7 +115,8 @@ from .downloaders import (
     TorBox, accepts_unverified_torrent, active_torrent_queue_hash, hand_off_with_id, match_queue_item, merge_secrets, pick_client, redact,
 )
 from .indexers import INDEXER_TYPES, build_indexer, indexer_timeout, merge_indexer_secrets, redact_indexer
-from .indexers import Prowlarr, ProwlarrConfig, ProwlarrDownloadError, parse_prowlarr_indexer_ids
+from .indexers import (Prowlarr, ProwlarrConfig, ProwlarrDownloadError, Torznab,
+                       TorrentRss, TorrentPotato, parse_prowlarr_indexer_ids)
 from .library import _custom_platform_folder, import_rom, map_remote_path, mapped_download_members, mapping_destination, platform_dir
 from .selective_import import selected_import_path
 from .collections import is_translation
@@ -1113,6 +1114,9 @@ class ROMarr:
         self._switch_cache = None
         # Coordinates provider writes, reloads and revision-bearing reads.
         self._metadata_lock = threading.RLock()
+        # Expired searches may still have active reads. Retain their worker
+        # slots until the reads actually finish, across all logical searches.
+        self._search_worker_slots = threading.BoundedSemaphore(4)
         # Supported imports advance this under the same lock used by duplicate
         # quarantine commits, so a final ownership proof cannot miss a newly
         # published disc descriptor.
@@ -3971,7 +3975,8 @@ class ROMarr:
                 and pick_client("torrent", self.clients) is not None)
 
     def _hub_releases(self, game: str, platform=None, *,
-                      only: str | tuple[str, ...] | None = None) -> list:
+                      only: str | tuple[str, ...] | None = None,
+                      deadline: float | None = None) -> list:
         """Turn ROM Hub search rows into releases for the shared grab flow.
 
         Magnet rows from ordinary torrent plugins use the configured torrent
@@ -4000,6 +4005,11 @@ class ROMarr:
             search_options = {"only": only} if only else {}
             if automatic_filter:
                 search_options["respect_platform"] = True
+            if deadline is not None:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return _SearchResults(failed_queries=1)
+                search_options["timeout"] = remaining
             rows, err = hub.search(game, platform=platform.slug if platform else None,
                                    **search_options)
         except Exception as exc:
@@ -4013,7 +4023,8 @@ class ROMarr:
         # over them first -- host-gated, tracker-augmented. One grouped pass,
         # never one subprocess per row; see hub.resolve_torrents.
         try:
-            rows = hub.resolve_torrents(rows)
+            rows = (hub.resolve_torrents(rows, deadline=deadline) if deadline is not None
+                    else hub.resolve_torrents(rows))
         except Exception as exc:  # defensive: resolution must never kill a search
             log.warning("hub torrent resolution failed: %s", exc)
         out = []
@@ -4115,98 +4126,149 @@ class ROMarr:
         # limited or mid-login is the normal case across a dozen trackers, not
         # an outage worth abandoning the search for.
         prowlarr = self.prowlarr
-        prowlarr_deadline = (time.monotonic() + prowlarr._config.timeout
-                             if isinstance(prowlarr, Prowlarr) and prowlarr._config.base_url
-                             else None)
+        prowlarr_enabled = isinstance(prowlarr, Prowlarr) and bool(prowlarr._config.base_url)
         sources: list[tuple[str, object]] = [("prowlarr", prowlarr)]
         sources += [(getattr(i, "name", "indexer"), i)
                     for i in getattr(self, "indexers", [])]
-        timing_lock = threading.Lock()
-        by_source: dict[str, dict] = {}
+        # With Prowlarr configured its existing per-search timeout defines
+        # the logical budget. Otherwise retain Hub's normal 90s allowance
+        # and honor longer configured direct-indexer timeouts.
+        direct_types = (Torznab, TorrentRss, TorrentPotato)
+        timeout = (prowlarr._config.timeout if prowlarr_enabled else
+                   max([90.0] + [i._config.timeout for _, i in sources
+                                 if isinstance(i, direct_types)]))
+        deadline = time.monotonic() + timeout
+        terms = [game] + ([f"{game} {platform.name}"] if platform is not None else [])
+        completed_lock = threading.Lock()
+        completed: dict[tuple[int, int], tuple[str, int, _SearchResults]] = {}
 
-        def record_timing(label: str, elapsed_ms: int, count: int) -> None:
-            with timing_lock:
-                entry = by_source.setdefault(label, {"source": label, "ms": 0, "found": 0})
-                entry["ms"] = max(entry["ms"], elapsed_ms)
-                entry["found"] += count
+        def configured(source):
+            return not isinstance(source, Prowlarr) or bool(source._config.base_url)
 
-        def search_term(term):
-            """Query all captured indexer sources for one search string."""
-            releases = _SearchResults()
+        def record(key, label, started, found):
+            # No result published after the logical deadline is accepted.
+            # Copy per-source results before another worker/caller can mutate
+            # them; a stalled later source cannot erase these completions.
+            with completed_lock:
+                now = time.monotonic()
+                if now <= deadline:
+                    completed[key] = (label, int((now - started) * 1000), found)
+
+        def search_term(term_index, term):
+            """Query captured sources in precedence order within one budget."""
             with ExitStack() as sessions:
-                for label, source in sources:
-                    configured = not isinstance(source, Prowlarr) or bool(source._config.base_url)
+                for source_index, (label, source) in enumerate(sources):
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        break
                     client = source
                     t0 = time.monotonic()
                     try:
-                        if isinstance(source, Prowlarr) or getattr(source, "_owns_session", False):
+                        if (isinstance(source, (Prowlarr, *direct_types))
+                                or getattr(source, "_owns_session", False)):
                             client = copy(source)
                         if getattr(source, "_owns_session", False):
                             client._session = sessions.enter_context(requests.Session())
                         if isinstance(client, Prowlarr) and source is prowlarr:
                             client._privacy_for_search = privacy_lookup
                             client._privacy_shared_for_search = True
-                            client._search_deadline = prowlarr_deadline
+                            client._search_deadline = deadline
+                        elif isinstance(client, direct_types):
+                            client._config = dataclasses.replace(
+                                client._config, timeout=min(client._config.timeout, remaining))
                         found = client.search(term)
-                        # Empty result lists can still carry explicit coverage;
-                        # never discard their metadata via a truthiness fallback.
-                        releases.successful_queries += getattr(found, "successful_queries", int(configured or bool(found)))
-                        releases.failed_queries += getattr(found, "failed_queries", 0)
-                        releases.extend(found or ())
-                        record_timing(label, int((time.monotonic() - t0) * 1000), len(found or ()))
+                        result = _SearchResults(found or (),
+                            successful_queries=getattr(found, "successful_queries",
+                                                       int(configured(source) or bool(found))),
+                            failed_queries=getattr(found, "failed_queries", 0))
                     except Exception as err:
-                        releases.failed_queries += 1
-                        record_timing(label, int((time.monotonic() - t0) * 1000), 0)
-                        log.warning("%s search failed for %r: %s", label, term, err)
-            return releases
+                        result = _SearchResults(failed_queries=1)
+                        log.warning("%s search failed for %r: %s", label, term, type(err).__name__)
+                    record((term_index, source_index), label, t0, result)
 
         def timed_hub():
             t0 = time.monotonic()
             try:
-                found = self._hub_releases(game, platform)
-                if not isinstance(found, _SearchResults):
-                    found = _SearchResults(found or (), successful_queries=1)
-            except Exception:
-                record_timing("rom-hub", int((time.monotonic() - t0) * 1000), 0)
-                raise
-            record_timing("rom-hub", int((time.monotonic() - t0) * 1000), len(found))
-            return found
+                found = self._hub_releases(game, platform, deadline=deadline)
+                result = _SearchResults(found or (),
+                    successful_queries=getattr(found, "successful_queries", 1),
+                    failed_queries=getattr(found, "failed_queries", 0))
+            except Exception as err:
+                result = _SearchResults(failed_queries=1)
+                log.warning("rom-hub search task failed: %s", type(err).__name__)
+            record((-1, -1), "rom-hub", t0, result)
 
-        # Enabled ROM Hub plugins are searched alongside the indexers: the
-        # same titles, scored by the same rules, grabbable from the same
-        # Interactive Search page. One query, not per-term: the Hub's own
-        # fan-out already merges every plugin's answer for it.
         def read_privacy():
             try:
-                return prowlarr._private_ids(deadline=prowlarr_deadline, refresh_public=True)
+                return prowlarr._private_ids(deadline=deadline, refresh_public=True)
             except Exception as err:
                 log.warning("prowlarr privacy lookup failed: %s", type(err).__name__)
                 return {ident: private for ident, private in (prowlarr._privacy or {}).items() if private}
 
-        # The bounded metadata worker can run for the *whole* deadline,
-        # alongside the two term workers and Hub. Both terms use its result
-        # once; an unavailable classification is never treated as public.
-        with ThreadPoolExecutor(max_workers=4 if prowlarr_deadline is not None else 3) as pool:
-            hub_search = pool.submit(timed_hub)
-            privacy_lookup = pool.submit(read_privacy) if prowlarr_deadline is not None else None
-            searches = [pool.submit(search_term, game), hub_search]
-            if platform is not None:
-                searches.insert(1, pool.submit(search_term, f"{game} {platform.name}"))
-        seen: set[tuple[str, str]] = set()
-        merged = _SearchResults()
-        for search in searches:
+        def start_worker(fn, *args, fallback=None):
+            # Bound live workers across calls, not just the number that one
+            # caller is waiting for. An expired worker keeps its slot until
+            # actual I/O exits. Do not queue work past its deadline.
+            future = Future()
+            if not self._search_worker_slots.acquire(blocking=False):
+                future.set_result(fallback)
+                return future
+
+            def run():
+                error = None
+                result = None
+                try:
+                    result = fn(*args)
+                except BaseException as err:
+                    error = err
+                finally:
+                    self._search_worker_slots.release()
+                if error is not None:
+                    future.set_exception(error)
+                else:
+                    future.set_result(result)
+
             try:
-                releases = search.result()
-            except Exception as err:
-                merged.failed_queries += 1
-                log.warning("release search task failed: %r", err)
+                threading.Thread(target=run, daemon=True, name="romarr-search").start()
+            except BaseException:
+                self._search_worker_slots.release()
+                raise
+            return future
+
+        # Hub, privacy and two title variants overlap. These reads can
+        # finish after the deadline on an uncooperative upstream, but the
+        # caller returns the completed subset without replacing them.
+        hub_job = start_worker(timed_hub)
+        privacy_lookup = None
+        if prowlarr_enabled:
+            private_only = {ident: private for ident, private in (prowlarr._privacy or {}).items() if private}
+            privacy_lookup = start_worker(read_privacy, fallback=private_only)
+        jobs = [hub_job] + ([privacy_lookup] if privacy_lookup is not None else [])
+        jobs += [start_worker(search_term, i, term) for i, term in enumerate(terms)]
+        wait(jobs, timeout=max(0.0, deadline - time.monotonic()))
+        with completed_lock:
+            results = dict(completed)
+        # Merge in the original precedence order, not completion order.
+        merged = _SearchResults()
+        seen: set[tuple[str, str]] = set()
+        by_source: dict[str, dict] = {}
+        expected = [((i, j), label, configured(source))
+                    for i in range(len(terms)) for j, (label, source) in enumerate(sources)]
+        expected.append(((-1, -1), "rom-hub", True))
+        for key, label, applicable in expected:
+            if key not in results:
+                merged.failed_queries += int(applicable)
                 continue
+            _, elapsed_ms, releases = results[key]
+            entry = by_source.setdefault(label, {"source": label, "ms": 0, "found": 0})
+            entry["ms"] = max(entry["ms"], elapsed_ms)
+            entry["found"] += len(releases)
             merged.successful_queries += releases.successful_queries
             merged.failed_queries += releases.failed_queries
             for release in releases:
-                key = (release.title, release.download_url)
-                if key not in seen:
-                    seen.add(key)
+                identity = (release.title, release.download_url)
+                if identity not in seen:
+                    seen.add(identity)
                     merged.append(release)
         self._last_search_timings = sorted(by_source.values(), key=lambda x: -x["ms"])
         return merged
