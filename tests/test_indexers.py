@@ -797,3 +797,28 @@ def test_category_duplicate_retains_usable_link_and_own_categories(game_usable):
     assert len(result) == 1
     assert result[0].download_url == "https://fixture.invalid/" + ("game" if game_usable else "other")
     assert result[0].categories == ((1000,) if game_usable else (8000,))
+
+
+@pytest.mark.parametrize("visibility", ["private", "missing", "failed", "public"])
+@pytest.mark.parametrize("other_only", [False, True])
+def test_search_does_not_synthesize_magnet_from_stale_public_cache(visibility, other_only):
+    import requests
+    calls = []
+    class Session:
+        def get(self, url, **kwargs):
+            if "/indexer" in url:
+                calls.append("privacy")
+                if visibility == "failed":
+                    raise requests.ConnectionError("fixture failure")
+                return _FakeResponse([] if visibility == "missing" else
+                                     [{"id": 11, "privacy": visibility}])
+            if ("categories=8000" in url) == other_only:
+                return _FakeResponse([{"title": "Fixture", "indexerId": 11, "infoHash": "AB" * 20}])
+            return _FakeResponse([])
+    client = Prowlarr(ProwlarrConfig(base_url="http://fixture.invalid", api_key="fixture"), Session())
+    client._privacy = {11: False}
+    result = client.search("Fixture")
+    assert calls == ["privacy"]
+    assert len(result) == 1
+    assert bool(result[0].download_url) == (visibility == "public")
+    assert result[0].private == (visibility == "private")

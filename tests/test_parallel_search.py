@@ -295,3 +295,35 @@ def test_mid_search_prowlarr_reload_uses_captured_client_privacy(tmp_path):
     assert new_session.urls == []
     assert old_prowlarr._privacy == {7: True}
     assert new_prowlarr._privacy is None
+
+
+@pytest.mark.parametrize("visibility", ["private", "public", "failed"])
+def test_shared_search_refreshes_cached_public_privacy_once(tmp_path, visibility):
+    class Response:
+        def __init__(self, body):
+            self.body = body
+        def raise_for_status(self):
+            pass
+        def json(self):
+            return self.body
+    calls = []
+    class Session:
+        def get(self, url, **kwargs):
+            if "/indexer" in url:
+                calls.append("privacy")
+                if visibility == "failed":
+                    raise requests.ConnectionError("fixture")
+                return Response([{"id": 11, "privacy": visibility}])
+            if "categories=8000" in url:
+                return Response([])
+            return Response([{"title": "Fixture", "indexerId": 11, "infoHash": "AB" * 20}])
+    service = ROMarr({"ROMARR_DATA": str(tmp_path / "state.json")})
+    service.prowlarr = Prowlarr(ProwlarrConfig(base_url="http://fixture.invalid", api_key="fixture"), Session())
+    service.prowlarr._privacy = {11: False}
+    service.indexers = []
+    service._hub_releases = lambda *args: []
+    result = service._search_releases("Fixture", resolve("psx"))
+    assert calls == ["privacy"]
+    assert len(result) == 1
+    assert bool(result[0].download_url) == (visibility == "public")
+    assert result[0].private == (visibility == "private")

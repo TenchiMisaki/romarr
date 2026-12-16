@@ -483,34 +483,44 @@ class Prowlarr:
         return remaining
 
     def _private_ids(self, *, deadline: float | None = None,
-                     needed_ids: frozenset[int] = frozenset()) -> dict[int, bool]:
+                     needed_ids: frozenset[int] = frozenset(),
+                     refresh_public: bool = False) -> dict[int, bool]:
         """Which of Prowlarr's indexers are private trackers, by id.
 
         Search results do not say. `privacy` is a property of the indexer, and
         two decisions downstream need it per result -- whether a zero seeder
         count is fatal, and whether a magnet may be rebuilt from an infohash.
 
-        Successful lookups remain cached unless a search discovers an
-        unfamiliar indexer. A failed refresh preserves verified metadata and
-        leaves unknown IDs unresolved. Unknown trackers may retain real links,
-        but cannot synthesize magnets.
+        Private classifications can be reused conservatively. A fresh logical
+        search revalidates cached public classifications before synthesizing
+        magnets; a failed refresh cannot authorize magnets from stale metadata.
+        Unknown trackers may retain real links.
         """
+        def usable(cached):
+            return (cached is not None and needed_ids.issubset(cached)
+                    and not (refresh_public and False in cached.values()))
+
+        def fallback(cached):
+            if refresh_public:
+                return {ident: private for ident, private in (cached or {}).items() if private}
+            return cached or {}
+
         cached = self._privacy
         if getattr(self, "_privacy_lookup_deferred", False):
-            return cached or {}
-        if cached is not None and needed_ids.issubset(cached):
+            return fallback(cached)
+        if usable(cached):
             return cached
         if deadline is None:
             deadline = time.monotonic() + self._config.timeout
         try:
             remaining = self._remaining_timeout(deadline)
         except requests.Timeout:
-            return cached or {}
+            return fallback(cached)
         if not self._privacy_lock.acquire(timeout=remaining):
-            return cached or {}
+            return fallback(cached)
         try:
             cached = self._privacy
-            if cached is not None and needed_ids.issubset(cached):
+            if usable(cached):
                 return cached
             privacy: dict[int, bool] = {}
             try:
@@ -529,7 +539,7 @@ class Prowlarr:
             except (requests.RequestException, ValueError) as err:
                 log.warning("could not read indexer privacy from prowlarr: %s",
                             err.__class__.__name__)
-                return cached or {}
+                return fallback(cached)
             self._privacy = privacy
             return privacy
         finally:
@@ -589,11 +599,14 @@ class Prowlarr:
         # be grabbed. Give that lookup a bounded slice before Other can consume
         # the remaining deadline, without giving up the Other query altogether.
         game_ids = self._result_indexer_ids(rows, hash_only=True)
-        refreshed = bool(game_ids.difference(self._privacy or {}))
+        privacy = self._privacy or {}
+        refresh_public = not getattr(self, "_privacy_shared_for_search", False)
+        refreshed = bool(game_ids.difference(privacy) or
+                         (refresh_public and any(privacy.get(ident) is False for ident in game_ids)))
         if refreshed:
             remaining = max(0.0, deadline - time.monotonic())
-            self._private_ids(deadline=time.monotonic() + remaining / 4,
-                              needed_ids=game_ids)
+            privacy = self._private_ids(deadline=time.monotonic() + remaining / 4,
+                                        needed_ids=game_ids, refresh_public=refresh_public)
         try:
             other = self._search_rows(term, OTHER_SEARCH_CATEGORIES, limit, deadline=deadline)
         except Exception as err:  # noqa: BLE001 - best effort; never costs the game results
@@ -603,12 +616,12 @@ class Prowlarr:
         if refreshed:
             # Do not retry the same missing Game IDs in this search. A new
             # Other-category ID may still use the remaining shared budget.
-            privacy = self._privacy or {}
             other_ids = self._result_indexer_ids(other) - game_ids
             if other_ids.difference(privacy):
-                privacy = self._private_ids(deadline=deadline, needed_ids=other_ids)
+                privacy = self._private_ids(deadline=deadline, needed_ids=other_ids,
+                                            refresh_public=refresh_public and privacy is not self._privacy)
         elif rows or other:
-            privacy = self._private_ids(deadline=deadline,
+            privacy = self._private_ids(deadline=deadline, refresh_public=refresh_public,
                                         needed_ids=self._result_indexer_ids(rows + other))
         else:
             privacy = {}
