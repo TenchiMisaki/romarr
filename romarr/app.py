@@ -4184,16 +4184,21 @@ class ROMarr:
                            profile=self.profile_for(platform), blocklist=self.blocklist,
                            parts=asked, preferred_group=self._preferred_group(game, platform),
                            dat_entry=self._dat_entry_for(platform))
-        if pick is None:
-            incomplete = getattr(releases, "failed_queries", 0) > 0
-            detail = ("Search sources unavailable; try again" if incomplete and not getattr(releases, "successful_queries", 0)
+        privacy_incomplete = pick is not None and getattr(pick, "privacy_lookup_incomplete", False)
+        if pick is None or privacy_incomplete:
+            incomplete = privacy_incomplete or getattr(releases, "failed_queries", 0) > 0
+            detail = ("Tracker privacy unavailable; try again" if privacy_incomplete
+                      else "Search sources unavailable; try again" if incomplete and not getattr(releases, "successful_queries", 0)
                       else "Search incomplete; no usable release found yet" if incomplete
                       else f"no usable release among {len(releases)} result(s)")
             item = QueueItem(game, platform.slug, "", 0, "failed",
                              detail,
                              external_request_id=external_request_id)
             self.store.enqueue_search_failure(item)
-            self.store.want(game, platform.slug, parts=keep)
+            # The peer retries a transient search under its own id. Do not
+            # create an independent Wanted request that could lose that id.
+            if not (external_request_id and incomplete):
+                self.store.want(game, platform.slug, parts=keep)
             if incomplete:
                 self.store.note_failure(game, platform.slug, item.detail, count_attempt=False)
             else:
@@ -4202,7 +4207,9 @@ class ROMarr:
                                     detail=item.detail))
             if external_request_id:
                 self.store.update_seerr_request(external_request_id,
-                                                error=item.detail, status="failed")
+                                                error=item.detail, status="failed",
+                                                retryable_search=incomplete,
+                                                only_if_not_cancelled=True)
             return {"ok": False, "error": item.detail, **({"search_incomplete": True} if incomplete else {})}
 
         if not pick.download_url:

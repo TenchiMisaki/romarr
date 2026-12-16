@@ -1792,15 +1792,23 @@ class Store:
         )
 
     def claim_seerr_request(self, row: "SeerrRequest") -> bool:
-        """Insert ``row`` unless its id is already tracked; True iff inserted.
-
-        The check and the insert share one lock hold, so of two concurrent
-        POSTs carrying the same ``externalRequestId`` exactly one wins and
-        runs the pipeline.
-        """
+        """Atomically claim a new request or its verified pre-dispatch retry."""
         with self._lock:
-            if self._row_for_integration(row.external_request_id) is not None:
-                return False
+            existing = self._row_for_integration(row.external_request_id)
+            if existing is not None:
+                if (existing.get("status") != "failed"
+                        or existing.get("retryable_search") is not True
+                        or existing.get("game") != row.game
+                        or existing.get("platform") != row.platform):
+                    return False
+                # A prior search failure is before handoff. Still refuse a
+                # retry if later work has attached an active or imported row.
+                if any(q.external_request_id == row.external_request_id
+                       and q.state in ("queued", "grabbed", "import-review", "imported")
+                       for q in self.queue):
+                    return False
+                self.update_seerr_request(row.external_request_id, status="searching")
+                return True
             self.put_seerr_request(row)
             return True
 
@@ -1858,7 +1866,8 @@ class Store:
                               name: str = "",
                               game: str = "",
                               platform: str = "",
-                              only_if_not_cancelled: bool = False) -> "SeerrRequest | None":
+                              only_if_not_cancelled: bool = False,
+                              retryable_search: bool = False) -> "SeerrRequest | None":
         """Update the row's status/error in place; persist before releasing lock.
 
         ``only_if_not_cancelled`` lets a dispatch pipeline that is racing a
@@ -1875,6 +1884,7 @@ class Store:
                     return self.get_seerr_request(external_request_id)
                 item["status"] = status
                 item["error"] = error
+                item["retryable_search"] = status == "failed" and retryable_search
                 if assets is not None:
                     item["assets"] = assets
                 if name:

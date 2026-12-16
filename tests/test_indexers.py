@@ -214,6 +214,9 @@ def test_unknown_indexer_privacy_does_not_invent_public_trackers(privacy):
     row = {"title": "x", "indexerId": 99, "infoHash": "AB" * 20}
     release = Prowlarr._to_release(row, privacy)
     assert release.download_url == ""
+    assert release.privacy_lookup_incomplete
+    assert not Prowlarr._to_release(row, {99: True}).privacy_lookup_incomplete
+    assert not Prowlarr._to_release(row, {99: False}).privacy_lookup_incomplete
     assert Prowlarr._to_release({**row, "downloadUrl": "https://fixture.invalid/file"}, privacy).download_url == "https://fixture.invalid/file"
     assert Prowlarr._to_release({**row, "magnetUrl": "magnet:?xt=urn:btih:fixture"}, privacy).download_url == "magnet:?xt=urn:btih:fixture"
 

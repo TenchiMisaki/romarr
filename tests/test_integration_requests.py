@@ -173,3 +173,63 @@ def test_the_list_skips_a_row_that_vanished(server):
     service.store.get_seerr_request = lambda i: None if i == "ghost" else real(i)
     status, body = call("GET", "/api/v1/integration/requests")
     assert status == 200 and body["requests"] == []
+
+
+
+@pytest.mark.parametrize("privacy_failure", [False, True])
+def test_transient_search_can_retry_same_external_request_without_duplicate(server, monkeypatch, privacy_failure):
+    from dataclasses import replace
+    from romarr.selection import SearchResults
+    service, call = server
+    if privacy_failure:
+        failed = SearchResults([replace(METROID, download_url="", privacy_lookup_incomplete=True)],
+                               successful_queries=2, failed_queries=1)
+    else:
+        failed = SearchResults([], failed_queries=2)
+    monkeypatch.setattr(service, "_search_releases", lambda *a: failed)
+    body = {"name": "Super Metroid", "platform": "snes", "externalRequestId": "transient-peer"}
+    _, row = call("POST", "/api/v1/integration/requests", body)
+    assert row["status"] == "failed" and "try again" in row["error"]
+    assert service.clients[0].added == []
+    assert not service.store.wanted
+    assert not service.queue[-1].release_fault
+
+    monkeypatch.setattr(service, "_search_releases",
+                        lambda *a: SearchResults([METROID], successful_queries=1))
+    # A mismatched payload must not take the saved retry slot.
+    _, row = call("POST", "/api/v1/integration/requests", {**body, "name": "Another game"})
+    assert row["name"] == "Super Metroid" and row["status"] == "failed"
+    barrier = threading.Barrier(4)
+    results = []
+    def retry():
+        barrier.wait()
+        results.append(call("POST", "/api/v1/integration/requests", body))
+    threads = [threading.Thread(target=retry) for _ in range(4)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(10)
+    assert len(results) == 4 and all(status == 202 for status, _ in results)
+    assert service.clients[0].added == [METROID.download_url]
+    assert service.store.get_seerr_request("transient-peer").status == "downloading"
+    assert service.queue[-1].external_request_id == "transient-peer"
+
+
+def test_unknown_tracker_privacy_does_not_charge_or_retire_release(server, monkeypatch):
+    from dataclasses import replace
+    from romarr.selection import SearchResults
+    service, _ = server
+    unavailable = replace(METROID, download_url="", privacy_lookup_incomplete=True)
+    monkeypatch.setattr(service, "_search_releases",
+                        lambda *a: SearchResults([unavailable], successful_queries=2, failed_queries=1))
+    result = service.request("Super Metroid", "snes")
+    assert result["search_incomplete"] and "privacy" in result["error"]
+    assert service.store.wanted[0].attempts == 0
+    assert not service.queue[-1].release_fault
+    assert service.clients[0].added == []
+    # A usable alternative must win even while a higher-ranked hash-only row
+    # is waiting for privacy verification.
+    monkeypatch.setattr(service, "_search_releases",
+                        lambda *a: SearchResults([unavailable, METROID], successful_queries=2, failed_queries=1))
+    assert service.request("Super Metroid", "snes")["ok"]
+    assert service.clients[0].added == [METROID.download_url]

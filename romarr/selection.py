@@ -509,6 +509,8 @@ class Release:
     # A pasted magnet or torrent URL has no trusted tracker-privacy
     # provenance. This is distinct from both known-public and known-private.
     torrent_privacy_unknown: bool = False
+    # A hash-only Prowlarr result awaits verified tracker visibility.
+    privacy_lookup_incomplete: bool = False
 
 
 def collection_content_kind(path: str) -> str:
@@ -1621,6 +1623,10 @@ def best_release(releases: list[Release], wanted: str,
     ranked = [(s, r) for s, r in ranked if s > 0]
     if not ranked:
         return None
+    # A temporarily unverified hash-only result must not displace a usable
+    # release, irrespective of protocol preference.
+    if any(r.download_url for _, r in ranked):
+        ranked = [(s, r) for s, r in ranked if not r.privacy_lookup_incomplete]
     if getattr(profile, "preferred_protocol", "auto") in ("usenet", "torrent"):
         # A release without a download link cannot prevent a usable fallback.
         ranked = [(s, r) for s, r in ranked if r.download_url] or ranked

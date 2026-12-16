@@ -629,6 +629,8 @@ class Prowlarr:
         # A partially malformed response can still contribute verified rows.
         # Preserve that successful coverage even when the other category failed.
         successful = max(2 - failed, int(bool(converted)))
+        # Category requests may complete while privacy metadata remains unknown.
+        failed += int(any(release.privacy_lookup_incomplete for release in converted))
         return SearchResults(converted, successful_queries=successful,
                              failed_queries=failed)
 
@@ -835,6 +837,8 @@ class Prowlarr:
             private=private,
             info_url=info_url,
             published=published_iso(row.get("publishDate")),
+            privacy_lookup_incomplete=(visibility is None and not download_url
+                                       and bool(str(row.get("infoHash") or "").strip())),
         )
 
     def indexers(self) -> list[dict]:
