@@ -125,10 +125,15 @@ def _read_descriptor(path: Path, *, strict: bool = False) -> str:
         os.close(fd)
         raise
     with source:
-        if _descriptor_stamp(os.fstat(source.fileno())) != expected:
+        opened = _descriptor_stamp(os.fstat(source.fileno()))
+        # On Windows pathname stat and handle stat can report different ctime
+        # values for the same NTFS file. Compare identity, size and mtime
+        # across the two APIs, but retain the full change-time checks within
+        # each API before and after the read.
+        if (opened[:4] != expected[:4] if os.name == "nt" else opened != expected):
             raise OSError("Descriptor changed before read")
         raw = source.read(MAX_DESCRIPTOR_BYTES + 1)
-        if (_descriptor_stamp(os.fstat(source.fileno())) != expected or
+        if (_descriptor_stamp(os.fstat(source.fileno())) != opened or
                 _descriptor_stamp(path.lstat()) != expected):
             raise OSError("Descriptor changed during read")
     if len(raw) > MAX_DESCRIPTOR_BYTES:

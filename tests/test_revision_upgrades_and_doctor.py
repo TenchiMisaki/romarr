@@ -876,3 +876,13 @@ def test_disc_reference_validates_components_before_parent_traversal(tmp_path):
     cue.write_text('FILE "linked/../Track.bin" BINARY\n')
     assert audit_disc_ownership(root) == (set(), False)
     assert not scan_library_health(root)["duplicate_detection_complete"]
+
+
+def test_stable_descriptors_read_across_path_and_handle_stat(tmp_path):
+    """Native pathname and handle stamps must accept unchanged descriptors."""
+    from romarr.library_doctor import _read_descriptor
+    for index in range(201):
+        path = tmp_path / f"Game {index}.cue"
+        text = 'FILE "missing.bin" BINARY\n'
+        path.write_text(text, encoding="utf-8")
+        assert _read_descriptor(path, strict=True).splitlines() == text.splitlines()
