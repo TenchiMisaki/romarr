@@ -16,6 +16,12 @@ from romarr.revision_upgrades import (
 )
 
 
+def _doctor_service(primary, *roots):
+    from types import SimpleNamespace
+    return SimpleNamespace(library=primary, game_libraries=[({"path": root}, None) for root in roots],
+                           library_root=lambda cfg: cfg["path"])
+
+
 def test_classify_release_tiers_and_revisions():
     assert classify_release("Super Mario 64 (USA) [b1].z64").tier == TIER_BAD_DUMP
     assert classify_release("Zelda (USA) (Proto).z64").tier == TIER_PROTO
@@ -162,16 +168,13 @@ def test_revision_cache_reports_unavailable_partial_stale_and_unknown_filenames(
 
 
 def test_doctor_checks_distinct_configured_roots_under_one_cap(tmp_path):
-    from types import SimpleNamespace
     from romarr.library_doctor import scan_configured_libraries
 
     first, second = tmp_path / "first", tmp_path / "second"
     for root in (first, second):
         root.mkdir()
         (root / "game.sfc").write_bytes(b"x")
-    service = SimpleNamespace(library=first, game_libraries=[
-        ({"path": first}, None), ({"path": second}, None), ({"path": first}, None)],
-        library_root=lambda cfg: cfg["path"])
+    service = _doctor_service(first, first, second, first)
     result = scan_configured_libraries(service, max_files=10)
     assert result["ok"] and result["files_checked"] == 2
     assert len(result["roots"]) == 2 and not result["partial"]
@@ -180,16 +183,13 @@ def test_doctor_checks_distinct_configured_roots_under_one_cap(tmp_path):
 
 
 def test_doctor_missing_root_is_partial_and_nested_roots_do_not_double_count(tmp_path):
-    from types import SimpleNamespace
     from romarr.library_doctor import scan_configured_libraries
 
     parent, child = tmp_path / "library", tmp_path / "library" / "child"
     child.mkdir(parents=True)
     (parent / "a.rom").write_bytes(b"x")
     (child / "b.rom").write_bytes(b"x")
-    service = SimpleNamespace(library=parent, game_libraries=[
-        ({"path": parent}, None), ({"path": child}, None), ({"path": tmp_path / "missing"}, None)],
-        library_root=lambda cfg: cfg["path"])
+    service = _doctor_service(parent, parent, child, tmp_path / 'missing')
     result = scan_configured_libraries(service, max_files=10)
     assert result["files_checked"] == 2
     assert result["partial"] and len(result["roots"]) == 3
@@ -296,7 +296,6 @@ def test_doctor_omits_duplicates_when_descriptor_is_outside_file_cap(tmp_path, m
 def test_doctor_unlistable_root_fails_but_empty_root_passes(tmp_path, monkeypatch):
     import errno
     import os
-    from types import SimpleNamespace
     from romarr.library_doctor import scan_configured_libraries
 
     blocked, empty = tmp_path / "blocked", tmp_path / "empty"
@@ -313,9 +312,7 @@ def test_doctor_unlistable_root_fails_but_empty_root_passes(tmp_path, monkeypatc
     monkeypatch.setattr(os, "walk", walk)
     assert not scan_library_health(blocked)["ok"]
     assert scan_library_health(empty)["ok"]
-    service = SimpleNamespace(library=blocked, game_libraries=[
-        ({"path": blocked}, None), ({"path": empty}, None)],
-        library_root=lambda cfg: cfg["path"])
+    service = _doctor_service(blocked, blocked, empty)
     mixed = scan_configured_libraries(service)
     assert mixed["ok"] and mixed["partial"]
     assert [root["ok"] for root in mixed["roots"]] == [False, True]
@@ -382,7 +379,6 @@ def test_doctor_keeps_missing_tracks_after_access_error(tmp_path, monkeypatch):
 
 
 def test_doctor_duplicate_coverage_incomplete_after_root_limit(tmp_path):
-    from types import SimpleNamespace
     from romarr.library_doctor import scan_configured_libraries
 
     a, b = tmp_path / "a", tmp_path / "b"
@@ -391,8 +387,7 @@ def test_doctor_duplicate_coverage_incomplete_after_root_limit(tmp_path):
     (a / "Game (USA).rom").write_bytes(b"x")
     (a / "Game (Europe).rom").write_bytes(b"x")
     (b / "Other.rom").write_bytes(b"x")
-    service = SimpleNamespace(library=a, game_libraries=[
-        ({"path": a}, None), ({"path": b}, None)], library_root=lambda cfg: cfg["path"])
+    service = _doctor_service(a, a, b)
     result = scan_configured_libraries(service, max_files=2)
     assert result["summary"]["duplicate_groups"] == 0
     assert result["summary"]["duplicate_reclaimable_bytes"] == 0
@@ -517,7 +512,6 @@ def test_doctor_omits_savings_if_file_cap_leaves_descendant_unvisited(tmp_path, 
 
 
 def test_doctor_respects_cross_root_descriptor_ownership(tmp_path):
-    from types import SimpleNamespace
     from romarr.library_doctor import scan_configured_libraries
     plat = tmp_path / "games" / "psx"
     child = plat / "sets"
@@ -527,8 +521,7 @@ def test_doctor_respects_cross_root_descriptor_ownership(tmp_path):
     (child / "Game.cue").write_text('FILE "../Game (USA).bin" BINARY\n')
     root = plat.parent
     for roots in ([root, child], [child, root]):
-        service = SimpleNamespace(library=root, game_libraries=[
-            ({"path": path}, None) for path in roots], library_root=lambda cfg: cfg["path"])
+        service = _doctor_service(root, *roots)
         result = scan_configured_libraries(service)
         assert result["files_checked"] == 3
         assert not result["broken_cues"] and result["duplicate_detection_complete"]
@@ -558,14 +551,12 @@ def test_candidate_resolution_failure_marks_scan_partial(tmp_path, monkeypatch):
 
 
 def test_doctor_zero_remaining_budget_distinguishes_empty_root(tmp_path):
-    from types import SimpleNamespace
     from romarr.library_doctor import scan_configured_libraries
     first, second = tmp_path / "first", tmp_path / "second"
     first.mkdir()
     second.mkdir()
     (first / "game.gba").write_bytes(b"a")
-    service = SimpleNamespace(library=first, game_libraries=[({"path": r}, None) for r in (first, second)],
-                              library_root=lambda cfg: cfg["path"])
+    service = _doctor_service(first, first, second)
     report = scan_configured_libraries(service, max_files=1)
     assert report["files_checked"] == 1 and not report["truncated"]
     assert report["duplicate_detection_complete"] and not report["partial"]
@@ -574,15 +565,13 @@ def test_doctor_zero_remaining_budget_distinguishes_empty_root(tmp_path):
 
 
 def test_doctor_track_budget_is_shared_across_roots(tmp_path, monkeypatch):
-    from types import SimpleNamespace
     from romarr import library_doctor
     roots = [tmp_path / "one", tmp_path / "two"]
     for root in roots:
         root.mkdir()
         (root / "list.m3u").write_text("a.bin\nb.bin\n")
     monkeypatch.setattr(library_doctor, "MAX_TRACK_REFERENCES", 3)
-    service = SimpleNamespace(library=roots[0], game_libraries=[({"path": r}, None) for r in roots],
-                              library_root=lambda cfg: cfg["path"])
+    service = _doctor_service(roots[0], *roots)
     report = library_doctor.scan_configured_libraries(service)
     assert report["partial"] and not report["duplicate_detection_complete"]
     assert any(e["reason"] == "OverflowError" for e in report["coverage_errors"])
@@ -891,7 +880,6 @@ def test_stable_descriptors_read_across_path_and_handle_stat(tmp_path):
 
 
 def test_doctor_allows_disc_references_between_separate_configured_roots(tmp_path):
-    from types import SimpleNamespace
     from romarr.library_doctor import _DiscTrackLookup, scan_configured_libraries
     discs, tracks, outside = (tmp_path / name for name in ("discs", "tracks", "outside"))
     for root in (discs, tracks, outside):
@@ -901,8 +889,7 @@ def test_doctor_allows_disc_references_between_separate_configured_roots(tmp_pat
     cue = discs / "Game.cue"
     cue.write_text('FILE "../tracks/Game (USA).bin" BINARY\n')
     for roots in ((discs, tracks), (tracks, discs)):
-        service = SimpleNamespace(library=discs, game_libraries=[
-            ({"path": path}, None) for path in roots], library_root=lambda cfg: cfg["path"])
+        service = _doctor_service(discs, *roots)
         result = scan_configured_libraries(service)
         assert result["duplicate_detection_complete"] and not result["broken_cues"]
         assert result["summary"]["duplicate_groups"] == 0
@@ -950,7 +937,6 @@ def test_ownership_audit_refuses_new_descriptor_after_inventory(tmp_path, monkey
 
 
 def test_combined_doctor_rechecks_descriptor_from_earlier_root(tmp_path, monkeypatch):
-    from types import SimpleNamespace
     from romarr import library_doctor as doctor
     first, second = tmp_path / "first", tmp_path / "second"
     first.mkdir(); second.mkdir()
@@ -960,8 +946,7 @@ def test_combined_doctor_rechecks_descriptor_from_earlier_root(tmp_path, monkeyp
     earlier = first / "Prior.cue"
     earlier.write_text('FILE "Game (USA).bin" BINARY\n')
     (second / "Later.cue").write_text('FILE "Game (USA).bin" BINARY\n')
-    service = SimpleNamespace(library=first, game_libraries=[
-        ({"path": root}, None) for root in (first, second)], library_root=lambda cfg: cfg["path"])
+    service = _doctor_service(first, first, second)
     parser = doctor._parse_cue_tracks
     def edit_earlier(path, **kwargs):
         refs = parser(path, **kwargs)

@@ -11,6 +11,12 @@ from romarr.library import import_rom, only_releasing_files, remove_staging, sta
 from romarr.platforms import resolve
 
 
+def _staging_service(root):
+    from types import SimpleNamespace
+    return SimpleNamespace(game_libraries=[({"path": str(root)}, None)],
+                           library_root=lambda cfg: Path(cfg["path"]))
+
+
 def test_cleanup_failure_after_publish_is_not_an_import_failure(tmp_path, monkeypatch):
     download = tmp_path / "dl" / "Game (USA).gba"
     download.parent.mkdir()
@@ -181,7 +187,6 @@ def test_health_leaves_reusable_unpack_stages_to_the_importer(tmp_path):
 
 def test_health_does_not_remove_staging_directory_with_release_name(tmp_path):
     from romarr.health import orphan_folders
-    from types import SimpleNamespace
 
     root = tmp_path / "roms"
     stage = root / "gba" / ".romarr-import-stopped"
@@ -191,15 +196,13 @@ def test_health_does_not_remove_staging_directory_with_release_name(tmp_path):
     unpublished.write_bytes(b"unpublished")
     old = time.time() - 7 * 3600
     os.utime(stage, (old, old))
-    service = SimpleNamespace(game_libraries=[({"path": str(root)}, None)],
-                              library_root=lambda cfg: Path(cfg["path"]))
+    service = _staging_service(root)
     found = orphan_folders(service)
     assert unpublished.read_bytes() == b"unpublished"
     assert found["staging"][0]["released"] is False
 
 def test_release_like_unpublished_payload_is_preserved(tmp_path):
     from romarr.health import _check_orphans, orphan_folders
-    from types import SimpleNamespace
     root = tmp_path / "roms"
     stage = root / "gba" / ".romarr-import-stopped"
     stage.mkdir(parents=True)
@@ -207,8 +210,7 @@ def test_release_like_unpublished_payload_is_preserved(tmp_path):
     payload.write_bytes(b"unpublished")
     old = time.time() - 7 * 3600
     os.utime(stage, (old, old))
-    service = SimpleNamespace(game_libraries=[({"path": str(root)}, None)],
-                              library_root=lambda cfg: Path(cfg["path"]))
+    service = _staging_service(root)
     assert orphan_folders(service)["staging"][0]["released"]
     findings = _check_orphans(service, {})
     assert any("cannot confirm" in f["explanation"] for f in findings)
@@ -217,7 +219,6 @@ def test_release_like_unpublished_payload_is_preserved(tmp_path):
 
 def test_health_does_not_clean_external_linked_roms(tmp_path, monkeypatch):
     from romarr.health import orphan_folders
-    from types import SimpleNamespace
     root = tmp_path / "roms"
     platform = root / "gba"
     platform.mkdir(parents=True)
@@ -243,19 +244,16 @@ def test_health_does_not_clean_external_linked_roms(tmp_path, monkeypatch):
 
     monkeypatch.setattr(health, "_listing", listing)
     monkeypatch.setattr(Path, "resolve", resolved)
-    service = SimpleNamespace(game_libraries=[({"path": str(root)}, None)],
-                              library_root=lambda cfg: Path(cfg["path"]))
+    service = _staging_service(root)
     result = orphan_folders(service)
     assert stage.exists() and result["staging"] == []
 
 def test_health_never_reclaims_active_random_import_stage(tmp_path):
-    from types import SimpleNamespace
     from romarr.health import orphan_folders
     root = tmp_path / "roms"
     platform = root / "gba"
     platform.mkdir(parents=True)
-    service = SimpleNamespace(game_libraries=[({"path": str(root)}, None)],
-                              library_root=lambda cfg: Path(cfg["path"]))
+    service = _staging_service(root)
     with staging_dir(platform) as active:
         stage = Path(active)
         placeholder = stage / ".nfs-owned"
@@ -267,15 +265,13 @@ def test_health_never_reclaims_active_random_import_stage(tmp_path):
 
 
 def test_health_does_not_label_empty_stage_as_interrupted_or_delete_it(tmp_path):
-    from types import SimpleNamespace
     from romarr.health import _check_orphans, orphan_folders
     root = tmp_path / "roms"
     stage = root / "gba" / ".romarr-import-empty"
     stage.mkdir(parents=True)
     old = time.time() - 7 * 3600
     os.utime(stage, (old, old))
-    service = SimpleNamespace(game_libraries=[({"path": str(root)}, None)],
-                              library_root=lambda cfg: Path(cfg["path"]))
+    service = _staging_service(root)
     assert orphan_folders(service)["staging"][0]["empty"]
     assert [f["id"] for f in _check_orphans(service, {})] == ["orphans:empty-staging"]
     assert stage.exists()
