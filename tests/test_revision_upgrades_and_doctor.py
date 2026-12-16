@@ -1123,9 +1123,9 @@ def test_combined_doctor_checks_shared_track_view_once(tmp_path, monkeypatch):
     original = doctor._DiscTrackLookup.revalidate
     calls = []
 
-    def count(lookup, budget):
+    def count(lookup, budget, checked=None):
         calls.append(len(lookup.cache))
-        return original(lookup, budget)
+        return original(lookup, budget, checked)
 
     monkeypatch.setattr(doctor._DiscTrackLookup, "revalidate", count)
     report = doctor.scan_configured_libraries(_doctor_service(first, first, second))
