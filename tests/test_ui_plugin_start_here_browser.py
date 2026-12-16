@@ -34,9 +34,15 @@ def test_plugin_start_here_from_capability_directory(recognized):
 
     with pw.sync_playwright() as manager:
         executable = os.environ.get("ROMARR_TEST_CHROMIUM")
-        if not executable and not os.path.isfile(manager.chromium.executable_path):
+        # The managed runner installs the headless shell, which is distinct
+        # from Playwright's full Chromium executable_path. Test the actual
+        # headless launch and only skip a genuinely missing executable.
+        try:
+            browser = manager.chromium.launch(executable_path=executable)
+        except pw.Error as exc:
+            if "Executable doesn't exist" not in str(exc) or executable:
+                raise
             pytest.skip("Chromium is not installed")
-        browser = manager.chromium.launch(executable_path=executable)
         page = browser.new_page()
         page.route("**/*", fixture)
         page.goto("http://romarr.test/#capabilities")
