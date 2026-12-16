@@ -265,7 +265,7 @@ def _refresh(service):
     published = []
 
     def publish(shelf, error, *, partial, generation=None):
-        assert generation == service._library_generation
+        assert generation == getattr(service, "_library_generation", 0)
         published.append(list(shelf))
         service._library_cache = (list(shelf), 1, error)
 
