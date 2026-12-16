@@ -124,43 +124,43 @@ def test_a_write_leaves_no_temp_files_behind(tmp_path):
 from romarr.library import map_remote_path  # noqa: E402
 
 
-def test_a_client_path_is_translated_to_one_we_can_open():
-    """qBittorrent said /mnt/usb1/Downloads/nestest.nes and this process had
-    that volume mounted elsewhere, so the import failed with "download path
-    does not exist" while the file was sitting right there."""
-    m = [{"remote": "/mnt/usb1/Downloads", "local": "/mnt/downloads"}]
-    assert str(map_remote_path("/mnt/usb1/Downloads/nestest.nes", m)) \
-        .replace("\\", "/") == "/mnt/downloads/nestest.nes"
-    assert str(map_remote_path("/mnt/usb1/Downloads/sub/x.nes", m)) \
-        .replace("\\", "/") == "/mnt/downloads/sub/x.nes"
+def test_a_client_path_is_translated_to_one_we_can_open(tmp_path):
+    """Map a client mount to an absolute local host directory."""
+    local = tmp_path / "downloads"
+    m = [{"remote": "/mnt/usb1/Downloads", "local": str(local)}]
+    assert map_remote_path("/mnt/usb1/Downloads/nestest.nes", m) == local / "nestest.nes"
+    assert map_remote_path("/mnt/usb1/Downloads/sub/x.nes", m) == local / "sub" / "x.nes"
 
 
-def test_an_unmapped_path_is_left_alone():
-    m = [{"remote": "/mnt/usb1/Downloads", "local": "/mnt/downloads"}]
+def test_an_unmapped_path_is_left_alone(tmp_path):
+    """An unrelated client prefix must not match a valid mapping."""
+    m = [{"remote": "/mnt/usb1/Downloads", "local": str(tmp_path / "downloads")}]
     assert str(map_remote_path("/elsewhere/x.nes", m)).replace("\\", "/") == "/elsewhere/x.nes"
     assert str(map_remote_path("/x.nes", [])).replace("\\", "/") == "/x.nes"
     assert str(map_remote_path("/x.nes", None)).replace("\\", "/") == "/x.nes"
 
 
-def test_the_most_specific_mapping_wins():
+def test_the_most_specific_mapping_wins(tmp_path):
     """Otherwise which mapping applies depends on the order they were added."""
+    broad = tmp_path / "broad"
+    exact = tmp_path / "exact"
     m = [
-        {"remote": "/mnt", "local": "/broad"},
-        {"remote": "/mnt/usb1/Downloads", "local": "/exact"},
+        {"remote": "/mnt", "local": str(broad)},
+        {"remote": "/mnt/usb1/Downloads", "local": str(exact)},
     ]
-    assert str(map_remote_path("/mnt/usb1/Downloads/a.nes", m)) \
-        .replace("\\", "/") == "/exact/a.nes"
-    assert str(map_remote_path("/mnt/other/b.nes", m)).replace("\\", "/") == "/broad/other/b.nes"
+    assert map_remote_path("/mnt/usb1/Downloads/a.nes", m) == exact / "a.nes"
+    assert map_remote_path("/mnt/other/b.nes", m) == broad / "other" / "b.nes"
 
 
-def test_a_half_written_mapping_is_ignored_rather_than_applied():
-    m = [{"remote": "/mnt/usb1", "local": ""}, {"remote": "", "local": "/x"}]
+def test_a_half_written_mapping_is_ignored_rather_than_applied(tmp_path):
+    """Ignore both incomplete mapping rows, even with an absolute local root."""
+    m = [{"remote": "/mnt/usb1", "local": ""}, {"remote": "", "local": str(tmp_path / "x")}]
     assert str(map_remote_path("/mnt/usb1/a.nes", m)).replace("\\", "/") == "/mnt/usb1/a.nes"
 
 
-def test_a_prefix_that_only_looks_similar_is_not_matched():
+def test_a_prefix_that_only_looks_similar_is_not_matched(tmp_path):
     """/mnt/usb1/Downloads2 is not inside /mnt/usb1/Downloads."""
-    m = [{"remote": "/mnt/usb1/Downloads", "local": "/mnt/downloads"}]
+    m = [{"remote": "/mnt/usb1/Downloads", "local": str(tmp_path / "downloads")}]
     assert str(map_remote_path("/mnt/usb1/Downloads2/a.nes", m)) \
         .replace("\\", "/") == "/mnt/usb1/Downloads2/a.nes"
 

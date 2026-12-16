@@ -193,9 +193,10 @@ def test_the_longest_matching_prefix_wins_regardless_of_order(tmp_path):
     assert map_remote_path("/downloads/incomplete/G", mappings) == general / "incomplete" / "G"
 
 
-def test_incomplete_mapping_rows_are_ignored():
+def test_incomplete_mapping_rows_are_ignored(tmp_path):
+    """Ignore half-filled rows even when the local destination is absolute."""
     # A half-filled row in the settings UI must not swallow every path.
-    mappings = [{"remote": "/downloads", "local": ""}, {"remote": "", "local": "/mnt"}]
+    mappings = [{"remote": "/downloads", "local": ""}, {"remote": "", "local": str(tmp_path)}]
     assert map_remote_path("/downloads/G", mappings) == Path("/downloads/G")
 
 
