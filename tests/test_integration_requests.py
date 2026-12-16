@@ -220,6 +220,36 @@ def test_transient_search_can_retry_same_external_request_without_duplicate(serv
     assert service.queue[-1].external_request_id == "transient-peer"
 
 
+def test_minerva_resolution_failure_keeps_peer_request_retryable(server, monkeypatch):
+    from romarr import hub
+
+    service, call = server
+    service.prowlarr = FakeProwlarr([])
+    row = {"title": METROID.title, "plugin": "minerva-archive",
+           "source_id": "minerva-row:example",
+           "extra": {"path": "./SNES/Super Metroid.smc",
+                     "torrent_magnet": METROID.download_url}}
+    monkeypatch.setattr(service, "_hub_enabled", lambda: True)
+    monkeypatch.setattr(hub, "search", lambda *a, **k: ([row], ""))
+    # A resolver refusal leaves the exact-file row unresolved; never grab
+    # its raw collection magnet. Search coverage remains incomplete.
+    monkeypatch.setattr(hub, "resolve_torrents", lambda rows: rows)
+    body = {"name": "Super Metroid", "platform": "snes",
+            "externalRequestId": "minerva-peer"}
+    status, result = call("POST", "/api/v1/integration/requests", body)
+    assert status == 202 and result["status"] == "failed"
+    assert result["retryable_search"] is True
+    assert not service.store.wanted
+    assert not service.clients[0].added
+    # A later retry can dispatch a usable independent result, once, with
+    # the same external identity even though MiNERVA is still unavailable.
+    service.prowlarr = FakeProwlarr([METROID])
+    status, result = call("POST", "/api/v1/integration/requests", body)
+    assert status == 202 and result["status"] == "downloading"
+    assert service.clients[0].added == [METROID.download_url]
+    assert service.queue[-1].external_request_id == "minerva-peer"
+
+
 def test_unknown_tracker_privacy_does_not_charge_or_retire_release(server, monkeypatch):
     from dataclasses import replace
     from romarr.selection import SearchResults

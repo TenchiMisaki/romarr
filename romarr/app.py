@@ -4040,7 +4040,12 @@ class ROMarr:
                 # MiNERVA results are individual files in a collection
                 # torrent. If either the resolved magnet or exact source path
                 # is missing, omit the result rather than offer the whole set.
-                if not magnet.startswith("magnet:") or not file_path:
+                if not file_path:
+                    continue
+                if not magnet.startswith("magnet:"):
+                    # An exact-file candidate was found but could not be
+                    # resolved safely. A miss is not definitive in this case.
+                    failures += 1
                     continue
                 out.append(Release(
                     title=row["title"],

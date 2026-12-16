@@ -297,7 +297,29 @@ def test_minerva_row_without_exact_path_is_not_offered_as_a_torrent(
     monkeypatch.setattr(svc, "_hub_enabled", lambda: True)
     monkeypatch.setattr(hub, "search", lambda *a, **k: ([row], ""))
     monkeypatch.setattr(hub, "resolve_torrents", lambda rows: rows)
-    assert svc._hub_releases("chrono trigger", None) == []
+    out = svc._hub_releases("chrono trigger", None)
+    assert out == []
+    assert out.failed_queries == 0
+
+
+def test_failed_minerva_resolution_is_incomplete_coverage(tmp_path, monkeypatch):
+    from romarr.app import ROMarr
+
+    _wire(monkeypatch)
+    _FakeProc.answer = RuntimeError("source refused")
+    svc = ROMarr(env={"ROMARR_DATA": str(tmp_path / "s.json")})
+    row = _row(source_id="minerva-row:823208:abc123",
+               extra={"path": "./TOSEC/Nintendo/Chrono Trigger.zip",
+                      "torrent_magnet": "magnet:?xt=urn:btih:abc"})
+    monkeypatch.setattr(svc, "_hub_enabled", lambda: True)
+    monkeypatch.setattr(hub, "search", lambda *a, **k: ([row], ""))
+
+    out = svc._hub_releases("chrono trigger", None)
+    assert out == []
+    assert out.successful_queries == 1
+    assert out.failed_queries == 1
+    assert _FakeProc.calls == 1
+    assert "magnet" not in row
 
 
 def test_an_unresolved_hub_row_still_rides_the_hub_lane(tmp_path, monkeypatch):
