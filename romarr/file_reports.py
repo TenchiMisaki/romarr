@@ -444,6 +444,30 @@ class _PinnedLibrary:
         descriptor, path, name = location
         return os.stat(path / name, follow_symlinks=False) if self.windows else os.stat(name, dir_fd=descriptor, follow_symlinks=False)
 
+    def regular_entry_stat(self, location):
+        """Compare a regular entry even while a Windows DELETE handle is open."""
+        if not self.windows:
+            return self.entry_stat(location)
+        import ctypes
+        import msvcrt
+        from ctypes import wintypes
+        parent, path, name = location
+        # Reopen relative to the pinned parent, sharing READ and DELETE.
+        # Path-based stat may fall back to incomplete directory metadata
+        # if its own open cannot share the existing transfer handle.
+        handle = _windows_handle(path / name, False, parent=parent)
+        try:
+            fd = msvcrt.open_osfhandle(handle, os.O_RDONLY | os.O_BINARY)
+        except BaseException:
+            close = ctypes.WinDLL("kernel32", use_last_error=True).CloseHandle
+            close.argtypes = [wintypes.HANDLE]
+            close(handle)
+            raise
+        try:
+            return os.fstat(fd)
+        finally:
+            os.close(fd)
+
     def exists(self, location):
         """Treat dangling links as occupied destinations too."""
         try:
@@ -644,7 +668,7 @@ class FileReports:
                     if candidate is not None:
                         with pins.open(candidate) as source:
                             digest, identity = _digest(source)
-                            observation = pins.entry_stat(candidate)
+                            observation = pins.regular_entry_stat(candidate)
                             if not stat.S_ISREG(observation.st_mode) or _object_id(observation) != list(identity[:2]):
                                 raise ValueError("Recovery entry changed")
                         pins.validate()
@@ -833,14 +857,14 @@ class FileReports:
                 if digest != report["sha256"]:
                     raise ValueError("File changed since review; scan it again")
                 pins.validate()
-                observation = pins.entry_stat(source)
+                observation = pins.regular_entry_stat(source)
                 if not stat.S_ISREG(observation.st_mode) or _object_id(observation) != list(before[:2]):
                     raise ValueError("File changed before quarantine or restore")
                 report["quarantine_state"] = "restoring" if restoring else "moving"
                 report["_transfer_identity"] = list(before[:4])
                 self._save(report)
                 pins.validate()
-                current = pins.entry_stat(source)
+                current = pins.regular_entry_stat(source)
                 if not stat.S_ISREG(current.st_mode) or _stat_identity(current) != before:
                     raise ValueError("File changed before quarantine or restore")
                 # Windows renames the exact handle whose bytes and identity
@@ -858,7 +882,7 @@ class FileReports:
                     moved_digest, moved_identity = _digest(moved)
                     if moved_identity[:4] != before[:4] or moved_digest != report["sha256"]:
                         raise ValueError("Directory entry changed during the move")
-                    observation = pins.entry_stat(destination)
+                    observation = pins.regular_entry_stat(destination)
                     if _object_id(observation) != list(moved_identity[:2]) or not stat.S_ISREG(observation.st_mode):
                         raise ValueError("Moved directory entry changed")
                     if not restoring:

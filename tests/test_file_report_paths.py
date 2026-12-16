@@ -529,7 +529,7 @@ def test_windows_stat_identity_ignores_incompatible_ctime_only(monkeypatch):
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Native Windows read-handle sharing proof")
-def test_windows_pinned_read_handle_allows_confined_rename(tmp_path):
+def test_windows_pinned_read_handle_allows_confined_rename(tmp_path, monkeypatch):
     root = tmp_path / "library"
     (root / "snes").mkdir(parents=True)
     (root / "snes/game.rom").write_bytes(b"reviewed fixture")
@@ -541,7 +541,16 @@ def test_windows_pinned_read_handle_allows_confined_rename(tmp_path):
             create_windows_parents=True)
         with pinned.open(source, deleting=True) as opened:
             assert opened.read() == b"reviewed fixture"
-            pinned.move(source, destination, opened=opened)
+            expected = reports._fd_identity(opened)
+            original_stat = os.stat
+            def restricted_stat(path, *args, **kwargs):
+                if isinstance(path, (str, Path)) and Path(path) == root / "snes/game.rom":
+                    raise PermissionError("fixture path stat sharing failure")
+                return original_stat(path, *args, **kwargs)
+            with monkeypatch.context() as patch:
+                patch.setattr(reports.os, "stat", restricted_stat)
+                assert reports._stat_identity(pinned.regular_entry_stat(source)) == expected
+                pinned.move(source, destination, opened=opened)
 
     assert not (root / "snes/game.rom").exists()
     assert (root / ".romarr-file-quarantine/snes/game.rom").read_bytes() == b"reviewed fixture"
