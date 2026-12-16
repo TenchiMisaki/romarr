@@ -42,7 +42,8 @@ def test_493_prowlarr_search_passes_indexer_ids_on_both_queries():
             return self._payload
 
     class FakeSession:
-        def get(self, url, headers=None, timeout=None, *, stream=False, allow_redirects=True):
+        def get(self, url, headers=None, timeout=None, *, stream=False, allow_redirects=True, hooks=None):
+            assert callable(hooks["response"])
             assert allow_redirects is False
             if "/api/v1/search" in url:
                 assert stream is True
@@ -79,7 +80,8 @@ def test_493_prowlarr_search_omits_indexer_ids_when_empty():
             return []
 
     class FakeSession:
-        def get(self, url, headers=None, timeout=None, *, stream=False, allow_redirects=True):
+        def get(self, url, headers=None, timeout=None, *, stream=False, allow_redirects=True, hooks=None):
+            assert callable(hooks["response"])
             assert allow_redirects is False
             if "/api/v1/search" in url:
                 assert stream is True
