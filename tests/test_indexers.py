@@ -478,3 +478,34 @@ def test_prowlarr_expired_requests_retain_bounded_slots():
         assert len(started) == 2
     finally:
         release.set()
+
+
+def test_hash_only_game_resolves_public_privacy_before_slow_other(monkeypatch):
+    """A slow Other category cannot erase a usable public Game result."""
+    from romarr import indexers
+    import requests
+    now = [100.0]
+    monkeypatch.setattr(indexers.time, "monotonic", lambda: now[0])
+    calls = []
+
+    class Session:
+        def get(self, url, **kwargs):
+            if "categories=1000" in url:
+                calls.append("game")
+                now[0] += 35
+                return _FakeResponse([{"title": "Game", "indexerId": 11,
+                                       "infoHash": "AB" * 20}])
+            if "categories=8000" in url:
+                calls.append("other")
+                now[0] += kwargs["timeout"]
+                raise requests.Timeout()
+            calls.append("privacy")
+            now[0] += 1
+            return _FakeResponse([{"id": 11, "privacy": "public"}])
+
+    client = Prowlarr(ProwlarrConfig(base_url="http://fixture.invalid",
+                                    api_key="fixture"), Session())
+    result = client.search("Fixture")
+    assert calls == ["game", "privacy", "other"]
+    assert result[0].download_url.startswith("magnet:?xt=urn:btih:")
+    assert (result.successful_queries, result.failed_queries) == (1, 1)

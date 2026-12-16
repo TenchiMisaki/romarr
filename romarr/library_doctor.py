@@ -238,12 +238,26 @@ class _DiscTrackLookup:
         relative = reference.replace("\\", "/")
         if "\0" in reference or relative.startswith("/") or PureWindowsPath(reference).drive:
             raise ValueError("Invalid disc track reference")
-        target = Path(os.path.abspath(descriptor.parent / relative))
-        scope = next((root for root in self.roots if target.is_relative_to(root)), None)
+        parent = Path(os.path.abspath(descriptor.parent))
+        target = Path(os.path.abspath(parent / relative))
+        scope = next((root for root in self.roots
+                      if parent.is_relative_to(root) and target.is_relative_to(root)), None)
         if scope is None:
             raise ValueError("Disc track reference leaves the configured library")
         current = scope
-        for part in target.relative_to(scope).parts:
+        # Walk the original reference, not just its lexically collapsed target.
+        # A linked or missing directory followed by ".." is not a safe path.
+        parts = (*parent.relative_to(scope).parts, *relative.split("/"))
+        for part in parts:
+            if not stat.S_ISDIR(current.stat().st_mode):
+                raise ValueError("Disc track reference crosses a non-directory")
+            if part in ("", "."):
+                continue
+            if part == "..":
+                if current == scope:
+                    raise ValueError("Disc track reference leaves the configured library")
+                current = current.parent
+                continue
             matches = self._names(current).get(part.casefold(), [])
             if not matches:
                 # A real access error or a concurrent change is not evidence

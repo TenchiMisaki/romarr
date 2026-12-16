@@ -846,3 +846,33 @@ def test_doctor_snapshot_and_server_guard(tmp_path, monkeypatch):
     finally:
         library_doctor._SCAN_GUARD.release()
     assert library_doctor.scan_configured_libraries(service)["root"] == str(second)
+
+
+def test_disc_reference_validates_components_before_parent_traversal(tmp_path):
+    """A collapsed path cannot conceal a redirected or missing directory."""
+    import os
+    import subprocess
+    from romarr.library_doctor import _DiscTrackLookup, audit_disc_ownership
+    root = tmp_path / "library"
+    root.mkdir()
+    (root / "real").mkdir()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    linked = root / "linked"
+    if os.name == "nt":
+        subprocess.run(["cmd.exe", "/d", "/c", "mklink", "/J", str(linked), str(outside)],
+                       check=True, capture_output=True, timeout=15)
+    else:
+        linked.symlink_to(outside, target_is_directory=True)
+    track = root / "Track.bin"
+    track.write_bytes(b"track")
+    cue = root / "Game.cue"
+    lookup = _DiscTrackLookup((root,))
+    assert lookup.resolve(cue, "real/../Track.bin") == track.resolve()
+    with pytest.raises(ValueError, match="Linked"):
+        lookup.resolve(cue, "linked/../Track.bin")
+    with pytest.raises(OSError):
+        lookup.resolve(cue, "missing/../Track.bin")
+    cue.write_text('FILE "linked/../Track.bin" BINARY\n')
+    assert audit_disc_ownership(root) == (set(), False)
+    assert not scan_library_health(root)["duplicate_detection_complete"]

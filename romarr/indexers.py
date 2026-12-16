@@ -504,6 +504,15 @@ class Prowlarr:
             log.warning("prowlarr game-category search failed: %s", err.__class__.__name__)
             rows = []
             failed += 1
+        # A hash-only Game result needs a verified public tracker before it can
+        # be grabbed. Give that lookup a bounded slice before Other can consume
+        # the remaining deadline, without giving up the Other query altogether.
+        if self._privacy is None and any(
+                isinstance(row, dict) and row.get("indexerId") is not None
+                and row.get("infoHash") and not _download_link(row, private=None)
+                for row in rows):
+            remaining = max(0.0, deadline - time.monotonic())
+            self._private_ids(deadline=time.monotonic() + remaining / 4)
         try:
             other = self._search_rows(term, OTHER_SEARCH_CATEGORIES, limit, deadline=deadline)
         except Exception as err:  # noqa: BLE001 - best effort; never costs the game results
