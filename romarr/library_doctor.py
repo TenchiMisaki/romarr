@@ -27,6 +27,7 @@ DEFAULT_MAX_FILES = 100000
 MAX_OWNERSHIP_ENTRIES = 250000
 MAX_TRACK_REFERENCES = 200000
 MAX_DESCRIPTOR_BYTES = 8 * 1024 * 1024
+MAX_DESCRIPTOR_SCAN_BYTES = 64 * 1024 * 1024
 _SCAN_GUARD = threading.Lock()
 
 _SAME_RELEASE_REGIONS = frozenset({
@@ -140,7 +141,8 @@ def _descriptor_stamp(info):
     return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
 
 
-def _read_descriptor(path: Path, *, strict: bool = False) -> str:
+def _read_descriptor(path: Path, *, strict: bool = False,
+                     byte_budget: list[int] | None = None) -> str:
     # Enforce the byte limit on the opened stream, not just a prior stat:
     # a descriptor may grow or be replaced between inspection and read.
     expected = _descriptor_stamp(path.lstat())
@@ -160,27 +162,35 @@ def _read_descriptor(path: Path, *, strict: bool = False) -> str:
         # each API before and after the read.
         if (opened[:4] != expected[:4] if os.name == "nt" else opened != expected):
             raise OSError("Descriptor changed before read")
-        raw = source.read(MAX_DESCRIPTOR_BYTES + 1)
+        remaining = (MAX_DESCRIPTOR_BYTES if byte_budget is None
+                     else min(MAX_DESCRIPTOR_BYTES, max(0, byte_budget[0])))
+        if opened[2] > remaining:
+            raise OverflowError("Descriptor coverage limit reached")
+        raw = source.read(remaining + 1)
+        if byte_budget is not None:
+            byte_budget[0] = max(0, byte_budget[0] - min(len(raw), remaining))
         if (_descriptor_stamp(os.fstat(source.fileno())) != opened or
                 _descriptor_stamp(path.lstat()) != expected):
             raise OSError("Descriptor changed during read")
-    if len(raw) > MAX_DESCRIPTOR_BYTES:
+    if len(raw) > remaining:
         raise OverflowError("Descriptor coverage limit reached")
     return raw.decode("utf-8-sig", errors="strict" if strict else "replace")
 
 
-def _descriptor_lines(path: Path, *, strict: bool) -> list[str]:
+def _descriptor_lines(path: Path, *, strict: bool,
+                      byte_budget: list[int] | None = None) -> list[str]:
     try:
-        return _read_descriptor(path, strict=strict).splitlines()
+        return _read_descriptor(path, strict=strict, byte_budget=byte_budget).splitlines()
     except (OSError, OverflowError):
         if strict:
             raise
         return []
 
 
-def _parse_gdi_tracks(gdi_path: Path, *, strict: bool = False) -> list[str]:
+def _parse_gdi_tracks(gdi_path: Path, *, strict: bool = False,
+                      byte_budget: list[int] | None = None) -> list[str]:
     tracks: list[str] = []
-    lines = _descriptor_lines(gdi_path, strict=strict)
+    lines = _descriptor_lines(gdi_path, strict=strict, byte_budget=byte_budget)
     records = [line for line in lines[1:] if line.strip()]
     for line in records:
         if strict and not re.fullmatch(r'\s*\d+\s+\d+\s+\d+\s+\d+\s+(?:"[^"]+"|[^"\s]+)\s+\d+\s*', line):
@@ -198,8 +208,10 @@ def _parse_gdi_tracks(gdi_path: Path, *, strict: bool = False) -> list[str]:
     return tracks
 
 
-def _parse_m3u_tracks(m3u_path: Path, *, strict: bool = False) -> list[str]:
-    return [line for raw in _descriptor_lines(m3u_path, strict=strict)
+def _parse_m3u_tracks(m3u_path: Path, *, strict: bool = False,
+                      byte_budget: list[int] | None = None) -> list[str]:
+    return [line for raw in _descriptor_lines(
+        m3u_path, strict=strict, byte_budget=byte_budget)
             if (line := raw.strip()) and not line.startswith("#")]
 
 # Uncompressed optical disc extensions -> recommended modern lossless format & typical ratio saved
@@ -215,9 +227,10 @@ _COMPRESSIBLE_DISC_EXTS: dict[str, tuple[str, float]] = {
 _MIN_COMPRESSIBLE_BYTES = 10 * 1024 * 1024  # 10 MiB threshold so tiny cartridge .bin files are skipped
 
 
-def _parse_cue_tracks(cue_path: Path, *, strict: bool = False) -> list[str]:
+def _parse_cue_tracks(cue_path: Path, *, strict: bool = False,
+                      byte_budget: list[int] | None = None) -> list[str]:
     tracks: list[str] = []
-    for line in _descriptor_lines(cue_path, strict=strict):
+    for line in _descriptor_lines(cue_path, strict=strict, byte_budget=byte_budget):
         m = _CUE_FILE_RE.match(line)
         if strict and re.match(r"^\s*FILE(?:\s|$)", line, re.I):
             if not re.fullmatch(r'\s*FILE\s+(?:"[^"]+"|[^"\s]+)\s+\S+\s*', line, re.I):
@@ -241,15 +254,26 @@ class _DiscTrackLookup:
 
     def _names(self, parent):
         if parent not in self.cache:
+            stamp = _directory_stamp(parent.lstat())
             names = {}
+            observed = set()
             with os.scandir(parent) as entries:
                 for entry in entries:
                     self.entries += 1
                     if self.entries > 200_000:
                         raise OverflowError("Disc track lookup limit reached")
+                    observed.add(entry.name)
                     names.setdefault(entry.name.casefold(), []).append(entry.name)
-            self.cache[parent] = names
-        return self.cache[parent]
+            if _directory_stamp(parent.lstat()) != stamp:
+                raise OSError("Disc track directory changed during lookup")
+            self.cache[parent] = (stamp, names, observed)
+        return self.cache[parent][1]
+
+    def revalidate(self, budget: list[int]) -> None:
+        """Confirm every cached case-insensitive directory view is unchanged."""
+        for parent, (stamp, _names, observed) in self.cache.items():
+            if not _inventory_matches(parent, stamp, observed, budget):
+                raise OSError("Disc track directory changed during lookup")
 
     def resolve(self, descriptor, reference):
         from pathlib import PureWindowsPath
@@ -341,6 +365,7 @@ def audit_disc_ownership(root: Path | tuple[Path, ...]) -> tuple[set[str], bool]
     # walk's hard cap. An incomplete audit still cannot authorize a move.
     entry_limit = min(MAX_OWNERSHIP_ENTRIES, max(DEFAULT_MAX_FILES, configured_max_files()))
     reference_budget = MAX_TRACK_REFERENCES
+    descriptor_budget = [MAX_DESCRIPTOR_SCAN_BYTES]
     parsers = {".cue": _parse_cue_tracks, ".gdi": _parse_gdi_tracks, ".m3u": _parse_m3u_tracks}
     descriptors: list[Path] = []
     lookup = _DiscTrackLookup(roots)
@@ -380,7 +405,8 @@ def audit_disc_ownership(root: Path | tuple[Path, ...]) -> tuple[set[str], bool]
     for descriptor in descriptors:
         try:
             stamps[descriptor] = _descriptor_stamp(descriptor.lstat())
-            refs = parsers[descriptor.suffix.lower()](descriptor, strict=True)
+            refs = parsers[descriptor.suffix.lower()](
+                descriptor, strict=True, byte_budget=descriptor_budget)
             if _descriptor_stamp(descriptor.lstat()) != stamps[descriptor]:
                 raise OSError("Descriptor changed during ownership audit")
             if len(refs) > reference_budget:
@@ -405,6 +431,10 @@ def audit_disc_ownership(root: Path | tuple[Path, ...]) -> tuple[set[str], bool]
         except OSError:
             complete = False
     recheck_budget = [entry_limit]
+    try:
+        lookup.revalidate(recheck_budget)
+    except (OSError, OverflowError):
+        complete = False
     for directory, stamp in directory_stamps.items():
         try:
             # Timestamp granularity can hide a new directory entry.
@@ -458,7 +488,7 @@ def _health_score(broken_cues, empty_files, duplicate_groups, savings):
 def scan_library_health(root: Path, *, max_files: int | None = None,
                         exclude_roots: tuple[Path, ...] = (), _duplicate_records=None,
                         _file_budget=None, _track_budget=None, _track_lookup=None,
-                        _inventory_budget=None) -> dict:
+                        _inventory_budget=None, _descriptor_budget=None) -> dict:
     """Run a read-only Library Doctor health & storage audit on `root`."""
     base = Path(root)
     try:
@@ -503,6 +533,8 @@ def scan_library_health(root: Path, *, max_files: int | None = None,
     all_descriptor_stamps = {}
     directory_inventory: dict[Path, tuple[tuple, set[str]]] = {}
     inventory_budget = [MAX_OWNERSHIP_ENTRIES] if _inventory_budget is None else _inventory_budget
+    descriptor_budget = ([MAX_DESCRIPTOR_SCAN_BYTES]
+                         if _descriptor_budget is None else _descriptor_budget)
 
     def coverage_error(path, exc, *, directory=False):
         nonlocal directory_errors
@@ -574,7 +606,7 @@ def scan_library_health(root: Path, *, max_files: int | None = None,
                     continue  # An empty descriptor owns no tracks.
                 if descriptor_stat.st_size > MAX_DESCRIPTOR_BYTES or track_budget[0] <= 0:
                     raise OverflowError("Descriptor coverage limit reached")
-                refs = parser(descriptor, strict=True)
+                refs = parser(descriptor, strict=True, byte_budget=descriptor_budget)
                 if _descriptor_stamp(descriptor.lstat()) != descriptor_stamps[fname]:
                     raise OSError("Descriptor changed during scan")
                 if len(refs) > track_budget[0]:
@@ -718,6 +750,11 @@ def scan_library_health(root: Path, *, max_files: int | None = None,
         truncated or skipped_files or directory_errors)
     if duplicate_coverage_complete:
         recheck_budget = [MAX_OWNERSHIP_ENTRIES]
+        try:
+            lookup.revalidate(recheck_budget)
+        except (OSError, OverflowError) as exc:
+            duplicate_coverage_complete = False
+            coverage_error(base, exc)
         for directory, (stamp, names) in directory_inventory.items():
             try:
                 if not _inventory_matches(directory, stamp, names, recheck_budget):
@@ -787,7 +824,13 @@ def configured_scan_selection(service, *, deadline=None) -> tuple[tuple[Path, ..
                 unavailable.append((f"Library {index}", f"Library path unavailable ({type(exc).__name__})"))
     if not configs and not roots and not unavailable:
         roots.append(Path(service.library))
-    return tuple(roots), tuple(unavailable)
+    selected = []
+    for root in roots:
+        if any(part.startswith(".romarr-import-") for part in Path(root).parts):
+            unavailable.append((str(root), "Reserved import staging folders cannot be library roots"))
+        else:
+            selected.append(root)
+    return tuple(selected), tuple(unavailable)
 
 
 def audit_configured_disc_ownership(service, library_root: Path, *,
@@ -845,12 +888,14 @@ def _scan_selected_libraries(selection, limit: int) -> dict:
     remaining = limit
     track_budget = [MAX_TRACK_REFERENCES]
     inventory_budget = [MAX_OWNERSHIP_ENTRIES]
+    descriptor_budget = [MAX_DESCRIPTOR_SCAN_BYTES]
     lookup = _DiscTrackLookup(roots)
     for root in roots:
         children = tuple(other for other in roots if root in other.parents)
         report = scan_library_health(root, exclude_roots=children, _file_budget=remaining,
                                      _duplicate_records=duplicate_records, _track_budget=track_budget,
-                                     _track_lookup=lookup, _inventory_budget=inventory_budget)
+                                     _track_lookup=lookup, _inventory_budget=inventory_budget,
+                                     _descriptor_budget=descriptor_budget)
         if remaining == 0 and report.get("truncated") and not report.get("directory_errors"):
             summaries.append({"path": str(root), "ok": False, "partial": True,
                               "files_checked": 0, "error": "File limit reached"})
@@ -876,6 +921,12 @@ def _scan_selected_libraries(selection, limit: int) -> dict:
         report.get("duplicate_detection_complete", False) for _, report in results)
     if duplicates_complete:
         recheck_budget = [MAX_OWNERSHIP_ENTRIES]
+        try:
+            lookup.revalidate(recheck_budget)
+        except (OSError, OverflowError) as exc:
+            duplicates_complete = False
+            if len(coverage_errors) < 50:
+                coverage_errors.append({"path": str(roots[0]), "reason": type(exc).__name__})
         for _, _, _, stamps, inventory in duplicate_records:
             for descriptor, stamp in stamps.items():
                 try:

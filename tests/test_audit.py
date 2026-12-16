@@ -1135,3 +1135,31 @@ def test_duplicate_quarantine_bounds_ownership_walks_per_request(tmp_path):
     service = _svc(tmp_path)
     result = service.quarantine_duplicates("snes", [{"file": str(i)} for i in range(11)])
     assert "up to 10" in result["error"]
+
+
+@pytest.mark.parametrize("change", ["publication", "folder"])
+def test_duplicate_quarantine_rejects_change_after_final_ownership_walk(tmp_path, monkeypatch, change):
+    from romarr import library_doctor
+    svc, shelf, state = _audited_snes_duplicates(tmp_path)
+    row = state["duplicates"][0]
+    candidate = shelf.parent / row["file"]
+    actual = library_doctor.audit_configured_disc_ownership
+    calls = 0
+
+    def change_after_walk(service, library_root, **kwargs):
+        nonlocal calls
+        result = actual(service, library_root, **kwargs)
+        calls += 1
+        if calls == 3:
+            if change == "publication":
+                with svc._library_publication():
+                    (shelf / "New.m3u").write_text(candidate.name + "\n")
+            else:
+                svc.store.settings["platform_folders"] = {"snes": "another"}
+        return result
+
+    monkeypatch.setattr(library_doctor, "audit_configured_disc_ownership", change_after_walk)
+    result = svc.quarantine_duplicates("snes", [{"file": row["file"]}])
+    assert calls == 3 and "run a new audit" in result["error"]
+    assert candidate.read_bytes() == b"identical bytes"
+    assert row in state["duplicates"]

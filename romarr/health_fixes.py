@@ -198,13 +198,19 @@ def create_backup(service, _arg: str = "") -> dict:
                     if not path.match("romarr-*.json.bak"):
                         continue
                     try:
-                        candidates.append((path == target, _backup_mtime(path), path))
+                        observed = _backup_mtime(path)
+                        # A forged or badly skewed future mtime must not evict
+                        # a usable backup. The just-published target is kept by
+                        # its explicit publication marker, not by its clock.
+                        rank_time = (observed if observed <= published_at + 300
+                                     else float("-inf"))
+                        candidates.append((path == target, rank_time, observed, path))
                     except (FileNotFoundError, _NotRegularBackup):
                         continue
                     except OSError:
                         retention_warning = " Older backups could not be removed. Check the backup folder permissions."
                 candidates.sort(key=lambda item: item[:2], reverse=True)
-                for _, _, stale in candidates[BACKUPS_KEPT:]:
+                for *_, stale in candidates[BACKUPS_KEPT:]:
                     try:
                         _backup_mtime(stale)
                         stale.unlink(missing_ok=True)
@@ -423,7 +429,11 @@ def _retest_indexer(service, arg: str) -> dict:
            else service.store.get_item("indexers", arg))
     if not cfg:
         return refusal("That search source is no longer configured.")
-    return _answer(service.test_indexer(cfg), "Connected.")
+    answer = _answer(service.test_indexer(cfg), "Connected.")
+    # Transport exceptions can echo a bare secret stored only in the URL.
+    from .support_bundle import known_secrets
+    answer["message"] = scrub_text(answer["message"], literals=known_secrets(service))
+    return answer
 
 
 def _retest_metadata(service, arg: str) -> dict:

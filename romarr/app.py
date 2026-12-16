@@ -1112,6 +1112,10 @@ class ROMarr:
         self._switch_cache = None
         # Coordinates provider writes, reloads and revision-bearing reads.
         self._metadata_lock = threading.RLock()
+        # Supported imports advance this under the same lock used by duplicate
+        # quarantine commits, so a final ownership proof cannot miss a newly
+        # published disc descriptor.
+        self._library_publication_revision = 0
         # Each origin entry additionally binds the live cookie jar to profile
         # identity and authenticator state, never just the remote hostname.
         self._portal_sessions: dict[str, _PortalCookieJar] = {}
@@ -4058,6 +4062,9 @@ class ROMarr:
         # limited or mid-login is the normal case across a dozen trackers, not
         # an outage worth abandoning the search for.
         prowlarr = self.prowlarr
+        prowlarr_deadline = (time.monotonic() + prowlarr._config.timeout
+                             if isinstance(prowlarr, Prowlarr) and prowlarr._config.base_url
+                             else None)
         sources: list[tuple[str, object]] = [("prowlarr", prowlarr)]
         sources += [(getattr(i, "name", "indexer"), i)
                     for i in getattr(self, "indexers", [])]
@@ -4086,6 +4093,7 @@ class ROMarr:
                         if isinstance(client, Prowlarr) and source is prowlarr:
                             client._privacy = privacy
                             client._privacy_shared_for_search = True
+                            client._search_deadline = prowlarr_deadline
                             # A failed shared lookup retries on the next search,
                             # rather than once per parallel term in this search.
                             client._privacy_lookup_deferred = privacy_lookup_deferred
@@ -4124,7 +4132,10 @@ class ROMarr:
             privacy_lookup_deferred = False
             if isinstance(prowlarr, Prowlarr) and prowlarr._config.base_url:
                 try:
-                    privacy = prowlarr._private_ids(refresh_public=True)
+                    remaining = max(0.0, prowlarr_deadline - time.monotonic())
+                    privacy = prowlarr._private_ids(
+                        deadline=time.monotonic() + remaining / 4,
+                        refresh_public=True)
                 except Exception as err:
                     log.warning("prowlarr privacy lookup failed: %r", err)
                 privacy_lookup_deferred = prowlarr._privacy is None or privacy is not prowlarr._privacy
@@ -4199,13 +4210,29 @@ class ROMarr:
         keep = asked if parts is not None else None
 
         releases = self._search_releases(game, platform)
+        profile = self.profile_for(platform)
+        preferred_group = self._preferred_group(game, platform)
+        dat_entry = self._dat_entry_for(platform)
         pick = best_release(releases, game, platform,
-                           profile=self.profile_for(platform), blocklist=self.blocklist,
-                           parts=asked, preferred_group=self._preferred_group(game, platform),
-                           dat_entry=self._dat_entry_for(platform))
+                           profile=profile, blocklist=self.blocklist,
+                           parts=asked, preferred_group=preferred_group,
+                           dat_entry=dat_entry)
+        # A high-scoring informational row without a download link must not
+        # displace a lower-scoring usable result.
+        if pick is not None and not pick.download_url:
+            fallback = best_release(
+                [row for row in releases
+                 if row.download_url and not getattr(row, "privacy_lookup_incomplete", False)],
+                game, platform, profile=profile, blocklist=self.blocklist,
+                parts=asked, preferred_group=preferred_group, dat_entry=dat_entry)
+            if fallback is not None:
+                pick = fallback
         privacy_incomplete = pick is not None and getattr(pick, "privacy_lookup_incomplete", False)
-        if pick is None or privacy_incomplete:
-            incomplete = privacy_incomplete or getattr(releases, "failed_queries", 0) > 0
+        link_incomplete = (pick is not None and not pick.download_url
+                           and getattr(releases, "failed_queries", 0) > 0)
+        if pick is None or privacy_incomplete or link_incomplete:
+            incomplete = (privacy_incomplete or link_incomplete
+                          or getattr(releases, "failed_queries", 0) > 0)
             detail = ("Tracker privacy unavailable; try again" if privacy_incomplete
                       else "Search sources unavailable; try again" if incomplete and not getattr(releases, "successful_queries", 0)
                       else "Search incomplete; no usable release found yet" if incomplete
@@ -7501,6 +7528,17 @@ class ROMarr:
             log.warning("could not roll back %s: %s", destination, err)
 
     @contextmanager
+    def _library_publication(self):
+        """Publish one import batch against duplicate-quarantine ownership commits."""
+        with self._metadata_lock:
+            try:
+                yield
+            finally:
+                # A multi-file publication can fail after one member becomes
+                # visible, so even an exception invalidates ownership proofs.
+                self._library_publication_revision += 1
+
+    @contextmanager
     def _scanned_manual_source(self, source: Path, platform):
         """Scan private copies of every selected loose disc member before import."""
         import shutil
@@ -7667,6 +7705,7 @@ class ROMarr:
                                       requested_game=requested_game,
                                       catalog_platforms=catalog_platforms,
                                       staged_scan=self._extracted_scanner(source.name, platform, None),
+                                      publication_guard=self._library_publication,
                                       **self._import_hash_options())
         except (OSError, ValueError) as err:
             reason = f"could not prepare scanned import: {err}"
@@ -13193,21 +13232,35 @@ class ROMarr:
             owned: set[str] = set()
             ownership_complete = False
             ownership_selection = None
+            ownership_revision = -1
             from .library_doctor import audit_configured_disc_ownership, configured_scan_selection
 
             def refresh_ownership() -> None:
-                nonlocal owned, ownership_complete, ownership_selection
+                nonlocal owned, ownership_complete, ownership_selection, ownership_revision
+                with self._metadata_lock:
+                    started_revision = self._library_publication_revision
                 ownership_selection = configured_scan_selection(self)
                 owned, ownership_complete = audit_configured_disc_ownership(
                     self, library_root, selection=ownership_selection)
+                with self._metadata_lock:
+                    ownership_revision = self._library_publication_revision
+                    if ownership_revision != started_revision:
+                        ownership_complete = False
 
             @contextmanager
             def commit_ownership():
                 # Serialize the brief commit with saved library edits and live
                 # default-root reloads; never hold these locks over the walk.
                 with self._metadata_lock, self.store._lock:
-                    if (not ownership_complete or self.library.resolve() != library_root
-                            or configured_scan_selection(self) != ownership_selection):
+                    current_library = self.library.resolve()
+                    current_root = platform_dir(
+                        current_library, platform_slug,
+                        platform_folders=self.platform_folders()).resolve()
+                    if (not ownership_complete
+                            or self._library_publication_revision != ownership_revision
+                            or configured_scan_selection(self) != ownership_selection
+                            or (state.get("audit_id"), current_library, current_root)
+                            != getattr(self, "_audit_scope", None)):
                         raise ValueError("Disc track ownership changed or is incomplete; run a new audit")
                     yield
 
@@ -16113,6 +16166,7 @@ class ROMarr:
                     platform_folders=target_folders,
                     member_paths=members,
                     staged_scan=self._extracted_scanner(name, platform, queue_item),
+                    publication_guard=self._library_publication,
                     **self._import_hash_options(),
                     **({"selected_primaries": selected_primaries} if selected_primaries is not None else {}),
                     **({"bundle_routes": bundle_routes} if bundle_routes is not None else {}))
@@ -21747,10 +21801,12 @@ def make_handler(service: ROMarr):
                     body[nexus_mods.SETTING_KEY] = ""
                 elif body.get(nexus_mods.SETTING_KEY, None) in ("", "********"):
                     body.pop(nexus_mods.SETTING_KEY, None)
-                # Folder-map writes and backend publication share the library
-                # metadata lock; keep the updater lock out of backend construction.
+                # Folder-map/default-root writes and backend publication share
+                # the library metadata lock; keep the updater lock out of
+                # backend construction.
+                metadata_change = "platform_folders" in body or "library_path" in body
                 try:
-                    with (service._metadata_lock if "platform_folders" in body else nullcontext()):
+                    with (service._metadata_lock if metadata_change else nullcontext()):
                         with service._lock:
                             body = service.restore_masked_items(dict(body))
                             if "update_channel" in body and service._installed_update_channel():
@@ -21769,6 +21825,9 @@ def make_handler(service: ROMarr):
                                 hub.configure_github_token(str(updated.get("_github_token") or ""))
                         if "platform_folders" in body:
                             service.reload_libraries()
+                        path = updated.get("library_path")
+                        if "library_path" in body and path:
+                            service.library = Path(path)
                 except ValueError as exc:
                     return self._json(400, {"error": str(exc)})
                 if any(str(k).startswith("oidc") or k == "_oidc_client_secret"
@@ -21782,11 +21841,6 @@ def make_handler(service: ROMarr):
                     service.reload_dats(str(body.get("dat_path") or ""))
                 service.reload_policy()
                 updated = service.safe_settings()
-                # A library path is only really changed once the running
-                # service files ROMs there, not once it is stored.
-                path = updated.get("library_path")
-                if path:
-                    service.library = Path(path)
                 return self._json(200, updated)
             return self._json(404, {"error": "not found"})
 

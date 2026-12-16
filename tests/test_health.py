@@ -1273,9 +1273,11 @@ def test_health_audit_scrubs_bare_indexer_credentials(served, monkeypatch):
          "url": f"https://fixture.invalid/api?apikey={credential}"}]
     monkeypatch.setattr(service, "test_indexer", lambda cfg: {
         "ok": False, "message": f"Connection refused: {credential} apikey={credential}"})
-    status, _, _ = _call(url + "/api/v1/health/fix", method="POST",
-                          body={"id": "retest-indexer:fixture"}, key=KEY)
+    status, response, _ = _call(url + "/api/v1/health/fix", method="POST",
+                                 body={"id": "retest-indexer:fixture"}, key=KEY)
     assert status == 409
+    assert credential.encode() not in response
+    assert "Connection refused" in json.loads(response)["message"]
     _wait_health_logs()
     records = [r["message"] for r in service.logring.tail(limit=1000)["items"]
                if r["name"] == "romarr.health_logging"]
@@ -2023,3 +2025,17 @@ def test_mwm_configuration_rejects_invalid_ports():
                                                   {"ROMARR_MWM_TOKEN": "fixture"})
     assert not scanners.mwm_configuration_problem({"scanner_mwm_url": "https://example.invalid:443"},
                                                   {"ROMARR_MWM_TOKEN": "fixture"})
+
+
+def test_future_backups_cannot_displace_usable_backups(service, monkeypatch):
+    Path(service.store.path).write_text("{}")
+    monkeypatch.setattr(health_fixes, "BACKUPS_KEPT", 2)
+    normal = health_fixes.create_backup(service)
+    future = health_fixes.create_backup(service)
+    directory = health_fixes.backup_dir(service)
+    stamp = time.time() + 86400
+    os.utime(directory / future["backup"], (stamp, stamp))
+    newest = health_fixes.create_backup(service)
+    assert normal["ok"] and future["ok"] and newest["ok"]
+    assert {p.name for p in directory.glob("romarr-*.json.bak")} == {
+        normal["backup"], newest["backup"]}

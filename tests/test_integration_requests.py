@@ -176,13 +176,14 @@ def test_the_list_skips_a_row_that_vanished(server):
 
 
 
-@pytest.mark.parametrize("privacy_failure", [False, True])
+@pytest.mark.parametrize("privacy_failure", [False, True, "linkless"])
 def test_transient_search_can_retry_same_external_request_without_duplicate(server, monkeypatch, privacy_failure):
     from dataclasses import replace
     from romarr.selection import SearchResults
     service, call = server
     if privacy_failure:
-        failed = SearchResults([replace(METROID, download_url="", privacy_lookup_incomplete=True)],
+        failed = SearchResults([replace(METROID, download_url="",
+                                        privacy_lookup_incomplete=privacy_failure is True)],
                                successful_queries=2, failed_queries=1)
     else:
         failed = SearchResults([], failed_queries=2)

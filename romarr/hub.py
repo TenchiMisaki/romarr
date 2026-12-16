@@ -1601,10 +1601,9 @@ def search(query: str, platform: str | None = None, limit: int = 25,
     Returns `(rows, error)`. Rows are plain dicts with the Hub's SearchResult
     fields (source_id, title, platform, size_bytes, url, plugin). `only`
     limits the fan-out to those plugin slugs (one plugin's own search box).
-    `error` is
-    a string when the Hub itself could not be used at all; a single plugin
-    failing is not an error -- the Hub's fan-out already isolates those, and
-    "two of three sources answered" is a normal search, not a fault.
+    A nonempty error reports unavailable coverage; usable rows from healthy
+    plugins remain in the result and the SearchResults counters identify the
+    successful and failed plugin queries.
     """
     try:
         from rom_hub import registry as _registry

@@ -191,3 +191,34 @@ def test_archive_verification_error_reports_failure_without_publishing(tmp_path,
     result, = library.import_rom(source, resolve("gb"), tmp_path / "library")
     assert not result.ok and "verification failed" in result.reason
     assert source.exists() and not (tmp_path / "library").exists()
+
+
+def test_disc_set_publication_holds_one_guard_for_all_members(tmp_path, monkeypatch):
+    from contextlib import contextmanager
+    source = tmp_path / "download"
+    source.mkdir()
+    (source / "game.cue").write_text('FILE "game.bin" BINARY\n')
+    (source / "game.bin").write_bytes(b"payload")
+    events = []
+
+    @contextmanager
+    def guard():
+        events.append("enter")
+        try:
+            yield
+        finally:
+            events.append("exit")
+
+    publish = library.publish_staged
+
+    def checked(staged, final, overwrite):
+        assert events[0] == "enter" and "exit" not in events
+        events.append(final.name)
+        return publish(staged, final, overwrite)
+
+    monkeypatch.setattr(library, "publish_staged", checked)
+    result = import_rom(source, resolve("psx"), tmp_path / "lib",
+                        publication_guard=guard)
+    assert result and all(item.ok for item in result)
+    assert events[0] == "enter" and events[-1] == "exit"
+    assert set(events[1:-1]) == {"game.cue", "game.bin"}

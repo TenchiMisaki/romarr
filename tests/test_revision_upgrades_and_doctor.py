@@ -611,9 +611,9 @@ def test_descriptor_growth_after_stat_is_bounded(tmp_path, monkeypatch):
     monkeypatch.setattr(library_doctor, "MAX_DESCRIPTOR_BYTES", 32)
     original = library_doctor._parse_cue_tracks
 
-    def grow(descriptor, *, strict=False):
+    def grow(descriptor, **kwargs):
         descriptor.write_text('FILE "track.bin" BINARY\n' + "REM " + "x" * 64)
-        return original(descriptor, strict=strict)
+        return original(descriptor, **kwargs)
 
     monkeypatch.setattr(library_doctor, "_parse_cue_tracks", grow)
     result = scan_library_health(tmp_path)
@@ -1052,3 +1052,48 @@ def test_audit_ownership_rejects_configuration_changed_during_walk(tmp_path, mon
         return set(), True
     monkeypatch.setattr(library_doctor, "audit_disc_ownership", raced_inventory)
     assert library_doctor.audit_configured_disc_ownership(service, first) == (set(), False)
+
+
+def test_descriptor_byte_budget_is_shared_across_roots(tmp_path, monkeypatch):
+    from romarr import library_doctor as doctor
+    first, second = tmp_path / "first", tmp_path / "second"
+    for root in (first, second):
+        root.mkdir()
+        (root / "track.bin").write_bytes(b"track")
+        (root / "Game.cue").write_text('FILE "track.bin" BINARY\n')
+    monkeypatch.setattr(doctor, "MAX_DESCRIPTOR_SCAN_BYTES", 35)
+    result = doctor.scan_configured_libraries(_doctor_service(first, first, second))
+    assert result["partial"] and not result["duplicate_detection_complete"]
+    assert any(item["reason"] == "OverflowError" for item in result["coverage_errors"])
+    owned, complete = doctor.audit_disc_ownership((first, second))
+    assert len(owned) == 1 and not complete
+
+
+def test_cross_root_track_lookup_revalidates_cached_names(tmp_path):
+    from romarr.library_doctor import _DiscTrackLookup
+    descriptors, tracks = tmp_path / "descriptors", tmp_path / "tracks"
+    descriptors.mkdir()
+    tracks.mkdir()
+    cue = descriptors / "Game.cue"
+    cue.write_text('FILE "../tracks/track.bin" BINARY\n')
+    track = tracks / "track.bin"
+    track.write_bytes(b"track")
+    lookup = _DiscTrackLookup((descriptors, tracks))
+    assert lookup.resolve(cue, "../tracks/track.bin") == track
+    lookup.revalidate([100])
+    (tracks / "another.bin").write_bytes(b"other")
+    with pytest.raises(OSError, match="directory changed"):
+        lookup.revalidate([100])
+
+
+def test_configured_reserved_import_root_cannot_authorize_ownership(tmp_path):
+    from romarr import library_doctor as doctor
+    reserved = tmp_path / ".romarr-import-archive"
+    reserved.mkdir()
+    (reserved / "Game.cue").write_text('FILE "../track.bin" BINARY\n')
+    (tmp_path / "track.bin").write_bytes(b"track")
+    service = _doctor_service(tmp_path, tmp_path, reserved)
+    roots, unavailable = doctor.configured_scan_selection(service)
+    assert roots == (tmp_path,) and unavailable
+    assert not doctor.audit_configured_disc_ownership(service, tmp_path)[1]
+    assert not doctor.scan_configured_libraries(service)["duplicate_detection_complete"]

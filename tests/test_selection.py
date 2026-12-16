@@ -901,3 +901,11 @@ def test_protocol_preference_ranks_eligible_releases_and_falls_back():
     assert best_release(releases, "Super Metroid", platform) is torrent
     assert best_release(releases, "Super Metroid", platform, profile=preference) is usenet
     assert best_release([wrong_game, torrent], "Super Metroid", platform, profile=preference) is torrent
+
+
+def test_all_ranked_links_with_unknown_privacy_are_not_selected():
+    from dataclasses import replace
+    row = rel("Super Metroid (USA)", size=3 * 1024 * 1024)
+    assert best_release([row], "Super Metroid", by_slug("snes")) == row
+    unknown = replace(row, privacy_lookup_incomplete=True)
+    assert best_release([unknown], "Super Metroid", by_slug("snes")) is None

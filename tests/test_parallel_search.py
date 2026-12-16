@@ -327,3 +327,28 @@ def test_shared_search_refreshes_cached_public_privacy_once(tmp_path, visibility
     assert len(result) == 1
     assert bool(result[0].download_url) == (visibility == "public")
     assert result[0].private == (visibility == "private")
+
+
+def test_logical_search_shares_deadline_with_all_prowlarr_terms(tmp_path, monkeypatch):
+    from romarr.selection import SearchResults
+    service = ROMarr({"ROMARR_DATA": str(tmp_path / "state.json")})
+    service.prowlarr = Prowlarr(ProwlarrConfig(base_url="http://fixture.invalid",
+                                             api_key="fixture"))
+    service.indexers = []
+    service._hub_releases = lambda *args: []
+    privacy_deadlines, search_deadlines = [], []
+
+    def privacy(self, *, deadline=None, refresh_public=False):
+        privacy_deadlines.append(deadline)
+        return {}
+
+    def search(self, term):
+        search_deadlines.append(self._search_deadline)
+        return SearchResults([], successful_queries=1)
+
+    monkeypatch.setattr(Prowlarr, "_private_ids", privacy)
+    monkeypatch.setattr(Prowlarr, "search", search)
+    service._search_releases("Fixture", resolve("psx"))
+    assert len(privacy_deadlines) == 1 and len(search_deadlines) == 2
+    assert search_deadlines[0] == search_deadlines[1]
+    assert privacy_deadlines[0] < search_deadlines[0]

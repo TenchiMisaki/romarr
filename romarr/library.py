@@ -1914,7 +1914,8 @@ def import_rom(download: Path, platform: Platform, library_root: Path, *,
                member_paths: list[Path] | None = None,
                package_folders: bool = False, game_title: str = "",
                package_roles: dict[str, str] | None = None,
-               disc_client=None, staged_scan=None) -> list[ImportResult]:
+               disc_client=None, staged_scan=None,
+               publication_guard=None) -> list[ImportResult]:
     """Place every ROM from a finished download into the library.
 
     A cartridge zip may hold several games (a 3-in-1 collection, a bundle)
@@ -1974,7 +1975,7 @@ def import_rom(download: Path, platform: Platform, library_root: Path, *,
             hash_index=hash_index, duplicate_roots=duplicate_roots,
             switch_extras=switch_extras, package_folders=package_folders,
             game_title=game_title, package_roles=package_roles, disc_client=disc_client,
-            staged_scan=staged_scan)
+            staged_scan=staged_scan, publication_guard=publication_guard)
     finally:
         source.close()
 
@@ -2001,8 +2002,13 @@ def _import_rom_from_source(source, candidates, chosen_sets, download, platform,
                             requested_game=None, catalog_platforms=None,
                             hash_index=None, duplicate_roots=(),
                             switch_extras=False, package_folders=False, game_title="",
-                            package_roles=None, disc_client=None, staged_scan=None):
+                            package_roles=None, disc_client=None, staged_scan=None,
+                            publication_guard=None):
     """Finish import while the validated source and its scratch ZIPs remain open."""
+    def publication_scope():
+        return (publication_guard() if callable(publication_guard)
+                else publication_guard or contextlib.nullcontext())
+
     if selected_primaries is not None:
         selected = set(selected_primaries)
         available = {group.primary for group in chosen_sets}
@@ -2211,7 +2217,8 @@ def _import_rom_from_source(source, candidates, chosen_sets, download, platform,
                             continue
                     if staged_scan is not None and _came_from_archive(source, [chosen.primary]):
                         staged_scan(staged)
-                    publish_staged(staged, destination, overwrite)
+                    with publication_scope():
+                        publish_staged(staged, destination, overwrite)
             except (OSError, ValueError, zipfile.BadZipFile, RuntimeError, subprocess.SubprocessError) as exc:
                 results.append(ImportResult(False, destination, f"copy/extraction or publication failed: {exc}"))
                 continue
@@ -2305,10 +2312,11 @@ def _import_rom_from_source(source, candidates, chosen_sets, download, platform,
                     resolved_targets[target] = name
                     for parent in target.parents:
                         resolved_ancestors.setdefault(parent, name)
-                for name in written:
-                    final = destination / name
-                    final.parent.mkdir(parents=True, exist_ok=True)
-                    publish_staged(staged_dir / name, final, overwrite)
+                with publication_scope():
+                    for name in written:
+                        final = destination / name
+                        final.parent.mkdir(parents=True, exist_ok=True)
+                        publish_staged(staged_dir / name, final, overwrite)
         except (OSError, ValueError, zipfile.BadZipFile, RuntimeError, subprocess.SubprocessError) as exc:
             results.append(ImportResult(False, destination, f"set copy/extraction or publication failed: {exc}; reconcile any completed members before retrying"))
             continue

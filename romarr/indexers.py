@@ -578,7 +578,10 @@ class Prowlarr:
         # against 93s on a 54-indexer install). In sequence each takes ~30s.
         # One shared wall-clock budget for all requests. A Game-category
         # timeout must not start another full timeout for Other or privacy.
-        deadline = time.monotonic() + self._config.timeout
+        # A service-level fan-out may supply the deadline so its privacy
+        # revalidation and both title variants share this same budget.
+        deadline = (getattr(self, "_search_deadline", None)
+                    or time.monotonic() + self._config.timeout)
         failed = 0
         try:
             rows = self._search_rows(term, SEARCH_CATEGORIES, limit, deadline=deadline)

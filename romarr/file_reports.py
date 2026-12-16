@@ -107,6 +107,13 @@ def _object_id(observation):
     return [observation.st_dev, observation.st_ino]
 
 
+def _regular_unlinked(observation):
+    """Accept only a regular directory entry, never a symlink or reparse point."""
+    return (stat.S_ISREG(observation.st_mode)
+            and not stat.S_ISLNK(observation.st_mode)
+            and not getattr(observation, "st_file_attributes", 0) & 0x400)
+
+
 def _windows_handle(path, directory, parent=None, create=False, *, deleting=False):
     """Open a non-reparse Windows object, relative to its pinned parent when supplied."""
     import ctypes
@@ -677,8 +684,11 @@ class FileReports:
                                 current_original = pins.entry_stat(original)
                             except FileNotFoundError:
                                 current_original = None
-                            if current_original is not None and _object_id(current_original) == list(identity[:2]):
-                                raise ValueError("Reviewed object remains at its original library name")
+                            if current_original is not None:
+                                if not _regular_unlinked(current_original):
+                                    raise ValueError("Original library name was replaced by a linked entry")
+                                if _object_id(current_original) == list(identity[:2]):
+                                    raise ValueError("Reviewed object remains at its original library name")
                         if (digest == report.get("sha256")
                                 and (expected is None or expected == list(identity[:4]))):
                             report.update(quarantined=held_exists, quarantine_state="quarantined" if held_exists else "restored")
@@ -892,8 +902,11 @@ class FileReports:
                             original_stat = pins.entry_stat(source)
                         except FileNotFoundError:
                             original_stat = None
-                        if original_stat is not None and _object_id(original_stat) == list(moved_identity[:2]):
-                            raise ValueError("Reviewed object remains at its original library name")
+                        if original_stat is not None:
+                            if not _regular_unlinked(original_stat):
+                                raise ValueError("Original library name was replaced by a linked entry")
+                            if _object_id(original_stat) == list(moved_identity[:2]):
+                                raise ValueError("Reviewed object remains at its original library name")
             except (OSError, ValueError) as exc:
                 # A hostile final-name replacement may itself have been moved. Preserve it;
                 # never assign the reviewed file's scanner verdict to these different bytes.

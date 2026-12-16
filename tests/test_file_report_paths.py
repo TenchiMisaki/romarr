@@ -681,3 +681,35 @@ def test_interrupted_quarantine_rechecks_original_after_hash(fixture, monkeypatc
     assert recovered["quarantine_state"] == "moving"
     assert original.samefile(held)
     assert original.read_bytes() == held.read_bytes() == b"reviewed fixture"
+
+
+@pytest.mark.usefixtures("secure_report_move")
+@pytest.mark.parametrize("interrupted", [False, True])
+def test_quarantine_refuses_linked_original_replacement(fixture, monkeypatch, interrupted):
+    service, root, outside, _seen, _pending = fixture
+    row = review(fixture)
+    original = root / "snes/game.rom"
+    held = root / ".romarr-file-quarantine" / row["id"]
+    target = outside / "game.rom"
+    move = reports._PinnedLibrary.move
+
+    def replace_after_move(pins, *args, **kwargs):
+        move(pins, *args, **kwargs)
+        if interrupted:
+            # Crash after the durable moving journal and rename, before finalization.
+            link(original, target)
+            raise OSError("interrupted move")
+        link(original, target)
+
+    monkeypatch.setattr(reports._PinnedLibrary, "move", replace_after_move)
+    if interrupted:
+        with pytest.raises(OSError, match="interrupted move"):
+            service.quarantine(row["id"])
+        recovered = service._read(row["id"])
+        assert recovered["quarantine_state"] == "moving"
+    else:
+        with pytest.raises(ValueError, match="conflict"):
+            service.quarantine(row["id"])
+        assert service._read(row["id"])["action_conflict"]
+    assert held.read_bytes() == b"reviewed fixture"
+    assert original.is_symlink() and target.read_bytes() == b"outside private fixture"

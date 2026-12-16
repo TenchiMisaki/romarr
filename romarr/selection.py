@@ -1627,6 +1627,8 @@ def best_release(releases: list[Release], wanted: str,
     # release, irrespective of protocol preference.
     if any(r.download_url for _, r in ranked):
         ranked = [(s, r) for s, r in ranked if not r.privacy_lookup_incomplete]
+        if not ranked:
+            return None
     if getattr(profile, "preferred_protocol", "auto") in ("usenet", "torrent"):
         # A release without a download link cannot prevent a usable fallback.
         ranked = [(s, r) for s, r in ranked if r.download_url] or ranked
