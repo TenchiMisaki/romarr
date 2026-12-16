@@ -255,7 +255,7 @@ class _DiscTrackLookup:
         parts = (*parent.relative_to(scope).parts, *relative.split("/"))
         for part in parts:
             if not stat.S_ISDIR(current.stat().st_mode):
-                raise ValueError("Disc track reference crosses a non-directory")
+                raise NotADirectoryError("Disc track reference crosses a non-directory")
             if part in ("", "."):
                 continue
             if part == "..":

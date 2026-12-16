@@ -873,6 +873,8 @@ def test_disc_reference_validates_components_before_parent_traversal(tmp_path):
         lookup.resolve(cue, "linked/../Track.bin")
     with pytest.raises(OSError):
         lookup.resolve(cue, "missing/../Track.bin")
+    with pytest.raises(NotADirectoryError):
+        lookup.resolve(cue, "Track.bin/../Track.bin")
     cue.write_text('FILE "linked/../Track.bin" BINARY\n')
     assert audit_disc_ownership(root) == (set(), False)
     assert not scan_library_health(root)["duplicate_detection_complete"]
