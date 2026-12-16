@@ -20,6 +20,7 @@ def test_external_download_requires_https(filename, marker):
     lines = [
         line for line in (ROOT / filename).read_text(encoding="utf-8").splitlines()
         if not line.lstrip().startswith("#") and marker in line
+        and ("curl " in line or "wget " in line)
     ]
     assert len(lines) == 1
     assert PROTOCOLS in lines[0]
