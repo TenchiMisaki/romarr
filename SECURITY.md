@@ -443,17 +443,23 @@ is in [docs/SUPPLY-CHAIN.md](docs/SUPPLY-CHAIN.md).
 
 - **Encrypted NNTP requires certificate and hostname verification.** If a
   private CA issues the server certificate, configure the trusted PEM CA file
-  on the Standalone Usenet downloader. Existing settings that disable
-  verification must be enabled before connecting with TLS.
+  on the Standalone Usenet downloader. If a saved configuration disables
+  verification, enable it before connecting with TLS. Covered by
+  `test_nntps_rejects_disabled_verification_before_connecting` and
+  `test_nntps_uses_trusted_ca_and_hostname_validation` in
+  [tests/test_standalone_nntp.py](tests/test_standalone_nntp.py).
 - **Sunshine admin credentials require an authenticated TLS connection.**
   The normal system trust store and hostname verification are used by default.
   For Sunshine's generated self-signed certificate, copy its public PEM
   certificate through a trusted route to the ROMarr host and set
   `MOONLIGHT_CERT_FILE`. ROMarr verifies that exact certificate before sending
   credentials. Renew the configured certificate when Sunshine rotates it.
-  No unverified TLS fallback is supported. Wolf's native pairing page is
-  HTTP-only; ROMarr does not advertise that address. Use the in-app PIN relay
-  or set `WOLF_PIN_BASE_URL` to a trusted HTTPS reverse proxy for the pairing page.
+  Covered by `test_sunshine_authenticates_transport_before_sending_credentials`
+  in [tests/test_moonlight.py](tests/test_moonlight.py).
+- **Wolf browser pairing links require a configured HTTPS proxy.** Use the
+  in-app PIN relay or set `WOLF_PIN_BASE_URL` to a trusted HTTPS reverse proxy.
+  Covered by `test_wolf_pending_requests_only_advertise_configured_https_pin_page`
+  in [tests/test_moonlight.py](tests/test_moonlight.py).
 
 ## What is not protected
 
