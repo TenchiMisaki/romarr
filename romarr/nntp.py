@@ -331,8 +331,10 @@ class NntpConnection:
             if not self.verify_tls:
                 raise NntpError("TLS certificate verification is required. Enable it and configure a trusted CA file if needed.")
             ctx = ssl.create_default_context(cafile=self.tls_ca_file or None)
-            if ctx.minimum_version < ssl.TLSVersion.TLSv1_2:
-                ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+            system_minimum = ctx.minimum_version
+            ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+            if system_minimum > ctx.minimum_version:
+                ctx.minimum_version = system_minimum
         raw = socket.create_connection((self.host, self.port), timeout=self.timeout)
         if ctx is not None:
             try:

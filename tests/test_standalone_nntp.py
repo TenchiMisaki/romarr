@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import socketserver
+import ssl
 import threading
 import time
 import zlib
@@ -545,16 +546,24 @@ def test_nntps_rejects_disabled_verification_before_connecting(monkeypatch):
                             username="u", password="p").connect()
 
 
-def test_nntps_uses_trusted_ca_and_hostname_validation(tmp_path, monkeypatch):
+@pytest.mark.parametrize(("system_minimum", "expected_minimum"), [
+    (ssl.TLSVersion.TLSv1, ssl.TLSVersion.TLSv1_2),
+    (ssl.TLSVersion.TLSv1_2, ssl.TLSVersion.TLSv1_2),
+    (ssl.TLSVersion.TLSv1_3, ssl.TLSVersion.TLSv1_3),
+])
+def test_nntps_uses_trusted_ca_and_hostname_validation(
+    tmp_path, monkeypatch, system_minimum, expected_minimum
+):
     from romarr import nntp
     calls = []
     ca = str(tmp_path / "ca.pem")
     class Context:
-        minimum_version = nntp.ssl.TLSVersion.TLSv1_2
+        minimum_version = system_minimum
         check_hostname = True
         verify_mode = nntp.ssl.CERT_REQUIRED
         def wrap_socket(self, raw, *, server_hostname):
             assert server_hostname == "news.example"
+            assert self.minimum_version == expected_minimum
             assert self.check_hostname and self.verify_mode == nntp.ssl.CERT_REQUIRED
             calls.append("verified")
             raise nntp.ssl.SSLCertVerificationError("wrong host")
