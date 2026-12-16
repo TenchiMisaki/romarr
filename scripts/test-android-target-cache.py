@@ -16,6 +16,28 @@ PAYLOADS = {abi: f"synthetic target: {abi}".encode() for abi in ABIS}
 VERSION = re.search(r"^chaquopy_target=(\S+)$", SCRIPT.read_text(), re.M)[1]
 
 
+class WorkflowCacheTests(unittest.TestCase):
+    """Every hosted wheel build must consume the same verified cache."""
+
+    def test_all_wheel_builders_use_verified_cache(self):
+        workflows = SCRIPT.parent.parent / ".github" / "workflows"
+        names = ("android-plugins.yml", "android-ci.yml", "android-starter-plugins.yml")
+        start = "      - name: Test Chaquopy cache and retry configuration"
+        end = "      - name: Build"
+        reference = (workflows / names[0]).read_text()
+        reference = reference[reference.index(start):reference.index(end, reference.index(start))]
+        for name in names:
+            with self.subTest(workflow=name):
+                body = (workflows / name).read_text()
+                self.assertIn("scripts/test-android-target-cache.py", body.split("jobs:", 1)[0])
+                cache_start = body.index(start)
+                build_start = body.index(end, cache_start)
+                self.assertEqual(body[cache_start:build_start], reference)
+                build = body[build_start:body.index("\n      - name:", build_start + 1)]
+                self.assertIn("ROMARR_ANDROID_TARGET_CACHE: ${{ runner.temp }}/chaquopy-targets", build)
+                self.assertIn("scripts/build-android-wheels.sh", build)
+
+
 class TargetCacheTests(unittest.TestCase):
     """Execute the shell entry point with real hashes and mocked downloads."""
 

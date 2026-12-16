@@ -243,15 +243,19 @@ def test_final_symlink_race_moves_link_itself_and_preserves_unproven_bytes(fixtu
     _intercept_report_rename(monkeypatch, race)
     if os.name == "nt":
         # The already-reviewed handle, not the new name, is moved on Windows.
-        # A permitted source replacement on restore is recorded as a conflict.
+        # A permitted symlink replacement is a conflict for either operation.
         try:
             getattr(service, action)(row["id"])
         except ValueError as exc:
-            assert "conflict" in str(exc) and action == "restore" and attempted == [True]
-            assert service._read(row["id"])["action_conflict"]
+            assert "conflict" in str(exc) and attempted == [True]
+            result = service._read(row["id"])
+            assert result["action_conflict"] and not result["quarantined"]
+            assert result["quarantine_state"] == "conflict"
+            assert result["sha256"] == row["sha256"]
+            with pytest.raises(ValueError):
+                service.restore(row["id"])
         else:
-            assert attempted in ([False], [True])
-            assert action != "restore" or attempted == [False]
+            assert attempted == [False]
             assert service._read(row["id"])["quarantined"] == (action == "quarantine")
         assert destination.read_bytes() == b"reviewed fixture"
         assert not saved.exists()
