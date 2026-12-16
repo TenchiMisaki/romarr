@@ -13192,11 +13192,24 @@ class ROMarr:
                             "platform": entry.platform, "physical_sha1": row["sha1"]}
             owned: set[str] = set()
             ownership_complete = False
+            ownership_selection = None
+            from .library_doctor import audit_configured_disc_ownership, configured_scan_selection
 
             def refresh_ownership() -> None:
-                nonlocal owned, ownership_complete
-                from .library_doctor import audit_configured_disc_ownership
-                owned, ownership_complete = audit_configured_disc_ownership(self, library_root)
+                nonlocal owned, ownership_complete, ownership_selection
+                ownership_selection = configured_scan_selection(self)
+                owned, ownership_complete = audit_configured_disc_ownership(
+                    self, library_root, selection=ownership_selection)
+
+            @contextmanager
+            def commit_ownership():
+                # Serialize the brief commit with saved library edits and live
+                # default-root reloads; never hold these locks over the walk.
+                with self._metadata_lock, self.store._lock:
+                    if (not ownership_complete or self.library.resolve() != library_root
+                            or configured_scan_selection(self) != ownership_selection):
+                        raise ValueError("Disc track ownership changed or is incomplete; run a new audit")
+                    yield
 
             def check_ownership(source: Path, keeper: Path) -> None:
                 if not ownership_complete or any(os.path.normcase(str(path.resolve())) in owned
@@ -13211,7 +13224,8 @@ class ROMarr:
                                     require_keeper=kind == "duplicate",
                                     indexed_dumps=indexed_dumps,
                                     check_ownership=check_ownership if kind == "duplicate" else None,
-                                    refresh_ownership=refresh_ownership if kind == "duplicate" else None)
+                                    refresh_ownership=refresh_ownership if kind == "duplicate" else None,
+                                    commit_ownership=commit_ownership if kind == "duplicate" else None)
             except PartialQuarantineError as err:
                 result = {"error": str(err), "entries": err.entries}
             except (OSError, ValueError) as err:

@@ -1004,6 +1004,37 @@ def test_duplicate_quarantine_restores_track_if_owner_appears_after_precheck(tmp
     assert state["duplicates"] == [row]
 
 
+def test_duplicate_quarantine_rejects_saved_root_changed_after_post_move_scan(tmp_path, monkeypatch):
+    from romarr import library_doctor
+
+    svc, shelf, state = _audited_snes_duplicates(tmp_path)
+    row = state["duplicates"][0]
+    candidate = shelf.parent / row["file"]
+    new_root = tmp_path / "additional"
+    new_root.mkdir()
+    actual = library_doctor.audit_configured_disc_ownership
+    calls = 0
+
+    def add_after_postcheck(service, library_root, **kwargs):
+        nonlocal calls
+        result = actual(service, library_root, **kwargs)
+        calls += 1
+        if calls == 3:
+            svc.store.put_item("libraries", {"type": "folder", "path": str(new_root),
+                                             "enable": True})
+        return result
+
+    monkeypatch.setattr(library_doctor, "audit_configured_disc_ownership", add_after_postcheck)
+    result = svc.quarantine_duplicates("snes", [{"file": row["file"]}])
+    assert calls == 3
+    assert "run a new audit" in result["error"]
+    assert candidate.read_bytes() == b"identical bytes"
+    assert row in state["duplicates"]
+    assert not any(entry["status"] == "quarantined"
+                   for manifest in svc.duplicate_quarantine_state()["manifests"]
+                   for entry in manifest["entries"])
+
+
 def test_duplicate_quarantine_stops_when_playlist_changes_between_moves(tmp_path, monkeypatch):
     from pathlib import Path
 

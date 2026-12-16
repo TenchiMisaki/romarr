@@ -790,8 +790,9 @@ def configured_scan_selection(service, *, deadline=None) -> tuple[tuple[Path, ..
     return tuple(roots), tuple(unavailable)
 
 
-def audit_configured_disc_ownership(service, library_root: Path) -> tuple[set[str], bool]:
-    selected, unavailable = configured_scan_selection(service)
+def audit_configured_disc_ownership(service, library_root: Path, *,
+                                    selection=None) -> tuple[set[str], bool]:
+    selected, unavailable = configured_scan_selection(service) if selection is None else selection
     roots = tuple(dict.fromkeys((library_root, *selected)))
     owned, complete = audit_disc_ownership(roots)
     # A newly configured root may own a track even when every root from the

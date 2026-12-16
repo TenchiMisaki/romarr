@@ -10,6 +10,7 @@ import hashlib
 import json
 import os
 import uuid
+from contextlib import ExitStack
 from pathlib import Path
 
 ROOT_NAME = ".romarr-quarantine"
@@ -164,7 +165,7 @@ class PartialQuarantineError(ValueError):
 def quarantine(library: Path, platform_root: Path, candidates: list[dict],
                allowed: list[dict], *, require_keeper: bool = True,
                indexed_dumps: dict[str, dict] | None = None,
-               check_ownership=None, refresh_ownership=None) -> dict:
+               check_ownership=None, refresh_ownership=None, commit_ownership=None) -> dict:
     """Move audited files, rechecking the retained copy for exact duplicates."""
     if not candidates:
         raise ValueError("select at least one file")
@@ -245,36 +246,39 @@ def quarantine(library: Path, platform_root: Path, candidates: list[dict],
             os.replace(src, dest)
             entry["status"] = "quarantined"
             original_key = platform_root.name + "/" + entry["original"]
-            try:
-                if _fingerprint(dest)[:4] != fingerprints[original_key][:4]:
-                    raise ValueError(f"file changed during quarantine: {entry['original']}")
-                # A library writer can publish a descriptor after the last
-                # ownership walk. Recheck before finalizing the move; restore
-                # without overwriting a path another writer has created.
-                if require_keeper and check_ownership is not None and refresh_ownership is not None:
-                    refresh_ownership()
-                    check_ownership(src, keeper)
-            except (OSError, ValueError):
-                staged = _safe_file(folder, entry["object"])
+            with ExitStack() as commit_scope:
                 try:
-                    original = _safe_parent(platform_root, Path(entry["original"]))
-                    os.link(staged, original)
+                    if _fingerprint(dest)[:4] != fingerprints[original_key][:4]:
+                        raise ValueError(f"file changed during quarantine: {entry['original']}")
+                    # A library writer can publish a descriptor after the last
+                    # ownership walk. Recheck before finalizing the move; restore
+                    # without overwriting a path another writer has created.
+                    if require_keeper and check_ownership is not None and refresh_ownership is not None:
+                        refresh_ownership()
+                        check_ownership(src, keeper)
+                        if commit_ownership is not None:
+                            commit_scope.enter_context(commit_ownership())
                 except (OSError, ValueError):
-                    # Preserve the moved bytes even if their hash cannot be read yet.
-                    entry["status"] = "recovery_needed"
-                    _fsync_dir(staged.parent)
-                    _fsync_dir(src.parent)
-                    _atomic_json(manifest_path, data)
-                    _record_recovery_hash(entry, staged)
-                else:
-                    _fsync_dir(original.parent)
-                    staged.unlink()
-                    entry["status"] = "pending"
-                    _fsync_dir(staged.parent)
-                raise
-            _fsync_dir(dest.parent)
-            _fsync_dir(src.parent)
-            _atomic_json(manifest_path, data)
+                    staged = _safe_file(folder, entry["object"])
+                    try:
+                        original = _safe_parent(platform_root, Path(entry["original"]))
+                        os.link(staged, original)
+                    except (OSError, ValueError):
+                        # Preserve the moved bytes even if their hash cannot be read yet.
+                        entry["status"] = "recovery_needed"
+                        _fsync_dir(staged.parent)
+                        _fsync_dir(src.parent)
+                        _atomic_json(manifest_path, data)
+                        _record_recovery_hash(entry, staged)
+                    else:
+                        _fsync_dir(original.parent)
+                        staged.unlink()
+                        entry["status"] = "pending"
+                        _fsync_dir(staged.parent)
+                    raise
+                _fsync_dir(dest.parent)
+                _fsync_dir(src.parent)
+                _atomic_json(manifest_path, data)
         data["status"] = "quarantined"
         _atomic_json(manifest_path, data)
     except Exception as err:
