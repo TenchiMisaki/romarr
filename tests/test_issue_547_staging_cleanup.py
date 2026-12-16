@@ -148,14 +148,7 @@ def test_health_classifies_possible_released_stages_without_deleting(tmp_path):
     for folder in (done, stopped):
         os.utime(folder, (old, old))
 
-    class Service:
-        game_libraries = [({"path": str(root)}, None)]
-
-        @staticmethod
-        def library_root(cfg):
-            return Path(cfg["path"])
-
-    found = orphan_folders(Service())
+    found = orphan_folders(_staging_service(root))
     by_name = {Path(r["path"]).name: r["released"] for r in found["staging"]}
     assert by_name == {".romarr-import-done": True, ".romarr-import-stopped": False}
     assert (done / ".fuse_hidden0001").read_bytes() == b"x"
@@ -173,14 +166,7 @@ def test_health_leaves_reusable_unpack_stages_to_the_importer(tmp_path):
     old = time.time() - 7 * 3600
     os.utime(stage, (old, old))
 
-    class Service:
-        game_libraries = [({"path": str(root)}, None)]
-
-        @staticmethod
-        def library_root(cfg):
-            return Path(cfg["path"])
-
-    found = orphan_folders(Service())
+    found = orphan_folders(_staging_service(root))
     assert stage.exists()
     assert found["staging"][0]["released"] is True
 

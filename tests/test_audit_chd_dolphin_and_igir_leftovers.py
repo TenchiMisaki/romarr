@@ -221,8 +221,7 @@ def test_audit_excludes_tracks_owned_by_descriptor_in_another_directory(tmp_path
     assert state["shared_tracks"] >= 1
     assert [(row["file"], row["same_as"]) for row in state["duplicates"]] == [("dc/B.bin", "dc/A.bin")]
 
-@pytest.mark.parametrize("reference", ["B.bin", "missing.bin"])
-def test_quarantine_declines_new_or_uncertain_descriptor(tmp_path, reference):
+def _audited_dc_duplicates(tmp_path):
     lib = tmp_path / "library"
     folder = lib / "dc"
     folder.mkdir(parents=True)
@@ -234,6 +233,12 @@ def test_quarantine_declines_new_or_uncertain_descriptor(tmp_path, reference):
     svc.audit_library("dc")
     svc._audit_thread.join(5)
     duplicate, = svc._audit_state["duplicates"]
+    return svc, folder, duplicate
+
+
+@pytest.mark.parametrize("reference", ["B.bin", "missing.bin"])
+def test_quarantine_declines_new_or_uncertain_descriptor(tmp_path, reference):
+    svc, folder, duplicate = _audited_dc_duplicates(tmp_path)
     (folder / "New.cue").write_text(f'FILE "{reference}" BINARY\n TRACK 01 MODE1/2352\n', encoding="utf-8")
     result = svc.quarantine_duplicates("dc", [{"file": duplicate["file"]}])
     assert "run a new audit" in result["error"]
@@ -242,17 +247,7 @@ def test_quarantine_declines_new_or_uncertain_descriptor(tmp_path, reference):
 
 def test_quarantine_rechecks_descriptor_after_initial_selection(tmp_path, monkeypatch):
     from romarr import quarantine as quarantine_module
-    lib = tmp_path / "library"
-    folder = lib / "dc"
-    folder.mkdir(parents=True)
-    for name in ("A.bin", "B.bin"):
-        (folder / name).write_bytes(b"same data")
-    svc = ROMarr({"ROMARR_DATA": str(tmp_path / "data"), "ROMARR_LIBRARY_DIR": str(lib)}, defer_dats=True)
-    svc.library = lib
-    svc.dats = _FakeDats({})
-    svc.audit_library("dc")
-    svc._audit_thread.join(5)
-    duplicate, = svc._audit_state["duplicates"]
+    svc, folder, duplicate = _audited_dc_duplicates(tmp_path)
     original = quarantine_module._atomic_json
     def add_sheet(*args, **kwargs):
         original(*args, **kwargs)

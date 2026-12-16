@@ -931,10 +931,7 @@ def test_bad_dump_quarantine_checks_audit_category_and_raw_hash(tmp_path):
     assert not restored_entry.verified
 
 
-def test_duplicate_quarantine_refreshes_ownership_for_each_move(
-        tmp_path, monkeypatch):
-    """A batch gets an initial ownership walk and pre/post-move checks."""
-    from romarr import library_doctor
+def _audited_snes_duplicates(tmp_path):
     from romarr.dat import DatIndex
 
     svc = _svc(tmp_path)
@@ -946,6 +943,14 @@ def test_duplicate_quarantine_refreshes_ownership_for_each_move(
 
     assert "error" not in svc.audit_library("snes")
     state = _wait_done(svc)
+    return svc, shelf, state
+
+
+def test_duplicate_quarantine_refreshes_ownership_for_each_move(
+        tmp_path, monkeypatch):
+    """A batch gets an initial ownership walk and pre/post-move checks."""
+    from romarr import library_doctor
+    svc, shelf, state = _audited_snes_duplicates(tmp_path)
     first, second = state["duplicates"]
     actual = library_doctor.audit_disc_ownership
     calls = []
@@ -1003,17 +1008,8 @@ def test_duplicate_quarantine_stops_when_playlist_changes_between_moves(tmp_path
     from pathlib import Path
 
     from romarr import quarantine as quarantine_module
-    from romarr.dat import DatIndex
-
-    svc = _svc(tmp_path)
-    svc.dats = DatIndex()
-    library = tmp_path / "lib"
-    shelf = library / "snes"
-    shelf.mkdir(parents=True)
-    for name in ("Game.smc", "Copy One.smc", "Copy Two.smc"):
-        (shelf / name).write_bytes(b"identical bytes")
-    assert "error" not in svc.audit_library("snes")
-    state = _wait_done(svc)
+    svc, shelf, state = _audited_snes_duplicates(tmp_path)
+    library = shelf.parent
     first, second = state["duplicates"]
     persist = quarantine_module._atomic_json
 
@@ -1043,17 +1039,7 @@ def test_interrupted_quarantine_reconciles_only_the_files_already_moved(
 
     from romarr import quarantine as quarantine_module
 
-    from romarr.dat import DatIndex
-
-    svc = _svc(tmp_path)
-    svc.dats = DatIndex()
-    shelf = tmp_path / "lib" / "snes"
-    shelf.mkdir(parents=True)
-    for filename in ("Game.smc", "Copy One.smc", "Copy Two.smc"):
-        (shelf / filename).write_bytes(b"identical bytes")
-
-    assert "error" not in svc.audit_library("snes")
-    state = _wait_done(svc)
+    svc, shelf, state = _audited_snes_duplicates(tmp_path)
     first, second = state["duplicates"]
     library = tmp_path / "lib"
     replace = os.replace

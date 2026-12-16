@@ -1487,17 +1487,22 @@ PLATFORM_SCOPED_PLUGINS: dict[str, frozenset[str]] = {
 }
 
 
+def _platform_candidates(platform: str) -> set[str]:
+    resolved = resolve(platform)
+    candidates = {str(platform).lower(), str(_search_platform(platform) or "").lower()}
+    if resolved is not None:
+        candidates.add(resolved.slug.lower())
+    candidates.discard("")
+    return candidates
+
+
 def _known_platform_eligible(slug: str, platform: str | None) -> bool:
     """Apply only known built-in scope, including when a manifest is unavailable."""
     if slug in NON_GAME_PLUGINS:
         return False
     if not platform:
         return True
-    resolved = resolve(platform)
-    candidates = {str(platform).lower(), str(_search_platform(platform) or "").lower()}
-    if resolved is not None:
-        candidates.add(resolved.slug.lower())
-    candidates.discard("")
+    candidates = _platform_candidates(platform)
     scoped = PLATFORM_SCOPED_PLUGINS.get(slug)
     return scoped is None or bool(candidates & scoped)
 
@@ -1509,11 +1514,7 @@ def _plugin_supports_platform(plugin, platform: str | None) -> bool:
         return False
     if not platform:
         return True
-    resolved = resolve(platform)
-    candidates = {str(platform).lower(), str(_search_platform(platform) or "").lower()}
-    if resolved is not None:
-        candidates.add(resolved.slug.lower())
-    candidates.discard("")
+    candidates = _platform_candidates(platform)
     manifest_plats = getattr(getattr(plugin, "manifest", None), "platforms", None) or ()
     if manifest_plats:
         declared = {str(p).strip().lower() for p in manifest_plats if str(p).strip()}
