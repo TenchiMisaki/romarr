@@ -171,8 +171,20 @@ def test_oidc_role_map_rejects_insecure_modes_and_duplicate_groups():
             load_oidc_roles(value, mode)
 
 
-def test_member_download_stays_in_the_indexed_library(server, tmp_path):
+def test_member_download_stays_in_the_indexed_library(server, tmp_path, monkeypatch):
     from types import SimpleNamespace
+
+    from romarr import game_manuals
+
+    closed = threading.Event()
+    real_open = game_manuals._open_scoped
+
+    def tracked_open(root, filename, stack):
+        # ExitStack closes the real file before signaling completion.
+        stack.callback(closed.set)
+        return real_open(root, filename, stack)
+
+    monkeypatch.setattr(game_manuals, "_open_scoped", tracked_open)
 
     svc, call = server
     library = tmp_path / "library"
@@ -196,6 +208,8 @@ def test_member_download_stays_in_the_indexed_library(server, tmp_path):
     url = result["items"][1]["download"]
     assert call("GET", url, user="alice")[0] == 403
     assert call("GET", url, user="bob") == (200, b"synthetic cartridge")
+    # Reading Content-Length bytes can complete before the server closes its file.
+    assert closed.wait(3), "Download did not release its scoped file"
     rom.unlink()
     assert call("GET", url, user="bob")[0] == 404
 
