@@ -150,8 +150,12 @@ def test_import_destination_is_revalidated_after_staging(tmp_path, monkeypatch, 
     new_root.mkdir()
     changed = False
 
-    def change_route(_path):
+    from romarr import library
+    original_copy = library._PathSource.copy
+
+    def change_route(source, name, destination):
         nonlocal changed
+        original_copy(source, name, destination)
         if changed:
             return
         changed = True
@@ -165,7 +169,7 @@ def test_import_destination_is_revalidated_after_staging(tmp_path, monkeypatch, 
                 app.store.settings["library_layout"] = "nested"
             elif change == "folder":
                 app.store.settings["platform_folders"] = {"gb": "GameBoy"}
-    monkeypatch.setattr(app, "_extracted_scanner", lambda *_: change_route)
+    monkeypatch.setattr(library._PathSource, "copy", change_route)
 
     if scheduled:
         item = QueueItem("Routing", "gb", "release", 1, "grabbed", download_id="qbit-tag:route")
