@@ -95,6 +95,9 @@ class _IndexerRequests:
         self._failures = 0
         self._generation = 0
         self._json_slots = BoundedSemaphore(2)
+        # Other has its own bounded reserve: expired Game workers may still
+        # be draining responses when the caller reaches its Other deadline.
+        self._other_json_slots = BoundedSemaphore(2)
 
     @staticmethod
     def _delay(response, failures: int) -> float:
@@ -134,7 +137,8 @@ class _IndexerRequests:
                 self._failures = 0
         return response
 
-    def json_until(self, session, url: str, *, deadline: float, **kwargs):
+    def json_until(self, session, url: str, *, deadline: float,
+                   other_category: bool = False, **kwargs):
         """Bound callers even if a peer keeps an HTTP response active.
 
         Copies of a Prowlarr client share this limiter. A timed-out worker
@@ -143,7 +147,8 @@ class _IndexerRequests:
         """
         if deadline <= time.monotonic():
             raise requests.Timeout("Prowlarr search deadline expired")
-        if not self._json_slots.acquire(blocking=False):
+        slots = self._other_json_slots if other_category else self._json_slots
+        if not slots.acquire(blocking=False):
             raise requests.Timeout("Prowlarr search requests are still in flight")
         result = Future()
 
@@ -194,7 +199,7 @@ class _IndexerRequests:
                 error = exc
             finally:
                 _close_response(response)
-                self._json_slots.release()
+                slots.release()
             if error is not None:
                 result.set_exception(error)
             else:
@@ -203,7 +208,7 @@ class _IndexerRequests:
         try:
             Thread(target=run, daemon=True, name="romarr-prowlarr-json").start()
         except BaseException:
-            self._json_slots.release()
+            slots.release()
             raise
         try:
             return result.result(timeout=max(0, deadline - time.monotonic()))
@@ -676,7 +681,8 @@ class Prowlarr:
             deadline = time.monotonic() + self._config.timeout
         try:
             body = self._requests.json_until(self._session, url,
-                headers={"X-Api-Key": self._config.api_key}, deadline=deadline)
+                headers={"X-Api-Key": self._config.api_key}, deadline=deadline,
+                other_category=categories == OTHER_SEARCH_CATEGORIES)
         except ValueError as err:
             raise _InvalidSearchResponse("Invalid Prowlarr search response") from err
         if not isinstance(body, list):

@@ -499,7 +499,8 @@ def test_prowlarr_active_body_deadline_preserves_completed_category():
     assert finished.wait(2)
 
 
-def test_prowlarr_expired_requests_retain_bounded_slots():
+@pytest.mark.parametrize("other_category", [False, True])
+def test_prowlarr_expired_requests_retain_bounded_slots(other_category):
     import threading
     import time
     import requests
@@ -519,12 +520,51 @@ def test_prowlarr_expired_requests_retain_bounded_slots():
         for _ in range(2):
             with pytest.raises(requests.Timeout, match="deadline"):
                 client._requests.json_until(client._session, "http://fixture.invalid",
-                                            deadline=time.monotonic() + 0.2)
+                                            deadline=time.monotonic() + 0.2,
+                                            other_category=other_category)
         other = copy(client)
         with pytest.raises(requests.Timeout, match="still in flight"):
             other._requests.json_until(other._session, "http://fixture.invalid",
-                                       deadline=time.monotonic() + 1)
+                                       deadline=time.monotonic() + 1,
+                                       other_category=other_category)
         assert len(started) == 2
+    finally:
+        release.set()
+
+
+def test_two_expired_game_workers_leave_capacity_for_both_other_queries():
+    import threading
+    from copy import copy
+    from concurrent.futures import ThreadPoolExecutor
+
+    release = threading.Event()
+    game_started = threading.Barrier(2)
+    calls = []
+
+    class Session:
+        def get(self, url, **kwargs):
+            if "categories=1000" in url:
+                calls.append("game")
+                game_started.wait(3)
+                assert release.wait(5)
+                return _FakeResponse([])
+            if "categories=8000" in url:
+                calls.append("other")
+                return _FakeResponse([{"title": "Fixture Other",
+                                       "downloadUrl": "https://fixture.invalid/other"}])
+            return _FakeResponse([])
+
+    client = Prowlarr(ProwlarrConfig(base_url="http://fixture.invalid",
+                                    api_key="fixture", timeout=0.8), Session())
+    try:
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            jobs = [pool.submit(copy(client).search, term) for term in ("Fixture", "Fixture SNES")]
+            results = [job.result(timeout=3) for job in jobs]
+        assert calls.count("game") == 2 and calls.count("other") == 2
+        assert not release.is_set()
+        for result in results:
+            assert [r.download_url for r in result] == ["https://fixture.invalid/other"]
+            assert (result.successful_queries, result.failed_queries) == (1, 1)
     finally:
         release.set()
 
