@@ -19,19 +19,37 @@ PAGES = [
 
 def _origin(url):
     parsed = urlsplit(url)
-    return parsed.scheme, parsed.hostname, parsed.port or (443 if parsed.scheme == "https" else 80)
+    port = parsed.port
+    if port is None:
+        port = 443 if parsed.scheme == "https" else 80
+    return parsed.scheme, parsed.hostname, port
 
 
 def _base_url(value):
     """Require authenticated HTTPS except for explicit loopback development."""
     parsed = urlsplit(value)
-    if (not parsed.hostname or parsed.username is not None or parsed.password is not None
+    if (not parsed.hostname or "\\" in value or parsed.username is not None or parsed.password is not None
             or parsed.path not in ("", "/") or parsed.query or parsed.fragment
             or (parsed.scheme != "https" and not
                 (parsed.scheme == "http" and parsed.hostname in ("localhost", "127.0.0.1", "::1")))):
         raise ValueError("Use an HTTPS origin or an explicit loopback development origin")
     _origin(value)  # reject an invalid port
     return value.rstrip("/")
+
+
+def _login(page, base, password):
+    # Compare serialized origins and use that spelling for the navigation wait.
+    base = page.evaluate("(url) => new URL(url).origin", base)
+    expected = _origin(base)
+    page.goto(base + "/login")
+    if _origin(page.url) != expected:
+        raise RuntimeError("Login navigated away from the configured origin")
+    page.fill("#password", password)
+    page.click("#go")
+    page.wait_for_url(base + "/**")
+    if _origin(page.url) != expected:
+        raise RuntimeError("Login navigated away from the configured origin")
+    return base
 
 
 def main():
@@ -44,14 +62,7 @@ def main():
         browser = p.chromium.launch()
         page = browser.new_page(viewport={"width": 1440, "height": 900},
                                 device_scale_factor=2)
-        page.goto(base + "/login")
-        if _origin(page.url) != _origin(base):
-            raise RuntimeError("Login navigated away from the configured origin")
-        page.fill("#password", password)
-        page.click("#go")
-        page.wait_for_url(base + "/**")
-        if _origin(page.url) != _origin(base):
-            raise RuntimeError("Login navigated away from the configured origin")
+        base = _login(page, base, password)
         time.sleep(2)
 
         for name, filename, wait in PAGES:
