@@ -257,6 +257,7 @@ class SeerrRequest:
     assets: list[str] = field(default_factory=list)
     created_at: str = field(default_factory=now_iso)
     updated_at: str = field(default_factory=now_iso)
+    retryable_search: bool = False
 
 
 _UPDATE_TOGGLES = ("update_check", "auto_update", "auto_update_plugins")
@@ -1586,6 +1587,13 @@ class Store:
         silently become permanent state that nothing ever reads.
         """
         _validate_update_toggles(patch)
+        if "remote_path_mappings" in patch:
+            mappings = patch["remote_path_mappings"]
+            if not isinstance(mappings, list) or any(
+                    not isinstance(entry, dict) or any(
+                        not isinstance(entry.get(key, ""), str) for key in ("remote", "local"))
+                    for entry in mappings):
+                raise ValueError("Remote path mappings must be a list of text mapping entries")
         # Validate before changing any settings: a rejected mapping must not
         # commit unrelated fields from the same API request.
         mapping = (validate_dat_catalog_platforms(patch["dat_catalog_platforms"])
@@ -1790,6 +1798,7 @@ class Store:
             assets=list(row.get("assets") or []),
             created_at=row.get("created_at", ""),
             updated_at=row.get("updated_at", ""),
+            retryable_search=row.get("retryable_search") is True,
         )
 
     def claim_seerr_request(self, row: "SeerrRequest") -> bool:

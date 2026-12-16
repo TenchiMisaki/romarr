@@ -248,7 +248,8 @@ def quarantine(library: Path, platform_root: Path, candidates: list[dict],
             original_key = platform_root.name + "/" + entry["original"]
             with ExitStack() as commit_scope:
                 try:
-                    if _fingerprint(dest)[:4] != fingerprints[original_key][:4]:
+                    moved_stamp = _fingerprint(dest)
+                    if moved_stamp[:4] != fingerprints[original_key][:4]:
                         raise ValueError(f"file changed during quarantine: {entry['original']}")
                     # A library writer can publish a descriptor after the last
                     # ownership walk. Recheck before finalizing the move; restore
@@ -258,6 +259,10 @@ def quarantine(library: Path, platform_root: Path, candidates: list[dict],
                         check_ownership(src, keeper)
                         if commit_ownership is not None:
                             commit_scope.enter_context(commit_ownership())
+                    if require_keeper and _fingerprint(_safe_file(platform_root, entry["keeper"])) != keeper_stamp:
+                        raise ValueError(f"file changed since audit: {entry['keeper']}")
+                    if _fingerprint(_safe_file(folder, entry["object"])) != moved_stamp:
+                        raise ValueError(f"file changed during quarantine: {entry['original']}")
                 except (OSError, ValueError):
                     staged = _safe_file(folder, entry["object"])
                     try:

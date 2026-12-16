@@ -341,9 +341,10 @@ def test_collection_requests_minerva_without_a_hub_downloader(tmp_path, monkeypa
     row["magnet"] = magnet
     calls = []
 
-    def search(game, platform=None, only=None):
+    def search(game, platform=None, only=None, respect_platform=False):
         """Return one file from MiNERVA and one unavailable direct download."""
         assert (game, platform, only) == ("Chrono Trigger", "snes", "minerva-archive")
+        assert respect_platform
         return [row, _row(plugin="archive-org")], ""
 
     def select(url, file_path, **_kwargs):

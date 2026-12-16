@@ -3939,7 +3939,8 @@ class ROMarr:
         Non-torrent plugin rows keep their hub download URL and are fetched
         through ROM Hub's bounded FetchPlan lane.
         """
-        if only is None and not self._hub_enabled():
+        automatic_filter = only is None and not self._hub_enabled()
+        if automatic_filter:
             searchable = hub.searchable_plugins() + hub.unavailable_search_plugins()
             ready: list[str] = []
             if self._minerva_search_ready(searchable):
@@ -3952,6 +3953,8 @@ class ROMarr:
         from .selection import Release
         try:
             search_options = {"only": only} if only else {}
+            if automatic_filter:
+                search_options["respect_platform"] = True
             rows, err = hub.search(game, platform=platform.slug if platform else None,
                                    **search_options)
         except Exception as exc:
@@ -4281,6 +4284,15 @@ class ROMarr:
 
         return self.grab(pick, game, platform.slug,
                           external_request_id=external_request_id, parts=asked)
+
+    def _run_claimed_integration_request(self, game, platform, external_id):
+        result = self.request(game, platform, external_request_id=external_id)
+        row = self.store.get_seerr_request(external_id)
+        if not result.get("ok") and row is not None and row.status == "searching":
+            self.store.update_seerr_request(
+                external_id, status="failed", error=str(result.get("error") or ""),
+                only_if_not_cancelled=True)
+        return result
 
     def _reserve_automatic_grab(self, game: str, platform_slug: str):
         """Reserve one game's automatic handoff without holding the lock over
@@ -5303,12 +5315,22 @@ class ROMarr:
             self.store.save()
             return {"ok": True, "import_retry": True}
         if action == "retry":
-            # Drop the stale row first so the retry's outcome is the only
-            # one for this game, then run the same request a person would.
+            # An external retry must claim the original request before
+            # dispatch. A concurrent peer retry may already have claimed it.
+            external_id = item.external_request_id
             with self._lock:
-                self.queue = [q for n, q in enumerate(self.queue)
-                              if n != index]
-            return self.request(item.game, item.platform)
+                if not any(q is item for q in self.queue):
+                    return {"ok": False, "error": "queue item changed; refresh Activity"}
+                if external_id:
+                    row = self.store.get_seerr_request(external_id)
+                    if (row is None or row.game != item.game
+                            or resolve(row.platform) != resolve(item.platform)
+                            or not self.store.claim_seerr_request(row)):
+                        return {"ok": False, "error": "external request is not eligible for a search retry"}
+                self.queue = [q for q in self.queue if q is not item]
+            if not external_id:
+                return self.request(item.game, item.platform)
+            return self._run_claimed_integration_request(row.game, row.platform, external_id)
         return {"ok": False, "error": f"unknown action {action!r}"}
 
     def clear_queue(self, state: str = "") -> dict:
@@ -16369,7 +16391,8 @@ def integration_view(row: SeerrRequest) -> dict:
     """One integration request as the external platform reads it."""
     return {"request_id": row.external_request_id, "name": row.name or row.game,
             "platform": row.platform, "status": row.status,
-            "assets": list(row.assets), "error": row.error}
+            "assets": list(row.assets), "error": row.error,
+            "retryable_search": row.retryable_search}
 
 
 def confirm_in_library(outcomes, library_root) -> list:
@@ -21055,17 +21078,7 @@ def make_handler(service: ROMarr):
                 # not both reach a download client.
                 if service.store.claim_seerr_request(SeerrRequest(
                         ext_id, platform, game=game, name=game, status="searching")):
-                    result = service.request(game, platform,
-                                             external_request_id=ext_id)
-                    row = service.store.get_seerr_request(ext_id)
-                    if not result.get("ok") and row.status == "searching":
-                        # Some failures (an unknown platform) return before
-                        # the pipeline touches the row; none may leave it
-                        # "searching" forever.
-                        service.store.update_seerr_request(
-                            ext_id, status="failed",
-                            error=str(result.get("error") or ""),
-                            only_if_not_cancelled=True)
+                    service._run_claimed_integration_request(game, platform, ext_id)
                 return self._json(202, integration_view(
                     service.store.get_seerr_request(ext_id)))
             if route.path == "/api/v1/wanted/add":

@@ -135,6 +135,17 @@ def _inventory_matches(directory: Path, stamp: tuple, names: set[str], budget: l
     return not remaining and _directory_stamp(directory.lstat()) == stamp
 
 
+def _recheck_inventory(directory, stamp, names, budget, checked):
+    """Charge matching lookup and walk observations only once per recheck."""
+    previous = checked.get(directory)
+    if previous is not None:
+        return previous == (stamp, names)
+    if not _inventory_matches(directory, stamp, names, budget):
+        return False
+    checked[directory] = (stamp, names)
+    return True
+
+
 def _descriptor_stamp(info):
     if not stat.S_ISREG(info.st_mode) or getattr(info, "st_file_attributes", 0) & 0x400:
         raise OSError("Not a regular non-linked disc descriptor")
@@ -269,10 +280,12 @@ class _DiscTrackLookup:
             self.cache[parent] = (stamp, names, observed)
         return self.cache[parent][1]
 
-    def revalidate(self, budget: list[int]) -> None:
+    def revalidate(self, budget: list[int], checked=None) -> None:
         """Confirm every cached case-insensitive directory view is unchanged."""
+        if checked is None:
+            checked = {}
         for parent, (stamp, _names, observed) in self.cache.items():
-            if not _inventory_matches(parent, stamp, observed, budget):
+            if not _recheck_inventory(parent, stamp, observed, budget, checked):
                 raise OSError("Disc track directory changed during lookup")
 
     def resolve(self, descriptor, reference):
@@ -431,14 +444,15 @@ def audit_disc_ownership(root: Path | tuple[Path, ...]) -> tuple[set[str], bool]
         except OSError:
             complete = False
     recheck_budget = [entry_limit]
+    checked_inventory = {}
     try:
-        lookup.revalidate(recheck_budget)
+        lookup.revalidate(recheck_budget, checked_inventory)
     except (OSError, OverflowError):
         complete = False
     for directory, stamp in directory_stamps.items():
         try:
             # Timestamp granularity can hide a new directory entry.
-            if not _inventory_matches(directory, stamp, directory_names[directory], recheck_budget):
+            if not _recheck_inventory(directory, stamp, directory_names[directory], recheck_budget, checked_inventory):
                 complete = False
         except OverflowError:
             return owned, False
@@ -750,18 +764,19 @@ def scan_library_health(root: Path, *, max_files: int | None = None,
         truncated or skipped_files or directory_errors)
     if duplicate_coverage_complete:
         recheck_budget = [MAX_OWNERSHIP_ENTRIES]
+        checked_inventory = {}
         # The combined scan validates the shared lookup once, after every
         # root has been scanned. Rechecking its growing cache for every root
         # would multiply the bounded inventory work.
         if _duplicate_records is None:
             try:
-                lookup.revalidate(recheck_budget)
+                lookup.revalidate(recheck_budget, checked_inventory)
             except (OSError, OverflowError) as exc:
                 duplicate_coverage_complete = False
                 coverage_error(base, exc)
         for directory, (stamp, names) in directory_inventory.items():
             try:
-                if not _inventory_matches(directory, stamp, names, recheck_budget):
+                if not _recheck_inventory(directory, stamp, names, recheck_budget, checked_inventory):
                     raise OSError("Directory changed before duplicate estimates")
             except (OSError, OverflowError) as exc:
                 duplicate_coverage_complete = False
@@ -925,8 +940,9 @@ def _scan_selected_libraries(selection, limit: int) -> dict:
         report.get("duplicate_detection_complete", False) for _, report in results)
     if duplicates_complete:
         recheck_budget = [MAX_OWNERSHIP_ENTRIES]
+        checked_inventory = {}
         try:
-            lookup.revalidate(recheck_budget)
+            lookup.revalidate(recheck_budget, checked_inventory)
         except (OSError, OverflowError) as exc:
             duplicates_complete = False
             if len(coverage_errors) < 50:
@@ -943,7 +959,7 @@ def _scan_selected_libraries(selection, limit: int) -> dict:
             if duplicates_complete:
                 for directory, (stamp, names) in inventory.items():
                     try:
-                        if not _inventory_matches(directory, stamp, names, recheck_budget):
+                        if not _recheck_inventory(directory, stamp, names, recheck_budget, checked_inventory):
                             raise OSError("Directory changed before combined duplicate estimates")
                     except (OSError, OverflowError) as exc:
                         duplicates_complete = False

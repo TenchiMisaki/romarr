@@ -240,6 +240,41 @@ def test_unknown_tracker_privacy_does_not_charge_or_retire_release(server, monke
     assert service.clients[0].added == [METROID.download_url]
 
 
+def test_activity_retry_preserves_external_id_and_peer_cannot_duplicate(server, monkeypatch):
+    from romarr.selection import SearchResults
+    service, call = server
+    body = {"name": "Super Metroid", "platform": "snes", "externalRequestId": "activity-peer"}
+    monkeypatch.setattr(service, "_search_releases", lambda *args: SearchResults([], failed_queries=1))
+    _, row = call("POST", "/api/v1/integration/requests", body)
+    assert row["status"] == "failed" and row["retryable_search"] is True
+    monkeypatch.setattr(service, "_search_releases",
+                        lambda *args: SearchResults([METROID], successful_queries=1))
+    assert service.queue_action(0, "retry")["ok"]
+    assert service.queue[-1].external_request_id == "activity-peer"
+    _, row = call("POST", "/api/v1/integration/requests", body)
+    assert row["status"] == "downloading" and row["retryable_search"] is False
+    assert service.clients[0].added == [METROID.download_url]
+
+
+def test_auto_linkless_exact_title_chooses_cartridge_not_compilation(server, monkeypatch):
+    from dataclasses import replace
+    from romarr.platforms import resolve
+    from romarr.selection import SearchResults, best_release
+    service, _ = server
+    exact = replace(METROID, title="Phantasy Star IV (USA).smd", size=2_300_000, download_url="")
+    alternate = replace(METROID, title="Phantasy Star IV - Mega Drive - Genesis", size=2_300_000)
+    compilation = replace(METROID, title="SEGA Genesis Classics Phantasy Star IV",
+                          size=17_500_000, download_url="magnet:?xt=urn:btih:" + "b" * 40)
+    rows = [compilation, alternate, exact]
+    platform = resolve("genesis-slash-megadrive")
+    profile = service.profile_for(platform)
+    assert best_release(rows, "Phantasy Star IV", platform, profile=profile) is exact
+    assert best_release([compilation, alternate], "Phantasy Star IV", platform, profile=profile) is alternate
+    monkeypatch.setattr(service, "_search_releases", lambda *args: SearchResults(rows, successful_queries=1))
+    assert service.request("Phantasy Star IV", platform.slug)["ok"]
+    assert service.clients[0].added == [alternate.download_url]
+
+
 def test_linkless_search_result_does_not_hide_usable_release(server, monkeypatch):
     from dataclasses import replace
     from romarr.selection import SearchResults

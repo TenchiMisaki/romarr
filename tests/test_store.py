@@ -152,6 +152,19 @@ def test_the_most_specific_mapping_wins(tmp_path):
     assert map_remote_path("/mnt/other/b.nes", m) == broad / "other" / "b.nes"
 
 
+def test_malformed_global_path_mapping_is_rejected_without_mutating_settings(tmp_path):
+    store = Store(tmp_path / "romarr.json")
+    before = store.settings["min_seeders"]
+    with pytest.raises(ValueError, match="Remote path mappings"):
+        store.update_settings({"remote_path_mappings": [None], "min_seeders": before + 1})
+    assert store.settings["remote_path_mappings"] == []
+    assert store.settings["min_seeders"] == before
+    with pytest.raises(ValueError, match="Invalid remote path mapping entry"):
+        map_remote_path("/downloads/game.rom", [None])
+    valid = {"remote": "/downloads", "local": str(tmp_path)}
+    assert map_remote_path("/downloads/game.rom", [None, valid], check=False) == tmp_path / "game.rom"
+
+
 def test_a_half_written_mapping_is_ignored_rather_than_applied(tmp_path):
     """Ignore both incomplete mapping rows, even with an absolute local root."""
     m = [{"remote": "/mnt/usb1", "local": ""}, {"remote": "", "local": str(tmp_path / "x")}]

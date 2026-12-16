@@ -1595,12 +1595,14 @@ def sync_plugin(plugin, on_progress):
 
 
 def search(query: str, platform: str | None = None, limit: int = 25,
-           timeout: float = 90.0, only: str | tuple[str, ...] | None = None) -> tuple[list[dict], str]:
+           timeout: float = 90.0, only: str | tuple[str, ...] | None = None,
+           respect_platform: bool = False) -> tuple[list[dict], str]:
     """Search every enabled ROM Hub plugin, merged.
 
     Returns `(rows, error)`. Rows are plain dicts with the Hub's SearchResult
     fields (source_id, title, platform, size_bytes, url, plugin). `only`
     limits the fan-out to those plugin slugs (one plugin's own search box).
+    Internal automatic searches set respect_platform even with a source filter.
     A nonempty error reports unavailable coverage; usable rows from healthy
     plugins remain in the result and the SearchResults counters identify the
     successful and failed plugin queries.
@@ -1613,15 +1615,17 @@ def search(query: str, platform: str | None = None, limit: int = 25,
         return SearchResults(failed_queries=1), f"ROM Hub is not installed: {exc}"
     try:
         healthy, broken = _inspect_registry(_registry)
+        eligible = only is None or respect_platform
+        def selected(slug):
+            return only is None or (slug == only if isinstance(only, str) else slug in only)
         unavailable = sum(
             1 for slug, item in (broken or {}).items()
-            if item.get("configured_enabled", True)
-            and (_known_platform_eligible(slug, platform) if only is None
-                 else (slug == only if isinstance(only, str) else slug in only)))
+            if item.get("configured_enabled", True) and selected(slug)
+            and (not eligible or _known_platform_eligible(slug, platform)))
         plugins = [p for p in healthy.values()
                    if getattr(p, "enabled", True)
-                   and (only is None or (p.slug == only if isinstance(only, str) else p.slug in only))
-                   and (only is not None or _plugin_supports_platform(p, platform))
+                   and selected(p.slug)
+                   and (not eligible or _plugin_supports_platform(p, platform))
                    and "search" in (getattr(p.manifest, "capabilities", ())
                                     or ())]
     except Exception as exc:

@@ -245,6 +245,19 @@ def test_unknown_indexer_privacy_does_not_invent_public_trackers(privacy):
     assert Prowlarr._to_release({**row, "magnetUrl": "magnet:?xt=urn:btih:fixture"}, privacy).download_url == "magnet:?xt=urn:btih:fixture"
 
 
+def test_details_guid_cannot_hide_incomplete_hash_privacy():
+    row = {"title": "Fixture", "indexerId": 8, "infoHash": "AB" * 20,
+           "guid": "https://fixture.invalid/details/1"}
+    assert Prowlarr._result_indexer_ids([row], hash_only=True) == frozenset({8})
+    unknown = Prowlarr._to_release(row, {})
+    assert not unknown.download_url and unknown.privacy_lookup_incomplete
+    public = Prowlarr._to_release(row, {8: False})
+    assert public.download_url.startswith("magnet:") and not public.privacy_lookup_incomplete
+    supplied = Prowlarr._to_release({**row, "downloadUrl": "https://fixture.invalid/file"}, {})
+    assert supplied.download_url == "https://fixture.invalid/file"
+    assert not supplied.privacy_lookup_incomplete
+
+
 def test_privacy_failure_does_not_break_search():
     class _Broken:
         def get(self, *a, **kw):
@@ -421,7 +434,7 @@ def test_prowlarr_game_transport_failure_preserves_other_results(monkeypatch, fa
     assert (result.successful_queries, result.failed_queries) == (1, 1)
 
 
-@pytest.mark.parametrize("game_elapsed", [15, 60])
+@pytest.mark.parametrize("game_elapsed", [15, 45])
 def test_prowlarr_uses_one_deadline_across_categories_and_privacy(monkeypatch, game_elapsed):
     from romarr import indexers
     import requests
@@ -442,13 +455,9 @@ def test_prowlarr_uses_one_deadline_across_categories_and_privacy(monkeypatch, g
 
     client = Prowlarr(ProwlarrConfig(base_url="http://fixture.invalid", api_key="fixture"), Session())
     result = client.search("Fixture")
-    if game_elapsed == 60:
-        assert len(calls) == 1
-        assert not result and result.successful_queries == 0 and result.failed_queries == 2
-    else:
-        assert [timeout for _, timeout in calls] == [60, 45, 40]
-        assert [release.title for release in result] == ["Other release"]
-        assert (result.successful_queries, result.failed_queries) == (1, 1)
+    assert [timeout for _, timeout in calls] == [45, 60 - game_elapsed, 55 - game_elapsed]
+    assert [release.title for release in result] == ["Other release"]
+    assert (result.successful_queries, result.failed_queries) == (1, 1)
 
 
 def test_prowlarr_active_body_deadline_preserves_completed_category():

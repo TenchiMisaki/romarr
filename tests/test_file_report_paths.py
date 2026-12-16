@@ -314,6 +314,50 @@ def test_final_regular_file_race_does_not_inherit_reviewed_evidence(fixture, mon
 
 
 @pytest.mark.usefixtures("secure_report_move")
+@pytest.mark.parametrize("action", ["quarantine", "restore", "recovery"])
+def test_post_hash_metadata_change_does_not_commit(fixture, monkeypatch, action):
+    service, root, _outside, _seen, _pending = fixture
+    row = review(fixture)
+    original = root / "snes/game.rom"
+    held = root / ".romarr-file-quarantine" / row["id"]
+    if action == "restore":
+        service.quarantine(row["id"])
+    if action == "recovery":
+        real_save = service._save
+
+        def interrupted(report):
+            if report.get("quarantine_state") == "quarantined":
+                raise OSError("interrupted journal update")
+            real_save(report)
+
+        monkeypatch.setattr(service, "_save", interrupted)
+        with pytest.raises(OSError, match="interrupted journal update"):
+            service.quarantine(row["id"])
+        monkeypatch.setattr(service, "_save", real_save)
+    destination = original if action == "restore" else held
+    real_stat = reports._PinnedLibrary.regular_entry_stat
+
+    def changed_metadata(pins, location):
+        observation = real_stat(pins, location)
+        if location[2] != destination.name:
+            return observation
+        # Simulate an in-place write after hashing, preserving object identity.
+        return SimpleNamespace(
+            st_mode=observation.st_mode, st_dev=observation.st_dev,
+            st_ino=observation.st_ino, st_size=observation.st_size + 1,
+            st_mtime_ns=observation.st_mtime_ns, st_ctime_ns=observation.st_ctime_ns)
+
+    monkeypatch.setattr(reports._PinnedLibrary, "regular_entry_stat", changed_metadata)
+    if action == "recovery":
+        assert service._read(row["id"])["quarantine_state"] == "moving"
+    else:
+        with pytest.raises(ValueError, match="conflict"):
+            getattr(service, action)(row["id"])
+        assert service._read(row["id"])["action_conflict"]
+    assert destination.read_bytes() == b"reviewed fixture"
+
+
+@pytest.mark.usefixtures("secure_report_move")
 def test_quarantine_remains_restorable_when_original_name_is_reused(fixture, monkeypatch):
     service, root, _outside, _seen, _pending = fixture
     row = review(fixture)

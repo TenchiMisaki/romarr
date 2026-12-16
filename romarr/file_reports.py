@@ -676,7 +676,7 @@ class FileReports:
                         with pins.open(candidate) as source:
                             digest, identity = _digest(source)
                             observation = pins.regular_entry_stat(candidate)
-                            if not stat.S_ISREG(observation.st_mode) or _object_id(observation) != list(identity[:2]):
+                            if not stat.S_ISREG(observation.st_mode) or _stat_identity(observation) != identity:
                                 raise ValueError("Recovery entry changed")
                         pins.validate()
                         if candidate == held and report["quarantine_state"] == "moving":
@@ -893,7 +893,7 @@ class FileReports:
                     if moved_identity[:4] != before[:4] or moved_digest != report["sha256"]:
                         raise ValueError("Directory entry changed during the move")
                     observation = pins.regular_entry_stat(destination)
-                    if _object_id(observation) != list(moved_identity[:2]) or not stat.S_ISREG(observation.st_mode):
+                    if _stat_identity(observation) != moved_identity or not stat.S_ISREG(observation.st_mode):
                         raise ValueError("Moved directory entry changed")
                     if not restoring:
                         # A different replacement is valid. A hard link to the

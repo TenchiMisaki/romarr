@@ -2489,7 +2489,12 @@ def map_remote_path(path, mappings, *, check=True):
     """
     text = str(path)
     best = None
+    malformed = False
     for entry in mappings or []:
+        if not isinstance(entry, dict) or any(
+                not isinstance(entry.get(key, ""), str) for key in ("remote", "local")):
+            malformed = True
+            continue
         remote = str(entry.get("remote", "")).rstrip("/\\")
         local = mapping_destination(str(entry.get("local", "")))
         if not remote or not local:
@@ -2498,6 +2503,8 @@ def map_remote_path(path, mappings, *, check=True):
             if best is None or len(remote) > len(best[0]):
                 best = (remote, local)
     if best is None:
+        if malformed:
+            raise ValueError("Invalid remote path mapping entry; review download settings")
         result = Path(text)
     else:
         remote, local = best

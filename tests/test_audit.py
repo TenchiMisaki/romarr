@@ -1004,6 +1004,37 @@ def test_duplicate_quarantine_restores_track_if_owner_appears_after_precheck(tmp
     assert state["duplicates"] == [row]
 
 
+@pytest.mark.parametrize("changed", ["keeper", "moved"])
+def test_duplicate_quarantine_rechecks_bytes_after_post_move_scan(tmp_path, monkeypatch, changed):
+    from romarr import library_doctor
+
+    svc, shelf, state = _audited_snes_duplicates(tmp_path)
+    row = state["duplicates"][0]
+    candidate = shelf.parent / row["file"]
+    keeper = shelf.parent / row["same_as"]
+    actual = library_doctor.audit_configured_disc_ownership
+    calls = 0
+
+    def change_after_scan(service, library_root, **kwargs):
+        nonlocal calls
+        result = actual(service, library_root, **kwargs)
+        calls += 1
+        if calls == 3:
+            if changed == "keeper":
+                target = keeper
+            else:
+                target, = [p for p in (shelf.parent / ".romarr-quarantine").glob("*/*") if p.is_file()]
+            target.write_bytes(b"changed bytes")
+        return result
+
+    monkeypatch.setattr(library_doctor, "audit_configured_disc_ownership", change_after_scan)
+    result = svc.quarantine_duplicates("snes", [{"file": row["file"]}])
+    assert calls == 3
+    assert "file changed" in result["error"]
+    assert candidate.read_bytes() == (b"changed bytes" if changed == "moved" else b"identical bytes")
+    assert row in state["duplicates"]
+
+
 def test_duplicate_quarantine_rejects_saved_root_changed_after_post_move_scan(tmp_path, monkeypatch):
     from romarr import library_doctor
 

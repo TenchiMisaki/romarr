@@ -185,6 +185,33 @@ public class StandaloneTest {
   }
  }
 
+ @Test public void webFileChooserResultDoesNotEnterSupportSave() throws Exception {
+  Context c=InstrumentationRegistry.getInstrumentation().getTargetContext();
+  File library=new File(c.getFilesDir(),"library");library.mkdirs();
+  File source=File.createTempFile("web-upload-",".rom",library);
+  try {
+   try(FileOutputStream out=new FileOutputStream(source)){out.write(new byte[]{1,2,3});}
+   android.net.Uri selected=FileProvider.getUriForFile(c,c.getPackageName()+".files",source);
+   java.lang.reflect.Field dialogs=nativeField("dialogs");
+   java.lang.reflect.Field pending=WebDialogs.class.getDeclaredField("pendingFiles");pending.setAccessible(true);
+   java.util.concurrent.atomic.AtomicInteger calls=new java.util.concurrent.atomic.AtomicInteger();
+   java.util.concurrent.atomic.AtomicReference<android.net.Uri[]> chosen=new java.util.concurrent.atomic.AtomicReference<>();
+   android.webkit.ValueCallback<android.net.Uri[]> callback=value->{chosen.set(value);calls.incrementAndGet();};
+   try(androidx.test.core.app.ActivityScenario<MainActivity> activity=androidx.test.core.app.ActivityScenario.launch(MainActivity.class)) {
+    activity.onActivity(a -> {
+     try{pending.set(dialogs.get(a),callback);}catch(Exception e){throw new AssertionError(e);}
+     a.onActivityResult(WebDialogs.FILE_CHOOSER,android.app.Activity.RESULT_OK,new android.content.Intent().setData(selected));
+    });
+    assertEquals(1,calls.get());assertArrayEquals(new android.net.Uri[]{selected},chosen.get());assertTrue(source.isFile());
+    activity.onActivity(a -> {
+     try{pending.set(dialogs.get(a),callback);}catch(Exception e){throw new AssertionError(e);}
+     a.onActivityResult(WebDialogs.FILE_CHOOSER,android.app.Activity.RESULT_CANCELED,null);
+    });
+    assertEquals(2,calls.get());assertNull(chosen.get());assertTrue(source.isFile());
+   }
+  }finally{source.delete();}
+ }
+
  @Test public void localPendingSupportSelectionSurvivesRecreation() throws Exception {
   Context c=InstrumentationRegistry.getInstrumentation().getTargetContext();
   File library=new File(c.getFilesDir(),"library");library.mkdirs();
@@ -218,7 +245,7 @@ public class StandaloneTest {
     }catch(Exception e){throw new AssertionError(e);}
    });
    activity.recreate();
-   activity.onActivity(a -> a.onActivityResult(12,android.app.Activity.RESULT_OK,new android.content.Intent().setData(selected)));
+   activity.onActivity(a -> a.onActivityResult(MainActivity.SUPPORT_DOCUMENT_REQUEST,android.app.Activity.RESULT_OK,new android.content.Intent().setData(selected)));
    deadline=android.os.SystemClock.elapsedRealtime()+60000;
    boolean zip=false;
    while(android.os.SystemClock.elapsedRealtime()<deadline && !zip) {

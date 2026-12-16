@@ -31,7 +31,7 @@ public final class MainActivity extends androidx.activity.ComponentActivity {
  private boolean signingIn;
  private AlertDialog signInPrompt;
  private LanServerDiscovery lanDiscovery;
- private static final int SUPPORT_DOCUMENT_REQUEST=12;
+ static final int SUPPORT_DOCUMENT_REQUEST=13;
  private static final long SUPPORT_MAX_BYTES=64L*1024L*1024L;
  private static final long SUPPORT_MAX_MILLIS=180000L;
  private volatile java.net.HttpURLConnection activeSupportConnection;

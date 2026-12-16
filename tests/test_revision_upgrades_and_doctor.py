@@ -1032,6 +1032,20 @@ def test_ownership_inventory_uses_configured_budget_and_keeps_hard_cap(tmp_path,
     assert doctor.audit_disc_ownership((first, second)) == (set(), False)
 
 
+def test_ownership_shared_inventory_recheck_spends_each_entry_once(tmp_path, monkeypatch):
+    from romarr import library_doctor as doctor
+    (tmp_path / "Game.bin").write_bytes(b"track")
+    (tmp_path / "Game.cue").write_text('FILE "Game.bin" BINARY\n')
+    (tmp_path / "Other.bin").write_bytes(b"other")
+    monkeypatch.setattr(doctor, "MAX_OWNERSHIP_ENTRIES", 3)
+    monkeypatch.setattr(doctor, "DEFAULT_MAX_FILES", 3)
+    owned, complete = doctor.audit_disc_ownership(tmp_path)
+    assert complete
+    assert len(owned) == 1
+    report = doctor.scan_library_health(tmp_path, max_files=3)
+    assert report["duplicate_detection_complete"]
+
+
 def test_native_reparse_attribute_is_rejected_without_is_junction():
     from types import SimpleNamespace
     from romarr.library_doctor import _linked_path

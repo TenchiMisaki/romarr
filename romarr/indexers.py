@@ -392,6 +392,9 @@ def _download_link(row: dict, *, private: bool | None = False) -> str:
         # Private or unclassified trackers must not use guessed public trackers.
         # Any link that routes through Prowlarr will
         # do -- it holds the passkey and fetches the .torrent server-side.
+        # A details GUID must not mask missing privacy for a hash-only row.
+        if private is None and str(row.get("infoHash") or "").strip():
+            return http("downloadUrl", "magnetUrl")
         return http("downloadUrl", "magnetUrl", "guid")
 
     # A real download link beats a rebuilt magnet: it resolves to the actual
@@ -583,8 +586,11 @@ class Prowlarr:
         deadline = (getattr(self, "_search_deadline", None)
                     or time.monotonic() + self._config.timeout)
         failed = 0
+        # Keep a quarter of the remaining shared budget for Other if Game stalls.
+        now = time.monotonic()
+        game_deadline = now + max(0.0, deadline - now) * 0.75
         try:
-            rows = self._search_rows(term, SEARCH_CATEGORIES, limit, deadline=deadline)
+            rows = self._search_rows(term, SEARCH_CATEGORIES, limit, deadline=game_deadline)
         except IndexerBackoff:
             raise
         except _InvalidSearchResponse:

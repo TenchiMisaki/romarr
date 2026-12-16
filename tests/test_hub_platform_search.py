@@ -149,6 +149,19 @@ def test_broken_known_platform_scope_is_respected(dispatch, monkeypatch):
     assert rows.failed_queries == 1 and err
 
 
+def test_automatic_repack_filter_ignores_ineligible_broken_plugin(dispatch, monkeypatch, tmp_path):
+    monkeypatch.setattr(hub, "_inspect_registry", lambda registry: ({}, {"repacks": {"configured_enabled": True}}))
+    monkeypatch.setattr(hub, "searchable_plugins", lambda: [])
+    monkeypatch.setattr(hub, "unavailable_search_plugins", lambda: ["repacks"])
+    service = ROMarr({"ROMARR_DATA": str(tmp_path / "state.json")})
+    service.clients = [types.SimpleNamespace(protocol="torrent", configured=True)]
+    rows = service._hub_releases("Fixture", resolve("snes"))
+    assert not rows and rows.failed_queries == 0
+    explicit, err = hub.search("Fixture", platform="snes", only="repacks")
+    assert explicit.failed_queries == 1 and err
+    assert not dispatch
+
+
 def test_enabled_broken_hub_registry_is_incomplete_search(dispatch, monkeypatch, tmp_path):
     broken = {"archive-org": {"configured_enabled": True},
               "disabled-source": {"configured_enabled": False}}
