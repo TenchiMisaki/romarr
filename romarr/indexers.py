@@ -76,6 +76,15 @@ def indexer_timeout(cfg: dict) -> int:
     return value
 
 
+def _reject_json_redirect(response, *args, **kwargs):
+    """Refuse redirects before Requests resolves or buffers their bodies."""
+    status = getattr(response, "status_code", None)
+    if isinstance(status, int) and 300 <= status < 400:
+        _close_response(response)
+        raise requests.HTTPError("Prowlarr JSON redirect refused")
+    return response
+
+
 class _IndexerRequests:
     """Non-blocking HTTP 429 cooldown shared by one client's concurrent calls."""
 
@@ -146,7 +155,11 @@ class _IndexerRequests:
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     raise requests.Timeout("Prowlarr search deadline expired")
-                response = self.get(session, url, timeout=remaining, stream=True, **kwargs)
+                response = self.get(session, url, timeout=remaining, stream=True,
+                                    allow_redirects=False,
+                                    hooks={"response": _reject_json_redirect}, **kwargs)
+                # Injected sessions may not implement Requests response hooks.
+                _reject_json_redirect(response)
                 response.raise_for_status()
                 raw = getattr(response, "raw", None)
                 if isinstance(raw, HTTPResponse) or isinstance(response, requests.Response):

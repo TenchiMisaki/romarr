@@ -677,3 +677,61 @@ def test_prowlarr_json_cap_also_applies_to_requests_adapter(monkeypatch):
     with pytest.raises(ValueError, match="size limit"):
         client._requests.json_until(client._session, "http://fixture.invalid",
                                     deadline=time.monotonic() + 1)
+
+
+@pytest.mark.parametrize("code", [301, 302, 307, 308])
+def test_prowlarr_json_redirect_is_not_read_or_followed(monkeypatch, code):
+    """Reject a redirect before Requests can buffer its body or send the key."""
+    import threading
+    import time
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    import requests
+
+    paths = []
+    original_content = requests.Response.content
+    def guarded_content(response):
+        if response.status_code == code:
+            pytest.fail("Requests tried to consume the redirect body")
+        return original_content.fget(response)
+    monkeypatch.setattr(requests.Response, "content", property(guarded_content))
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            paths.append(self.path)
+            if self.path == "/redirect":
+                self.send_response(code)
+                self.send_header("Location", "/target")
+                self.send_header("Content-Length", "65536")
+                self.end_headers()
+                try:
+                    self.wfile.write(b"x" * 65536)
+                except OSError:
+                    pass
+            else:
+                self.send_response(200)
+                self.send_header("Content-Length", "2")
+                self.end_headers()
+                self.wfile.write(b"[]")
+
+        def log_message(self, *_args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    url = f"http://127.0.0.1:{server.server_port}"
+    try:
+        with requests.Session() as session:
+            session.trust_env = False
+            client = Prowlarr(ProwlarrConfig(base_url=url, api_key="fixture"), session)
+            with pytest.raises(requests.HTTPError, match="Prowlarr JSON redirect"):
+                client._requests.json_until(session, url + "/redirect",
+                                            deadline=time.monotonic() + 3)
+            assert paths == ["/redirect"]
+            assert client._requests.json_until(session, url + "/target",
+                                               deadline=time.monotonic() + 3) == []
+            assert paths == ["/redirect", "/target"]
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(2)

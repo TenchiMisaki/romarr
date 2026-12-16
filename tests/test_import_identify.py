@@ -264,7 +264,8 @@ def _refresh(service):
     """Run one real background refresh cycle and return the published shelf."""
     published = []
 
-    def publish(shelf, error, *, partial):
+    def publish(shelf, error, *, partial, generation=None):
+        assert generation == service._library_generation
         published.append(list(shelf))
         service._library_cache = (list(shelf), 1, error)
 
