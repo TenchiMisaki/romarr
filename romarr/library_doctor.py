@@ -245,10 +245,23 @@ class _DiscTrackLookup:
             raise ValueError("Invalid disc track reference")
         parent = Path(os.path.abspath(descriptor.parent))
         target = Path(os.path.abspath(parent / relative))
+        # Prefer a single containing root, including nested configured roots.
+        # For separate configured roots, allow only the corridor through their
+        # common ancestors, never an arbitrary excursion through other paths.
+        source_root = next((root for root in self.roots if parent.is_relative_to(root)), None)
+        target_root = next((root for root in self.roots if target.is_relative_to(root)), None)
         scope = next((root for root in self.roots
                       if parent.is_relative_to(root) and target.is_relative_to(root)), None)
-        if scope is None:
+        if source_root is None or target_root is None:
             raise ValueError("Disc track reference leaves the configured library")
+        if scope is None:
+            scope = Path(os.path.commonpath((source_root, target_root)))
+        allowed_roots = (source_root, target_root)
+
+        def allowed(path):
+            return any(path.is_relative_to(root) or root.is_relative_to(path)
+                       for root in allowed_roots) and path.is_relative_to(scope)
+
         current = scope
         # Walk the original reference, not just its lexically collapsed target.
         # A linked or missing directory followed by ".." is not a safe path.
@@ -263,6 +276,8 @@ class _DiscTrackLookup:
                     raise ValueError("Disc track reference leaves the configured library")
                 current = current.parent
                 continue
+            if not allowed(current / part):
+                raise ValueError("Disc track reference leaves the configured library")
             matches = self._names(current).get(part.casefold(), [])
             if not matches:
                 # A real access error or a concurrent change is not evidence
@@ -272,12 +287,14 @@ class _DiscTrackLookup:
             if len(matches) != 1:
                 raise ValueError("Ambiguous disc track reference")
             current = current / matches[0]
+            if not allowed(current):
+                raise ValueError("Disc track reference leaves the configured library")
             if current.is_symlink() or getattr(current, "is_junction", lambda: False)():
                 raise ValueError("Linked disc track reference")
         if not stat.S_ISREG(current.stat().st_mode):
             raise FileNotFoundError("Disc track is not a regular file")
         resolved = current.resolve(strict=True)
-        if not resolved.is_relative_to(scope.resolve(strict=True)):
+        if not resolved.is_relative_to(target_root.resolve(strict=True)):
             raise ValueError("Disc track reference leaves the configured library")
         return resolved
 
@@ -322,9 +339,13 @@ def audit_disc_ownership(root: Path) -> tuple[set[str], bool]:
             if path.suffix.lower() in parsers:
                 descriptors.append(path)
 
+    stamps = {}
     for descriptor in descriptors:
         try:
+            stamps[descriptor] = _descriptor_stamp(descriptor.lstat())
             refs = parsers[descriptor.suffix.lower()](descriptor, strict=True)
+            if _descriptor_stamp(descriptor.lstat()) != stamps[descriptor]:
+                raise OSError("Descriptor changed during ownership audit")
             if len(refs) > reference_budget:
                 raise OverflowError("Descriptor coverage limit reached")
             reference_budget -= len(refs)
@@ -335,6 +356,16 @@ def audit_disc_ownership(root: Path) -> tuple[set[str], bool]:
                 except (OSError, OverflowError, RuntimeError, ValueError):
                     complete = False
         except (OSError, OverflowError, RuntimeError, ValueError):
+            complete = False
+    # A descriptor read early in the walk can change while later descriptors
+    # are resolved. Detect that stale observation before authorizing a move.
+    # The caller still refreshes at each move boundary; this is not a lock on
+    # external library writers.
+    for descriptor, stamp in stamps.items():
+        try:
+            if _descriptor_stamp(descriptor.lstat()) != stamp:
+                complete = False
+        except OSError:
             complete = False
     return owned, complete
 

@@ -888,3 +888,48 @@ def test_stable_descriptors_read_across_path_and_handle_stat(tmp_path):
         text = 'FILE "missing.bin" BINARY\n'
         path.write_text(text, encoding="utf-8")
         assert _read_descriptor(path, strict=True).splitlines() == text.splitlines()
+
+
+def test_doctor_allows_disc_references_between_separate_configured_roots(tmp_path):
+    from types import SimpleNamespace
+    from romarr.library_doctor import _DiscTrackLookup, scan_configured_libraries
+    discs, tracks, outside = (tmp_path / name for name in ("discs", "tracks", "outside"))
+    for root in (discs, tracks, outside):
+        root.mkdir()
+    for name in ("Game (USA).bin", "Game (Europe).bin"):
+        (tracks / name).write_bytes(b"track")
+    cue = discs / "Game.cue"
+    cue.write_text('FILE "../tracks/Game (USA).bin" BINARY\n')
+    for roots in ((discs, tracks), (tracks, discs)):
+        service = SimpleNamespace(library=discs, game_libraries=[
+            ({"path": path}, None) for path in roots], library_root=lambda cfg: cfg["path"])
+        result = scan_configured_libraries(service)
+        assert result["duplicate_detection_complete"] and not result["broken_cues"]
+        assert result["summary"]["duplicate_groups"] == 0
+        lookup = _DiscTrackLookup(roots)
+        with pytest.raises(ValueError):
+            lookup.resolve(cue, "../outside/../tracks/Game (USA).bin")
+
+
+def test_ownership_audit_refuses_descriptor_changed_after_its_read(tmp_path, monkeypatch):
+    from romarr import library_doctor as doctor
+    for name in ("A.bin", "B.bin", "C.bin"):
+        (tmp_path / name).write_bytes(b"track")
+    first = tmp_path / "First.cue"
+    second = tmp_path / "Second.cue"
+    first.write_text('FILE "A.bin" BINARY\n')
+    second.write_text('FILE "C.bin" BINARY\n')
+    parser = doctor._parse_cue_tracks
+    observed = []
+
+    def edit_between_reads(path, **kwargs):
+        refs = parser(path, **kwargs)
+        if observed:
+            observed[0].write_text('FILE "B.bin" BINARY\nREM changed after first read\n')
+        observed.append(path)
+        return refs
+
+    monkeypatch.setattr(doctor, "_parse_cue_tracks", edit_between_reads)
+    owned, complete = doctor.audit_disc_ownership(tmp_path)
+    assert len(observed) == 2 and len(owned) == 2
+    assert complete is False

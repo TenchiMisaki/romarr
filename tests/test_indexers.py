@@ -568,3 +568,99 @@ def test_prowlarr_trickling_json_releases_worker_slots():
         server.shutdown()
         server.server_close()
         thread.join(2)
+
+
+@pytest.mark.parametrize("visibility", ["public", "private", "missing", "failed"])
+def test_warm_privacy_refresh_is_bounded_and_does_not_guess(visibility):
+    import requests
+    calls = []
+
+    class Session:
+        def get(self, url, **kwargs):
+            if url.endswith("/api/v1/indexer"):
+                calls.append("privacy")
+                if visibility == "failed":
+                    raise requests.ConnectionError("fixture")
+                return _FakeResponse([{"id": 7, "privacy": "private"}] +
+                                     ([{"id": 11, "privacy": visibility}]
+                                      if visibility != "missing" else []))
+            if "categories=8000" in url:
+                calls.append("other")
+                return _FakeResponse([])
+            calls.append("game")
+            return _FakeResponse([{"title": "New", "indexerId": 11,
+                                   "infoHash": "AB" * 20}])
+
+    client = Prowlarr(ProwlarrConfig(base_url="http://fixture.invalid", api_key="fixture"), Session())
+    client._privacy = {7: True}
+    result = client.search("Fixture")
+    assert calls == ["game", "privacy", "other"]
+    assert len(result) == 1
+    assert result[0].download_url.startswith("magnet:") == (visibility == "public")
+    assert client._privacy[7] is True
+    if visibility in ("missing", "failed"):
+        assert 11 not in client._privacy
+
+
+@pytest.mark.parametrize("compressed", [False, True])
+def test_prowlarr_json_byte_limit_preserves_other_and_releases_slot(monkeypatch, compressed):
+    import gzip
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from romarr import indexers
+    payload = b"[" + b" " * 4096 + b"]"
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            body = b"[]" if "categories=8000" in self.path else payload
+            if compressed:
+                body = gzip.compress(body)
+            self.send_response(200)
+            if compressed:
+                self.send_header("Content-Encoding", "gzip")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            try:
+                self.wfile.write(body)
+            except OSError:
+                pass
+
+        def log_message(self, *args):
+            pass
+
+    monkeypatch.setattr(indexers, "MAX_PROWLARR_JSON_BYTES", 64)
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    client = Prowlarr(ProwlarrConfig(base_url=f"http://127.0.0.1:{server.server_port}",
+                                    api_key="fixture", timeout=2))
+    try:
+        for _ in range(3):
+            result = client.search("Fixture")
+            assert result == []
+            assert (result.successful_queries, result.failed_queries) == (1, 1)
+    finally:
+        client._session.close()
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2)
+
+
+def test_prowlarr_json_cap_also_applies_to_requests_adapter(monkeypatch):
+    import time
+    import requests
+    from romarr import indexers
+    monkeypatch.setattr(indexers, "MAX_PROWLARR_JSON_BYTES", 16)
+
+    class Session:
+        def get(self, url, **kwargs):
+            response = requests.Response()
+            response.status_code = 200
+            response._content = b"[" + b" " * 64 + b"]"
+            response._content_consumed = True
+            return response
+
+    client = Prowlarr(ProwlarrConfig(base_url="http://fixture.invalid", api_key="fixture"), Session())
+    with pytest.raises(ValueError, match="size limit"):
+        client._requests.json_until(client._session, "http://fixture.invalid",
+                                    deadline=time.monotonic() + 1)
