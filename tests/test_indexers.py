@@ -182,6 +182,19 @@ def test_privacy_is_read_from_prowlarr_and_cached():
     assert session.calls == 1, "the privacy map must be fetched once, not per search"
 
 
+@pytest.mark.parametrize("invalid_id", [[], {}, True, 8.5, "bad", "0", -7])
+def test_invalid_privacy_metadata_does_not_discard_valid_rows(invalid_id):
+    session = _FakeSession([
+        {"id": 7, "privacy": "private"},
+        {"id": invalid_id, "privacy": "public"},
+        {"id": "8", "privacy": "public"},
+    ])
+    client = Prowlarr(ProwlarrConfig(base_url="http://p:9696", api_key="k"), session)
+    assert client._private_ids() == {7: True, 8: False}
+    assert client._private_ids() == {7: True, 8: False}
+    assert session.calls == 1
+
+
 def test_a_result_is_marked_private_by_its_indexer_id():
     privacy = {7: True, 8: False}
     private = Prowlarr._to_release(

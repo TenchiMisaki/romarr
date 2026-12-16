@@ -12,10 +12,12 @@ import androidx.test.uiautomator.By;
 import androidx.test.uiautomator.BySelector;
 import androidx.test.uiautomator.UiDevice;
 import androidx.test.uiautomator.UiObject2;
+import androidx.test.uiautomator.StaleObjectException;
 import androidx.test.uiautomator.Until;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.junit.Assert.*;
 
@@ -48,13 +50,45 @@ public class PairingInvitationTest {
  /** Retry once on replacement of the activity, before any pairing data is entered. */
  private static void openPairingInvitation(ActivityScenario<MainActivity> scenario,UiDevice device,
                                           Runnable afterMenuTap,Runnable afterOpening) {
+  // A spontaneous recreation can happen before either explicit regression hook.
+  // Preserve each hook until it actually runs, without invoking it twice.
+  AtomicBoolean menuHookRan=new AtomicBoolean(false);
+  AtomicBoolean openingHookRan=new AtomicBoolean(false);
+  Runnable menuHook=afterMenuTap==null ? null : () -> {
+   if (!menuHookRan.get()) { afterMenuTap.run(); menuHookRan.set(true); }
+  };
+  Runnable openingHook=afterOpening==null ? null : () -> {
+   if (!openingHookRan.get()) { afterOpening.run(); openingHookRan.set(true); }
+  };
   int initialActivity=activityInstanceId(scenario);
-  UiObject2 dialog=tryOpenPairingInvitation(device,afterMenuTap,afterOpening);
+  UiObject2 dialog;
+  try {
+   dialog=tryOpenPairingInvitation(device,menuHook,openingHook);
+  } catch (StaleObjectException stale) {
+   if (activityInstanceId(scenario)==initialActivity) throw stale;
+   dialog=null;
+  }
   if (dialog==null && activityInstanceId(scenario)!=initialActivity) {
    android.util.Log.i("ROMarrPlugins","Activity recreated while opening pairing; reopening once.");
-   dialog=tryOpenPairingInvitation(device,null,null);
+   int retryActivity=activityInstanceId(scenario);
+   boolean menuHookWasPending=afterMenuTap!=null && !menuHookRan.get();
+   boolean openingHookWasPending=afterOpening!=null && !openingHookRan.get();
+   try {
+    dialog=tryOpenPairingInvitation(device,menuHook,openingHook);
+   } catch (StaleObjectException stale) {
+    if (activityInstanceId(scenario)==retryActivity) throw stale;
+    dialog=null;
+   }
+   // If the pending explicit hook itself recreated the activity, perform the
+   // final opening gesture once, without repeating either hook.
+   if (dialog==null && activityInstanceId(scenario)!=retryActivity
+       && ((menuHookWasPending && menuHookRan.get()) || (openingHookWasPending && openingHookRan.get()))) {
+    dialog=tryOpenPairingInvitation(device,null,null);
+   }
   }
   assertNotNull("No visible Android pairing invitation dialog",dialog);
+  assertTrue("The menu recreation hook must run",afterMenuTap==null || menuHookRan.get());
+  assertTrue("The dialog recreation hook must run",afterOpening==null || openingHookRan.get());
  }
 
  private static void dismissImeIfVisible(UiDevice device) {
@@ -122,11 +156,15 @@ public class PairingInvitationTest {
   UiDevice device=UiDevice.getInstance(InstrumentationRegistry.getInstrumentation());
   try (ActivityScenario<MainActivity> activity=ActivityScenario.launch(MainActivity.class)) {
    // Reproduce recreation after the first dialog is visible, before input.
+   int before=activityInstanceId(activity);
    openPairingInvitation(activity,device,null,() -> {
     waitFor(device,By.text("Paste pairing invitation"));
+    int hookActivity=activityInstanceId(activity);
     activity.recreate();
+    assertNotEquals("Explicit recreation must replace the activity",hookActivity,activityInstanceId(activity));
    });
    waitFor(device,By.clazz(EditText.class.getName()));
+   assertNotEquals("Activity really was replaced",before,activityInstanceId(activity));
    assertTrue("Expected Review button", "Review".equalsIgnoreCase(
        waitFor(device,By.res("android","button1")).getText()));
   }
@@ -135,11 +173,15 @@ public class PairingInvitationTest {
  @Test public void reopensPairingInvitationAfterMenuActivityRecreation() {
   UiDevice device=UiDevice.getInstance(InstrumentationRegistry.getInstrumentation());
   try (ActivityScenario<MainActivity> activity=ActivityScenario.launch(MainActivity.class)) {
+   int before=activityInstanceId(activity);
    openPairingInvitation(activity,device,() -> {
     waitFor(device,By.text("Paste pairing invitation…"));
+    int hookActivity=activityInstanceId(activity);
     activity.recreate();
+    assertNotEquals("Explicit recreation must replace the activity",hookActivity,activityInstanceId(activity));
    },null);
    waitFor(device,By.clazz(EditText.class.getName()));
+   assertNotEquals("Activity really was replaced",before,activityInstanceId(activity));
   }
  }
 

@@ -371,15 +371,15 @@ def _release_update_lock(service, _arg: str = "") -> dict:
         if again["state"] != "recovery":
             try:
                 os.rename(claimed, lock)
-            except OSError:
+            except OSError as exc:
                 log.warning("update lock %s could not be put back", claimed.name)
+                return unknown_outcome(exc)
             return refusal("The lock changed while it was being released, so it "
                            "was left alone.", state=again["state"])
         try:
             shutil.rmtree(claimed)
         except OSError as exc:
-            return refusal(f"The lock could not be removed ({exc.__class__.__name__}); "
-                           "remove it by hand after reading the update log.")
+            return unknown_outcome(exc)
         return {"ok": True,
                 "message": "Released the update lock. Read the update log before "
                            "updating again; the checkout may need attention."}

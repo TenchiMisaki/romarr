@@ -498,7 +498,16 @@ class Prowlarr:
                     if isinstance(row, dict) and row.get("id") is not None:
                         visibility = str(row.get("privacy", "")).lower()
                         if visibility in {"public", "private", "semiprivate"}:
-                            privacy[int(row["id"])] = visibility != "public"
+                            raw_id = row["id"]
+                            if type(raw_id) is not int and not (
+                                    isinstance(raw_id, str) and raw_id.isascii() and raw_id.isdecimal()):
+                                continue
+                            try:
+                                indexer_id = int(raw_id)
+                            except (TypeError, ValueError, OverflowError):
+                                continue
+                            if indexer_id > 0:
+                                privacy[indexer_id] = visibility != "public"
             except (requests.RequestException, ValueError) as err:
                 log.warning("could not read indexer privacy from prowlarr: %s",
                             err.__class__.__name__)

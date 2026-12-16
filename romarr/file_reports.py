@@ -626,7 +626,12 @@ class FileReports:
                 with _PinnedLibrary(report["_library"], report["_root_id"]) as pins:
                     held = pins.parent(".romarr-file-quarantine/" + ident)
                     original = pins.parent(report["file"])
-                    held_exists, original_exists = pins.exists(held), pins.exists(original)
+                    held_exists = pins.exists(held)
+                    try:
+                        original_stat = pins.entry_stat(original)
+                    except FileNotFoundError:
+                        original_stat = None
+                    original_exists = original_stat is not None
                     candidate = held if held_exists and not original_exists else original if original_exists and not held_exists else None
                     expected = report.get("_transfer_identity")
                     # A crash after quarantine can leave a new import at the old
@@ -634,7 +639,7 @@ class FileReports:
                     # identified it before the rename, not merely by equal bytes.
                     if (held_exists and original_exists and report["quarantine_state"] == "moving"
                             and isinstance(expected, list) and len(expected) == 4
-                            and _object_id(pins.entry_stat(original)) != expected[:2]):
+                            and _object_id(original_stat) != expected[:2]):
                         candidate = held
                     if candidate is not None:
                         with pins.open(candidate) as source:
@@ -849,10 +854,14 @@ class FileReports:
                     observation = pins.entry_stat(destination)
                     if _object_id(observation) != list(moved_identity[:2]) or not stat.S_ISREG(observation.st_mode):
                         raise ValueError("Moved directory entry changed")
-                    if not restoring and pins.exists(source):
+                    if not restoring:
                         # A different replacement is valid. A hard link to the
                         # reviewed object at the original name is not quarantine.
-                        if _object_id(pins.entry_stat(source)) == list(moved_identity[:2]):
+                        try:
+                            original_stat = pins.entry_stat(source)
+                        except FileNotFoundError:
+                            original_stat = None
+                        if original_stat is not None and _object_id(original_stat) == list(moved_identity[:2]):
                             raise ValueError("Reviewed object remains at its original library name")
             except (OSError, ValueError) as exc:
                 # A hostile final-name replacement may itself have been moved. Preserve it;

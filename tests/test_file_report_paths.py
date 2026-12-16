@@ -335,6 +335,51 @@ def test_quarantine_remains_restorable_when_original_name_is_reused(fixture, mon
 
 
 @pytest.mark.usefixtures("secure_report_move")
+@pytest.mark.parametrize("interrupted", [False, True])
+def test_disappearing_original_replacement_does_not_conflict(fixture, monkeypatch, interrupted):
+    service, root, _outside, _seen, _pending = fixture
+    row = review(fixture)
+    original = root / "snes/game.rom"
+    held = root / ".romarr-file-quarantine" / row["id"]
+    real_move, real_stat, real_save = reports._PinnedLibrary.move, reports._PinnedLibrary.entry_stat, service._save
+    state = {"armed": False, "removed": False}
+
+    def install_replacement(pins, *args, **kwargs):
+        real_move(pins, *args, **kwargs)
+        original.write_bytes(b"replacement")
+        state["armed"] = not interrupted
+
+    def disappear_after_stat(pins, location):
+        observation = real_stat(pins, location)
+        if state["armed"] and location[1] / location[2] == original:
+            original.unlink()
+            state["armed"] = False
+            state["removed"] = True
+        return observation
+
+    monkeypatch.setattr(reports._PinnedLibrary, "move", install_replacement)
+    monkeypatch.setattr(reports._PinnedLibrary, "entry_stat", disappear_after_stat)
+    if interrupted:
+        def interrupt_final_write(report):
+            if report.get("quarantine_state") == "quarantined":
+                raise OSError("fixture interrupted journal")
+            real_save(report)
+        monkeypatch.setattr(service, "_save", interrupt_final_write)
+        with pytest.raises(OSError, match="fixture interrupted journal"):
+            service.quarantine(row["id"])
+        monkeypatch.setattr(service, "_save", real_save)
+        state["armed"] = True
+        result = service._read(row["id"])
+    else:
+        result = service.quarantine(row["id"])
+    assert state["removed"] and result["quarantined"] and not result.get("action_conflict")
+    assert held.read_bytes() == b"reviewed fixture" and not original.exists()
+    monkeypatch.setattr(reports._PinnedLibrary, "move", real_move)
+    assert not service.restore(row["id"])["quarantined"]
+    assert original.read_bytes() == b"reviewed fixture"
+
+
+@pytest.mark.usefixtures("secure_report_move")
 def test_quarantine_refuses_original_name_link_to_reviewed_object(fixture, monkeypatch):
     service, root, _outside, _seen, _pending = fixture
     row = review(fixture)

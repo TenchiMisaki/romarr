@@ -872,8 +872,22 @@ def test_a_new_lock_taken_during_release_is_never_deleted(service, tmp_path, mon
     Path(service.store.path).write_text("{}")
     assert health.apply_fix(service, "create-backup")["ok"]
     result = health.apply_fix(service, "release-update-lock", confirm=True)
-    assert result["ok"] is False
+    assert result["ok"] is False and result["unknown_outcome"] is True
     assert (lock / "run_id").read_text() == "new-worker"
+
+
+def test_failed_lock_cleanup_after_claim_has_unknown_outcome(service, tmp_path, monkeypatch):
+    lock = make_lock(tmp_path, files=("run_id", "run.sh"), age=7200)
+    monkeypatch.setattr(health_fixes, "update_lock_dir", lambda s, env=None: lock)
+    monkeypatch.setattr(health_fixes, "inspect_update_lock", lambda l, **k: {"state": "recovery"})
+    Path(service.store.path).write_text("{}")
+    assert health.apply_fix(service, "create-backup")["ok"]
+    def fail_cleanup(path):
+        raise OSError("fixture cleanup failure")
+    monkeypatch.setattr(health_fixes.shutil, "rmtree", fail_cleanup)
+    result = health.apply_fix(service, "release-update-lock", confirm=True)
+    assert result["ok"] is False and result["unknown_outcome"] is True
+    assert not lock.exists() and len(list(tmp_path.glob("*.releasing-*"))) == 1
 
 
 def test_a_backup_of_an_old_settings_file_counts_as_fresh(service):
