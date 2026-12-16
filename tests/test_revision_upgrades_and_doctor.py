@@ -1100,6 +1100,48 @@ def test_cross_root_track_lookup_revalidates_cached_names(tmp_path):
         lookup.revalidate([100])
 
 
+def test_cross_root_track_lookup_accepts_case_variant_but_rejects_ambiguity(tmp_path):
+    from romarr.library_doctor import _DiscTrackLookup, audit_disc_ownership
+    descriptors, tracks = tmp_path / "discs", tmp_path / "Tracks"
+    descriptors.mkdir()
+    tracks.mkdir()
+    cue = descriptors / "Game.cue"
+    cue.write_text('FILE "../tracks/track.bin" BINARY\n')
+    track = tracks / "track.bin"
+    track.write_bytes(b"track")
+    assert _DiscTrackLookup((descriptors, tracks)).resolve(cue, "../tracks/track.bin") == track.resolve()
+    import os
+    assert audit_disc_ownership((descriptors, tracks)) == ({os.path.normcase(str(track.resolve()))}, True)
+    alias = tmp_path / "tracks"
+    if alias.exists():
+        return  # Case-insensitive filesystem has no distinct ambiguous sibling.
+    alias.mkdir()
+    (alias / "track.bin").write_bytes(b"other")
+    with pytest.raises(ValueError, match="Ambiguous"):
+        _DiscTrackLookup((descriptors, tracks)).resolve(cue, "../tracks/track.bin")
+    assert not audit_disc_ownership((descriptors, tracks))[1]
+
+
+def test_legacy_cue_comment_bytes_do_not_hide_imported_track_ownership(tmp_path):
+    import os
+    import zipfile
+    from romarr.library import import_rom
+    from romarr.library_doctor import audit_disc_ownership
+    from romarr.platforms import resolve
+    archive = tmp_path / "disc.zip"
+    with zipfile.ZipFile(archive, "w") as z:
+        z.writestr("Game.cue", b'REM legacy \xff comment\nFILE "track.bin" BINARY\n')
+        z.writestr("track.bin", b"track")
+    library = tmp_path / "library"
+    results = import_rom(archive, resolve("psx"), library)
+    assert results and all(row.ok for row in results)
+    cue = next(library.rglob("Game.cue"))
+    track = next(library.rglob("track.bin"))
+    assert audit_disc_ownership(library) == ({os.path.normcase(str(track.resolve()))}, True)
+    cue.write_bytes(b'FILE "track\xff.bin" BINARY\n')
+    assert not audit_disc_ownership(library)[1]
+
+
 def test_configured_reserved_import_root_cannot_authorize_ownership(tmp_path):
     from romarr import library_doctor as doctor
     reserved = tmp_path / ".romarr-import-archive"

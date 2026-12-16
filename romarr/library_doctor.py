@@ -185,7 +185,21 @@ def _read_descriptor(path: Path, *, strict: bool = False,
             raise OSError("Descriptor changed during read")
     if len(raw) > remaining:
         raise OverflowError("Descriptor coverage limit reached")
-    return raw.decode("utf-8-sig", errors="strict" if strict else "replace")
+    try:
+        return raw.decode("utf-8-sig", errors="strict" if strict else "replace")
+    except UnicodeDecodeError:
+        if path.suffix.lower() != ".cue":
+            raise
+        # The importer accepts legacy bytes in comments. Only an explicit REM
+        # record is irrelevant to track ownership; all other lines still
+        # require lossless UTF-8, especially FILE paths and syntax.
+        lines = raw.decode("utf-8-sig", errors="surrogateescape").splitlines()
+        for index, line in enumerate(lines):
+            if re.match(r"^[ \t]*REM(?:[ \t]|$)", line, re.I):
+                lines[index] = ""
+            else:
+                line.encode("utf-8", errors="strict")
+        return "\n".join(lines)
 
 
 def _descriptor_lines(path: Path, *, strict: bool,
@@ -302,9 +316,19 @@ class _DiscTrackLookup:
         # For separate configured roots, allow only the corridor through their
         # common ancestors, never an arbitrary excursion through other paths.
         source_root = next((root for root in self.roots if parent.is_relative_to(root)), None)
+        def within_casefold(path, root):
+            parts = tuple(part.casefold() for part in path.parts)
+            prefix = tuple(part.casefold() for part in root.parts)
+            return parts[:len(prefix)] == prefix
+
         target_root = next((root for root in self.roots if target.is_relative_to(root)), None)
+        if target_root is None:
+            candidates = [root for root in self.roots if within_casefold(target, root)]
+            if len(candidates) > 1:
+                raise ValueError("Ambiguous disc track root")
+            target_root = candidates[0] if candidates else None
         scope = next((root for root in self.roots
-                      if parent.is_relative_to(root) and target.is_relative_to(root)), None)
+                      if parent.is_relative_to(root) and within_casefold(target, root)), None)
         if source_root is None or target_root is None:
             raise ValueError("Disc track reference leaves the configured library")
         if scope is None:
@@ -329,7 +353,13 @@ class _DiscTrackLookup:
                     raise ValueError("Disc track reference leaves the configured library")
                 current = current.parent
                 continue
-            if not allowed(current / part):
+            # A lexical name may differ in case from a configured root.
+            # Only the lookup may choose its real name; the resolved step below
+            # must still be inside the actual configured corridor.
+            candidate = current / part
+            if not (within_casefold(candidate, scope) and any(
+                    within_casefold(candidate, root) or within_casefold(root, candidate)
+                    for root in allowed_roots)):
                 raise ValueError("Disc track reference leaves the configured library")
             matches = self._names(current).get(part.casefold(), [])
             if not matches:
