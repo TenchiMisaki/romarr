@@ -1692,6 +1692,19 @@ def test_health_download_paths_follow_import_mapping(service, tmp_path):
     assert "download folder 2" not in paths and "download folder 3" not in paths
 
 
+def test_relative_client_override_cannot_hide_valid_global_mapping(service, tmp_path):
+    from types import SimpleNamespace
+    service.store.settings["download_clients"] = [
+        {"id": "legacy", "save_path": "/remote/Game", "remote_path": "/remote", "local_path": "relative"}]
+    service.store.settings["remote_path_mappings"] = [
+        {"remote": "/remote", "local": str(tmp_path)}]
+    legacy = SimpleNamespace(romarr_path_mapping={"remote": "/remote", "local": "relative"})
+    assert service._path_mappings_for(legacy, "/remote/Game") == service.store.settings["remote_path_mappings"]
+    assert health._watched_paths(service)["download folder 1"] == tmp_path / "Game"
+    service.store.settings["remote_path_mappings"] = []
+    assert "download folder 1" not in health._watched_paths(service)
+
+
 def test_health_nested_windows_mapping_matches_import(service, tmp_path):
     service.store.settings["download_clients"] = [
         {"id": "own", "save_path": r"D:\Downloads\Complete\NES",

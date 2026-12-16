@@ -2424,10 +2424,18 @@ def _set_name(primary: str) -> str:
 
 
 def mapping_destination(value: str) -> str:
-    """Trim redundant separators without turning a Windows root drive-relative."""
+    """Validate an absolute host destination without losing a root separator."""
+    try:
+        if not value or not Path(value).is_absolute():
+            return ""
+    except (TypeError, ValueError):
+        return ""
     trimmed = value.rstrip("/\\")
-    if len(trimmed) == 2 and trimmed[0].isascii() and trimmed[0].isalpha() and trimmed[1] == ":" and len(value) > 2:
-        return trimmed + value[2]
+    # Preserve POSIX /, Windows drive roots, and UNC share roots.
+    if not trimmed:
+        return value[0]
+    if not Path(trimmed).is_absolute():
+        return trimmed + value[len(trimmed)]
     return trimmed
 
 

@@ -672,8 +672,11 @@ def _write_probe(path: Path) -> OSError | None:
 
 def _valid_path_mapping(entry) -> bool:
     """Accept only configured nonempty remote and local path strings."""
-    return isinstance(entry, dict) and all(isinstance(entry.get(k), str) and entry[k].strip().rstrip("/\\")
-                                           for k in ("remote", "local"))
+    from .library import mapping_destination
+    return (isinstance(entry, dict) and isinstance(entry.get("remote"), str)
+            and bool(entry["remote"].strip().rstrip("/\\"))
+            and isinstance(entry.get("local"), str)
+            and bool(mapping_destination(entry["local"].strip())))
 
 
 def _mapped_probe_path(raw, mappings) -> Path:
@@ -725,7 +728,8 @@ def _watched_paths(service, *, rejected=None) -> dict[str, Path]:
                 mappings = service._path_mappings_for(client, raw)
                 valid = [entry for entry in mappings if _valid_path_mapping(entry)]
                 global_maps = service.store.settings.get("remote_path_mappings")
-                if len(valid) != len(mappings) or (global_maps is not None and not isinstance(global_maps, list)):
+                if (len(valid) != len(mappings) or (remote and local and not _valid_path_mapping({"remote": remote, "local": local}))
+                        or (global_maps is not None and not isinstance(global_maps, list))):
                     # Do not test an untranslated remote folder when a malformed
                     # mapping could have been intended for it.
                     prefixes = [entry["remote"].rstrip("/\\") for entry in valid]

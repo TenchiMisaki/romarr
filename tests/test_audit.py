@@ -959,7 +959,7 @@ def test_duplicate_quarantine_refreshes_ownership_for_each_move(
     result = svc.quarantine_duplicates(
         "snes", [{"file": row["file"]} for row in (first, second)])
     assert "error" not in result
-    assert calls == [shelf] * 5
+    assert calls == [(shelf.parent,)] * 5
     assert all(not path.exists() for path in selected)
     remaining = list(shelf.glob("*.smc"))
     assert len(remaining) == 1 and remaining[0].read_bytes() == b"identical bytes"
@@ -1088,3 +1088,33 @@ def test_interrupted_quarantine_reconciles_only_the_files_already_moved(
     if journal_fails:
         monkeypatch.setattr(quarantine_module, "_atomic_json", persist)
     assert svc.restore_duplicate(manifest["manifest_id"], result["entries"][0]["id"])["ok"]
+
+
+def test_duplicate_audit_and_quarantine_check_sibling_playlist(tmp_path):
+    from romarr.dat import DatIndex
+    service = _svc(tmp_path)
+    service.dats = DatIndex()
+    shelf = tmp_path / "lib" / "snes"
+    sibling = tmp_path / "lib" / "other"
+    shelf.mkdir(parents=True)
+    sibling.mkdir()
+    for name in ("Game.smc", "Copy.smc"):
+        (shelf / name).write_bytes(b"same")
+    (sibling / "Own.m3u").write_text("../snes/Copy.smc\n")
+    assert "error" not in service.audit_library("snes")
+    state = _wait_done(service)
+    assert state["duplicate_detection_complete"]
+    assert not state["duplicates"]
+    (sibling / "Own.m3u").unlink()
+    assert "error" not in service.audit_library("snes")
+    row, = _wait_done(service)["duplicates"]
+    (sibling / "New.m3u").write_text("../" + row["file"] + "\n")
+    result = service.quarantine_duplicates("snes", [{"file": row["file"]}])
+    assert "run a new audit" in result["error"]
+    assert (shelf.parent / row["file"]).read_bytes() == b"same"
+
+
+def test_duplicate_quarantine_bounds_ownership_walks_per_request(tmp_path):
+    service = _svc(tmp_path)
+    result = service.quarantine_duplicates("snes", [{"file": str(i)} for i in range(11)])
+    assert "up to 10" in result["error"]

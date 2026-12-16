@@ -2968,7 +2968,7 @@ class ROMarr:
                     client.romarr_id = str(cfg.get("id") or "")
                     client.romarr_name = str(cfg.get("name") or "")
                     remote_path = str(cfg.get("remote_path") or "").strip()
-                    local_path = str(cfg.get("local_path") or "").strip()
+                    local_path = mapping_destination(str(cfg.get("local_path") or "").strip())
                     if remote_path and local_path:
                         client.romarr_path_mapping = {"remote": remote_path, "local": local_path}
                     previous = previous_transmission.get((type(client), client.romarr_id))
@@ -12704,8 +12704,8 @@ class ROMarr:
                 dolphin_cache = {}
                 self._dolphin_audit_cache = dolphin_cache
             seen: dict[tuple[str, int], tuple[str, str]] = {}
-            from .library_doctor import audit_disc_ownership
-            owned_tracks, state["duplicate_detection_complete"] = audit_disc_ownership(root)
+            from .library_doctor import audit_configured_disc_ownership
+            owned_tracks, state["duplicate_detection_complete"] = audit_configured_disc_ownership(self, library_root)
 
             def _sheet_ownership(fpath: Path) -> bool | None:
                 try:
@@ -12916,6 +12916,10 @@ class ROMarr:
             categories = {"duplicate": "duplicates", "bad-dump": "bad_files"}
             if kind not in categories:
                 return {"error": "unknown audit quarantine category"}
+            # Every duplicate move needs fresh pre/post ownership proof across
+            # configured libraries. Bound each request rather than weakening it.
+            if kind == "duplicate" and len(candidates) > 10:
+                return {"error": "Select up to 10 duplicates at a time, then continue with the remaining files."}
             state = self._audit_state or {}
             if state.get("status") != "done" or state.get("platform") != platform_slug:
                 return {"error": "run a completed audit for this platform first"}
@@ -12945,8 +12949,8 @@ class ROMarr:
 
             def refresh_ownership() -> None:
                 nonlocal owned, ownership_complete
-                from .library_doctor import audit_disc_ownership
-                owned, ownership_complete = audit_disc_ownership(root)
+                from .library_doctor import audit_configured_disc_ownership
+                owned, ownership_complete = audit_configured_disc_ownership(self, library_root)
 
             def check_ownership(source: Path, keeper: Path) -> None:
                 if not ownership_complete or any(os.path.normcase(str(path.resolve())) in owned

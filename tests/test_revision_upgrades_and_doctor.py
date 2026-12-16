@@ -933,3 +933,50 @@ def test_ownership_audit_refuses_descriptor_changed_after_its_read(tmp_path, mon
     owned, complete = doctor.audit_disc_ownership(tmp_path)
     assert len(observed) == 2 and len(owned) == 2
     assert complete is False
+
+
+def test_ownership_audit_refuses_new_descriptor_after_inventory(tmp_path, monkeypatch):
+    from romarr import library_doctor as doctor
+    (tmp_path / "A.bin").write_bytes(b"track")
+    (tmp_path / "Initial.cue").write_text('FILE "A.bin" BINARY\n')
+    parser = doctor._parse_cue_tracks
+    def add_descriptor(path, **kwargs):
+        refs = parser(path, **kwargs)
+        (tmp_path / "New.cue").write_text('FILE "A.bin" BINARY\n')
+        return refs
+    monkeypatch.setattr(doctor, "_parse_cue_tracks", add_descriptor)
+    owned, complete = doctor.audit_disc_ownership(tmp_path)
+    assert len(owned) == 1 and not complete
+
+
+def test_combined_doctor_rechecks_descriptor_from_earlier_root(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from romarr import library_doctor as doctor
+    first, second = tmp_path / "first", tmp_path / "second"
+    first.mkdir(); second.mkdir()
+    for root in (first, second):
+        (root / "Game (USA).bin").write_bytes(b"track")
+        (root / "Game (Europe).bin").write_bytes(b"track")
+    earlier = first / "Prior.cue"
+    earlier.write_text('FILE "Game (USA).bin" BINARY\n')
+    (second / "Later.cue").write_text('FILE "Game (USA).bin" BINARY\n')
+    service = SimpleNamespace(library=first, game_libraries=[
+        ({"path": root}, None) for root in (first, second)], library_root=lambda cfg: cfg["path"])
+    parser = doctor._parse_cue_tracks
+    def edit_earlier(path, **kwargs):
+        refs = parser(path, **kwargs)
+        if path.parent == second:
+            earlier.write_text('FILE "Game (Europe).bin" BINARY\nREM changed\n')
+        return refs
+    monkeypatch.setattr(doctor, "_parse_cue_tracks", edit_earlier)
+    report = doctor.scan_configured_libraries(service)
+    assert report["partial"] and not report["duplicate_detection_complete"]
+    assert report["summary"]["duplicate_groups"] == 0
+
+
+def test_native_reparse_attribute_is_rejected_without_is_junction():
+    from types import SimpleNamespace
+    from romarr.library_doctor import _linked_path
+    import stat
+    assert _linked_path(SimpleNamespace(st_mode=stat.S_IFDIR, st_file_attributes=0x400))
+    assert not _linked_path(SimpleNamespace(st_mode=stat.S_IFDIR, st_file_attributes=0))

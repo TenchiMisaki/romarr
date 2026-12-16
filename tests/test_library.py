@@ -194,6 +194,12 @@ def test_incomplete_mapping_rows_are_ignored():
     assert map_remote_path("/downloads/G", mappings) == Path("/downloads/G")
 
 
+def test_relative_mapping_does_not_shadow_a_valid_absolute_destination(tmp_path):
+    mappings = [{"remote": "/downloads", "local": "relative"},
+                {"remote": "/downloads", "local": str(tmp_path)}]
+    assert map_remote_path("/downloads/Game", mappings, check=False) == tmp_path / "Game"
+
+
 def test_a_windows_style_remote_path_maps(tmp_path):
     mappings = [{"remote": "D:\\torrents", "local": "/downloads"}]
     assert map_remote_path("D:\\torrents\\Game", mappings) == Path("/downloads/Game")

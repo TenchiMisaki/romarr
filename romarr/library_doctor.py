@@ -106,6 +106,17 @@ def _doctor_dedup_key(fname: str) -> str:
     return f"{bt}#" + "#".join(extra_tags)
 
 
+def _linked_path(info):
+    """Non-following link/reparse check, including junctions on Python 3.11."""
+    return stat.S_ISLNK(info.st_mode) or bool(getattr(info, "st_file_attributes", 0) & 0x400)
+
+
+def _directory_stamp(info):
+    if not stat.S_ISDIR(info.st_mode) or _linked_path(info):
+        raise OSError("Not a regular non-linked disc directory")
+    return info.st_dev, info.st_ino, info.st_mtime_ns, info.st_ctime_ns
+
+
 def _descriptor_stamp(info):
     if not stat.S_ISREG(info.st_mode) or getattr(info, "st_file_attributes", 0) & 0x400:
         raise OSError("Not a regular non-linked disc descriptor")
@@ -289,7 +300,7 @@ class _DiscTrackLookup:
             current = current / matches[0]
             if not allowed(current):
                 raise ValueError("Disc track reference leaves the configured library")
-            if current.is_symlink() or getattr(current, "is_junction", lambda: False)():
+            if _linked_path(current.lstat()):
                 raise ValueError("Linked disc track reference")
         if not stat.S_ISREG(current.stat().st_mode):
             raise FileNotFoundError("Disc track is not a regular file")
@@ -299,45 +310,60 @@ class _DiscTrackLookup:
         return resolved
 
 
-def audit_disc_ownership(root: Path) -> tuple[set[str], bool]:
-    """Resolve bounded platform-wide disc ownership for audit/quarantine.
+def audit_disc_ownership(root: Path | tuple[Path, ...]) -> tuple[set[str], bool]:
+    """Resolve bounded configured-library disc ownership for audit/quarantine.
 
     Import accepts slash or backslash references and case-insensitive names.
+    A descriptor in a sibling configured folder can own this platform's track.
     A descriptor with uncertain ownership must not authorize a file move.
     """
     owned: set[str] = set()
-    try:
-        root.resolve(strict=True)
-    except (OSError, RuntimeError, ValueError):
-        return owned, False
     complete = True
+    supplied = (root,) if isinstance(root, (str, os.PathLike)) else root
+    roots = []
+    for candidate in supplied:
+        try:
+            resolved = Path(candidate).absolute()
+            _directory_stamp(resolved.lstat())
+            if resolved not in roots:
+                roots.append(resolved)
+        except (OSError, RuntimeError, ValueError):
+            complete = False
+    if not roots:
+        return owned, False
     entries = 0
     reference_budget = MAX_TRACK_REFERENCES
     parsers = {".cue": _parse_cue_tracks, ".gdi": _parse_gdi_tracks, ".m3u": _parse_m3u_tracks}
     descriptors: list[Path] = []
-    lookup = _DiscTrackLookup((root,))
-
-    def incomplete(_error):
-        nonlocal complete
-        complete = False
-
-    for dirpath, dirs, names in os.walk(root, onerror=incomplete):
-        parent = Path(dirpath)
-        for name in list(dirs):
-            folder = parent / name
-            if name.startswith(".romarr-import-"):
-                dirs.remove(name)
-            elif folder.is_symlink() or getattr(folder, "is_junction", lambda: False)():
-                dirs.remove(name)
+    lookup = _DiscTrackLookup(roots)
+    directory_stamps = {}
+    # A separately configured child is already covered by its parent.
+    pending = [root for root in roots if not any(parent in root.parents for parent in roots)]
+    while pending:
+        parent = pending.pop()
+        try:
+            directory_stamps[parent] = _directory_stamp(parent.lstat())
+            with os.scandir(parent) as children:
+                for child in children:
+                    entries += 1
+                    if entries > 50_000:
+                        raise OverflowError("Disc ownership inventory limit reached")
+                    path = parent / child.name
+                    info = child.stat(follow_symlinks=False)
+                    if _linked_path(info):
+                        complete = False
+                        continue
+                    if stat.S_ISDIR(info.st_mode):
+                        if not child.name.startswith(".romarr-import-"):
+                            pending.append(path)
+                    elif path.suffix.lower() in parsers:
+                        descriptors.append(path)
+            if _directory_stamp(parent.lstat()) != directory_stamps[parent]:
                 complete = False
-        if entries + len(names) + len(dirs) > 50_000:
+        except (OSError, OverflowError):
             complete = False
-            break
-        entries += len(names) + len(dirs)
-        for name in names:
-            path = parent / name
-            if path.suffix.lower() in parsers:
-                descriptors.append(path)
+            if entries > 50_000:
+                break
 
     stamps = {}
     for descriptor in descriptors:
@@ -364,6 +390,12 @@ def audit_disc_ownership(root: Path) -> tuple[set[str], bool]:
     for descriptor, stamp in stamps.items():
         try:
             if _descriptor_stamp(descriptor.lstat()) != stamp:
+                complete = False
+        except OSError:
+            complete = False
+    for directory, stamp in directory_stamps.items():
+        try:
+            if _directory_stamp(directory.lstat()) != stamp:
                 complete = False
         except OSError:
             complete = False
@@ -446,6 +478,8 @@ def scan_library_health(root: Path, *, max_files: int | None = None,
     # bounded by the same file cap as the scan.
     owned_tracks: set[str] = set()
     duplicate_candidates: list[tuple[str, str, str, str, str, int]] = []
+    all_descriptor_stamps = {}
+
 
     def coverage_error(path, exc, *, directory=False):
         nonlocal directory_errors
@@ -469,7 +503,7 @@ def scan_library_health(root: Path, *, max_files: int | None = None,
             else:
                 try:
                     info = folder.lstat()
-                    linked = stat.S_ISLNK(info.st_mode) or getattr(info, "st_file_attributes", 0) & 0x400
+                    linked = _linked_path(info)
                 except OSError as exc:
                     dirnames.remove(name)
                     coverage_error(folder, exc, directory=True)
@@ -499,6 +533,7 @@ def scan_library_health(root: Path, *, max_files: int | None = None,
                 descriptor = cur_dir / fname
                 descriptor_stat = descriptor.lstat()
                 descriptor_stamps[fname] = _descriptor_stamp(descriptor_stat)
+                all_descriptor_stamps[descriptor] = descriptor_stamps[fname]
                 if descriptor_stat.st_size == 0:
                     continue  # An empty descriptor owns no tracks.
                 if descriptor_stat.st_size > MAX_DESCRIPTOR_BYTES or track_budget[0] <= 0:
@@ -636,10 +671,17 @@ def scan_library_health(root: Path, *, max_files: int | None = None,
 
     # A skipped or unvisited directory can contain a descriptor that owns
     # an apparent duplicate. No storage estimate is safe until coverage is complete.
+    for descriptor, stamp in all_descriptor_stamps.items():
+        try:
+            if _descriptor_stamp(descriptor.lstat()) != stamp:
+                raise OSError("Descriptor changed before duplicate estimates")
+        except OSError as exc:
+            duplicate_coverage_complete = False
+            coverage_error(descriptor, exc)
     duplicate_coverage_complete = duplicate_coverage_complete and not (
         truncated or skipped_files or directory_errors)
     if _duplicate_records is not None:
-        _duplicate_records.append((base, owned_tracks, duplicate_candidates))
+        _duplicate_records.append((base, owned_tracks, duplicate_candidates, all_descriptor_stamps))
     duplicate_groups, duplicate_group_count, duplicate_reclaim_bytes = (
         _duplicate_estimates(duplicate_candidates, owned_tracks)
         if duplicate_coverage_complete and _duplicate_records is None else ([], 0, 0))
@@ -706,6 +748,13 @@ def configured_scan_selection(service, *, deadline=None) -> tuple[tuple[Path, ..
     if not configs and not roots and not unavailable:
         roots.append(Path(service.library))
     return tuple(roots), tuple(unavailable)
+
+
+def audit_configured_disc_ownership(service, library_root: Path) -> tuple[set[str], bool]:
+    selected, unavailable = configured_scan_selection(service)
+    roots = tuple(dict.fromkeys((library_root, *selected)))
+    owned, complete = audit_disc_ownership(roots)
+    return owned, complete and not unavailable
 
 
 def scan_configured_libraries(service, *, max_files: int | None = None, _selection=None) -> dict:
@@ -781,11 +830,21 @@ def _scan_selected_libraries(selection, limit: int) -> dict:
     duplicates_complete = len(results) == len(summaries) and all(
         report.get("duplicate_detection_complete", False) for _, report in results)
     if duplicates_complete:
+        for _, _, _, stamps in duplicate_records:
+            for descriptor, stamp in stamps.items():
+                try:
+                    if _descriptor_stamp(descriptor.lstat()) != stamp:
+                        raise OSError("Descriptor changed before combined duplicate estimates")
+                except OSError as exc:
+                    duplicates_complete = False
+                    if len(coverage_errors) < 50:
+                        coverage_errors.append({"path": str(descriptor), "reason": type(exc).__name__})
+    if duplicates_complete:
         # A descriptor in a different configured root can reference this
         # root's tracks. Share ownership, not game grouping, across roots.
-        owned = set().union(*(tracks for _, tracks, _ in duplicate_records))
+        owned = set().union(*(tracks for _, tracks, _, _ in duplicate_records))
         # Retained references across every root share one bounded budget.
-        records = {root: candidates for root, _, candidates in duplicate_records}
+        records = {root: candidates for root, _, candidates, _ in duplicate_records}
         for root, report in results:
             groups, count, reclaim = _duplicate_estimates(records[root], owned)
             report["duplicate_groups"] = groups
