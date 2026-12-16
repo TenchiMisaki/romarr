@@ -211,6 +211,28 @@ def test_a_result_is_marked_private_by_its_indexer_id():
     assert public.download_url.startswith("magnet:")
 
 
+@pytest.mark.parametrize("invalid_id", [True, False, 8.5, 8.0, [], {}, "x", "０８", "0", -8, None])
+def test_invalid_result_indexer_id_cannot_borrow_tracker_privacy(invalid_id):
+    row = {"title": "x", "indexerId": invalid_id, "infoHash": "AB" * 20}
+    privacy = {1: False, 8: False}
+    result = Prowlarr._to_release(row, privacy)
+    assert not result.download_url and result.privacy_lookup_incomplete
+    assert Prowlarr._result_indexer_ids([row]) == frozenset()
+    assert Prowlarr._result_indexer_ids([row], hash_only=True) == frozenset()
+    supplied = Prowlarr._to_release({**row, "downloadUrl": "https://fixture.invalid/file"}, privacy)
+    assert supplied.download_url == "https://fixture.invalid/file"
+    assert not supplied.privacy_lookup_incomplete
+
+
+@pytest.mark.parametrize("indexer_id", [8, "8"])
+def test_valid_result_indexer_ids_keep_public_hash_download(indexer_id):
+    row = {"title": "x", "indexerId": indexer_id, "infoHash": "AB" * 20}
+    release = Prowlarr._to_release(row, {8: False})
+    assert release.download_url.startswith("magnet:") and not release.privacy_lookup_incomplete
+    assert Prowlarr._result_indexer_ids([row]) == frozenset({8})
+    assert Prowlarr._result_indexer_ids([row], hash_only=True) == frozenset({8})
+
+
 @pytest.mark.parametrize("privacy", [None, {}, {7: True}])
 def test_unknown_indexer_privacy_does_not_invent_public_trackers(privacy):
     row = {"title": "x", "indexerId": 99, "infoHash": "AB" * 20}

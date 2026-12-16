@@ -443,6 +443,18 @@ class ProwlarrConfig:
     indexer_ids: tuple[int, ...] = ()
 
 
+def _positive_indexer_id(value) -> int | None:
+    """Accept only positive integer IDs or ASCII decimal strings."""
+    if type(value) is not int and not (
+            isinstance(value, str) and value.isascii() and value.isdecimal()):
+        return None
+    try:
+        parsed = int(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return parsed if parsed > 0 else None
+
+
 class _InvalidSearchResponse(ValueError):
     pass
 
@@ -511,15 +523,8 @@ class Prowlarr:
                     if isinstance(row, dict) and row.get("id") is not None:
                         visibility = str(row.get("privacy", "")).lower()
                         if visibility in {"public", "private", "semiprivate"}:
-                            raw_id = row["id"]
-                            if type(raw_id) is not int and not (
-                                    isinstance(raw_id, str) and raw_id.isascii() and raw_id.isdecimal()):
-                                continue
-                            try:
-                                indexer_id = int(raw_id)
-                            except (TypeError, ValueError, OverflowError):
-                                continue
-                            if indexer_id > 0:
+                            indexer_id = _positive_indexer_id(row["id"])
+                            if indexer_id is not None:
                                 privacy[indexer_id] = visibility != "public"
             except (requests.RequestException, ValueError) as err:
                 log.warning("could not read indexer privacy from prowlarr: %s",
@@ -539,7 +544,9 @@ class Prowlarr:
             try:
                 if hash_only and (not row.get("infoHash") or _download_link(row, private=None)):
                     continue
-                ids.add(int(row["indexerId"]))
+                indexer_id = _positive_indexer_id(row["indexerId"])
+                if indexer_id is not None:
+                    ids.add(indexer_id)
             except (TypeError, ValueError, OverflowError, AttributeError):
                 continue
         return frozenset(ids)
@@ -811,8 +818,8 @@ class Prowlarr:
         # to hand to a download client server-side -- that is exactly what
         # Radarr and Sonarr do -- as long as it never reaches a browser or a
         # log. sanitise_for_display is what enforces that at the boundary.
-        indexer_id = row.get("indexerId")
-        visibility = (privacy or {}).get(int(indexer_id) if indexer_id is not None else -1)
+        indexer_id = _positive_indexer_id(row.get("indexerId"))
+        visibility = (privacy or {}).get(indexer_id) if indexer_id is not None else None
         private = visibility is True
         download_url = _download_link(row, private=visibility)
 

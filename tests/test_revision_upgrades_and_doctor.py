@@ -959,6 +959,79 @@ def test_combined_doctor_rechecks_descriptor_from_earlier_root(tmp_path, monkeyp
     assert report["summary"]["duplicate_groups"] == 0
 
 
+def test_doctor_rechecks_new_descriptor_after_listing(tmp_path, monkeypatch):
+    from pathlib import Path
+    from romarr import library_doctor as doctor
+    for name in ("Game (USA).bin", "Game (Europe).bin"):
+        (tmp_path / name).write_bytes(b"track")
+    before = doctor.scan_library_health(tmp_path)
+    assert before["duplicate_detection_complete"] and before["summary"]["duplicate_groups"] == 1
+    walk = doctor.os.walk
+    stamp = doctor._directory_stamp
+
+    def publish_after_listing(*args, **kwargs):
+        for item in walk(*args, **kwargs):
+            yield item
+            if Path(item[0]) == tmp_path:
+                (tmp_path / "New.cue").write_text('FILE "Game (USA).bin" BINARY\n')
+
+    # Coarse directory timestamps alone cannot establish a stable listing.
+    monkeypatch.setattr(doctor, "_directory_stamp", lambda info: stamp(info)[:2])
+    monkeypatch.setattr(doctor.os, "walk", publish_after_listing)
+    result = doctor.scan_library_health(tmp_path)
+    assert result["ok"] and result["partial"] and not result["duplicate_detection_complete"]
+    assert result["summary"]["duplicate_groups"] == 0
+    assert result["summary"]["duplicate_reclaimable_bytes"] == 0
+
+
+def test_combined_doctor_rechecks_new_descriptor_in_earlier_root(tmp_path, monkeypatch):
+    from romarr import library_doctor as doctor
+    first, second = tmp_path / "first", tmp_path / "second"
+    first.mkdir()
+    second.mkdir()
+    for root in (first, second):
+        for name in ("Game (USA).bin", "Game (Europe).bin"):
+            (root / name).write_bytes(b"track")
+    service = _doctor_service(first, first, second)
+    before = doctor.scan_configured_libraries(service)
+    assert before["duplicate_detection_complete"] and before["summary"]["duplicate_groups"] == 2
+    scan = doctor.scan_library_health
+    stamp = doctor._directory_stamp
+
+    def publish_after_first_scan(root, **kwargs):
+        result = scan(root, **kwargs)
+        if root == first:
+            (first / "New.cue").write_text('FILE "Game (USA).bin" BINARY\n')
+        return result
+
+    monkeypatch.setattr(doctor, "_directory_stamp", lambda info: stamp(info)[:2])
+    monkeypatch.setattr(doctor, "scan_library_health", publish_after_first_scan)
+    result = doctor.scan_configured_libraries(service)
+    assert result["ok"] and result["partial"] and not result["duplicate_detection_complete"]
+    assert result["summary"]["duplicate_groups"] == 0
+    assert result["summary"]["duplicate_reclaimable_bytes"] == 0
+
+
+def test_ownership_inventory_uses_configured_budget_and_keeps_hard_cap(tmp_path, monkeypatch):
+    from romarr import library_doctor as doctor
+    first, second = tmp_path / "first", tmp_path / "second"
+    first.mkdir()
+    second.mkdir()
+    for root in (first, second):
+        for name in ("one.bin", "two.bin"):
+            (root / name).write_bytes(b"track")
+    monkeypatch.setattr(doctor, "DEFAULT_MAX_FILES", 3)
+    monkeypatch.setattr(doctor, "MAX_OWNERSHIP_ENTRIES", 5)
+    monkeypatch.delenv("ROMARR_DOCTOR_MAX_FILES", raising=False)
+    assert doctor.audit_disc_ownership((first, second)) == (set(), False)
+    monkeypatch.setenv("ROMARR_DOCTOR_MAX_FILES", "5")
+    assert doctor.audit_disc_ownership((first, second)) == (set(), True)
+    monkeypatch.setenv("ROMARR_DOCTOR_MAX_FILES", "100")
+    (second / "three.bin").write_bytes(b"track")
+    (second / "four.bin").write_bytes(b"track")
+    assert doctor.audit_disc_ownership((first, second)) == (set(), False)
+
+
 def test_native_reparse_attribute_is_rejected_without_is_junction():
     from types import SimpleNamespace
     from romarr.library_doctor import _linked_path

@@ -24,6 +24,7 @@ _DISC_TRACK_RE = re.compile(r"\((?:dis[ck]|track)\s*([0-9ivx]+)\)", re.IGNORECAS
 _PAREN_RE = re.compile(r"\(([^()]+)\)")
 
 DEFAULT_MAX_FILES = 100000
+MAX_OWNERSHIP_ENTRIES = 250000
 MAX_TRACK_REFERENCES = 200000
 MAX_DESCRIPTOR_BYTES = 8 * 1024 * 1024
 _SCAN_GUARD = threading.Lock()
@@ -115,6 +116,22 @@ def _directory_stamp(info):
     if not stat.S_ISDIR(info.st_mode) or _linked_path(info):
         raise OSError("Not a regular non-linked disc directory")
     return info.st_dev, info.st_ino, info.st_mtime_ns, info.st_ctime_ns
+
+
+def _inventory_matches(directory: Path, stamp: tuple, names: set[str], budget: list[int]) -> bool:
+    """Verify directory identity and every observed entry within a shared cap."""
+    if _directory_stamp(directory.lstat()) != stamp:
+        return False
+    remaining = names.copy()
+    with os.scandir(directory) as children:
+        for child in children:
+            if budget[0] <= 0:
+                raise OverflowError("Disc ownership inventory limit reached")
+            budget[0] -= 1
+            if child.name not in remaining:
+                return False
+            remaining.remove(child.name)
+    return not remaining and _directory_stamp(directory.lstat()) == stamp
 
 
 def _descriptor_stamp(info):
@@ -320,6 +337,9 @@ def audit_disc_ownership(root: Path | tuple[Path, ...]) -> tuple[set[str], bool]
     if not roots:
         return owned, False
     entries = 0
+    # Permit a larger configured Doctor budget without removing the ownership
+    # walk's hard cap. An incomplete audit still cannot authorize a move.
+    entry_limit = min(MAX_OWNERSHIP_ENTRIES, max(DEFAULT_MAX_FILES, configured_max_files()))
     reference_budget = MAX_TRACK_REFERENCES
     parsers = {".cue": _parse_cue_tracks, ".gdi": _parse_gdi_tracks, ".m3u": _parse_m3u_tracks}
     descriptors: list[Path] = []
@@ -337,7 +357,7 @@ def audit_disc_ownership(root: Path | tuple[Path, ...]) -> tuple[set[str], bool]
                 for child in children:
                     names.add(child.name)
                     entries += 1
-                    if entries > 50_000:
+                    if entries > entry_limit:
                         raise OverflowError("Disc ownership inventory limit reached")
                     path = parent / child.name
                     info = child.stat(follow_symlinks=False)
@@ -353,7 +373,7 @@ def audit_disc_ownership(root: Path | tuple[Path, ...]) -> tuple[set[str], bool]
                 complete = False
         except (OSError, OverflowError):
             complete = False
-            if entries > 50_000:
+            if entries > entry_limit:
                 break
 
     stamps = {}
@@ -384,25 +404,14 @@ def audit_disc_ownership(root: Path | tuple[Path, ...]) -> tuple[set[str], bool]
                 complete = False
         except OSError:
             complete = False
-    rechecked_entries = 0
+    recheck_budget = [entry_limit]
     for directory, stamp in directory_stamps.items():
         try:
-            if _directory_stamp(directory.lstat()) != stamp:
-                complete = False
-                continue
             # Timestamp granularity can hide a new directory entry.
-            remaining = directory_names[directory].copy()
-            with os.scandir(directory) as children:
-                for child in children:
-                    rechecked_entries += 1
-                    if rechecked_entries > 50_000:
-                        return owned, False
-                    if child.name not in remaining:
-                        complete = False
-                        break
-                    remaining.remove(child.name)
-            if remaining or _directory_stamp(directory.lstat()) != stamp:
+            if not _inventory_matches(directory, stamp, directory_names[directory], recheck_budget):
                 complete = False
+        except OverflowError:
+            return owned, False
         except OSError:
             complete = False
     return owned, complete
@@ -448,7 +457,8 @@ def _health_score(broken_cues, empty_files, duplicate_groups, savings):
 
 def scan_library_health(root: Path, *, max_files: int | None = None,
                         exclude_roots: tuple[Path, ...] = (), _duplicate_records=None,
-                        _file_budget=None, _track_budget=None, _track_lookup=None) -> dict:
+                        _file_budget=None, _track_budget=None, _track_lookup=None,
+                        _inventory_budget=None) -> dict:
     """Run a read-only Library Doctor health & storage audit on `root`."""
     base = Path(root)
     try:
@@ -491,7 +501,8 @@ def scan_library_health(root: Path, *, max_files: int | None = None,
     owned_tracks: set[str] = set()
     duplicate_candidates: list[tuple[str, str, str, str, str, int]] = []
     all_descriptor_stamps = {}
-
+    directory_inventory: dict[Path, tuple[tuple, set[str]]] = {}
+    inventory_budget = [MAX_OWNERSHIP_ENTRIES] if _inventory_budget is None else _inventory_budget
 
     def coverage_error(path, exc, *, directory=False):
         nonlocal directory_errors
@@ -507,6 +518,20 @@ def scan_library_health(root: Path, *, max_files: int | None = None,
     excluded = set(exclude_roots)
     for dirpath, dirnames, filenames in os.walk(base, onerror=walk_error):
         root_enumerated = True
+        cur_dir = Path(dirpath)
+        # Snapshot the original listing before excluding separately scanned
+        # children. A newly published descriptor can change track ownership.
+        if duplicate_coverage_complete:
+            try:
+                count = len(dirnames) + len(filenames)
+                if count > inventory_budget[0]:
+                    raise OverflowError("Disc ownership inventory limit reached")
+                inventory_budget[0] -= count
+                directory_inventory[cur_dir] = (
+                    _directory_stamp(cur_dir.lstat()), set(dirnames).union(filenames))
+            except (OSError, OverflowError) as exc:
+                duplicate_coverage_complete = False
+                coverage_error(cur_dir, exc)
         # A separately configured child root gets its own platform context.
         for name in list(dirnames):
             folder = Path(dirpath) / name
@@ -523,7 +548,6 @@ def scan_library_health(root: Path, *, max_files: int | None = None,
                 if linked:
                     dirnames.remove(name)
                     coverage_error(folder, OSError("Linked directory not followed"), directory=True)
-        cur_dir = Path(dirpath)
         rel_dir = cur_dir.relative_to(base)
         platform = rel_dir.parts[0].lower() if rel_dir.parts else "root"
 
@@ -692,8 +716,19 @@ def scan_library_health(root: Path, *, max_files: int | None = None,
             coverage_error(descriptor, exc)
     duplicate_coverage_complete = duplicate_coverage_complete and not (
         truncated or skipped_files or directory_errors)
+    if duplicate_coverage_complete:
+        recheck_budget = [MAX_OWNERSHIP_ENTRIES]
+        for directory, (stamp, names) in directory_inventory.items():
+            try:
+                if not _inventory_matches(directory, stamp, names, recheck_budget):
+                    raise OSError("Directory changed before duplicate estimates")
+            except (OSError, OverflowError) as exc:
+                duplicate_coverage_complete = False
+                coverage_error(directory, exc)
+                break
     if _duplicate_records is not None:
-        _duplicate_records.append((base, owned_tracks, duplicate_candidates, all_descriptor_stamps))
+        _duplicate_records.append((base, owned_tracks, duplicate_candidates,
+                                   all_descriptor_stamps, directory_inventory))
     duplicate_groups, duplicate_group_count, duplicate_reclaim_bytes = (
         _duplicate_estimates(duplicate_candidates, owned_tracks)
         if duplicate_coverage_complete and _duplicate_records is None else ([], 0, 0))
@@ -805,12 +840,13 @@ def _scan_selected_libraries(selection, limit: int) -> dict:
     attempted = []
     remaining = limit
     track_budget = [MAX_TRACK_REFERENCES]
+    inventory_budget = [MAX_OWNERSHIP_ENTRIES]
     lookup = _DiscTrackLookup(roots)
     for root in roots:
         children = tuple(other for other in roots if root in other.parents)
         report = scan_library_health(root, exclude_roots=children, _file_budget=remaining,
                                      _duplicate_records=duplicate_records, _track_budget=track_budget,
-                                     _track_lookup=lookup)
+                                     _track_lookup=lookup, _inventory_budget=inventory_budget)
         if remaining == 0 and report.get("truncated") and not report.get("directory_errors"):
             summaries.append({"path": str(root), "ok": False, "partial": True,
                               "files_checked": 0, "error": "File limit reached"})
@@ -835,7 +871,8 @@ def _scan_selected_libraries(selection, limit: int) -> dict:
     duplicates_complete = len(results) == len(summaries) and all(
         report.get("duplicate_detection_complete", False) for _, report in results)
     if duplicates_complete:
-        for _, _, _, stamps in duplicate_records:
+        recheck_budget = [MAX_OWNERSHIP_ENTRIES]
+        for _, _, _, stamps, inventory in duplicate_records:
             for descriptor, stamp in stamps.items():
                 try:
                     if _descriptor_stamp(descriptor.lstat()) != stamp:
@@ -844,12 +881,22 @@ def _scan_selected_libraries(selection, limit: int) -> dict:
                     duplicates_complete = False
                     if len(coverage_errors) < 50:
                         coverage_errors.append({"path": str(descriptor), "reason": type(exc).__name__})
+            if duplicates_complete:
+                for directory, (stamp, names) in inventory.items():
+                    try:
+                        if not _inventory_matches(directory, stamp, names, recheck_budget):
+                            raise OSError("Directory changed before combined duplicate estimates")
+                    except (OSError, OverflowError) as exc:
+                        duplicates_complete = False
+                        if len(coverage_errors) < 50:
+                            coverage_errors.append({"path": str(directory), "reason": type(exc).__name__})
+                        break
     if duplicates_complete:
         # A descriptor in a different configured root can reference this
         # root's tracks. Share ownership, not game grouping, across roots.
-        owned = set().union(*(tracks for _, tracks, _, _ in duplicate_records))
+        owned = set().union(*(tracks for _, tracks, _, _, _ in duplicate_records))
         # Retained references across every root share one bounded budget.
-        records = {root: candidates for root, _, candidates, _ in duplicate_records}
+        records = {root: candidates for root, _, candidates, _, _ in duplicate_records}
         for root, report in results:
             groups, count, reclaim = _duplicate_estimates(records[root], owned)
             report["duplicate_groups"] = groups

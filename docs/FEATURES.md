@@ -89,7 +89,7 @@ To grab an exact file directly from Search, use qBittorrent, Standalone BitTorre
 
 Open **Stats → Audit** and select a platform. Review the exact duplicate preview, including the keeper, candidate and recoverable bytes. Select candidates to move them into quarantine under the library root.
 
-Quarantine rechecks the selected bytes and keeper before moving files and writes a manifest for recovery. **Restore** refuses to overwrite another file and checks that the quarantined content still matches. Region variants, revisions and different-platform releases are not duplicates merely because their titles look alike.
+Quarantine rechecks the selected bytes and keeper before moving files and writes a manifest for recovery. Duplicate quarantine also requires complete disc ownership coverage across the configured libraries. The ownership inventory defaults to 100,000 entries (files and directories); for larger libraries, set `ROMARR_DOCTOR_MAX_FILES` to increase that budget up to 250,000 entries. If coverage is still incomplete, ROMarr refuses the move. **Restore** refuses to overwrite another file and checks that the quarantined content still matches. Region variants, revisions and different-platform releases are not duplicates merely because their titles look alike.
 
 Quarantine is reversible storage; it is not permanent deletion. Keep the quarantine directory and manifests together if moving or backing up your library.
 
