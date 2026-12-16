@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import os
-import shutil
 import time
 from pathlib import Path
 
@@ -18,9 +17,9 @@ def test_cleanup_failure_after_publish_is_not_an_import_failure(tmp_path, monkey
     download.write_bytes(b"\x01" * 4096)
     root = tmp_path / "roms"
 
-    real_rmtree = shutil.rmtree
+    real_cleanup = library._clear_verified_stage
 
-    def stubborn_rmtree(path, ignore_errors=False, **kwargs):
+    def stubborn_cleanup(path, identity):
         # The filesystem keeps a hidden copy of the published file, the way
         # Unraid's shfs and NFS silly rename do.
         folder = Path(path)
@@ -28,11 +27,12 @@ def test_cleanup_failure_after_publish_is_not_an_import_failure(tmp_path, monkey
             if not entry.name.startswith(".fuse_hidden"):
                 entry.unlink()
         (folder / ".fuse_hidden00000f2b00000009").write_bytes(b"x")
+        return False
 
-    monkeypatch.setattr(library.shutil, "rmtree", stubborn_rmtree)
+    monkeypatch.setattr(library, "_clear_verified_stage", stubborn_cleanup)
     monkeypatch.setattr(library.time, "sleep", lambda _s: None)
     results = import_rom(download, resolve("gba"), root)
-    monkeypatch.setattr(library.shutil, "rmtree", real_rmtree)
+    monkeypatch.setattr(library, "_clear_verified_stage", real_cleanup)
 
     assert len(results) == 1 and results[0].ok, results[0].reason
     published = root / "gba" / "Game (USA).gba"
@@ -45,6 +45,68 @@ def test_staging_dir_is_removed_normally(tmp_path):
     with staging_dir(tmp_path) as staging:
         (Path(staging) / "a.bin").write_bytes(b"a")
     assert not Path(staging).exists()
+
+
+def test_staging_cleanup_preserves_replacement_before_exit(tmp_path):
+    with staging_dir(tmp_path) as staging:
+        stage = Path(staging)
+        original = stage.with_name("renamed-original")
+        (stage / "old.bin").write_bytes(b"owned")
+        stage.rename(original)
+        stage.mkdir()
+        (stage / "new.bin").write_bytes(b"unrelated")
+    assert (original / "old.bin").read_bytes() == b"owned"
+    assert (stage / "new.bin").read_bytes() == b"unrelated"
+
+
+def test_staging_cleanup_rechecks_identity_between_retries(tmp_path, monkeypatch):
+    stage = tmp_path / "stage"
+    stage.mkdir()
+    identity = (stage.stat().st_dev, stage.stat().st_ino)
+    calls = []
+    def replace_during_cleanup(path, identity):
+        calls.append(path)
+        path.rename(path.with_name("renamed-original"))
+        path.mkdir()
+        (path / "new.bin").write_bytes(b"unrelated")
+        return False
+    monkeypatch.setattr(library, "_clear_verified_stage", replace_during_cleanup)
+    assert not remove_staging(stage, expected_identity=identity, delay=0)
+    assert len(calls) == 1
+    assert (stage / "new.bin").read_bytes() == b"unrelated"
+
+
+def test_staging_cleanup_pins_identity_before_recursive_removal(tmp_path, monkeypatch):
+    stage = tmp_path / "stage"
+    stage.mkdir()
+    (stage / "old.bin").write_bytes(b"owned")
+    identity = (stage.stat().st_dev, stage.stat().st_ino)
+    original = tmp_path / "renamed-original"
+
+    def replace():
+        stage.rename(original)
+        stage.mkdir()
+        (stage / "new.bin").write_bytes(b"unrelated")
+
+    if os.name == "nt":
+        from romarr import file_reports
+        real = file_reports._windows_handle
+        def raced(path, *args, **kwargs):
+            if Path(path) == stage and not original.exists():
+                replace()
+            return real(path, *args, **kwargs)
+        monkeypatch.setattr(file_reports, "_windows_handle", raced)
+    else:
+        real = os.open
+        def raced(path, *args, **kwargs):
+            if path == stage and not original.exists():
+                replace()
+            return real(path, *args, **kwargs)
+        monkeypatch.setattr(library.os, "open", raced)
+
+    assert not remove_staging(stage, expected_identity=identity, attempts=1)
+    assert (stage / "new.bin").read_bytes() == b"unrelated"
+    assert (original / "old.bin").read_bytes() == b"owned"
 
 
 def test_staging_dir_never_masks_the_real_error(tmp_path):

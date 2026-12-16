@@ -461,6 +461,30 @@ def test_doctor_does_not_open_nonregular_descriptors(tmp_path, monkeypatch):
     assert not result["duplicate_detection_complete"]
 
 
+def test_doctor_and_audit_agree_on_disc_track_separators_and_case(tmp_path):
+    import os
+    from romarr.library_doctor import audit_disc_ownership
+    platform = tmp_path / "psx"
+    tracks = platform / "Tracks"
+    tracks.mkdir(parents=True)
+    first = tracks / "Game (USA).bin"
+    first.write_bytes(b"track")
+    (tracks / "Game (Europe).bin").write_bytes(b"other")
+    (platform / "Game.cue").write_text('FILE "tracks\\GAME (usa).BIN" BINARY\n')
+    report = scan_library_health(tmp_path)
+    assert not report["broken_cues"] and report["duplicate_detection_complete"]
+    assert not report["duplicate_groups"]
+    owned, complete = audit_disc_ownership(platform)
+    assert complete and os.path.normcase(str(first.resolve())) in owned
+
+
+def test_doctor_bounds_oversized_track_reference_without_retaining_it(tmp_path):
+    (tmp_path / "Game.cue").write_text('FILE "' + 'x' * 33000 + '" BINARY\n')
+    report = scan_library_health(tmp_path)
+    assert report["files_skipped"] == 1 and not report["duplicate_detection_complete"]
+    assert report["coverage_errors"][0]["reason"] == "OverflowError"
+
+
 def test_doctor_excludes_tracks_owned_by_descriptor_in_another_directory(tmp_path):
     platform = tmp_path / "psx"
     sets = platform / "sets"
@@ -575,6 +599,20 @@ def test_revision_identity_strips_supported_platform_extensions():
 def test_failed_doctor_report_marks_duplicate_coverage_incomplete(tmp_path):
     report = scan_library_health(tmp_path / "missing")
     assert report["ok"] is False and report["duplicate_detection_complete"] is False
+
+
+def test_non_strict_oversized_descriptor_returns_no_tracks(tmp_path, monkeypatch):
+    import pytest
+    from romarr import library_doctor
+    monkeypatch.setattr(library_doctor, "MAX_DESCRIPTOR_BYTES", 32)
+    for suffix, parser in ((".cue", library_doctor._parse_cue_tracks),
+                           (".gdi", library_doctor._parse_gdi_tracks),
+                           (".m3u", library_doctor._parse_m3u_tracks)):
+        path = tmp_path / ("oversized" + suffix)
+        path.write_text("x" * 33)
+        assert parser(path) == []
+        with pytest.raises(OverflowError):
+            parser(path, strict=True)
 
 
 def test_descriptor_growth_after_stat_is_bounded(tmp_path, monkeypatch):
@@ -705,6 +743,63 @@ def test_doctor_does_not_scan_disabled_saved_roots(tmp_path):
     assert "no enabled" in result["error"]
 
 
+def test_linked_descriptor_never_reads_external_contents(tmp_path):
+    from romarr import library_doctor
+    root = tmp_path / "library"
+    root.mkdir()
+    outside = tmp_path / "outside.cue"
+    outside.write_text('FILE "outside-secret.bin" BINARY\n')
+    linked = root / "linked.cue"
+    try:
+        linked.symlink_to(outside)
+    except OSError:
+        pytest.skip("symbolic link creation unavailable")
+    result = scan_library_health(root)
+    assert not result["duplicate_detection_complete"]
+    assert result["files_skipped"] == 1
+    assert not result["broken_cues"]
+    assert library_doctor.audit_disc_ownership(root) == (set(), False)
+
+
+def test_doctor_does_not_traverse_directory_redirects(tmp_path):
+    import os
+    import subprocess
+    root = tmp_path / "library"
+    root.mkdir()
+    external = tmp_path / "external"
+    external.mkdir()
+    (external / "Game.sfc").write_bytes(b"external")
+    linked = root / "redirect"
+    if os.name == "nt":
+        subprocess.run(["cmd.exe", "/d", "/c", "mklink", "/J", str(linked), str(external)],
+                       check=True, capture_output=True, timeout=15)
+    else:
+        linked.symlink_to(external, target_is_directory=True)
+    report = scan_library_health(root)
+    assert report["files_checked"] == 0
+    assert not report["duplicate_detection_complete"]
+
+
+def test_modified_cue_invalidates_duplicate_estimates(tmp_path, monkeypatch):
+    from romarr import library_doctor
+    cue = tmp_path / "Game.cue"
+    cue.write_text('FILE "Game.bin" BINARY\n')
+    for filename in ("Game.bin", "Game (USA).bin", "Game (Japan).bin"):
+        (tmp_path / filename).write_bytes(b"data")
+    original = library_doctor._DiscTrackLookup.resolve
+
+    def modify(self, descriptor, reference):
+        track = original(self, descriptor, reference)
+        if descriptor == cue:
+            cue.write_text('FILE "Game (USA).bin" BINARY\n')
+        return track
+
+    monkeypatch.setattr(library_doctor._DiscTrackLookup, "resolve", modify)
+    result = scan_library_health(tmp_path)
+    assert not result["duplicate_detection_complete"]
+    assert result["summary"]["duplicate_reclaimable_bytes"] == 0
+
+
 def test_descriptor_fdopen_failure_closes_raw_descriptor(tmp_path, monkeypatch):
     import os
     from romarr import library_doctor
@@ -751,3 +846,90 @@ def test_doctor_snapshot_and_server_guard(tmp_path, monkeypatch):
     finally:
         library_doctor._SCAN_GUARD.release()
     assert library_doctor.scan_configured_libraries(service)["root"] == str(second)
+
+
+def test_disc_reference_validates_components_before_parent_traversal(tmp_path):
+    """A collapsed path cannot conceal a redirected or missing directory."""
+    import os
+    import subprocess
+    from romarr.library_doctor import _DiscTrackLookup, audit_disc_ownership
+    root = tmp_path / "library"
+    root.mkdir()
+    (root / "real").mkdir()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    linked = root / "linked"
+    if os.name == "nt":
+        subprocess.run(["cmd.exe", "/d", "/c", "mklink", "/J", str(linked), str(outside)],
+                       check=True, capture_output=True, timeout=15)
+    else:
+        linked.symlink_to(outside, target_is_directory=True)
+    track = root / "Track.bin"
+    track.write_bytes(b"track")
+    cue = root / "Game.cue"
+    lookup = _DiscTrackLookup((root,))
+    assert lookup.resolve(cue, "real/../Track.bin") == track.resolve()
+    with pytest.raises(ValueError, match="Linked"):
+        lookup.resolve(cue, "linked/../Track.bin")
+    with pytest.raises(OSError):
+        lookup.resolve(cue, "missing/../Track.bin")
+    with pytest.raises(NotADirectoryError):
+        lookup.resolve(cue, "Track.bin/../Track.bin")
+    cue.write_text('FILE "linked/../Track.bin" BINARY\n')
+    assert audit_disc_ownership(root) == (set(), False)
+    assert not scan_library_health(root)["duplicate_detection_complete"]
+
+
+def test_stable_descriptors_read_across_path_and_handle_stat(tmp_path):
+    """Native pathname and handle stamps must accept unchanged descriptors."""
+    from romarr.library_doctor import _read_descriptor
+    for index in range(201):
+        path = tmp_path / f"Game {index}.cue"
+        text = 'FILE "missing.bin" BINARY\n'
+        path.write_text(text, encoding="utf-8")
+        assert _read_descriptor(path, strict=True).splitlines() == text.splitlines()
+
+
+def test_doctor_allows_disc_references_between_separate_configured_roots(tmp_path):
+    from types import SimpleNamespace
+    from romarr.library_doctor import _DiscTrackLookup, scan_configured_libraries
+    discs, tracks, outside = (tmp_path / name for name in ("discs", "tracks", "outside"))
+    for root in (discs, tracks, outside):
+        root.mkdir()
+    for name in ("Game (USA).bin", "Game (Europe).bin"):
+        (tracks / name).write_bytes(b"track")
+    cue = discs / "Game.cue"
+    cue.write_text('FILE "../tracks/Game (USA).bin" BINARY\n')
+    for roots in ((discs, tracks), (tracks, discs)):
+        service = SimpleNamespace(library=discs, game_libraries=[
+            ({"path": path}, None) for path in roots], library_root=lambda cfg: cfg["path"])
+        result = scan_configured_libraries(service)
+        assert result["duplicate_detection_complete"] and not result["broken_cues"]
+        assert result["summary"]["duplicate_groups"] == 0
+        lookup = _DiscTrackLookup(roots)
+        with pytest.raises(ValueError):
+            lookup.resolve(cue, "../outside/../tracks/Game (USA).bin")
+
+
+def test_ownership_audit_refuses_descriptor_changed_after_its_read(tmp_path, monkeypatch):
+    from romarr import library_doctor as doctor
+    for name in ("A.bin", "B.bin", "C.bin"):
+        (tmp_path / name).write_bytes(b"track")
+    first = tmp_path / "First.cue"
+    second = tmp_path / "Second.cue"
+    first.write_text('FILE "A.bin" BINARY\n')
+    second.write_text('FILE "C.bin" BINARY\n')
+    parser = doctor._parse_cue_tracks
+    observed = []
+
+    def edit_between_reads(path, **kwargs):
+        refs = parser(path, **kwargs)
+        if observed:
+            observed[0].write_text('FILE "B.bin" BINARY\nREM changed after first read\n')
+        observed.append(path)
+        return refs
+
+    monkeypatch.setattr(doctor, "_parse_cue_tracks", edit_between_reads)
+    owned, complete = doctor.audit_disc_ownership(tmp_path)
+    assert len(observed) == 2 and len(owned) == 2
+    assert complete is False

@@ -196,11 +196,13 @@ def test_a_result_is_marked_private_by_its_indexer_id():
     assert public.download_url.startswith("magnet:")
 
 
-def test_an_unknown_indexer_id_is_treated_as_public():
-    # Being wrong in this direction can only refuse a usable private release;
-    # the other direction invents a magnet that cannot work.
-    release = Prowlarr._to_release({"title": "x", "indexerId": 99}, {7: True})
-    assert release.private is False
+@pytest.mark.parametrize("privacy", [None, {}, {7: True}])
+def test_unknown_indexer_privacy_does_not_invent_public_trackers(privacy):
+    row = {"title": "x", "indexerId": 99, "infoHash": "AB" * 20}
+    release = Prowlarr._to_release(row, privacy)
+    assert release.download_url == ""
+    assert Prowlarr._to_release({**row, "downloadUrl": "https://fixture.invalid/file"}, privacy).download_url == "https://fixture.invalid/file"
+    assert Prowlarr._to_release({**row, "magnetUrl": "magnet:?xt=urn:btih:fixture"}, privacy).download_url == "magnet:?xt=urn:btih:fixture"
 
 
 def test_privacy_failure_does_not_break_search():
@@ -267,15 +269,29 @@ def test_source_coverage_distinguishes_empty_feed_from_error_page(monkeypatch, t
     assert result["source_search_available"] and not result["source_search_incomplete"]
 
 
+def test_nonempty_unusable_rss_is_not_success():
+    from romarr.indexers import TorrentRss, TorrentRssConfig
+    rss = TorrentRss(TorrentRssConfig(url="https://fixture.invalid"))
+    for source in (torznab(), rss):
+        result = source.parse("<rss><channel><item/></channel></rss>")
+        assert (result.successful_queries, result.failed_queries) == (0, 1)
+        empty = source.parse("<rss><channel/></rss>")
+        assert (empty.successful_queries, empty.failed_queries) == (1, 0)
+    result = rss.parse("<rss><channel><item><title>Missing link</title></item></channel></rss>")
+    assert (result.successful_queries, result.failed_queries) == (0, 1)
+
+
 def test_prowlarr_partial_query_coverage(monkeypatch):
     from romarr.indexers import OTHER_SEARCH_CATEGORIES
     client = Prowlarr(ProwlarrConfig(base_url="http://fixture.invalid", api_key="fixture"))
-    def rows(term, categories, limit):
+    def rows(term, categories, limit, **kwargs):
         if categories == OTHER_SEARCH_CATEGORIES:
             raise OSError("Fixture Other outage")
         return []
     monkeypatch.setattr(client, "_search_rows", rows)
-    monkeypatch.setattr(client, "_private_ids", lambda: {})
+    def unexpected_privacy_lookup(**kwargs):
+        pytest.fail("No release rows require privacy classification")
+    monkeypatch.setattr(client, "_private_ids", unexpected_privacy_lookup)
     result = client.search("Fixture")
     assert result == [] and result.successful_queries == 1 and result.failed_queries == 1
 
@@ -296,20 +312,355 @@ def test_prowlarr_malformed_category_preserves_other_results(games, other, monke
                     return super().json()
             return Response(body)
     client = Prowlarr(ProwlarrConfig(base_url="http://fixture.invalid", api_key="fixture"), Session())
-    monkeypatch.setattr(client, "_private_ids", lambda: {})
+    monkeypatch.setattr(client, "_private_ids", lambda **kwargs: {})
     result = client.search("Fixture")
     assert len(result) == 1
     assert result[0].title.startswith("valid ")
     assert (result.successful_queries, result.failed_queries) == (1, 1)
 
 
+@pytest.mark.parametrize("row", [{}, {"title": ""}, {"title": "   "}])
+def test_prowlarr_empty_release_is_incomplete_coverage(monkeypatch, row):
+    from romarr.indexers import SEARCH_CATEGORIES
+    client = Prowlarr(ProwlarrConfig(base_url="http://fixture.invalid", api_key="fixture"))
+    monkeypatch.setattr(client, "_private_ids", lambda **kwargs: {})
+    monkeypatch.setattr(client, "_search_rows", lambda _term, categories, _limit, **kwargs:
+                        [row] if categories == SEARCH_CATEGORIES else [])
+    result = client.search("Fixture")
+    assert result == [] and (result.successful_queries, result.failed_queries) == (1, 1)
+
+
 def test_prowlarr_keeps_valid_rows_from_a_partially_malformed_category(monkeypatch):
     from romarr.indexers import OTHER_SEARCH_CATEGORIES
     client = Prowlarr(ProwlarrConfig(base_url="http://fixture.invalid", api_key="fixture"))
-    monkeypatch.setattr(client, "_private_ids", lambda: {})
-    monkeypatch.setattr(client, "_search_rows", lambda _term, categories, _limit: [
+    monkeypatch.setattr(client, "_private_ids", lambda **kwargs: {})
+    monkeypatch.setattr(client, "_search_rows", lambda _term, categories, _limit, **kwargs: [
         {"title": "valid Other"}, {"title": "corrupt", "size": "unknown"}, None
     ] if categories == OTHER_SEARCH_CATEGORIES else [{"title": "valid Games"}])
     result = client.search("Fixture")
     assert [r.title for r in result] == ["valid Games", "valid Other"]
     assert (result.successful_queries, result.failed_queries) == (1, 1)
+
+
+def test_prowlarr_counts_preserved_rows_when_the_other_query_fails(monkeypatch):
+    from romarr.indexers import OTHER_SEARCH_CATEGORIES
+    client = Prowlarr(ProwlarrConfig(base_url="http://fixture.invalid", api_key="fixture"))
+    monkeypatch.setattr(client, "_private_ids", lambda **kwargs: {})
+
+    def rows(_term, categories, _limit, **kwargs):
+        if categories == OTHER_SEARCH_CATEGORIES:
+            raise OSError("fixture Other outage")
+        return [{"title": "valid Games"}, {"title": "corrupt", "size": "unknown"}]
+
+    monkeypatch.setattr(client, "_search_rows", rows)
+    result = client.search("Fixture")
+    assert [r.title for r in result] == ["valid Games"]
+    assert result.successful_queries == 1
+    assert result.failed_queries == 2
+
+@pytest.mark.parametrize("failure", [503, 408, "timeout"])
+def test_prowlarr_game_transport_failure_preserves_other_results(monkeypatch, failure):
+    import requests
+    from romarr.indexers import SEARCH_CATEGORIES, OTHER_SEARCH_CATEGORIES
+    client = Prowlarr(ProwlarrConfig(base_url="http://fixture.invalid", api_key="fixture"))
+    calls = []
+    def rows(term, categories, limit, **kwargs):
+        calls.append(categories)
+        if categories == SEARCH_CATEGORIES:
+            if failure == "timeout":
+                raise requests.Timeout()
+            response = requests.Response()
+            response.status_code = failure
+            raise requests.HTTPError(response=response)
+        return [{"title": "valid Other"}]
+    monkeypatch.setattr(client, "_search_rows", rows)
+    monkeypatch.setattr(client, "_private_ids", lambda **kwargs: {})
+    result = client.search("Fixture")
+    assert calls == [SEARCH_CATEGORIES, OTHER_SEARCH_CATEGORIES]
+    assert [release.title for release in result] == ["valid Other"]
+    assert (result.successful_queries, result.failed_queries) == (1, 1)
+
+
+@pytest.mark.parametrize("game_elapsed", [15, 60])
+def test_prowlarr_uses_one_deadline_across_categories_and_privacy(monkeypatch, game_elapsed):
+    from romarr import indexers
+    import requests
+    now = [100.0]
+    monkeypatch.setattr(indexers.time, "monotonic", lambda: now[0])
+    calls = []
+
+    class Session:
+        def get(self, url, **kwargs):
+            calls.append((url, kwargs["timeout"]))
+            if len(calls) == 1:
+                now[0] += game_elapsed
+                raise requests.Timeout()
+            if "/search" in url:
+                now[0] += 5
+                return _FakeResponse([{"title": "Other release"}])
+            return _FakeResponse([])
+
+    client = Prowlarr(ProwlarrConfig(base_url="http://fixture.invalid", api_key="fixture"), Session())
+    result = client.search("Fixture")
+    if game_elapsed == 60:
+        assert len(calls) == 1
+        assert not result and result.successful_queries == 0 and result.failed_queries == 2
+    else:
+        assert [timeout for _, timeout in calls] == [60, 45, 40]
+        assert [release.title for release in result] == ["Other release"]
+        assert (result.successful_queries, result.failed_queries) == (1, 1)
+
+
+def test_prowlarr_active_body_deadline_preserves_completed_category():
+    import threading
+    import time
+
+    started, release, finished = (threading.Event() for _ in range(3))
+    calls = []
+    class SlowResponse(_FakeResponse):
+        def json(self):
+            started.set()
+            try:
+                assert release.wait(5)
+                return super().json()
+            finally:
+                finished.set()
+
+    class Session:
+        def get(self, url, **kwargs):
+            calls.append(url)
+            if "categories=8000" in url:
+                return SlowResponse([{"title": "late Other"}])
+            return _FakeResponse([{"title": "Game", "indexerId": 99,
+                                   "infoHash": "AB" * 20,
+                                   "downloadUrl": "https://fixture.invalid/game"}])
+
+    client = Prowlarr(ProwlarrConfig(base_url="http://fixture.invalid",
+                                    api_key="fixture", timeout=0.3), Session())
+    try:
+        before = time.monotonic()
+        result = client.search("Fixture")
+        assert time.monotonic() - before < 2
+        assert started.is_set() and not finished.is_set()
+        assert [r.download_url for r in result] == ["https://fixture.invalid/game"]
+        assert (result.successful_queries, result.failed_queries) == (1, 1)
+        assert len(calls) == 2
+    finally:
+        release.set()
+    assert finished.wait(2)
+
+
+def test_prowlarr_expired_requests_retain_bounded_slots():
+    import threading
+    import time
+    import requests
+    from copy import copy
+
+    release = threading.Event()
+    started = []
+    class Session:
+        def get(self, url, **kwargs):
+            started.append(url)
+            assert release.wait(5)
+            return _FakeResponse([])
+
+    client = Prowlarr(ProwlarrConfig(base_url="http://fixture.invalid",
+                                    api_key="fixture"), Session())
+    try:
+        for _ in range(2):
+            with pytest.raises(requests.Timeout, match="deadline"):
+                client._requests.json_until(client._session, "http://fixture.invalid",
+                                            deadline=time.monotonic() + 0.2)
+        other = copy(client)
+        with pytest.raises(requests.Timeout, match="still in flight"):
+            other._requests.json_until(other._session, "http://fixture.invalid",
+                                       deadline=time.monotonic() + 1)
+        assert len(started) == 2
+    finally:
+        release.set()
+
+
+def test_hash_only_game_resolves_public_privacy_before_slow_other(monkeypatch):
+    """A slow Other category cannot erase a usable public Game result."""
+    from romarr import indexers
+    import requests
+    now = [100.0]
+    monkeypatch.setattr(indexers.time, "monotonic", lambda: now[0])
+    calls = []
+
+    class Session:
+        def get(self, url, **kwargs):
+            if "categories=1000" in url:
+                calls.append("game")
+                now[0] += 35
+                return _FakeResponse([{"title": "Game", "indexerId": 11,
+                                       "infoHash": "AB" * 20}])
+            if "categories=8000" in url:
+                calls.append("other")
+                now[0] += kwargs["timeout"]
+                raise requests.Timeout()
+            calls.append("privacy")
+            now[0] += 1
+            return _FakeResponse([{"id": 11, "privacy": "public"}])
+
+    client = Prowlarr(ProwlarrConfig(base_url="http://fixture.invalid",
+                                    api_key="fixture"), Session())
+    result = client.search("Fixture")
+    assert calls == ["game", "privacy", "other"]
+    assert result[0].download_url.startswith("magnet:?xt=urn:btih:")
+    assert (result.successful_queries, result.failed_queries) == (1, 1)
+
+
+def test_prowlarr_trickling_json_releases_worker_slots():
+    """Real HTTP body activity must not indefinitely occupy either JSON slot."""
+    import threading
+    import time
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    import requests
+
+    stop = threading.Event()
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            if self.path == "/ready":
+                self.send_header("Content-Length", "2")
+                self.end_headers()
+                self.wfile.write(b"[]")
+                return
+            self.send_header("Content-Length", "100000")
+            self.end_headers()
+            try:
+                while not stop.wait(0.015):
+                    self.wfile.write(b" ")
+                    self.wfile.flush()
+            except OSError:
+                pass
+
+        def log_message(self, *_args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    url = f"http://127.0.0.1:{server.server_port}"
+    client = Prowlarr(ProwlarrConfig(base_url=url, api_key="fixture"))
+    try:
+        for _ in range(2):
+            with pytest.raises(requests.Timeout):
+                client._requests.json_until(client._session, url + "/slow",
+                                            deadline=time.monotonic() + 0.15)
+        # Give each expired worker a bounded opportunity to finish its active
+        # socket read, without allowing an unbounded replacement worker.
+        limit = time.monotonic() + 2
+        while True:
+            try:
+                assert client._requests.json_until(
+                    client._session, url + "/ready", deadline=time.monotonic() + 0.5) == []
+                break
+            except requests.Timeout:
+                if time.monotonic() >= limit:
+                    pytest.fail("Expired active response did not release a worker slot")
+                time.sleep(0.03)
+    finally:
+        stop.set()
+        server.shutdown()
+        server.server_close()
+        thread.join(2)
+
+
+@pytest.mark.parametrize("visibility", ["public", "private", "missing", "failed"])
+def test_warm_privacy_refresh_is_bounded_and_does_not_guess(visibility):
+    import requests
+    calls = []
+
+    class Session:
+        def get(self, url, **kwargs):
+            if url.endswith("/api/v1/indexer"):
+                calls.append("privacy")
+                if visibility == "failed":
+                    raise requests.ConnectionError("fixture")
+                return _FakeResponse([{"id": 7, "privacy": "private"}] +
+                                     ([{"id": 11, "privacy": visibility}]
+                                      if visibility != "missing" else []))
+            if "categories=8000" in url:
+                calls.append("other")
+                return _FakeResponse([])
+            calls.append("game")
+            return _FakeResponse([{"title": "New", "indexerId": 11,
+                                   "infoHash": "AB" * 20}])
+
+    client = Prowlarr(ProwlarrConfig(base_url="http://fixture.invalid", api_key="fixture"), Session())
+    client._privacy = {7: True}
+    result = client.search("Fixture")
+    assert calls == ["game", "privacy", "other"]
+    assert len(result) == 1
+    assert result[0].download_url.startswith("magnet:") == (visibility == "public")
+    assert client._privacy[7] is True
+    if visibility in ("missing", "failed"):
+        assert 11 not in client._privacy
+
+
+@pytest.mark.parametrize("compressed", [False, True])
+def test_prowlarr_json_byte_limit_preserves_other_and_releases_slot(monkeypatch, compressed):
+    import gzip
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from romarr import indexers
+    payload = b"[" + b" " * 4096 + b"]"
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            body = b"[]" if "categories=8000" in self.path else payload
+            if compressed:
+                body = gzip.compress(body)
+            self.send_response(200)
+            if compressed:
+                self.send_header("Content-Encoding", "gzip")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            try:
+                self.wfile.write(body)
+            except OSError:
+                pass
+
+        def log_message(self, *args):
+            pass
+
+    monkeypatch.setattr(indexers, "MAX_PROWLARR_JSON_BYTES", 64)
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    client = Prowlarr(ProwlarrConfig(base_url=f"http://127.0.0.1:{server.server_port}",
+                                    api_key="fixture", timeout=2))
+    try:
+        for _ in range(3):
+            result = client.search("Fixture")
+            assert result == []
+            assert (result.successful_queries, result.failed_queries) == (1, 1)
+    finally:
+        client._session.close()
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2)
+
+
+def test_prowlarr_json_cap_also_applies_to_requests_adapter(monkeypatch):
+    import time
+    import requests
+    from romarr import indexers
+    monkeypatch.setattr(indexers, "MAX_PROWLARR_JSON_BYTES", 16)
+
+    class Session:
+        def get(self, url, **kwargs):
+            response = requests.Response()
+            response.status_code = 200
+            response._content = b"[" + b" " * 64 + b"]"
+            response._content_consumed = True
+            return response
+
+    client = Prowlarr(ProwlarrConfig(base_url="http://fixture.invalid", api_key="fixture"), Session())
+    with pytest.raises(ValueError, match="size limit"):
+        client._requests.json_until(client._session, "http://fixture.invalid",
+                                    deadline=time.monotonic() + 1)

@@ -163,7 +163,8 @@ class PartialQuarantineError(ValueError):
 
 def quarantine(library: Path, platform_root: Path, candidates: list[dict],
                allowed: list[dict], *, require_keeper: bool = True,
-               indexed_dumps: dict[str, dict] | None = None) -> dict:
+               indexed_dumps: dict[str, dict] | None = None,
+               check_ownership=None, refresh_ownership=None) -> dict:
     """Move audited files, rechecking the retained copy for exact duplicates."""
     if not candidates:
         raise ValueError("select at least one file")
@@ -202,7 +203,10 @@ def quarantine(library: Path, platform_root: Path, candidates: list[dict],
             "object": f"{ident}/{uuid.uuid4().hex}",
         }
         if require_keeper:
-            _verify_unchanged(_safe_file(library, keeper_rel), expected)
+            keeper = _safe_file(library, keeper_rel)
+            _verify_unchanged(keeper, expected)
+            if check_ownership is not None:
+                check_ownership(src, keeper)
             entry["keeper"] = Path(keeper_rel).relative_to(platform_root.name).as_posix()
         elif relative in (indexed_dumps or {}):
             entry["indexed_dump"] = indexed_dumps[relative]
@@ -213,6 +217,8 @@ def quarantine(library: Path, platform_root: Path, candidates: list[dict],
     _fsync_dir(folder)
     _atomic_json(manifest_path, data)
     try:
+        # A new descriptor may appear between moves in a batch. The initial
+        # selection is checked above; refresh at each move boundary below.
         for entry in entries:
             src = _safe_file(platform_root, entry["original"])
             dest = folder / entry["object"]
@@ -226,14 +232,29 @@ def quarantine(library: Path, platform_root: Path, candidates: list[dict],
                 raise ValueError(f"file changed since audit: {entry['original']}")
             if require_keeper:
                 keeper = _safe_file(platform_root, entry["keeper"])
-                _verify_unchanged(keeper, entry["sha1"])
+                keeper_stamp = _verify_unchanged(keeper, entry["sha1"])
+                if check_ownership is not None:
+                    if refresh_ownership is not None:
+                        refresh_ownership()
+                    check_ownership(src, keeper)
+                    if _fingerprint(keeper) != keeper_stamp:
+                        raise ValueError(f"file changed since audit: {entry['keeper']}")
             if _fingerprint(src) != fingerprints[
                     platform_root.name + "/" + entry["original"]]:
                 raise ValueError(f"file changed since audit: {entry['original']}")
             os.replace(src, dest)
             entry["status"] = "quarantined"
             original_key = platform_root.name + "/" + entry["original"]
-            if _fingerprint(dest)[:4] != fingerprints[original_key][:4]:
+            try:
+                if _fingerprint(dest)[:4] != fingerprints[original_key][:4]:
+                    raise ValueError(f"file changed during quarantine: {entry['original']}")
+                # A library writer can publish a descriptor after the last
+                # ownership walk. Recheck before finalizing the move; restore
+                # without overwriting a path another writer has created.
+                if require_keeper and check_ownership is not None and refresh_ownership is not None:
+                    refresh_ownership()
+                    check_ownership(src, keeper)
+            except (OSError, ValueError):
                 staged = _safe_file(folder, entry["object"])
                 try:
                     original = _safe_parent(platform_root, Path(entry["original"]))
@@ -250,7 +271,7 @@ def quarantine(library: Path, platform_root: Path, candidates: list[dict],
                     staged.unlink()
                     entry["status"] = "pending"
                     _fsync_dir(staged.parent)
-                raise ValueError(f"file changed during quarantine: {entry['original']}")
+                raise
             _fsync_dir(dest.parent)
             _fsync_dir(src.parent)
             _atomic_json(manifest_path, data)

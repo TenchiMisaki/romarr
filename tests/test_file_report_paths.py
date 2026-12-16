@@ -2,6 +2,7 @@
 import contextlib
 import hashlib
 import os
+import stat
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -175,6 +176,16 @@ def test_root_replacement_blocks_both_mutations(fixture, action, request):
     assert (root / "snes/game.rom").read_bytes() == b"reviewed fixture"
 
 
+def _intercept_report_rename(monkeypatch, race):
+    """Run the race at the syscall actually used by the production transfer."""
+    name = "_windows_rename_handle" if os.name == "nt" else "_move_no_replace"
+    original = getattr(reports, name)
+    def raced(*args, **kwargs):
+        race()
+        return original(*args, **kwargs)
+    monkeypatch.setattr(reports, name, raced)
+
+
 @pytest.mark.parametrize("action", ["quarantine", "restore"])
 @pytest.mark.parametrize("root_swap", [False, True])
 @pytest.mark.usefixtures("secure_report_move")
@@ -189,14 +200,12 @@ def test_parent_swap_at_rename_never_moves_outside_known_hash_bytes(fixture, mon
         (outside / "snes").mkdir()
         (outside / "snes/game.rom").write_bytes(b"reviewed fixture")
     outside_before = {p.relative_to(outside).as_posix(): p.read_bytes() for p in outside.rglob("*") if p.is_file()}
-    original = reports._move_no_replace
     swapped = []
-    def raced(*args, **kwargs):
-        """Race after validation but before the atomic dirfd-relative system call."""
+    def race():
+        """Race after validation but before the actual confined rename."""
         if not swapped:
             swapped.append(swap_directory(root if root_swap else root / "snes", outside))
-        return original(*args, **kwargs)
-    monkeypatch.setattr(reports, "_move_no_replace", raced)
+    _intercept_report_rename(monkeypatch, race)
     try:
         getattr(service, action)(row["id"])
     except ValueError as exc:
@@ -216,42 +225,163 @@ def test_final_symlink_race_moves_link_itself_and_preserves_unproven_bytes(fixtu
     row = review(fixture)
     if action == "restore":
         service.quarantine(row["id"])
-    original = reports._move_no_replace
     source_path = root / (".romarr-file-quarantine/" + row["id"] if action == "restore" else "snes/game.rom")
+    destination = root / ("snes/game.rom" if action == "restore" else ".romarr-file-quarantine/" + row["id"])
     saved = source_path.with_name(source_path.name + "-saved")
-    def raced(*args, **kwargs):
-        """Replace only the final source name immediately before rename."""
-        source_path.rename(saved)
+    attempted = []
+    def race():
+        """Replace only the final name if the platform allows it."""
+        try:
+            source_path.rename(saved)
+        except PermissionError:
+            if os.name != "nt":
+                raise
+            attempted.append(False)
+            return
+        attempted.append(True)
         link(source_path, outside / "game.rom")
-        return original(*args, **kwargs)
-    monkeypatch.setattr(reports, "_move_no_replace", raced)
-    with pytest.raises(ValueError, match="conflict"):
-        getattr(service, action)(row["id"])
-    result = service._read(row["id"])
-    assert result["action_conflict"] and not result["quarantined"]
-    assert saved.read_bytes() == b"reviewed fixture"
+    _intercept_report_rename(monkeypatch, race)
+    if os.name == "nt":
+        # The already-reviewed handle, not the new name, is moved on Windows.
+        # A permitted source replacement on restore is recorded as a conflict.
+        try:
+            getattr(service, action)(row["id"])
+        except ValueError as exc:
+            assert "conflict" in str(exc) and action == "restore" and attempted == [True]
+            assert service._read(row["id"])["action_conflict"]
+        else:
+            assert attempted in ([False], [True])
+            assert action != "restore" or attempted == [False]
+            assert service._read(row["id"])["quarantined"] == (action == "quarantine")
+        assert destination.read_bytes() == b"reviewed fixture"
+        assert not saved.exists()
+        if attempted == [True]:
+            assert source_path.is_symlink()
+            assert (outside / "game.rom").read_bytes() == b"outside private fixture"
+        else:
+            assert not source_path.exists()
+    else:
+        with pytest.raises(ValueError, match="conflict"):
+            getattr(service, action)(row["id"])
+        result = service._read(row["id"])
+        assert attempted == [True] and result["action_conflict"] and not result["quarantined"]
+        assert saved.read_bytes() == b"reviewed fixture"
+        with pytest.raises(ValueError):
+            service.restore(row["id"])
     assert (outside / "game.rom").read_bytes() == b"outside private fixture"
-    with pytest.raises(ValueError):
-        service.restore(row["id"])
 
 
 @pytest.mark.usefixtures("secure_report_move")
 def test_final_regular_file_race_does_not_inherit_reviewed_evidence(fixture, monkeypatch):
     service, root, outside, seen, pending = fixture
     row = review(fixture)
-    original = reports._move_no_replace
+    original = root / "snes/game.rom"
     saved = root / "snes/saved.rom"
-    def raced(*args, **kwargs):
-        """Replace the checked source with different ordinary bytes at the last instant."""
-        (root / "snes/game.rom").rename(saved)
-        (root / "snes/game.rom").write_bytes(b"unreviewed replacement")
-        return original(*args, **kwargs)
-    monkeypatch.setattr(reports, "_move_no_replace", raced)
+    destination = root / ".romarr-file-quarantine" / row["id"]
+    attempted = []
+    def race():
+        """Replace the checked source with different bytes if the host allows it."""
+        try:
+            original.rename(saved)
+        except PermissionError:
+            if os.name != "nt":
+                raise
+            attempted.append(False)
+            return
+        attempted.append(True)
+        original.write_bytes(b"unreviewed replacement")
+    _intercept_report_rename(monkeypatch, race)
+    if os.name == "nt":
+        result = service.quarantine(row["id"])
+        assert attempted in ([False], [True]) and result["quarantined"]
+        assert destination.read_bytes() == b"reviewed fixture" and not saved.exists()
+        if attempted == [True]:
+            assert original.read_bytes() == b"unreviewed replacement"
+            with pytest.raises(ValueError, match="destination exists"):
+                service.restore(row["id"])
+        else:
+            assert not original.exists()
+    else:
+        with pytest.raises(ValueError, match="conflict"):
+            service.quarantine(row["id"])
+        assert attempted == [True] and saved.read_bytes() == b"reviewed fixture"
+        assert destination.read_bytes() == b"unreviewed replacement"
+        assert service._read(row["id"])["action_conflict"]
+
+
+@pytest.mark.usefixtures("secure_report_move")
+def test_quarantine_remains_restorable_when_original_name_is_reused(fixture, monkeypatch):
+    service, root, _outside, _seen, _pending = fixture
+    row = review(fixture)
+    original = root / "snes/game.rom"
+    move = reports._PinnedLibrary.move
+
+    def replace_original_after_move(pins, *args, **kwargs):
+        move(pins, *args, **kwargs)
+        original.write_bytes(b"new library file")
+
+    monkeypatch.setattr(reports._PinnedLibrary, "move", replace_original_after_move)
+    result = service.quarantine(row["id"])
+    assert result["quarantined"]
+    assert not service._read(row["id"]).get("action_conflict")
+    assert original.read_bytes() == b"new library file"
+    monkeypatch.setattr(reports._PinnedLibrary, "move", move)
+    with pytest.raises(ValueError, match="destination exists"):
+        service.restore(row["id"])
+    assert original.read_bytes() == b"new library file"
+    original.unlink()
+    assert not service.restore(row["id"])["quarantined"]
+    assert original.read_bytes() == b"reviewed fixture"
+
+
+@pytest.mark.usefixtures("secure_report_move")
+def test_quarantine_refuses_original_name_link_to_reviewed_object(fixture, monkeypatch):
+    service, root, _outside, _seen, _pending = fixture
+    row = review(fixture)
+    original = root / "snes/game.rom"
+    held = root / ".romarr-file-quarantine" / row["id"]
+    real_open = reports._PinnedLibrary.open
+
+    def link_original_before_verifying_moved(pins, location, **kwargs):
+        if location[1] / location[2] == held and not original.exists():
+            os.link(held, original)
+        return real_open(pins, location, **kwargs)
+
+    monkeypatch.setattr(reports._PinnedLibrary, "open", link_original_before_verifying_moved)
     with pytest.raises(ValueError, match="conflict"):
         service.quarantine(row["id"])
-    assert saved.read_bytes() == b"reviewed fixture"
-    assert (root / ".romarr-file-quarantine" / row["id"]).read_bytes() == b"unreviewed replacement"
-    assert service._read(row["id"])["action_conflict"]
+    assert original.samefile(held)
+    assert original.read_bytes() == held.read_bytes() == b"reviewed fixture"
+    readback = service._read(row["id"])
+    assert not readback["quarantined"] and readback["action_conflict"]
+
+
+@pytest.mark.usefixtures("secure_report_move")
+def test_interrupted_quarantine_recovers_when_original_is_reused(fixture, monkeypatch):
+    service, root, outside, seen, pending = fixture
+    row = review(fixture)
+    original = root / "snes/game.rom"
+    held = root / ".romarr-file-quarantine" / row["id"]
+    real_save = service._save
+    def interrupted(report):
+        if report.get("quarantine_state") == "quarantined":
+            original.write_bytes(b"replacement import")
+            raise OSError("simulated interruption before final journal update")
+        real_save(report)
+    monkeypatch.setattr(service, "_save", interrupted)
+    with pytest.raises(OSError, match="simulated interruption"):
+        service.quarantine(row["id"])
+    monkeypatch.setattr(service, "_save", real_save)
+    assert held.read_bytes() == b"reviewed fixture"
+    assert original.read_bytes() == b"replacement import"
+    recovered = service._read(row["id"])
+    assert recovered["quarantine_state"] == "quarantined" and recovered["quarantined"]
+    with pytest.raises(ValueError, match="destination exists"):
+        service.restore(row["id"])
+    assert original.read_bytes() == b"replacement import"
+    original.unlink()
+    assert not service.restore(row["id"])["quarantined"]
+    assert original.read_bytes() == b"reviewed fixture"
 
 
 @pytest.mark.usefixtures("secure_report_move")
@@ -259,12 +389,10 @@ def test_destination_race_never_overwrites_either_file(fixture, monkeypatch):
     service, root, outside, seen, pending = fixture
     row = review(fixture)
     destination = root / ".romarr-file-quarantine" / row["id"]
-    original = reports._move_no_replace
-    def raced(*args, **kwargs):
+    def race():
         """Create a new destination after the caller's absence check."""
         destination.write_bytes(b"keep raced destination")
-        return original(*args, **kwargs)
-    monkeypatch.setattr(reports, "_move_no_replace", raced)
+    _intercept_report_rename(monkeypatch, race)
     with pytest.raises(OSError):
         service.quarantine(row["id"])
     assert destination.read_bytes() == b"keep raced destination"
@@ -353,6 +481,40 @@ def test_windows_stat_identity_ignores_incompatible_ctime_only(monkeypatch):
     assert reports._stat_identity(first) == reports._stat_identity(other)
     other.st_ino = 999
     assert reports._stat_identity(first) != reports._stat_identity(other)
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Native Windows read-handle sharing proof")
+def test_windows_pinned_read_handle_allows_confined_rename(tmp_path):
+    root = tmp_path / "library"
+    (root / "snes").mkdir(parents=True)
+    (root / "snes/game.rom").write_bytes(b"reviewed fixture")
+
+    with reports._PinnedLibrary(root) as pinned:
+        source = pinned.parent("snes/game.rom")
+        destination = pinned.parent(
+            ".romarr-file-quarantine/snes/game.rom", create_quarantine=True,
+            create_windows_parents=True)
+        with pinned.open(source, deleting=True) as opened:
+            assert opened.read() == b"reviewed fixture"
+            pinned.move(source, destination, opened=opened)
+
+    assert not (root / "snes/game.rom").exists()
+    assert (root / ".romarr-file-quarantine/snes/game.rom").read_bytes() == b"reviewed fixture"
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Native Windows read-only handle proof")
+def test_windows_pinned_plain_read_accepts_read_only_file(tmp_path):
+    root = tmp_path / "library"
+    file = root / "snes/game.rom"
+    file.parent.mkdir(parents=True)
+    file.write_bytes(b"read-only fixture")
+    file.chmod(stat.S_IREAD)
+    try:
+        with reports._PinnedLibrary(root) as pinned:
+            with pinned.open(pinned.parent("snes/game.rom")) as opened:
+                assert opened.read() == b"read-only fixture"
+    finally:
+        file.chmod(stat.S_IWRITE)
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Native Windows directory-handle rename proof")

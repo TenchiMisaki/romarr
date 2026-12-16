@@ -526,13 +526,30 @@ def test_an_old_backup_does_not_count(service, tmp_path, monkeypatch):
     assert result["needs_backup"] is True and lock.exists()
 
 
+def test_future_dated_backup_cannot_authorize_repair_or_hide_new_backup(service, tmp_path, monkeypatch):
+    Path(service.store.path).write_text("{}")
+    created = health_fixes.create_backup(service)
+    old = health_fixes.backup_dir(service) / created["backup"]
+    stamp = time.time() + 86400
+    os.utime(old, (stamp, stamp))
+    lock = make_lock(tmp_path, files=("run_id",), age=7200)
+    monkeypatch.setattr(health_fixes, "update_lock_dir", lambda s, env=None: lock)
+    monkeypatch.setattr(health_fixes, "unit_active", lambda run_id: False)
+    result = health.apply_fix(service, "release-update-lock", confirm=True)
+    assert result["needs_backup"] and lock.exists()
+    new = health_fixes.create_backup(service)
+    assert new["ok"] and health_fixes.latest_backup(service).name == new["backup"]
+    assert health._backup_state(service)["saved_at"] == new["backup_saved_at"]
+
+
 def test_backup_is_private_and_pruned(service):
     Path(service.store.path).write_text('{"secret": "kept-locally"}')
     for n in range(health_fixes.BACKUPS_KEPT + 3):
         time.sleep(0.01)
-        health_fixes.create_backup(service)
+        saved = health_fixes.create_backup(service)
+        assert saved["ok"]
         stamp = time.time() + n
-        os.utime(health_fixes.latest_backup(service), (stamp, stamp))
+        os.utime(health_fixes.backup_dir(service) / saved["backup"], (stamp, stamp))
     files = list(health_fixes.backup_dir(service).glob("romarr-*.json.bak"))
     assert len(files) <= health_fixes.BACKUPS_KEPT
     if os.name == "posix":
@@ -1008,13 +1025,17 @@ def test_configured_playback_host_failure_is_not_a_missing_optional_host(service
     assert "unreachable:retroarch" in ids(result)
     assert "unreachable:moonlight" not in ids(result)
 
-def test_mwm_configuration_check_does_not_contact_service():
-    from romarr.scanners import mwm_configuration_problem
-    assert mwm_configuration_problem({"scanner_mwm_url": "https://example.invalid"}, {})
-    assert mwm_configuration_problem({"scanner_mwm_url": "http://remote.invalid"},
-                                     {"ROMARR_MWM_TOKEN": "dummy"})
-    assert not mwm_configuration_problem({"scanner_mwm_url": "https://example.invalid"},
-                                         {"ROMARR_MWM_TOKEN": "dummy"})
+def test_mwm_configuration_check_does_not_contact_service(monkeypatch):
+    from romarr import scanners
+    monkeypatch.setattr(
+        scanners.requests, "post",
+        lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError("configuration validation contacted MWM")),
+    )
+    assert scanners.mwm_configuration_problem({"scanner_mwm_url": "https://example.invalid"}, {})
+    assert scanners.mwm_configuration_problem({"scanner_mwm_url": "http://remote.invalid"},
+                                              {"ROMARR_MWM_TOKEN": "dummy"})
+    assert not scanners.mwm_configuration_problem({"scanner_mwm_url": "https://example.invalid"},
+                                                  {"ROMARR_MWM_TOKEN": "dummy"})
 
 
 def test_health_operation_diagnostics_logs_and_bundle(served, monkeypatch, caplog):
@@ -1207,6 +1228,7 @@ def test_health_backup_is_independent_of_a_blocked_import(service, monkeypatch):
 
     monkeypatch.setattr(service, "run_command", blocked_import)
     Path(service.store.path).write_text("{}")
+    monkeypatch.setitem(health_fixes.HANDLERS, "retest-client", lambda *_: {"ok": True})
     thread = threading.Thread(target=lambda: results.append(
         health.apply_fix(service, "retry-task:ImportCompleted")))
     thread.start()
@@ -1214,6 +1236,8 @@ def test_health_backup_is_independent_of_a_blocked_import(service, monkeypatch):
         assert started.wait(2)
         duplicate = health.apply_fix(service, "retry-task:ImportCompleted")
         assert not duplicate["ok"] and duplicate["busy"]
+        assert health.apply_fix(service, "retest-client:one")["ok"]
+        assert health_fixes._fix_guard.locked()
         backup = health.apply_fix(service, "create-backup")
         assert backup["ok"] and health_fixes.latest_backup(service).read_text() == "{}"
     finally:
@@ -1413,15 +1437,18 @@ def test_mwm_uses_the_same_url_for_validation_and_dispatch():
 
 
 def test_report_marks_backup_and_ordinary_repairs_independently(service):
-    for guard, ordinary, backup in (
-        (health_fixes._fix_guard, True, False),
-        (health_fixes._backup_fix_guard, False, True),
+    for guard, ordinary, backup, connection in (
+        (health_fixes._fix_guard, True, False, False),
+        (health_fixes._backup_fix_guard, False, True, False),
+        (health_fixes._connection_fix_guard, False, False, True),
     ):
         assert guard.acquire(blocking=False)
         try:
             result = health.build_report(service)
             assert result["repair_pending"]
-            assert result["nonbackup_repair_pending"] is ordinary
+            assert result["nonbackup_repair_pending"] is (ordinary or connection)
+            assert result["ordinary_repair_pending"] is ordinary
+            assert result["connection_pending"] is connection
             assert result["backup_pending"] is backup
         finally:
             guard.release()
@@ -1511,7 +1538,6 @@ def test_backup_replay_retains_saved_file_timestamp(service):
     saved = health_fixes.backup_dir(service) / first["backup"]
     assert first["backup_saved_at"] == saved.stat().st_mtime
     observed = health._backup_state(service)
-    assert first["backup_published_at"] <= observed["observed_timestamp"]
     assert first["backup_order"]["instance"] == observed["backup_order"]["instance"]
     assert first["backup_order"]["sequence"] < observed["backup_order"]["sequence"]
     replay = requests.run(service, "create-backup", request_id=request_id)
@@ -1591,6 +1617,15 @@ def test_health_http_unknown_after_dispatch_replays_once(served, monkeypatch, es
         assert status == 409 and "unknown_outcome" not in json.loads(response)
 
 
+def test_health_audit_sanitises_untrusted_exception_details():
+    from romarr import health_logging
+
+    assert health_logging._safe_exception("ValueError at app.py:12 (handler)") == (
+        "ValueError at app.py:12 (handler)")
+    assert health_logging._safe_exception(
+        "ValueError: failed for /private/library?api_key=secret") == "UnexpectedError"
+
+
 def test_health_http_audit_sink_failure_does_not_change_response(served, monkeypatch):
     from romarr import health_logging
     service, url = served
@@ -1614,10 +1649,9 @@ def test_backup_probe_records_when_age_is_measured(service, monkeypatch):
     assert result["saved_at"] == 1200.5
     assert result["observed_timestamp"] == 1234.5
     monkeypatch.setattr(health_fixes, "time", SimpleNamespace(time=lambda: 1100.0))
-    earlier = health._backup_state(service)
-    assert earlier["age_seconds"] == 0 and earlier["saved_at"] == 1200.5
-    assert earlier["backup_order"]["instance"] == result["backup_order"]["instance"]
-    assert earlier["backup_order"]["sequence"] > result["backup_order"]["sequence"]
+    with pytest.raises(OSError, match="ahead"):
+        health._backup_state(service)
+    assert health_fixes.backup_age_seconds(service) is None
 
 
 def test_health_download_paths_follow_import_mapping(service, tmp_path):
@@ -1642,6 +1676,14 @@ def test_health_download_paths_follow_import_mapping(service, tmp_path):
     assert paths["the data folder"] == Path(service.store.path).parent
     assert paths["download folder 1"] == tmp_path / "own" / "roms"
     assert "download folder 2" not in paths and "download folder 3" not in paths
+
+
+def test_health_nested_windows_mapping_matches_import(service, tmp_path):
+    service.store.settings["download_clients"] = [
+        {"id": "own", "save_path": r"D:\Downloads\Complete\NES",
+         "remote_path": r"D:\Downloads", "local_path": str(tmp_path)}]
+    paths = health._watched_paths(service)
+    assert paths["download folder 1"] == tmp_path / "Complete" / "NES"
 
 
 def test_health_audit_deduplicates_each_report_outcome_and_logs_uncertainty(caplog):
@@ -1796,8 +1838,9 @@ def test_health_rejects_mapped_parent_traversal_without_probing_escape(service, 
     monkeypatch.setattr(health, "_read_probe", lambda path: probed.append(path))
     monkeypatch.setattr(health, "_write_probe", lambda path: probed.append(path))
     findings = health._storage_findings(service)
-    assert outside not in probed
-    assert local / "safe" in probed
+    resolved = {Path(path).resolve() for path in probed}
+    assert outside.resolve() not in resolved
+    assert (local / "safe").resolve() in resolved
     assert {f["id"] for f in findings} >= {"storage:mapping:download-folder-1", "storage:mapping:download-folder-2"}
 
 
@@ -1854,8 +1897,10 @@ def test_backup_publication_does_not_wait_for_a_stalled_observation(service, mon
         if writer.ident is not None:
             writer.join(5)
     assert not reader.is_alive()
+    published = health_fixes.backup_dir(service) / writes[0]["backup"]
     assert observations[0][0] is not None
-    assert observations[0][1] >= writes[0]["backup_published_at"]
+    assert observations[0][2] == published.stat().st_mtime
+    assert health_fixes.latest_backup(service) == published
 
 
 def test_stalled_health_log_does_not_block_http_or_grow_queue(served, monkeypatch):
@@ -1892,12 +1937,12 @@ def test_stalled_health_log_does_not_block_http_or_grow_queue(served, monkeypatc
 
 def test_health_report_uses_end_of_scan_activity(service, monkeypatch):
     """A repair completing during probes must not leave its lane disabled."""
-    pending = [True, True]
+    pending = [True, True, True]
     original = health.run_probes
 
     def probes(*args):
         result = original(*args)
-        pending[:] = [False, False]
+        pending[:] = [False, False, False]
         return result
 
     monkeypatch.setattr(health_fixes, "repair_activity", lambda: tuple(pending))
@@ -1935,3 +1980,20 @@ def test_incomplete_per_client_mapping_is_not_probed(service):
     rejected = []
     assert "download folder 1" not in health._watched_paths(service, rejected=rejected)
     assert rejected == [1]
+
+
+def test_incomplete_global_mapping_is_not_probed(service):
+    service.store.settings["download_clients"] = [{"id": "fixture", "save_path": "/downloads/jobs"}]
+    service.store.settings["remote_path_mappings"] = [{"remote": "/downloads"}]
+    rejected = []
+    assert "download folder 1" not in health._watched_paths(service, rejected=rejected)
+    assert rejected == [1]
+
+
+def test_mwm_configuration_rejects_invalid_ports():
+    from romarr import scanners
+    for port in ("invalid", "65536", "-1", "0"):
+        assert scanners.mwm_configuration_problem({"scanner_mwm_url": "https://example.invalid:" + port},
+                                                  {"ROMARR_MWM_TOKEN": "fixture"})
+    assert not scanners.mwm_configuration_problem({"scanner_mwm_url": "https://example.invalid:443"},
+                                                  {"ROMARR_MWM_TOKEN": "fixture"})

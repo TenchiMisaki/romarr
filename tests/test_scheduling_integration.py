@@ -173,6 +173,27 @@ def test_auto_search_honours_backoff_and_stamps(tmp_path, monkeypatch):
     assert rows["Chrono Trigger"]["searched_at"], "the sweep stamps what it searched"
 
 
+def test_auto_search_outage_is_not_a_completed_miss(tmp_path, monkeypatch):
+    from romarr.indexers import Torznab, TorznabConfig
+    from romarr.selection import SearchResults
+    s = svc(tmp_path)
+    monkeypatch.setattr(s, "downloads_allowed", lambda: True)
+    monkeypatch.setattr(s, "_automatic_downloads_allowed", lambda: True)
+    monkeypatch.setattr(s, "_hub_releases", lambda *args: SearchResults())
+    source = Torznab(TorznabConfig(base_url="https://fixture.invalid", api_key="fixture", name="Fixture"))
+    s.indexers = [source]
+    body = ["<html>upstream error</html>"]
+    monkeypatch.setattr(source, "search", lambda *_: source.parse(body[0]))
+    item = s.store.want("Earthbound", "snes")
+    assert s.search_missing(auto=True)["searched"] == 1
+    assert item.attempts == 0
+    assert item.searched_at and "unavailable" in item.last_error.lower()
+    body[0] = "<rss><channel/></rss>"
+    assert s.search_missing(auto=True)["searched"] == 1
+    assert item.attempts == 1
+    assert "no usable release" in item.last_error
+
+
 def test_auto_search_skips_a_game_already_downloading(tmp_path, monkeypatch):
     s = svc(tmp_path)
     s.store.want("Earthbound", "snes")

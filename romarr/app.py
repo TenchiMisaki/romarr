@@ -41,7 +41,7 @@ import dataclasses
 import json
 from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import ExitStack, contextmanager, suppress
+from contextlib import ExitStack, contextmanager, nullcontext, suppress
 from copy import copy, deepcopy
 import logging
 from typing import Iterator, NamedTuple
@@ -77,7 +77,7 @@ from .time_to_beat import TimeToBeat
 from .play_journal import MAX_IMAGE_BYTES as SCREENSHOT_MAX_BYTES
 from .play_time import PlayTime
 from . import discover_saved, gamevault, i18n, lancache, nexus_mods, release_classifier, ui_themes, update_retention
-from . import retro_metadata, retroachievements, scrape_media
+from . import folder_covers, retro_metadata, retroachievements, scrape_media
 from . import save_sync  # noqa: F401 - game saves across devices
 from .library_doctor import scan_configured_libraries
 from .revision_upgrades import compare_upgrade, scan_cached_library
@@ -143,7 +143,7 @@ from .metadata import (Metadata, calendar as metadata_calendar,
                        igdb_catalog_config, igdb_catalog_platforms, igdb_catalog_search)
 from .metadata import discover as metadata_discover
 from .metadata import browse_platform as metadata_browse_platform
-from .metadata import rawg_platforms
+from .metadata import lookup_key as metadata_lookup_key, rawg_platforms
 from .openapi import spec as openapi_spec
 from .ops import (LogRing, RateLimiter, make_backup, read_backup,
                   render_metrics, to_csv)
@@ -209,6 +209,11 @@ def _asked(parts) -> set:
 # how v1.7.0 shipped calling itself 1.6.0 while the Update page offered an
 # upgrade to the build already running. See version.py.
 VERSION = INSTALLED_VERSION = derive_version()
+
+DOWNLOAD_PLUGIN_REQUIRED = (
+    "Built-in downloading is disabled in this build. "
+    "Install a download plugin or connect to a self-hosted ROMarr server."
+)
 
 
 def _comparable_version(value: object) -> bool:
@@ -946,6 +951,14 @@ class ROMarr:
         # collision that forced library_view() to be renamed.
         self.lite_profile = lite_install(e)
         self.initial_library_kind = initial_library_kind(e)
+        self.app_store_mode = (
+            str(e.get("ROMARR_APP_STORE_MODE", "")).strip().lower() in ("1", "true", "yes")
+            or str(e.get("ROMARR_APPLE_STANDALONE", "")).strip().lower() in ("1", "true", "yes")
+        )
+        self.downloads_disabled_by_policy = (
+            self.app_store_mode
+            or str(e.get("ROMARR_DISABLE_DOWNLOADS", "")).strip().lower() in ("1", "true", "yes")
+        )
         self.game_library = build_library(self.initial_library_kind, e)
         # Kept under the old name so the rest of the service, and anything that
         # already reads it, does not have to care which backend is attached.
@@ -1404,10 +1417,12 @@ class ROMarr:
         from .cloud_jobs import CloudJobs
         self.cloud = CloudStorage(self)
         self.cloud_jobs = CloudJobs(self.cloud, self)
+        self._plugin_change_lock = threading.Lock()
         import atexit
         atexit.register(self._cloud_close)
         try:
-            self.cloud_jobs.automount()
+            if self.downloads_allowed():
+                self.cloud_jobs.automount()
         except Exception:                          # noqa: BLE001 - never fatal
             log.warning("cloud automount did not start", exc_info=True)
 
@@ -1416,6 +1431,12 @@ class ROMarr:
         self._switch_reconcile_thread: threading.Thread | None = None
         self.play_time = PlayTime(self.play_journal, self._play_time_enabled)
         self.scheduler = Scheduler()
+
+        def download_job(action):
+            def run():
+                return action() if self.downloads_allowed() else DOWNLOAD_PLUGIN_REQUIRED
+            return run
+
         self.manual_uploads = manual_upload.ManualUploads(self.store.path.parent)
         self.scheduler.add("ManualUploadCleanup", "Remove expired browser uploads",
                            lambda: 3600, self.manual_uploads.prune)
@@ -1428,11 +1449,11 @@ class ROMarr:
                            lambda: 15 if self.play_time.browser_active() else 0, self.play_time.expire)
         self.scheduler.add("SoundtrackTorrents", "Add finished soundtrack torrents to RomM",
                            lambda: 30 if self._soundtracks_watching() else 0,
-                           self.soundtrack_watch_tick)
+                           download_job(self.soundtrack_watch_tick))
         self.scheduler.add(
             "ImportCompleted", "Import completed downloads",
             _minutes("auto_import_interval_minutes", gate="auto_import"),
-            lambda: self._auto_import_summary())
+            download_job(lambda: self._auto_import_summary()))
         self.scheduler.add(
             "SwitchCompression", "Reconcile unfinished Switch compression",
             lambda: 60 if self.store.pending_switch_compression() else 0,
@@ -1440,18 +1461,18 @@ class ROMarr:
         self.scheduler.add(
             "MissingGameSearch", "Search the Wanted list",
             _hours("search_missing_interval_hours"),
-            lambda: self.search_missing(auto=True)["message"])
+            download_job(lambda: self.search_missing(auto=True)["message"]))
         self.scheduler.add(
             "RssSync", "Watch indexer feeds for wanted games",
             _minutes("rss_sync_interval_minutes"),
-            self.rss_sync)
+            download_job(self.rss_sync))
         # Often enough that a dead grab is replaced the same evening, rarely
         # enough that the replacement searches it triggers are not a hammering.
         self.scheduler.add(
             "FailedDownloads", "Retire dead downloads and grab a replacement",
             lambda: (900 if self.store.settings.get(
                 "blocklist_failed_downloads", True) else 0),
-            lambda: self.retire_dead_downloads()["message"])
+            download_job(lambda: self.retire_dead_downloads()["message"]))
         # A set queued on the Collections page used to sit at 0% until someone
         # pressed "Run next" for every slice -- 380 presses for a 1,900-title
         # set. One slice per interval keeps the original promise (a set is
@@ -1461,15 +1482,15 @@ class ROMarr:
             "CollectionSets", "Work through queued collection sets",
             lambda: (60 * self._collection_interval_minutes()
                      if self._collection_batches_active() else 0),
-            lambda: self.collection_tick()["message"])
+            download_job(lambda: self.collection_tick()["message"]))
         self.scheduler.add(
             "CloudJobs", "Run scheduled cloud storage jobs",
             lambda: 60 if self.cloud_jobs.scheduled() else 0,
-            lambda: self.cloud_jobs.tick())
+            download_job(lambda: self.cloud_jobs.tick()))
         self.scheduler.add(
             "ListSync", "Sync import lists into Wanted",
             _hours("list_sync_interval_hours"),
-            lambda: self.list_sync()["message"])
+            download_job(lambda: self.list_sync()["message"]))
         self.scheduler.add(
             "FreeGameCollector", "Record current game giveaways",
             lambda: 1800, self._collect_free_games)
@@ -1507,7 +1528,7 @@ class ROMarr:
         self.scheduler.add(
             "LanCachePrefill", "Prefill configured LanCache providers",
             _hours(lancache.SCHEDULE_KEY),
-            self._scheduled_lancache_prefill)
+            download_job(self._scheduled_lancache_prefill))
         self.scheduler.start()
 
         # The scheduler does not fire a daily job until a day has passed, so
@@ -1535,7 +1556,10 @@ class ROMarr:
         client becomes the reason nothing else can read either.
         """
         delay = 15
-        # getattr: tests build bare services with __new__ and drive this loop.
+        # Tests and small embedders can drive this loop on a bare service.
+        # Give that instance the same serialization before the first read.
+        if getattr(self, "_library_snapshot_lock", None) is None:
+            self._library_snapshot_lock = threading.Lock()
         closed = getattr(self, "_closed", None)
         while closed is None or not closed.is_set():
             with self._library_snapshot_lock:
@@ -1876,6 +1900,10 @@ class ROMarr:
         closed = getattr(self, "_closed", None)
         if closed is not None:
             closed.set()
+        with self._COVER_WORKER_LOCK:
+            worker = getattr(self, "_cover_lookups", None)
+        if worker is not None:
+            worker.close()
         refresh = getattr(self, "_refresh_now", None)
         if refresh is not None:
             refresh.set()
@@ -2000,6 +2028,8 @@ class ROMarr:
             also_on = sorted(owned_on.get(self._title_key(g.name), set()) - {slug})
             if also_on:
                 row["also_on"] = also_on
+            if not row.get("cover"):
+                row["cover"] = self.folder_cover_url(g)
             items.append(row)
         return {"items": items,
                 "loading": False,
@@ -2017,6 +2047,254 @@ class ROMarr:
                 "library": self.game_library.name,
                 "age_seconds": int(time.monotonic() - at) if at else None,
                 "error": err}
+
+    # -- folder-library covers -------------------------------------------
+
+    def _folder_cover_roots(self, game) -> tuple[Path, Path] | None:
+        """The library root and media root a folder game's art may live in.
+
+        None for any game that is not a local file from a folder library,
+        so a server's own covers and cloud rows never reach the disk lookup.
+        """
+        from .libraries import FolderLibrary
+
+        if not getattr(game, "local_path", "") or not self._is_local(game):
+            return None
+        entry = self._library_source(game.source, game.library_id)
+        if entry is None or not isinstance(entry[1], FolderLibrary):
+            return None
+        cfg, backend = entry
+        root = Path(backend._root)
+        return root, scrape_media.media_root(cfg, root)
+
+    def _folder_cover_index(self) -> folder_covers.CoverIndex:
+        """The one shared cover index, created on first use.
+
+        Created under a lock: two first requests building one each would
+        leave one request filling a cache nobody reuses.
+        """
+        with self._COVER_WORKER_LOCK:
+            index = getattr(self, "_folder_covers", None)
+            if index is None:
+                index = self._folder_covers = folder_covers.CoverIndex()
+            return index
+
+    def folder_cover_url(self, game) -> str:
+        """A cover URL for a folder-library game, or "" when there is none.
+
+        Art scraped to disk wins, served by `/api/v1/library/cover` under an
+        opaque key with its modification time as a cache buster. Failing that,
+        the cover URL a metadata provider gave, stored when the game was
+        identified at import, by Scrape media or by an earlier background
+        lookup. Failing that too, a background lookup is queued and "" is
+        returned: the page never waits on a provider.
+        """
+        roots = self._folder_cover_roots(game)
+        if roots is None:
+            return ""
+        path = self._folder_cover_index().find(Path(game.local_path), *roots,
+                                               title=game.name)
+        if path is not None:
+            try:
+                version = path.stat().st_mtime_ns
+            except OSError:
+                version = 0
+            return (f"/api/v1/library/cover?key={self._game_cover_key(game)}"
+                    f"&v={version}")
+        slug = self._slug_of(game).casefold()
+        for key in self._cover_identity_keys(game):
+            identity = (self.store.game_meta(slug, key) or {}).get("identity") or {}
+            if url := self._safe_cover_url(identity.get("cover_url")):
+                return url
+        if alias := self._cover_import_alias(game.local_path, slug):
+            identity = (self.store.game_meta(slug, alias) or {}).get("identity") or {}
+            if url := self._safe_cover_url(identity.get("cover_url")):
+                return url
+        self._request_cover_lookup(game, slug)
+        return ""
+
+    def _cover_import_alias(self, path: str, platform: str) -> str:
+        """Recover old import identities using an exact destination, not a title guess."""
+        cached = getattr(self, "_cover_import_aliases", None)
+        if cached is None or time.monotonic() - cached[0] >= 10:
+            aliases = {}
+            for event in self.store.history(2000, kind="imported"):
+                detail = str(event.get("detail") or "")
+                # Both import paths record the destination immediately before
+                # the parenthesised import method, followed by optional notes.
+                matches = list(re.finditer(
+                    r" \((?:copy|move|hardlink|reflink|rename|symlink)\)(?= |$)", detail))
+                if len(matches) != 1:
+                    continue
+                dest = detail[:matches[0].start()]
+                if dest.startswith(("manual import (", "P2P import (")):
+                    _, sep, dest = dest.partition("): ")
+                    if not sep:
+                        continue
+                if Path(dest).is_absolute():
+                    key = (str(event.get("platform") or "").casefold(), os.path.normcase(dest))
+                    aliases.setdefault(key, str(event.get("game") or ""))
+            cached = self._cover_import_aliases = (time.monotonic(), aliases)
+        return cached[1].get((platform, os.path.normcase(path)), "")
+
+    @staticmethod
+    def _cover_identity_keys(game) -> tuple[str, ...]:
+        """The `game_meta` names a folder game's identity may be stored under.
+
+        A loose ROM is also known by its file stem, as imports and Scrape media
+        key it. A game folder's launch file is often generic (`default.xex`,
+        `EBOOT.BIN`) or a content id, so many games share its stem -- and Scrape
+        media stores identities under it -- so only the folder's title names
+        this one.
+        """
+        stem = Path(game.local_path or game.file_name).stem
+        return (stem, game.name) if stem == game.name else (game.name,)
+
+    @staticmethod
+    def _safe_cover_url(value) -> str:
+        """A provider cover URL safe to render, or "" when it is not one."""
+        url = str(value or "")
+        try:
+            parsed = urlsplit(url)
+            if parsed.scheme not in ("http", "https") or not parsed.hostname or parsed.username is not None:
+                return ""
+        except ValueError:
+            return ""
+        # The library renders this URL in a quoted CSS background.
+        return quote(url, safe=":/?&=%#+@!$*,;-._~[]")
+
+    #: How long a provider's "no cover" stands before the game is asked
+    #: about again (a provider's catalogue grows; a renamed file is a new key).
+    COVER_LOOKUP_RETRY = 14 * 86400
+
+    def _request_cover_lookup(self, game, slug: str) -> None:
+        """Queue a background provider lookup for a folder game with no cover.
+
+        Skipped with no identifying provider, and for a game whose last
+        answer was "no cover" for the same search term within
+        `COVER_LOOKUP_RETRY`. The answer is stored by `_cover_lookup` and
+        shows on the next page load.
+        """
+        with self._metadata_lock:
+            metadata = self.metadata
+        if metadata is None or not metadata.can_identify():
+            return
+        worker = self._cover_lookup_worker()
+        if worker.paused_until() > time.time():
+            return
+        filename = folder_covers.lookup_filename(game.name, game.file_name,
+                                                 game.local_path, slug)
+        term = metadata_lookup_key(None, filename)[0] if filename else ""
+        if not term:
+            return
+        # A miss stands only while the search term is the same: when title
+        # cleaning improves, the game is asked again at once.
+        last = self.store.cover_lookup(slug, game.name)
+        if (last.get("term") == term
+                and float(last.get("checked") or 0) > time.time() - self.COVER_LOOKUP_RETRY):
+            return
+        worker.request(f"{slug}/{game.name.casefold()}",
+                       {"platform": slug, "name": game.name, "filename": filename,
+                        "term": term, "keys": self._cover_identity_keys(game)})
+
+    #: One provider call at a time across import identification and cover
+    #: lookups: ScreenScraper's free tier allows a single request in flight.
+    _PROVIDER_CALL_LOCK = threading.Lock()
+    #: Guards the lazily created cover lookup worker.
+    _COVER_WORKER_LOCK = threading.Lock()
+
+    def _cover_lookup_worker(self) -> folder_covers.CoverLookup:
+        with self._COVER_WORKER_LOCK:
+            worker = getattr(self, "_cover_lookups", None)
+            if worker is None:
+                worker = self._cover_lookups = folder_covers.CoverLookup(
+                    self._cover_lookup, flush=self._flush_cover_lookups,
+                    budget_state=self.store.cover_budget(), persist=self.store.set_cover_budget)
+                closed = getattr(self, "_closed", None)
+                if closed is not None and closed.is_set():
+                    worker.close()
+            return worker
+
+    def _cover_lookup(self, job: dict) -> str:
+        """Ask the metadata provider about one game; keep only a real answer.
+
+        A hit is stored as the game's identity under its title (what an import
+        or Scrape media would store), so the cover survives restarts and
+        Scrape media reuses it without a second lookup. A "no cover" answer
+        is remembered with the search term. A provider that failed or ran out
+        of quota says nothing about the game, so nothing is kept and the
+        worker backs off. While a Scrape media run is going it owns the
+        provider (and ScreenScraper's quota signal), so this waits.
+        """
+        run = getattr(self, "_scrape_run", None)
+        if run is not None and run.state == "running":
+            return folder_covers.BUSY
+        with self._metadata_lock:
+            metadata = self.metadata
+        if metadata is None:
+            return folder_covers.LOOKED_UP
+        platform, name = job["platform"], job["name"]
+        with self._PROVIDER_CALL_LOCK:
+            run = getattr(self, "_scrape_run", None)
+            if run is not None and run.state == "running":
+                return folder_covers.BUSY
+            info, failures = metadata.identify_checked(filename=job["filename"],
+                                                       platform=platform)
+        if info.found and info.cover_url:
+            # Fill in only the cover where a title-only identity is stored,
+            # and never replace a cover an import stored meanwhile.
+            self.store.merge_cover_identity(platform, job.get("keys") or (name,),
+                                            _identity_row(info))
+            return folder_covers.LOOKED_UP
+        if failures:
+            return folder_covers.QUOTA if "quota" in failures else folder_covers.FAILED
+        self.store.note_cover_miss(platform, name, time.time(), job.get("term", ""))
+        return folder_covers.LOOKED_UP
+
+    def _flush_cover_lookups(self) -> None:
+        """Write batched misses, dropping ones old enough to be asked again."""
+        self.store.prune_cover_misses(time.time() - self.COVER_LOOKUP_RETRY)
+        self.store.save()
+
+    @staticmethod
+    def _game_cover_key(game) -> str:
+        library = ("id:" + game.library_id) if game.library_id else ("source:" + game.source)
+        return folder_covers.cover_key(game.id, library)
+
+    def folder_cover(self, key: str) -> tuple[bytes, str] | None:
+        """The image bytes and content type for a cover key, or None.
+
+        The key must name a game in the cached library; the client never
+        supplies a path. The file is re-checked against its roots as it is
+        read.
+        """
+        key = str(key or "").strip().lower()
+        if not re.fullmatch(r"[0-9a-f]{20}", key):
+            return None
+        games = self._library_cache[0] or ()
+        with self._lock:
+            cached = getattr(self, "_folder_cover_keys", None)
+        if cached is None or cached[0] is not games:
+            keys = {self._game_cover_key(g): g for g in games
+                    if getattr(g, "local_path", "")}
+            cached = (games, keys)
+            with self._lock:
+                self._folder_cover_keys = cached
+        game = cached[1].get(key)
+        roots = self._folder_cover_roots(game) if game is not None else None
+        if roots is None:
+            return None
+        path = self._folder_cover_index().find(Path(game.local_path), *roots,
+                                               title=game.name)
+        if path is None:
+            return None
+        resolved = []
+        for root in roots:
+            try:
+                resolved.append(Path(root).resolve())
+            except (OSError, RuntimeError):
+                continue
+        return folder_covers.read_image(path, tuple(resolved))
 
     # -- configuration -----------------------------------------------------
 
@@ -2106,6 +2384,10 @@ class ROMarr:
         Mirrors reload_clients, for the same reason: a library added on the
         Libraries page has to work without a restart.
         """
+        with self._metadata_lock:
+            self._reload_libraries_locked()
+
+    def _reload_libraries_locked(self) -> None:
         # Before anything is built, so a drop-in driver's kind is known by the
         # time stored rows are read. Reloaded on every pass rather than once at
         # import, so dropping in a driver and hitting Reload is enough -- the
@@ -2115,14 +2397,20 @@ class ROMarr:
         self._seed_libraries_from_env(self._env)
 
         built: list[tuple[dict, object]] = []
+        folder_maps = []
         for cfg in self.store.list_items("libraries"):
             if not cfg.get("enable", True):
                 continue
             merged_folders = self.platform_folders(cfg)
-            build_cfg = dict(cfg, platform_folders=merged_folders) if merged_folders else cfg
+            # A registered builder may consume or mutate nested options.
+            # Keep the saved row immutable for catalogue identity comparisons.
+            build_cfg = deepcopy(cfg)
+            if merged_folders:
+                build_cfg["platform_folders"] = dict(merged_folders)
             backend = build_library_from_config(build_cfg)
             if backend is not None:
                 built.append((cfg, backend))
+                folder_maps.append(tuple(sorted(merged_folders.items())))
 
         # Keep the single-library attributes pointed at the default, so the
         # status page, the health check and anything else reading them keep
@@ -2135,8 +2423,8 @@ class ROMarr:
         identity = tuple((str(cfg.get("romarr_id") or cfg.get("id") or cfg.get("name") or ""),
                           str(cfg.get("type") or ""), str(cfg.get("url") or ""), str(cfg.get("path") or ""),
                           str(cfg.get("name") or ""), str(cfg.get("library_id") or ""),
-                          tuple(sorted(self.platform_folders(cfg).items())))
-                         for cfg, _backend in built)
+                          folders)
+                         for (cfg, _backend), folders in zip(built, folder_maps))
         # Credential changes can switch the visible catalogue even when the
         # server and selector remain identical. Keep this comparison private.
         credentials = tuple(tuple(str(cfg.get(k) or "") for k in ("username", "password", "api_key"))
@@ -2145,7 +2433,7 @@ class ROMarr:
         # use its own fields as selectors or credentials. Keep those snapshots
         # private and invalidate on any driver-specific configuration change.
         external_settings = tuple(
-            deepcopy(cfg) if LIBRARY_TYPES.get(str(cfg.get("type") or "").lower(), {}).get("external") else None
+            deepcopy(cfg) if LIBRARY_TYPES.get(str(cfg.get("type") or "").strip().lower(), {}).get("external") else None
             for cfg, _backend in built)
         with self._library_snapshot_lock:
             cached = getattr(self, "_library_cache", None)
@@ -2696,7 +2984,14 @@ class ROMarr:
                     # here, where both are in scope, instead of being duplicated
                     # into every configuration that might need it.
                     if hasattr(client, "path_mappings"):
-                        client.path_mappings = self._path_mappings_for(client)
+                        try:
+                            client.path_mappings = self._path_mappings_for(client)
+                        except ValueError:
+                            # A legacy relative per-client destination must not
+                            # discard otherwise valid install-wide mappings.
+                            log.warning("Ignoring invalid path mapping for download client %s",
+                                        client.romarr_name or client.romarr_id or type(client).__name__)
+                            client.path_mappings = self._path_mappings_for()
                     clients.append(client)
             self.clients = clients
 
@@ -2809,6 +3104,10 @@ class ROMarr:
             if isinstance(out.get(key), list):
                 out[key] = [mask_item(item, fields) for item in out[key]]
         out.pop("owned_devices", None)
+        # Bookkeeping for background cover lookups: no setting, and on a large
+        # library it would be most of this payload.
+        out.pop("_cover_budget", None)
+        out.pop("cover_lookups", None)
         # Handheld Sync keeps its RomM token in its own secret store; only its
         # two plain settings are ever shown here, whatever an old file holds.
         handheld = out.get("handheld_sync")
@@ -3432,6 +3731,8 @@ class ROMarr:
         nothing matched the title, everything was the wrong platform, or a
         release was simply just below the bar.
         """
+        if not self.downloads_allowed():
+            return {"ok": False, "error": DOWNLOAD_PLUGIN_REQUIRED}
         platform = resolve(platform_name) if platform_name else None
         # Both branches have to survive an indexer failing. _search_releases
         # already isolates each source, but the no-platform branch queried
@@ -3686,6 +3987,9 @@ class ROMarr:
                             client._session = sessions.enter_context(requests.Session())
                         if isinstance(client, Prowlarr) and source is prowlarr:
                             client._privacy = privacy
+                            # A failed shared lookup retries on the next search,
+                            # rather than once per parallel term in this search.
+                            client._privacy_lookup_deferred = privacy_lookup_deferred
                         found = client.search(term)
                         # Empty result lists can still carry explicit coverage;
                         # never discard their metadata via a truthiness fallback.
@@ -3718,11 +4022,13 @@ class ROMarr:
         with ThreadPoolExecutor(max_workers=3) as pool:
             hub_search = pool.submit(timed_hub)
             privacy = {}
+            privacy_lookup_deferred = False
             if isinstance(prowlarr, Prowlarr) and prowlarr._config.base_url:
                 try:
                     privacy = prowlarr._private_ids()
                 except Exception as err:
                     log.warning("prowlarr privacy lookup failed: %r", err)
+                privacy_lookup_deferred = prowlarr._privacy is None
             searches = [pool.submit(search_term, game), hub_search]
             if platform is not None:
                 searches.insert(1, pool.submit(search_term, f"{game} {platform.name}"))
@@ -3781,6 +4087,8 @@ class ROMarr:
         state can be reconciled across a restart. Returns ``ok`` on
         handoff, or error string.
         """
+        if not self.downloads_allowed():
+            return {"ok": False, "error": DOWNLOAD_PLUGIN_REQUIRED}
         platform = resolve(platform_name)
         if platform is None:
             return {"ok": False, "error": f"unknown platform: {platform_name!r}"}
@@ -3797,18 +4105,25 @@ class ROMarr:
                            parts=asked, preferred_group=self._preferred_group(game, platform),
                            dat_entry=self._dat_entry_for(platform))
         if pick is None:
+            incomplete = getattr(releases, "failed_queries", 0) > 0
+            detail = ("Search sources unavailable; try again" if incomplete and not getattr(releases, "successful_queries", 0)
+                      else "Search incomplete; no usable release found yet" if incomplete
+                      else f"no usable release among {len(releases)} result(s)")
             item = QueueItem(game, platform.slug, "", 0, "failed",
-                             f"no usable release among {len(releases)} result(s)",
+                             detail,
                              external_request_id=external_request_id)
             self.store.enqueue(item)
             self.store.want(game, platform.slug, parts=keep)
-            self.store.note_failure(game, platform.slug, item.detail)
+            if incomplete:
+                self.store.note_failure(game, platform.slug, item.detail, count_attempt=False)
+            else:
+                self.store.note_failure(game, platform.slug, item.detail)
             self.store.record(Event(kind="failed", game=game, platform=platform.slug,
                                     detail=item.detail))
             if external_request_id:
                 self.store.update_seerr_request(external_request_id,
                                                 error=item.detail, status="failed")
-            return {"ok": False, "error": item.detail}
+            return {"ok": False, "error": item.detail, **({"search_incomplete": True} if incomplete else {})}
 
         if not pick.download_url:
             # The release's own fault, and worth retiring: nothing about the
@@ -3961,6 +4276,8 @@ class ROMarr:
         like one the scorer picked, or Activity and Wanted start disagreeing
         with each other depending on how a game was requested.
         """
+        if not self.downloads_allowed():
+            return {"ok": False, "error": DOWNLOAD_PLUGIN_REQUIRED}
         platform = resolve(platform_slug) if isinstance(platform_slug, str) else None
         if platform is None:
             return {"ok": False,
@@ -4740,9 +5057,9 @@ class ROMarr:
         if torrent.get("_romarr_selection_error"):
             return {"error": torrent["_romarr_selection_error"]}
         raw_queue_path = str(torrent.get("content_path") or torrent.get("save_path", ""))
-        client_maps = self._path_mappings_for(source_client, raw_queue_path)
-        path = map_remote_path(raw_queue_path, client_maps)
         try:
+            client_maps = self._path_mappings_for(source_client, raw_queue_path)
+            path = map_remote_path(raw_queue_path, client_maps)
             members = None
             if ((getattr(item, "file_selection_required", False) or getattr(item, "selected_file", None)
                     or "minerva" in item.indexer.lower())
@@ -5032,16 +5349,40 @@ class ROMarr:
             ok = False
         return {"configured": True, "ok": ok, "url": url}
 
+    def change_hub_plugin(self, change, *args):
+        """Resume configured auto mounts once when a plugin unlocks downloads."""
+        if not self.downloads_disabled_by_policy:
+            return change(*args)
+        with self._plugin_change_lock:
+            was_allowed = self.downloads_allowed()
+            result = change(*args)
+            if not was_allowed and self.downloads_allowed():
+                try:
+                    self.cloud_jobs.automount()
+                except Exception:  # noqa: BLE001 - a mount failure must not undo plugin setup
+                    log.warning("cloud automount did not start", exc_info=True)
+            return result
+
+    def downloads_allowed(self) -> bool:
+        """Built-in downloads are disabled on App Store builds unless a download plugin is installed."""
+        if not self.downloads_disabled_by_policy:
+            return True
+        return hub.has_download_plugin()
+
     def status(self) -> dict:
         """Everything the System status page reports on."""
         up = int(time.monotonic() - self._started)
+        downloads_enabled = self.downloads_allowed()
         installed_channel = self._installed_update_channel()
         check = {}
         if (installed_channel not in (None, "stable")
                 and self.store.settings.get("_update_last_success_installed_build_date")):
             check = self._update_check_view()
         return {
-            "clients": self.download_clients(),
+            "app_store_mode": self.app_store_mode,
+            "downloads_enabled": downloads_enabled,
+            "download_plugin_required": self.downloads_disabled_by_policy,
+            "clients": self.download_clients() if downloads_enabled else [],
             "ggrequestz": self.ggrequestz(),
             "version": VERSION,
             "build": get_build_info(VERSION),
@@ -7872,6 +8213,9 @@ class ROMarr:
         if not self._automatic_downloads_allowed():
             return {**batch.progress(), "paused": True, "message": "Automatic downloads are off."}
 
+        if not self.downloads_allowed():
+            return {**batch.progress(), "paused": True, "message": DOWNLOAD_PLUGIN_REQUIRED}
+
         if not resolve(batch.platform or ""):
             guess = self._dat_platform(batch.dat)
             if guess:
@@ -7908,11 +8252,13 @@ class ROMarr:
             # `request` reports most failures in its result rather than
             # raising. Counting those as done showed a set as complete when
             # nothing had been grabbed.
-            if isinstance(result, dict) and result.get("automation_disabled"):
+            if isinstance(result, dict) and (
+                    result.get("automation_disabled") or result.get("error") == DOWNLOAD_PLUGIN_REQUIRED):
                 batch.queue[:0] = names[index:]
                 self.store.put_item("batches", batch.to_dict())
                 self.store.save()
-                return {**batch.progress(), "paused": True, "message": "Automatic downloads are off."}
+                return {**batch.progress(), "paused": True,
+                        "message": result.get("error") or "Automatic downloads are off."}
             if isinstance(result, dict) and result.get("skipped"):
                 # Already on its way. Counted as requested, never as failed.
                 batch.record(name, ok=True)
@@ -8845,7 +9191,10 @@ class ROMarr:
                                   root=root)[:limit]
         with self._metadata_lock:
             metadata = self.metadata
-        with self._lock:
+        # Check admission under the same lock as the provider calls. The
+        # worker checks again after acquiring it, so it cannot slip past a
+        # scrape that began while it was waiting behind an import.
+        with self._PROVIDER_CALL_LOCK, self._lock:
             current = getattr(self, "_scrape_run", None)
             if current is not None and current.state == "running":
                 raise RuntimeError("a media scrape is already running")
@@ -8857,18 +9206,19 @@ class ROMarr:
             # The quota check after each game reads this game's lookup only.
             retro_metadata.reset_screenscraper_status()
             rom = Path(item["path"])
-            stored = self._stored_identity(item.get("platform") or "", rom.stem,
-                                           str(item.get("title") or ""))
-            if stored:
+            platform = item.get("platform") or ""
+            title = str(item.get("title") or rom.stem)
+            stored = self._stored_identity(platform, title, rom.stem)
+            missing_media = [kind + "_url" for kind in item["missing"]
+                             if not scrape_media._url_for(stored, kind)]
+            if not missing_media or metadata is None or not metadata.can_identify():
                 return stored
-            if metadata is None or not metadata.can_identify():
-                return {}
-            info = metadata.identify(filename=rom.name, platform=item.get("platform") or "")
-            if not info.found:
-                return {}
-            identity = _identity_row(info)
-            self.store.set_game_identity(item.get("platform") or "", rom.stem, identity)
-            return identity
+            with self._PROVIDER_CALL_LOCK:
+                info = metadata.identify(filename=rom.name, platform=platform)
+                if not info.found:
+                    return stored
+                return self.store.merge_scrape_identity(
+                    platform, title, rom.stem, _identity_row(info), missing_media)
 
         def job():
             try:
@@ -10128,11 +10478,16 @@ class ROMarr:
 
         def job():
             try:
-                info = metadata.identify(verification=verdict, platform=platform)
+                with self._PROVIDER_CALL_LOCK:
+                    info = metadata.identify(verification=verdict, platform=platform)
                 if not info.found:
                     return
                 identity = _identity_row(info)
                 self.store.set_game_identity(platform, game, identity)
+                if destination and not Path(destination).is_dir():
+                    alias = Path(destination).stem
+                    if alias.casefold() != game.casefold():
+                        self.store.set_game_identity(platform, alias, identity)
                 # A folder library that scrapes media gets this game's art
                 # now, from the answer just paid for (#542).
                 if destination and scrape_media.style_for(library_cfg or {}):
@@ -11452,6 +11807,8 @@ class ROMarr:
 
     def friend_transfer_retry(self, transfer_id: str) -> dict:
         """Queue a failed transfer again. Files already received are kept."""
+        if not self.downloads_allowed():
+            return {"ok": False, "error": DOWNLOAD_PLUGIN_REQUIRED}
         transfers, cancel_set = self._p2p_state()
         with self._lock:
             job = next((t for t in transfers if t["id"] == str(transfer_id or "")), None)
@@ -11469,6 +11826,8 @@ class ROMarr:
     def friend_fetch(self, peer_id: str, title: str, platform: str = "",
                      sha1: str = "", rom_id: str = "") -> dict:
         """Enqueue a direct P2P download of one game from a friend's server."""
+        if not self.downloads_allowed():
+            return {"ok": False, "error": DOWNLOAD_PLUGIN_REQUIRED}
         import secrets
         from . import lxc_update
         peer, why = self._friend(peer_id)
@@ -11543,6 +11902,8 @@ class ROMarr:
     def friend_sync_platform(self, peer_id: str, platform: str, *,
                              dry_run: bool = True, limit: int = 500) -> dict:
         """Compare a friend's platform against your library and optionally pull all missing games."""
+        if not dry_run and not self.downloads_allowed():
+            return {"ok": False, "error": DOWNLOAD_PLUGIN_REQUIRED}
         chosen = resolve(str(platform or "").strip())
         if chosen is None:
             return {"ok": False, "error": "choose a platform to compare"}
@@ -12336,7 +12697,6 @@ class ROMarr:
                               hash_file, header_size, lookup_hash_variants)
             from .compressatorium import (DOLPHIN_CONTAINERS, DOLPHIN_PLATFORMS,
                                           verify_dolphin_image_detailed)
-            from .library_doctor import _parse_cue_tracks, _parse_gdi_tracks, _parse_m3u_tracks
             from .quarantine import raw_sha1
             disc_client = self._disc_match_client(platform.slug)
             dolphin_cache = getattr(self, "_dolphin_audit_cache", None)
@@ -12344,45 +12704,8 @@ class ROMarr:
                 dolphin_cache = {}
                 self._dolphin_audit_cache = dolphin_cache
             seen: dict[tuple[str, int], tuple[str, str]] = {}
-            # A descriptor anywhere in the platform can own a track in another
-            # subdirectory. Establish bounded, platform-wide ownership first;
-            # a partial traversal cannot safely identify quarantine candidates.
-            from .library_doctor import MAX_TRACK_REFERENCES
-            owned_tracks: set[str] = set()
-            reference_budget = MAX_TRACK_REFERENCES
-            entries = 0
-            parsers = {".cue": _parse_cue_tracks, ".gdi": _parse_gdi_tracks, ".m3u": _parse_m3u_tracks}
-
-            def ownership_error(_error):
-                state["duplicate_detection_complete"] = False
-
-            for dirpath, dirs, names in os.walk(root, onerror=ownership_error):
-                parent = Path(dirpath)
-                for name in list(dirs):
-                    folder = parent / name
-                    if name.startswith(".romarr-import-"):
-                        dirs.remove(name)
-                    elif folder.is_symlink() or getattr(folder, "is_junction", lambda: False)():
-                        dirs.remove(name)
-                        ownership_error(OSError("Linked directory not followed"))
-                if entries + len(names) + len(dirs) > 50_000:
-                    ownership_error(OverflowError("Descriptor coverage limit reached"))
-                    break
-                entries += len(names) + len(dirs)
-                for name in names:
-                    descriptor = parent / name
-                    parser = parsers.get(descriptor.suffix.lower())
-                    if parser is None:
-                        continue
-                    try:
-                        refs = parser(descriptor, strict=True)
-                        if len(refs) > reference_budget:
-                            raise OverflowError("Descriptor coverage limit reached")
-                        reference_budget -= len(refs)
-                        for track in refs:
-                            owned_tracks.add(os.path.normcase(str((parent / track).resolve())))
-                    except (OSError, OverflowError, RuntimeError, ValueError) as exc:
-                        ownership_error(exc)
+            from .library_doctor import audit_disc_ownership
+            owned_tracks, state["duplicate_detection_complete"] = audit_disc_ownership(root)
 
             def _sheet_ownership(fpath: Path) -> bool | None:
                 try:
@@ -12617,11 +12940,28 @@ class ROMarr:
                         indexed_dumps[row["file"]] = {
                             "sha1": entry.sha1, "name": entry.name,
                             "platform": entry.platform, "physical_sha1": row["sha1"]}
+            owned: set[str] = set()
+            ownership_complete = False
+
+            def refresh_ownership() -> None:
+                nonlocal owned, ownership_complete
+                from .library_doctor import audit_disc_ownership
+                owned, ownership_complete = audit_disc_ownership(root)
+
+            def check_ownership(source: Path, keeper: Path) -> None:
+                if not ownership_complete or any(os.path.normcase(str(path.resolve())) in owned
+                                                 for path in (source, keeper)):
+                    raise ValueError("Disc track ownership changed or is incomplete; run a new audit")
+
             try:
+                if kind == "duplicate":
+                    refresh_ownership()
                 self._quarantine_revision = getattr(self, "_quarantine_revision", 0) + 1
                 result = quarantine(library_root, root, candidates, allowed,
                                     require_keeper=kind == "duplicate",
-                                    indexed_dumps=indexed_dumps)
+                                    indexed_dumps=indexed_dumps,
+                                    check_ownership=check_ownership if kind == "duplicate" else None,
+                                    refresh_ownership=refresh_ownership if kind == "duplicate" else None)
             except PartialQuarantineError as err:
                 result = {"error": str(err), "entries": err.entries}
             except (OSError, ValueError) as err:
@@ -14612,6 +14952,12 @@ class ROMarr:
 
     def run_command(self, name: str) -> dict:
         """The Tasks page. Names match how *arr labels its commands."""
+        if name in {
+            "GameSearch", "MissingGameSearch", "RssSync",
+            "GrabRelease", "Download", "DownloadUpdate",
+            "CheckForFinishedDownload", "ImportCompleted", "FailedDownloads", "ListSync",
+        } and not self.downloads_allowed():
+            return {"ok": False, "error": DOWNLOAD_PLUGIN_REQUIRED}
         if name == "MissingGameSearch":
             return self.search_missing()
         if name == "ImportCompleted":
@@ -15297,8 +15643,19 @@ class ROMarr:
             # trigger path mapping logs on every sweep (#110).
             source_client = torrent.get("_romarr_client")
             raw_download_path = str(torrent.get("content_path") or torrent.get("save_path") or "")
-            client_maps = self._path_mappings_for(source_client, raw_download_path)
-            path = map_remote_path(raw_download_path, client_maps)
+            try:
+                client_maps = self._path_mappings_for(source_client, raw_download_path)
+                path = map_remote_path(raw_download_path, client_maps)
+            except ValueError as err:
+                detail = str(err)
+                if queue_item is not None:
+                    queue_item.state = "import-failed"
+                    queue_item.release_fault = False
+                    queue_item.detail = detail
+                    self.store.record(Event(kind="failed", game=queue_item.game,
+                                            platform=platform.slug, detail=detail))
+                results.append({"name": name, "ok": False, "reason": detail})
+                continue
             members = None
             if (queue_item is not None and (
                     queue_item.file_selection_required
@@ -15742,13 +16099,18 @@ def has_unsafe_path_segments(path: str) -> bool:
     return any(segment in (".", "..") for segment in seen.split("/"))
 
 
+_APPLE_TOUCH_ICON_PATHS = frozenset({
+    "/apple-touch-icon.png", "/apple-touch-icon-precomposed.png",
+})
+
+
 def is_portal_asset(path: str) -> bool:
     """Whether `path` is a static asset or manifest requested by the embedded portal shell."""
     if path.startswith(("/assets/", "/_next/", "/_app/", "/static/", "/emulatorjs/", "/web/",
                         "/js/", "/css/", "/fonts/", "/img/", "/jellyemu/", "/JellyEmu/", "/Moonfin/")):
         return True
     if path in ("/site.webmanifest", "/manifest.webmanifest", "/manifest.json",
-                "/apple-touch-icon.png", "/safari-pinned-tab.svg",
+                "/safari-pinned-tab.svg",
                 "/favicon-32x32.png", "/favicon-16x16.png",
                 "/android-chrome-192x192.png", "/android-chrome-512x512.png",
                 "/sw.js", "/GGR_Logo.webp"):
@@ -16109,7 +16471,7 @@ def make_handler(service: ROMarr):
                 return self._json(400, {
                     "ok": False,
                     "error": "Use a repository URL without a username or password."})
-            result = dict(hub.install(got.url))
+            result = dict(service.change_hub_plugin(hub.install, got.url))
             if not result.get("ok"):
                 result["error"] = (result.get("error") or result.get("err")
                                    or result.get("reason")
@@ -16843,13 +17205,18 @@ def make_handler(service: ROMarr):
                 # answer and drop the connection instead of draining it.
                 self.close_connection = True
                 return self._json(400, {"error": "invalid path"})
+            is_touch_icon = path in _APPLE_TOUCH_ICON_PATHS
+            if is_touch_icon and self.command != "GET":
+                self.close_connection = True
+                return self._send(405, b'Method not allowed', "text/plain; charset=utf-8",
+                                  [("Allow", "GET"), ("Connection", "close")])
             # Rate limit before authenticating, and key on the caller's
             # address: login is the one endpoint where guessing is the attack,
             # so it has to be limited for callers who have not authenticated
             # -- which is all of them, at that point.
             # Static portal assets, image relays, and library portal traffic are
             # exempt so cover grids and emulator cores never trip HTTP 429.
-            if not (is_portal_asset(path)
+            if not (is_touch_icon or is_portal_asset(path)
                     or path.startswith(("/api/v1/asset", "/api/v1/portal/proxy"))
                     or is_portal_subpath(path)):
                 category = RateLimiter.category_for(path)
@@ -16906,6 +17273,7 @@ def make_handler(service: ROMarr):
             if (path in self.OPEN_PATHS
                     or path in ("/favicon.ico", "/favicon.svg", "/manifest.webmanifest",
                                 "/service-worker.js", "/app-icon-192.png", "/app-icon-512.png")
+                    or is_touch_icon
                     or is_portal_asset(path)
                     or path.startswith("/netplay/invite/")
                     or path.startswith("/sso/OID/redirect/")
@@ -16994,6 +17362,8 @@ def make_handler(service: ROMarr):
                     (query.get("id") or [""])[0], (query.get("q") or [""])[0]))
 
             if route.path == "/api/v1/soundtracks/torrents":
+                if not service.downloads_allowed():
+                    return self._downloads_blocked_error()
                 return self._soundtrack_reply(lambda: service.soundtrack_torrents(
                     (query.get("id") or [""])[0], (query.get("q") or [""])[0]))
 
@@ -17018,6 +17388,9 @@ def make_handler(service: ROMarr):
                 return self._send(200, web_manifest().encode(), "application/manifest+json")
             if route.path == "/service-worker.js":
                 return self._send(200, service_worker().encode(), "application/javascript")
+            # iOS probes these root paths even with a library portal configured.
+            if route.path in ("/apple-touch-icon.png", "/apple-touch-icon-precomposed.png"):
+                return self._send(200, app_icon(180), "image/png")
             if route.path in ("/app-icon-192.png", "/app-icon-512.png"):
                 size = 192 if route.path == "/app-icon-192.png" else 512
                 return self._send(200, app_icon(size), "image/png")
@@ -17053,10 +17426,26 @@ def make_handler(service: ROMarr):
                     self.send_header("Content-Length", "0")
                     self.end_headers()
                     return None
-                return self._send(200, ui_page().encode("utf-8"),
-                                  "text/html; charset=utf-8")
+                return self._send(
+                    200,
+                    ui_page(
+                        downloads_enabled=service.downloads_allowed(),
+                        app_store_mode=service.app_store_mode,
+                        download_plugin_required=service.downloads_disabled_by_policy,
+                    ).encode("utf-8"),
+                    "text/html; charset=utf-8",
+                )
 
             # --- *arr-shaped API ---------------------------------------
+            if route.path == "/api/v1/library/cover":
+                # Folder-library art found on disk, by opaque key: the client
+                # never names a path, and the file is confined to its roots.
+                found = service.folder_cover((query.get("key") or [""])[0])
+                if found is None:
+                    return self._json(404, {"error": "no cover for that key"})
+                data, ctype = found
+                return self._send(200, data, ctype, [("Cache-Control", "private, max-age=86400"),
+                                                     ("X-Content-Type-Options", "nosniff")])
             if route.path == "/api/v1/game":
                 # Served from the background cache. Calling RomM here meant the
                 # page waited behind whatever else was querying that table.
@@ -17073,8 +17462,12 @@ def make_handler(service: ROMarr):
                     sort=(query.get("sort") or [""])[0],
                     tag=(query.get("tag") or [""])[0]))
             if route.path == "/api/v1/wanted/missing":
+                if not service.downloads_allowed():
+                    return self._json(200, {"items": []})
                 return self._json(200, {"items": service.store.missing()})
             if route.path == "/api/v1/queue/import-plan":
+                if not service.downloads_allowed():
+                    return self._downloads_blocked_error()
                 return self._json(200, service.queue_import_plan(int((query.get("index") or ["-1"])[0]), {}))
             if route.path == "/api/v1/lookup":
                 term = (query.get("q") or [""])[0].strip()
@@ -17114,6 +17507,8 @@ def make_handler(service: ROMarr):
                     (query.get("source") or [""])[0],
                     (query.get("library_id") or [""])[0]))
             if route.path == "/api/v1/queue":
+                if not service.downloads_allowed():
+                    return self._json(200, {"items": [], "max_queue": service.store.queue_limit})
                 return self._json(200, {
                     "items": service.queue_rows(),
                     "max_queue": service.store.queue_limit,
@@ -17172,6 +17567,8 @@ def make_handler(service: ROMarr):
                     shelf=(query.get("shelf") or ["popular"])[0],
                     limit=int((query.get("limit") or ["40"])[0])))
             if route.path == "/api/v1/indexer":
+                if not service.downloads_allowed():
+                    return self._json(200, {"items": []})
                 # Configured entries first, then whatever Prowlarr proxies --
                 # the latter are managed there and shown read-only, the way an
                 # *arr shows an indexer it did not define.
@@ -17203,6 +17600,8 @@ def make_handler(service: ROMarr):
                                             f"({type(err).__name__})"})
                 return self._json(200, {"items": rows})
             if route.path == "/api/v1/downloadclient":
+                if not service.downloads_allowed():
+                    return self._json(200, {"items": []})
                 return self._json(200, {"items": service.download_clients()})
             if route.path == "/api/v1/downloadclient/schema":
                 return self._json(200, {"types": CLIENT_TYPES})
@@ -17579,6 +17978,8 @@ def make_handler(service: ROMarr):
             if route.path == "/api/v1/collection":
                 return self._json(200, service.collection_status())
             if route.path == "/api/v1/collection/source":
+                if not service.downloads_allowed():
+                    return self._downloads_blocked_error()
                 query = parse_qs(route.query or "")
                 include_all = (query.get("all") or [""])[0].lower() in ("1", "true", "yes")
                 return self._json(200, service.collection_source_torrents(include_all))
@@ -17864,6 +18265,8 @@ def make_handler(service: ROMarr):
                 return self._json(200, capture_status(
                     capture_index_dir(service._env, service.store.path)))
             if route.path == "/api/v1/extension/downloads":
+                if not service.downloads_allowed():
+                    return self._downloads_blocked_error()
                 from .extension_downloads import ExtensionDownloadManager
                 with service._lock:
                     mgr = getattr(service, "_ext_dl_mgr", None)
@@ -18241,14 +18644,20 @@ def make_handler(service: ROMarr):
                     name, (query.get("platform") or [""])[0],
                     present=missing not in ("1", "true", "yes")))
             if route.path == "/api/queue":
+                if not service.downloads_allowed():
+                    return self._json(200, [])
                 return self._json(200, [asdict(i) for i in service.queue])
             if route.path == "/api/v1/release/linked":
+                if not service.downloads_allowed():
+                    return self._json(200, {"items": [], "found": 0})
                 game = (query.get("game") or [""])[0].strip()
                 if not game:
                     return self._json(400, {"error": "game is required", "items": []})
                 return self._json(200, service.linked_candidates(
                     game, (query.get("platform") or [""])[0]))
             if route.path == "/api/v1/release":
+                if not service.downloads_allowed():
+                    return self._json(200, {"items": [], "found": 0})
                 game = (query.get("game") or [""])[0].strip()
                 if not game:
                     return self._json(400, {"error": "game is required"})
@@ -18368,6 +18777,8 @@ def make_handler(service: ROMarr):
             if route.path == "/api/v1/arcade-punks":
                 return self._json(200, _arcade_punks_status(service))
             if route.path == "/api/v1/arcade-punks/search":
+                if not service.downloads_allowed():
+                    return self._downloads_blocked_error()
                 from . import arcade_punks
                 try:
                     limit = int(query.get("limit", ["25"])[0] or 25)
@@ -18786,10 +19197,62 @@ def make_handler(service: ROMarr):
             finally:
                 portal_socket.CONNECTIONS.release()
 
+        def _downloads_blocked_error(self):
+            return self._json(403, {
+                "error": DOWNLOAD_PLUGIN_REQUIRED,
+                "code": "download_plugin_required",
+                "downloadPluginRequired": True,
+            })
+
+        def _refuse_download_write(self):
+            try:
+                length = int(self.headers.get("Content-Length") or 0)
+            except ValueError:
+                length = 0
+            self._refuse_body(length)
+            return self._downloads_blocked_error()
+
+        @staticmethod
+        def _is_download_write_path(path: str) -> bool:
+            exact = {
+                "/api/v1/release",
+                "/api/v1/release/grab",
+                "/api/v1/release/push",
+                "/api/v1/release/linked",
+                "/api/v1/queue/action",
+                "/api/v1/queue/import-plan",
+                "/api/v1/collection/start",
+                "/api/v1/collection/step",
+                "/api/v1/collection/source/plan",
+                "/api/v1/collection/source/start",
+                "/api/v1/collection/source/step",
+                "/api/v1/lancache/prefill",
+                "/api/v1/hub/starter-pack",
+                "/api/v1/soundtracks/torrents/cancel",
+                "/api/v1/queue/clear",
+                "/api/request",
+                "/api/v1/integration/requests",
+                "/api/v1/arcade-punks/grab",
+                "/api/v1/soundtracks/torrents/grab",
+                "/api/v1/soundtracks/download",
+            }
+            if path in exact:
+                return True
+            prefixes = (
+                "/api/v1/downloadclient",
+                "/api/v1/indexer",
+                "/api/v1/wanted",
+                "/api/v1/extension/downloads",
+                "/api/v1/cloud",
+            )
+            return any(path == p or path.startswith(p + "/") for p in prefixes)
+
         def _post(self):
             """Dispatch POST requests, coordinating configuration writes and reloads."""
             route = urlparse(self.path)
             query = parse_qs(route.query)
+            if Handler._is_download_write_path(route.path) and not service.downloads_allowed():
+                return self._refuse_download_write()
             if route.path in ("/api/v1/manualimport/upload/start",
                               "/api/v1/manualimport/upload/finish",
                               "/api/v1/manualimport/upload/discard"):
@@ -20144,11 +20607,11 @@ def make_handler(service: ROMarr):
                 if action == "repair":
                     if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,63}", slug):
                         return self._json(400, {"error": "a plugin slug is required"})
-                    result = hub.repair_plugin(slug)
+                    result = service.change_hub_plugin(hub.repair_plugin, slug)
                     return self._json(200 if result["ok"] else 400, result)
                 fn = {"install": hub.install, "enable": hub.enable,
                       "disable": plugin_dashboard.disable, "uninstall": hub.uninstall}[action]
-                result = fn(slug)
+                result = service.change_hub_plugin(fn, slug)
                 return self._json(200 if result.get("ok") else 500, result)
             if route.path == "/api/v1/hub/igir":
                 cfg = hub.igir_profile_from_settings(service.store.settings)
@@ -20777,6 +21240,12 @@ def make_handler(service: ROMarr):
                 name = (body.get("name") or "").strip()
                 if not name:
                     return self._json(400, {"error": "name is required"})
+                if name in {
+                    "GameSearch", "MissingGameSearch", "RssSync",
+                    "GrabRelease", "Download", "DownloadUpdate",
+                    "CheckForFinishedDownload", "ImportCompleted", "FailedDownloads", "ListSync",
+                } and not service.downloads_allowed():
+                    return self._downloads_blocked_error()
                 # The Decompress command takes options in the body: which
                 # directory, whether to delete originals after verification,
                 # and whether this is a dry run. ApplyUpdate can pin the
@@ -20821,6 +21290,8 @@ def make_handler(service: ROMarr):
             """Dispatch DELETE requests and serialize backend removal with restore."""
             route = urlparse(self.path)
             query_del = parse_qs(route.query)
+            if Handler._is_download_write_path(route.path) and not service.downloads_allowed():
+                return self._refuse_download_write()
             if route.path == "/api/v1/chat/history":
                 from . import chat_agent
                 chat_agent.clear_history(service, chat_agent.user_key(self._chat_identity()))
@@ -20960,6 +21431,8 @@ def make_handler(service: ROMarr):
         def _put(self):
             route = urlparse(self.path)
             query_put = parse_qs(route.query)
+            if Handler._is_download_write_path(route.path) and not service.downloads_allowed():
+                return self._refuse_download_write()
             if route.path == "/api/v1/manualimport/upload/chunk":
                 return self._upload("chunk", query_put)
             length = int(self.headers.get("Content-Length") or 0)
@@ -21000,24 +21473,28 @@ def make_handler(service: ROMarr):
                     body[nexus_mods.SETTING_KEY] = ""
                 elif body.get(nexus_mods.SETTING_KEY, None) in ("", "********"):
                     body.pop(nexus_mods.SETTING_KEY, None)
-                # Serialize public settings writes with the updater launch.
+                # Folder-map writes and backend publication share the library
+                # metadata lock; keep the updater lock out of backend construction.
                 try:
-                    with service._lock:
-                        body = service.restore_masked_items(dict(body))
-                        if "update_channel" in body and service._installed_update_channel():
-                            body.pop("update_channel")
-                        try:
-                            updated = service.store.update_settings(body)
-                        except OSError:
-                            return self._json(503, {"error": ("Could not save settings to the state database; retry after it is available."
-                                                              if service.store.database is not None
-                                                              else "Could not save encrypted settings; check state storage.")})
-                        if "redis_url" in body or "redis_password" in body:
-                            service.configure_shared_cache()
-                        if "flaresolverr_url" in body:
-                            hub.configure_flaresolverr(str(updated.get("flaresolverr_url") or ""))
-                        if "_github_token" in body:
-                            hub.configure_github_token(str(updated.get("_github_token") or ""))
+                    with (service._metadata_lock if "platform_folders" in body else nullcontext()):
+                        with service._lock:
+                            body = service.restore_masked_items(dict(body))
+                            if "update_channel" in body and service._installed_update_channel():
+                                body.pop("update_channel")
+                            try:
+                                updated = service.store.update_settings(body)
+                            except OSError:
+                                return self._json(503, {"error": ("Could not save settings to the state database; retry after it is available."
+                                                                  if service.store.database is not None
+                                                                  else "Could not save encrypted settings; check state storage.")})
+                            if "redis_url" in body or "redis_password" in body:
+                                service.configure_shared_cache()
+                            if "flaresolverr_url" in body:
+                                hub.configure_flaresolverr(str(updated.get("flaresolverr_url") or ""))
+                            if "_github_token" in body:
+                                hub.configure_github_token(str(updated.get("_github_token") or ""))
+                        if "platform_folders" in body:
+                            service.reload_libraries()
                 except ValueError as exc:
                     return self._json(400, {"error": str(exc)})
                 if any(str(k).startswith("oidc") or k == "_oidc_client_secret"
@@ -21029,10 +21506,6 @@ def make_handler(service: ROMarr):
                     # A stored path nothing re-reads is a setting that lies;
                     # reload_dats both stores and applies it.
                     service.reload_dats(str(body.get("dat_path") or ""))
-                if "platform_folders" in body:
-                    # Folder libraries resolve platform slugs from folder names
-                    # using platform_folders overrides (#387).
-                    service.reload_libraries()
                 service.reload_policy()
                 updated = service.safe_settings()
                 # A library path is only really changed once the running

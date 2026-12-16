@@ -603,11 +603,15 @@ def test_timed_out_chat_doctor_results_survive_other_scan(service, monkeypatch):
     monkeypatch.setattr(chat_agent, "DOCTOR_CHAT_WAIT_SECONDS", 0.01)
     release = threading.Event()
     calls = []
+    hundred_file_scans = 0
     def scan(_, *, max_files=None, _selection=None):
+        nonlocal hundred_file_scans
         calls.append(max_files)
         if max_files == 100:
+            hundred_file_scans += 1
             assert release.wait(5)
-        return {"ok": True, "max_files": max_files, "duplicate_detection_complete": True}
+        return {"ok": True, "max_files": max_files, "duplicate_detection_complete": True,
+                "summary": {"empty_files": hundred_file_scans if max_files == 100 else 0}}
     monkeypatch.setattr(library_doctor, "scan_configured_libraries", scan)
     tool = next(t for t in chat_agent.tools() if t["name"] == "library_doctor_scan")
     user = chat_agent.user_key("owner")
@@ -627,7 +631,7 @@ def test_timed_out_chat_doctor_results_survive_other_scan(service, monkeypatch):
     assert chat_agent.execute(service, tool, {"max_files": 100}, user)[0]
     assert not chat_agent.execute(service, tool, {"max_files": 100, "scan_id": recovery}, "other")[0]
     ok, result = chat_agent.execute(service, tool, {"max_files": 100, "scan_id": recovery}, user)
-    assert ok and '"max_files": 100' in result
+    assert ok and '"max_files": 100' in result and '"empty_files": 1' in result
     assert calls == [100, 200, 100]
 
 
@@ -637,6 +641,8 @@ def test_doctor_summary_precedes_bounded_root_examples():
     report = chat_agent._doctor_chat_report({"ok": True, "roots": roots, "summary": {"empty_files": 3}})
     assert report["root_count"] == 100 and report["roots_omitted"] == 95
     assert len(report["roots"]) == 5
+    assert [root["root_number"] for root in chat_agent._clean(report)["roots"]] == list(range(1, 6))
+    assert all("path" not in root for root in chat_agent._clean(report)["roots"])
     assert len(json.dumps(report)) < chat_agent.MAX_RESULT_CHARS
     assert json.dumps(report).index('"summary"') < json.dumps(report).index('"roots"')
 
@@ -730,6 +736,28 @@ def test_chat_doctor_bounds_initial_settings_snapshot(service, monkeypatch):
     finally:
         release.set()
         holder.join(3)
+
+
+def test_chat_doctor_rejects_generation_change_during_selection_verification(service, monkeypatch):
+    from romarr import library_doctor
+
+    capture = library_doctor.configured_scan_selection
+    calls = []
+
+    def capture_then_reload(*args, **kwargs):
+        selection = capture(*args, **kwargs)
+        calls.append(1)
+        if len(calls) == 3:
+            service._library_generation = getattr(service, "_library_generation", 0) + 1
+        return selection
+
+    monkeypatch.setattr(library_doctor, "configured_scan_selection", capture_then_reload)
+    monkeypatch.setattr(library_doctor, "scan_configured_libraries",
+                        lambda *args, **kwargs: {"ok": True, "summary": {"empty_files": 3}})
+    tool = next(t for t in chat_agent.tools() if t["name"] == "library_doctor_scan")
+    ok, result = chat_agent.execute(service, tool, {}, "owner")
+    assert not ok and "configuration changed" in result
+    assert len(calls) == 3
 
 
 def test_chat_doctor_preserves_result_if_verification_snapshot_blocks(service, monkeypatch):

@@ -16,7 +16,7 @@ const finding = (over={})=>({id:'x',severity:'error',title:'T',explanation:'E',f
 const action = (id,destructive=false)=>({id,label:id,destructive,confirm:'Sure?'});
 const deferred=()=>{let resolve;const promise=new Promise(r=>resolve=r);return {promise,resolve};};
 function fixture({reports=[base],doctor,revision,repair,attempt,confirm=true,translate={},language="en",shortDeadline=false,clock=false,storage=new Map()}={}) {
-  const nodes=new Map(),buttons=new Map(),calls=[],deadlines=[];
+  const nodes=new Map(),buttons=new Map(),renderedButtons=[],calls=[],deadlines=[];
   const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
   function node(id) {
     const n={id,disabled:false,_html:'',_text:'',onclick:null};
@@ -30,11 +30,12 @@ function fixture({reports=[base],doctor,revision,repair,attempt,confirm=true,tra
         else if(!inTag)n._text+=ch;
       }
       if(id==='page'){
-        nodes.clear();nodes.set('#page',n);buttons.clear();
+        nodes.clear();nodes.set('#page',n);buttons.clear();renderedButtons.length=0;
         for(const match of n._html.matchAll(/id="([^"]+)"/g))nodes.set('#'+match[1],node('#'+match[1]));
         parseButtons(n._html,'header');
       }else if(id==='#health-findings'){
         for(const key of buttons.keys())if(key.startsWith('findings:'))buttons.delete(key);
+        for(let i=renderedButtons.length-1;i>=0;i--)if(renderedButtons[i].group==='findings')renderedButtons.splice(i,1);
         parseButtons(n._html,'findings');
       }else if(id==='#health-summary'){
         nodes.delete('#health-backup-age');
@@ -66,6 +67,7 @@ function fixture({reports=[base],doctor,revision,repair,attempt,confirm=true,tra
         b.parentElement=stack.at(-1)||null;
         pending.push(b);
         buttons.set(group+':'+id,b);
+        renderedButtons.push({group,button:b});
       }
       for(const b of pending){
         const parent=b.parentElement, footer=parent?.parentElement;
@@ -106,7 +108,7 @@ function fixture({reports=[base],doctor,revision,repair,attempt,confirm=true,tra
   let mode='simple',clockOffset=0,interval=null;
   class TestDate extends Date { static now(){return Date.now()+clockOffset;} }
   const ctx={I18N:{language},crypto:require('node:crypto').webcrypto,ROMTHEME:{uiMode:()=>mode,setUiMode:value=>{mode=value;}},RENDER:{},activePage:'health',pageVersion:1,$:sel=>nodes.get(sel)||null,
-    document:{querySelectorAll:selector=>selector==='#page [data-fix]'?[...buttons.values()]:[]},window:{confirm:message=>typeof confirm==='function'?confirm(message):confirm},
+    document:{querySelectorAll:selector=>selector==='#page [data-fix]'?renderedButtons.map(entry=>entry.button):[]},window:{confirm:message=>typeof confirm==='function'?confirm(message):confirm},
     j,fetch,esc,setTimeout:(fn,ms)=>{deadlines.push(ms);return setTimeout(fn,shortDeadline&&ms>=30000?5:ms);},clearTimeout,AbortController,fmtDateTime:s=>s,t:k=>translate[k]||k,fmt:n=>Number(n||0).toLocaleString('en-US'),fmtBytes:n=>n+' B'};
   if(storage)ctx.sessionStorage={getItem:k=>storage.get(k)||null,setItem:(k,v)=>storage.set(k,v),removeItem:k=>storage.delete(k)};
   if(clock){ctx.Date=TestDate;ctx.window.setInterval=fn=>{interval=fn;return 1;};ctx.window.clearInterval=()=>{interval=null;};}
@@ -117,8 +119,8 @@ function fixture({reports=[base],doctor,revision,repair,attempt,confirm=true,tra
     get:id=>nodes.get('#'+id),click:id=>nodes.get('#'+id).onclick(),tick:ms=>{clockOffset+=ms;interval?.();}};
 }
 async function main(){
-  let passed=0;
-  async function test(name,fn){if(process.argv[2]&&process.argv[2]!==name)return;await fn();console.log('PASS '+name);passed++;}
+  let passed=0,registered=0;
+  async function test(name,fn){registered++;if(process.argv[2]&&process.argv[2]!==name)return;await fn();console.log('PASS '+name);passed++;}
   await test('shared Advanced control',async()=>{
     const f=fixture();await f.render();
     assert.match(f.page.innerHTML,/class="update-head"/);
@@ -280,6 +282,24 @@ async function main(){
     ordinary.resolve({ok:false,message:'Still unavailable'});await p;
     assert(!normal.disabled&&!top.disabled);
   });
+  await test('connection retest remains available during blocked task',async()=>{
+    const held=deferred();
+    const issue={...base,findings:[finding({fixes:[action('retry-task:ImportCompleted'),action('retest-client:one')]})]};
+    const f=fixture({reports:[issue,issue],repair:id=>id==='retry-task:ImportCompleted'?held.promise:{ok:false,message:'Still unavailable'}});
+    await f.render();
+    const task=f.buttons.get('findings:retry-task:ImportCompleted'),retest=f.buttons.get('findings:retest-client:one');
+    const p=task.onclick();
+    try{
+      assert(task.disabled&&!retest.disabled);
+      await retest.onclick();
+      assert(task.disabled&&!retest.disabled);
+      assert.equal(f.calls.filter(c=>c.body?.id==='retest-client:one').length,1);
+    }finally{held.resolve({ok:false,message:'Task failed'});await p;}
+    const observed=fixture({reports:[{...issue,nonbackup_repair_pending:true,ordinary_repair_pending:true,connection_pending:false}]});
+    await observed.render();
+    assert(observed.buttons.get('findings:retry-task:ImportCompleted').disabled);
+    assert(!observed.buttons.get('findings:retest-client:one').disabled);
+  });
   await test('inline backup retains separate visible result during ordinary repair',async()=>{
     const ordinary=deferred(),backup=deferred();
     const issue={...base,findings:[finding({fixes:[action('release-update-lock',true),action('create-backup')]})]};
@@ -406,6 +426,12 @@ async function main(){
     assert(f.get('run-library-doctor')&&f.get('run-rev-upgrades'));
     await f.click('health-recheck');assert.equal(f.get('health-findings').innerHTML,'');assert.equal(f.get('health-findings').hidden,true);
     assert.equal(f.get('health-backup-row-age').textContent,'None yet');
+    const known=fixture({clock:true,reports:[
+      {...base,backup:{exists:true,age_seconds:120}},
+      new Error('offline'),
+    ]});
+    await known.render();await known.click('health-recheck');
+    assert(known.get('health-backup-row-age').textContent.startsWith('Last known:'));
   });
   await test('backup updates header and blocks duplicate clicks',async()=>{
     const d=deferred();
@@ -531,6 +557,13 @@ async function main(){
     await failed.render();await failed.click('run-library-doctor');
     assert(failed.get('doctor-out').innerHTML.includes('/unavailable'));
     assert(failed.get('doctor-out').innerHTML.includes('PermissionError'));
+    const many=Array.from({length:201},(_,i)=>({path:'/offline/'+i,reason:'PermissionError'}));
+    const capped=fixture({doctor:{ok:true,total_files:201,files_checked:201,health_score:100,
+      summary:{empty_files:201},coverage_errors:many,empty_files:many.map(row=>row.path)}});
+    await capped.render();await capped.click('run-library-doctor');
+    const cappedMarkup=capped.get('doctor-out').innerHTML;
+    assert(cappedMarkup.includes('Scan Issues (200 of 201 shown)'));
+    assert(cappedMarkup.includes('Empty Files (200 of 201 shown)'));
   });
   await test('navigation prevents late scan write',async()=>{
     const d=deferred(),f=fixture({revision:d.promise});await f.render();const pending=f.click('run-rev-upgrades');
@@ -629,17 +662,84 @@ async function main(){
   });
 
   await test('rate limited retry preserves the original attempt ID',async()=>{
+    const now=Date.now()/1000,storage=new Map(),old={instance:'a'.repeat(32),sequence:8},fresh={instance:'b'.repeat(32),sequence:1};
+    const before={...base,backup:{exists:false,observed_timestamp:now-5,backup_order:old}};
     let n=0;
-    const f=fixture({reports:[base,base],repair:()=>++n===1?{}:n===2?{httpStatus:429,error:'rate limited'}:{ok:true,message:'Saved',backup_saved_at:Date.now()/1000}});
+    const f=fixture({storage,reports:[before,before],repair:()=>++n===1?{}:{httpStatus:429,error:'rate limited'}});
     await f.render();
     await f.buttons.get('header:create-backup').onclick();
     await f.click('health-recheck');
     await f.buttons.get('header:create-backup').onclick();
     assert(f.get('health-backup-result').textContent.includes('HTTP 429'));
-    await f.buttons.get('header:create-backup').onclick();
-    const ids=f.calls.filter(c=>c.url.endsWith('/health/fix')).map(c=>c.body.request_id);
-    assert.equal(ids.length,3);assert(ids.every(id=>id===ids[0]));
-    assert(f.get('health-backup-result').textContent.includes('Backup Saved'));
+    const original=f.calls.filter(c=>c.url.endsWith('/health/fix')).map(c=>c.body.request_id);
+    assert.equal(original.length,2);assert(original.every(id=>id===original[0]));
+    const savedState=JSON.parse(storage.get('romarr-health-attempts-v1'));
+    assert(savedState.dispatched.includes('create-backup'));
+    const reload=fixture({storage,reports:[before],repair:{ok:true,message:'Saved',backup_published_at:now,
+      backup_saved_at:now,backup_age_seconds:0,backup_order:fresh}});
+    await reload.render();await reload.buttons.get('header:create-backup').onclick();
+    const retried=reload.calls.find(c=>c.url.endsWith('/health/fix')).body.request_id;
+    assert.equal(retried,original[0]);assert(!reload.calls.some(c=>c.url.endsWith('/health/attempt')));
+    // A 429 on the second POST cannot establish that the first uncertain
+    // POST never ran. The receipt may be a replay, not a new publication;
+    // preserve the historical label until a current report verifies it.
+    assert(reload.get('health-backup-result').textContent.includes('Backup Previously Saved'));
+  });
+  await test('resolved finding retires its retained repair ID before recurrence',async()=>{
+    const issue={...base,findings:[finding({fixes:[action('retry-task:FailedDownloads')]})]};
+    const f=fixture({reports:[issue,base,issue],repair:{httpStatus:429,error:'rate limited'}});
+    await f.render();
+    await f.buttons.get('findings:retry-task:FailedDownloads').onclick();
+    const first=f.calls.filter(c=>c.body?.id==='retry-task:FailedDownloads').at(-1).body.request_id;
+    await f.click('health-recheck');
+    await f.click('health-recheck');
+    await f.buttons.get('findings:retry-task:FailedDownloads').onclick();
+    const repairs=f.calls.filter(c=>c.body?.id==='retry-task:FailedDownloads');
+    assert.equal(repairs.length,2);
+    assert.notEqual(repairs[1].body.request_id,first);
+    assert.equal(f.calls.filter(c=>c.url.endsWith('/health/attempt')).length,2);
+  });
+  await test('unknown repair ID survives temporarily missing finding',async()=>{
+    const issue={...base,findings:[finding({fixes:[action('retry-task:FailedDownloads')]})]};
+    let n=0;
+    const f=fixture({reports:[issue,base,issue],repair:()=>++n===1?{}:{ok:true,message:'Done'}});
+    await f.render();
+    await f.buttons.get('findings:retry-task:FailedDownloads').onclick();
+    const original=f.calls.find(c=>c.body?.id==='retry-task:FailedDownloads').body.request_id;
+    await f.click('health-recheck');await f.click('health-recheck');
+    await f.buttons.get('findings:retry-task:FailedDownloads').onclick();
+    assert.equal(f.calls.filter(c=>c.body?.id==='retry-task:FailedDownloads').at(-1).body.request_id,original);
+    assert.equal(f.calls.filter(c=>c.url.endsWith('/health/attempt')).length,1);
+  });
+  await test('repair failure visible after another lane redraws findings',async()=>{
+    const held=deferred();
+    const issue={...base,findings:[finding({id:'task',fixes:[action('retry-task:ImportCompleted')]}),finding({id:'connection',fixes:[action('retest-client:one')]})]};
+    const f=fixture({reports:[issue,issue],repair:id=>id==='retest-client:one'?held.promise:{ok:true,message:'Task done'}});
+    await f.render();
+    const old=f.buttons.get('findings:retest-client:one');
+    const p=old.onclick();
+    await f.buttons.get('findings:retry-task:ImportCompleted').onclick();
+    const current=f.buttons.get('findings:retest-client:one');
+    assert.notEqual(old,current);
+    held.resolve({ok:false,message:'Connection still unavailable'});await p;
+    assert(current.result.textContent.includes('Connection still unavailable'));
+  });
+  await test('overlapping report keeps the in-flight repair request ID',async()=>{
+    const storage=new Map(),held=deferred();
+    const issue={...base,findings:[finding({fixes:[action('retry-task:FailedDownloads')]})]};
+    const f=fixture({storage,reports:[issue,base],repair:held.promise});
+    await f.render();
+    const pending=f.buttons.get('findings:retry-task:FailedDownloads').onclick();
+    await new Promise(setImmediate);
+    const original=f.calls.find(c=>c.body?.id==='retry-task:FailedDownloads').body.request_id;
+    try{
+      f.ctx.pageVersion=2;await f.render();
+      const saved=JSON.parse(storage.get('romarr-health-attempts-v1'));
+      assert(saved.attempts.some(([fixId,requestId])=>
+        fixId==='retry-task:FailedDownloads'&&requestId===original));
+    }finally{
+      held.resolve({ok:true,message:'Done'});await pending;
+    }
   });
   await test('advanced backup timeout clears only after a successful recheck',async()=>{
     const held=deferred(),f=fixture({reports:[base,new Error('offline'),base],repair:held.promise,shortDeadline:true});
@@ -751,6 +851,41 @@ async function main(){
     assert(!reload.calls.some(c=>c.url.endsWith('/health/attempt')));
     assert.equal(storage.size,0);
   });
+  await test('reopening Health preserves an acknowledged backup when report fails',async()=>{
+    const now=Date.now()/1000,order=sequence=>({instance:'a'.repeat(32),sequence});
+    const first={...base,backup:{exists:false,observed_timestamp:now-1,backup_order:order(1)}};
+    const f=fixture({reports:[first,new Error('offline')],repair:{ok:true,message:'Saved',
+      backup_saved_at:now-600,backup_published_at:now,backup_age_seconds:600,backup_order:order(2)}});
+    await f.render();await f.buttons.get('header:create-backup').onclick();
+    assert.equal(f.get('health-backup-row-age').textContent,'10 min ago');
+    await f.render();
+    assert.equal(f.get('health-backup-row-age').textContent,'Last known: 10 min ago');
+  });
+  await test('reopening Health cannot revive a legacy deleted backup',async()=>{
+    const now=Date.now()/1000;
+    const f=fixture({reports:[base,base,new Error('offline')],repair:{ok:true,message:'Saved',
+      backup_saved_at:now-600,backup_age_seconds:600}});
+    await f.render();await f.buttons.get('header:create-backup').onclick();
+    assert.equal(f.get('health-backup-row-age').textContent,'10 min ago');
+    await f.click('health-recheck');
+    assert.equal(f.get('health-backup-row-age').textContent,'None yet');
+    await f.render();
+    assert.equal(f.get('health-backup-row-age').textContent,'Unknown');
+  });
+  await test('duplicate repair buttons are all bound and disabled in flight',async()=>{
+    const held=deferred(), report={...base,findings:[
+      finding({id:'first',title:'First',fixes:[action('same')]}),
+      finding({id:'second',title:'Second',fixes:[action('same')]})]};
+    const f=fixture({reports:[report],repair:held.promise});
+    await f.render();
+    const buttons=f.ctx.document.querySelectorAll('#page [data-fix]').filter(b=>b.dataset.fix==='same');
+    assert.equal(buttons.length,2);
+    assert(buttons.every(b=>typeof b.onclick==='function'));
+    const pending=buttons[0].onclick();
+    await new Promise(resolve=>setImmediate(resolve));
+    assert(buttons.every(b=>b.disabled));
+    held.resolve({ok:true,message:'Done'});await pending;
+  });
   await test('backup ordering survives clock rollback and unknown probes',async()=>{
     const now=Date.now()/1000,order=sequence=>({instance:'a'.repeat(32),sequence});
     const first={...base,backup:{exists:false,observed_timestamp:now+600,backup_order:order(1)}};
@@ -802,7 +937,7 @@ async function main(){
       if(!complete)assert(!f.get('doctor-out').innerHTML.includes('Possible duplicate savings'));
     }
   });
-  assert.equal(passed,process.argv[2]?1:45,'unknown or missing test case');
+  assert.equal(passed,process.argv[2]?1:registered,'unknown or missing test case');
   console.log(passed+' passed');
 }
 main().catch(e=>{console.error(e);process.exitCode=1;});

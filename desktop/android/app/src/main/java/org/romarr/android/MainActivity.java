@@ -31,9 +31,46 @@ public final class MainActivity extends androidx.activity.ComponentActivity {
  private boolean signingIn;
  private AlertDialog signInPrompt;
  private LanServerDiscovery lanDiscovery;
+ private static final int SUPPORT_DOCUMENT_REQUEST=12;
+ private static final long SUPPORT_MAX_BYTES=64L*1024L*1024L;
+ private static final long SUPPORT_MAX_MILLIS=180000L;
+ private volatile java.net.HttpURLConnection activeSupportConnection;
+ private final java.util.concurrent.ExecutorService supportWorker=java.util.concurrent.Executors.newSingleThreadExecutor();
+ private final java.util.concurrent.ScheduledExecutorService supportWatchdog=java.util.concurrent.Executors.newSingleThreadScheduledExecutor();
+ private volatile String pendingSupportUrl="",pendingSupportOrigin="",pendingSupportUserAgent="";
+ private volatile int pendingSupportGeneration;
+ // A restored local picker is provisional until the process-owned listener
+ // has been authenticated. No saved loopback URL is trusted on its own.
+ private boolean restoringLocalSupport;
+ private Uri deferredSupportTarget;
  private final java.util.concurrent.ExecutorService worker = java.util.concurrent.Executors.newSingleThreadExecutor();
  @Override public void onCreate(Bundle saved) {
   super.onCreate(saved);
+  if(saved!=null) {
+   String savedOrigin=saved.getString("romarr.origin","");
+   boolean savedLocal=saved.getBoolean("romarr.wantLocal",true);
+   String normalized=httpsOrigin(savedOrigin);
+   if(!savedLocal && !normalized.isEmpty() && sameOrigin(savedOrigin,normalized)) {
+    wantLocal=false;origin=normalized;
+   }
+   navigationGeneration=saved.getInt("romarr.navigationGeneration",0);
+   String savedUrl=saved.getString("romarr.support.url","");
+   String savedProfile=saved.getString("romarr.support.origin","");
+   int savedGeneration=saved.getInt("romarr.support.generation",navigationGeneration);
+   if(savedGeneration==navigationGeneration && sameOrigin(savedProfile,savedOrigin)
+       && sameOrigin(savedUrl,savedProfile) && "/api/v1/health/support-bundle".equals(Uri.parse(savedUrl).getPath())
+       && (savedLocal || (!wantLocal && sameOrigin(savedProfile,origin)))) {
+    pendingSupportUrl=savedUrl;pendingSupportOrigin=savedLocal?savedProfile:origin;
+    pendingSupportUserAgent=saved.getString("romarr.support.agent","");
+    pendingSupportGeneration=savedGeneration;
+    restoringLocalSupport=savedLocal;
+    if(savedLocal) {
+     String savedTarget=saved.getString("romarr.support.target","");
+     Uri target=Uri.parse(savedTarget);
+     if("content".equals(target.getScheme()))deferredSupportTarget=target;
+    }
+   }
+  }
   androidx.core.view.WindowCompat.setDecorFitsSystemWindows(getWindow(),false);
   LinearLayout layout = new LinearLayout(this); layout.setOrientation(LinearLayout.VERTICAL);
   layout.setBackgroundColor(android.graphics.Color.rgb(18,20,26));
@@ -58,6 +95,7 @@ public final class MainActivity extends androidx.activity.ComponentActivity {
   status=new TextView(this);status.setText("Starting on this device…");status.setTextSize(12);
   status.setTextColor(android.graphics.Color.rgb(169,183,198));status.setSingleLine(true);
   status.setEllipsize(android.text.TextUtils.TruncateAt.END);identity.addView(status);
+  if(!wantLocal && !origin.isEmpty()) updateToolbarIdentity(origin);
   toolbar.addView(identity,identitySize);
   actions=new ImageButton(this);actions.setImageResource(R.drawable.ic_more);
   actions.setContentDescription("ROMarr menu");actions.setPadding(dp(12),dp(12),dp(12),dp(12));
@@ -75,6 +113,9 @@ public final class MainActivity extends androidx.activity.ComponentActivity {
   web.getSettings().setJavaScriptEnabled(true); web.getSettings().setDomStorageEnabled(true);
   web.getSettings().setAllowFileAccess(false); web.getSettings().setAllowContentAccess(false);
   web.getSettings().setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
+  web.getSettings().setUserAgentString(web.getSettings().getUserAgentString()+" ROMarr-Android");
+  web.setDownloadListener((url,userAgent,contentDisposition,mimeType,contentLength) ->
+    beginSupportDownload(url,userAgent,contentDisposition,mimeType,contentLength));
   web.setWebViewClient(navigationClient = new WebViewClient() {
    @Override public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest r) {
     return navigateRequest(r);
@@ -100,6 +141,7 @@ public final class MainActivity extends androidx.activity.ComponentActivity {
    @Override public void startFileChooser(Intent intent,int request) { startActivityForResult(intent,request); }
   }));
   layout.addView(web,new LinearLayout.LayoutParams(-1,0,1)); setContentView(layout);
+  if(saved!=null) web.restoreState(saved);
   androidx.core.view.WindowInsetsControllerCompat systemBars=new androidx.core.view.WindowInsetsControllerCompat(getWindow(),layout);
   systemBars.setAppearanceLightStatusBars(false);systemBars.setAppearanceLightNavigationBars(false);
   androidx.core.view.ViewCompat.requestApplyInsets(layout);
@@ -109,9 +151,15 @@ public final class MainActivity extends androidx.activity.ComponentActivity {
   worker.execute(() -> {
    try {
     String url=Python.getInstance().getModule("android_backend").callAttr("start",getFilesDir().getAbsolutePath()).toString();
-    runOnUiThread(() -> { if (!destroyed) { local=url; if (wantLocal) local(); } });
+    runOnUiThread(() -> { if (!destroyed) {
+     local=url;
+     if (wantLocal) local(restoringLocalSupport && sameOrigin(pendingSupportOrigin,local));
+    } });
    } catch (Exception e) {
-    runOnUiThread(() -> { if (!destroyed && wantLocal) {status.setText("This device unavailable");status.setContentDescription("Local server unavailable. Servers remain available from the ROMarr menu.");} });
+    runOnUiThread(() -> { if (!destroyed && wantLocal) {
+     abandonRestoredSupport();
+     status.setText("This device unavailable");status.setContentDescription("Local server unavailable. Servers remain available from the ROMarr menu.");
+    } });
     android.util.Log.e("ROMarr","Local startup failed",e);
    }
   });
@@ -272,27 +320,46 @@ public final class MainActivity extends androidx.activity.ComponentActivity {
  }
  private void open(String url) {
   origin=url;web.loadUrl(url);
+  updateToolbarIdentity(url);
+ }
+ private void updateToolbarIdentity(String url) {
   status.setText(url.equals(local) ? "This device" : "Server · " + Uri.parse(url).getAuthority());
   status.setContentDescription(url.equals(local) ? "This device. Private local library." : "Connected server " + url + ". Full address in Connection details.");
  }
- private void local() {
+ private void local() { local(false); }
+ private void local(boolean resumeSupport) {
   clearSignIn();
   wantLocal=true;
-  final int generation=++navigationGeneration;
+  if(!resumeSupport)abandonRestoredSupport();
+  final int generation=resumeSupport?navigationGeneration:++navigationGeneration;
+  cancelSupportTransfer();
   if (local.isEmpty()) return;
   worker.execute(() -> {
    try {
     String cookie=Python.getInstance().getModule("android_backend").callAttr("session_cookie").toString();
     runOnUiThread(() -> {
      if (!destroyed && wantLocal && generation==navigationGeneration) CookieManager.getInstance().setCookie(local,cookie,accepted -> {
-      if (!destroyed && accepted && wantLocal && generation==navigationGeneration) open(local);
+      if (!destroyed && wantLocal && generation==navigationGeneration) {
+       if(accepted) {
+        open(local);
+        if(restoringLocalSupport) {
+         restoringLocalSupport=false;
+         Uri target=deferredSupportTarget;deferredSupportTarget=null;
+         if(target!=null) completeSupportSelection(target);
+        }
+       } else abandonRestoredSupport();
+      }
      });
     });
-   } catch (Exception e) { runOnUiThread(() -> message("Could not authenticate the local session.")); }
+   } catch (Exception e) { runOnUiThread(() -> {
+    if(!destroyed && wantLocal && generation==navigationGeneration) {
+     abandonRestoredSupport();message("Could not authenticate the local session.");
+    }
+   }); }
   });
  }
  private void remote(String url) {
-  try { String canonical=profileOrigin(url); clearSignIn(); wantLocal=false; navigationGeneration++; open(canonical); }
+  try { String canonical=profileOrigin(url); clearSignIn(); abandonRestoredSupport(); wantLocal=false; navigationGeneration++; cancelSupportTransfer(); open(canonical); }
   catch(Exception e) { message("Enter a valid HTTPS server origin."); }
  }
  private void profiles() {
@@ -358,6 +425,17 @@ public final class MainActivity extends androidx.activity.ComponentActivity {
  }
  @Override protected void onActivityResult(int request,int result,Intent data) {
   super.onActivityResult(request,result,data);
+  if(request==SUPPORT_DOCUMENT_REQUEST) {
+   if(result!=RESULT_OK || data==null || data.getData()==null) {
+    restoringLocalSupport=false;deferredSupportTarget=null;
+    pendingSupportUrl=pendingSupportOrigin=pendingSupportUserAgent="";
+    supportDownloadResult("cancelled","Download cancelled.");return;
+   }
+   Uri target=data.getData();
+   if(restoringLocalSupport)deferredSupportTarget=target;
+   else completeSupportSelection(target);
+   return;
+  }
   if (dialogs!=null && dialogs.onActivityResult(request,result,data)) return;
   if ((request!=10 && request!=11) || result!=RESULT_OK || data==null || data.getData()==null) return;
   Uri uri=data.getData();
@@ -393,6 +471,126 @@ public final class MainActivity extends androidx.activity.ComponentActivity {
    } catch (Exception e) { runOnUiThread(() -> message("Could not list local library.")); }
   });
  }
+ private void discardSupportSelection(Uri target) {
+  if(target!=null) supportWorker.execute(() -> {
+   try {getContentResolver().delete(target,null,null);}catch(Exception ignored){}
+  });
+ }
+ private void abandonRestoredSupport() {
+  if(!restoringLocalSupport)return;
+  restoringLocalSupport=false;
+  discardSupportSelection(deferredSupportTarget);deferredSupportTarget=null;
+  pendingSupportUrl=pendingSupportOrigin=pendingSupportUserAgent="";
+  message("The local session changed. Try downloading the support bundle again.");
+ }
+ private void completeSupportSelection(Uri target) {
+  String url=pendingSupportUrl,profile=pendingSupportOrigin,agent=pendingSupportUserAgent;
+  int generation=pendingSupportGeneration;
+  pendingSupportUrl=pendingSupportOrigin=pendingSupportUserAgent="";
+  // Check the current, authenticated origin before accessing its cookies.
+  if(profile.isEmpty() || !supportContextCurrent(profile,generation) || !sameOrigin(url,profile)) {
+   discardSupportSelection(target);
+   supportDownloadResult("failed","The connection changed. Try downloading the support bundle again.");
+   return;
+  }
+  String cookie=CookieManager.getInstance().getCookie(profile);
+  supportWorker.execute(() -> saveSupportBundle(url,profile,agent,cookie,generation,target));
+ }
+ private void beginSupportDownload(String url,String userAgent,String contentDisposition,String mimeType,long contentLength) {
+  if(destroyed || !sameOrigin(url,origin) || !"/api/v1/health/support-bundle".equals(Uri.parse(url).getPath())
+      || (mimeType!=null && !mimeType.toLowerCase(java.util.Locale.ROOT).startsWith("application/zip"))
+      || contentLength>SUPPORT_MAX_BYTES) {
+   supportDownloadResult("failed","The support bundle download was refused.");return;
+  }
+  java.util.regex.Matcher match=java.util.regex.Pattern.compile("romarr-support-\\d{8}-\\d{6}\\.zip",java.util.regex.Pattern.CASE_INSENSITIVE)
+    .matcher(contentDisposition==null?"":contentDisposition);
+  String name=match.find()?match.group():"romarr-support.zip";
+  pendingSupportUrl=url;pendingSupportOrigin=origin;pendingSupportUserAgent=userAgent==null?"":userAgent;
+  pendingSupportGeneration=navigationGeneration;
+  Intent save=new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+    .setType("application/zip").putExtra(Intent.EXTRA_TITLE,name);
+  try {startActivityForResult(save,SUPPORT_DOCUMENT_REQUEST);}
+  catch(ActivityNotFoundException e) {
+   pendingSupportUrl=pendingSupportOrigin=pendingSupportUserAgent="";
+   supportDownloadResult("failed","No document provider is available to save the ZIP.");
+  }
+ }
+ private boolean supportContextCurrent(String profile,int generation) {
+  return !destroyed && generation==navigationGeneration && profile.equals(origin);
+ }
+ private void cancelSupportTransfer() {
+  java.net.HttpURLConnection connection=activeSupportConnection;
+  if(connection!=null) supportWatchdog.execute(connection::disconnect);
+ }
+ private void checkSupportTransfer(String profile,int generation,long deadline) throws IOException {
+  if(!supportContextCurrent(profile,generation) || android.os.SystemClock.elapsedRealtime()>=deadline) throw new IOException();
+ }
+ private void saveSupportBundle(String url,String profile,String userAgent,String cookie,int generation,Uri target) {
+  long deadline=android.os.SystemClock.elapsedRealtime()+SUPPORT_MAX_MILLIS;
+  try {
+   if(url.isEmpty() || profile.isEmpty() || !sameOrigin(url,profile)
+       || !"/api/v1/health/support-bundle".equals(Uri.parse(url).getPath())) throw new IOException();
+   checkSupportTransfer(profile,generation,deadline);
+   java.net.HttpURLConnection connection=(java.net.HttpURLConnection)new java.net.URL(url).openConnection();
+   activeSupportConnection=connection;
+   java.util.concurrent.ScheduledFuture<?> expiry=null;
+   try {
+    checkSupportTransfer(profile,generation,deadline);
+    expiry=supportWatchdog.schedule(connection::disconnect,
+      Math.max(0L,deadline-android.os.SystemClock.elapsedRealtime()),java.util.concurrent.TimeUnit.MILLISECONDS);
+    connection.setInstanceFollowRedirects(false);connection.setConnectTimeout(15000);connection.setReadTimeout(120000);
+    if(cookie!=null&&!cookie.isEmpty())connection.setRequestProperty("Cookie",cookie);
+    if(userAgent!=null&&!userAgent.isEmpty())connection.setRequestProperty("User-Agent",userAgent);
+    if(connection.getResponseCode()!=200)throw new IOException();
+    String type=connection.getContentType();
+    long declared=connection.getContentLengthLong();
+    if(type==null || !type.toLowerCase(java.util.Locale.ROOT).startsWith("application/zip")
+        || declared==0 || declared>SUPPORT_MAX_BYTES)throw new IOException();
+    try(InputStream raw=connection.getInputStream();BufferedInputStream in=new BufferedInputStream(raw);
+        OutputStream out=getContentResolver().openOutputStream(target,"w")) {
+     if(out==null)throw new IOException();
+     byte[] signature=new byte[4];int read=0;
+     while(read<signature.length) {
+      checkSupportTransfer(profile,generation,deadline);
+      int count=in.read(signature,read,signature.length-read);if(count<0)break;read+=count;
+     }
+     checkSupportTransfer(profile,generation,deadline);
+     boolean zip=read==4&&signature[0]=='P'&&signature[1]=='K'&&
+       ((signature[2]==3&&signature[3]==4)||(signature[2]==5&&signature[3]==6)||(signature[2]==7&&signature[3]==8));
+     if(!zip)throw new IOException();
+     out.write(signature);long total=4;byte[] buffer=new byte[65536];int count;
+     while((count=in.read(buffer))!=-1) {
+      checkSupportTransfer(profile,generation,deadline);
+      total+=count;if(total>SUPPORT_MAX_BYTES)throw new IOException();
+      out.write(buffer,0,count);
+     }
+     checkSupportTransfer(profile,generation,deadline);
+     if(total<4 || (declared>=0 && total!=declared))throw new IOException();
+    }
+    checkSupportTransfer(profile,generation,deadline);
+   } finally {
+    activeSupportConnection=null;
+    if(expiry!=null)expiry.cancel(false);
+    connection.disconnect();
+   }
+   runOnUiThread(() -> {
+    if(supportContextCurrent(profile,generation))supportDownloadResult("saved","Support bundle saved.");
+   });
+  } catch(Exception error) {
+   try {getContentResolver().delete(target,null,null);}catch(Exception ignored){}
+   runOnUiThread(() -> {
+    if(supportContextCurrent(profile,generation))supportDownloadResult("failed","The ZIP could not be saved. Try again.");
+   });
+  }
+ }
+ private void supportDownloadResult(String state,String detail) {
+  runOnUiThread(() -> {
+   if(destroyed)return;
+   String script="window.romarrNativeSupportDownloadComplete&&window.romarrNativeSupportDownloadComplete("+
+     org.json.JSONObject.quote(state)+","+org.json.JSONObject.quote(detail)+");";
+   web.evaluateJavascript(script,null);
+  });
+ }
  private void launch(String path) {
   try {
    for (String part:path.split("/")) if (part.toLowerCase(java.util.Locale.ROOT).startsWith(".romarr")) throw new IOException();
@@ -409,5 +607,16 @@ public final class MainActivity extends androidx.activity.ComponentActivity {
   catch (Exception e) { message("Could not share this local file."); }
  }
  private void message(String text) { if (!destroyed) new AlertDialog.Builder(this).setMessage(text).setPositiveButton("OK",null).show(); }
- @Override protected void onDestroy() { destroyed=true; if (lanDiscovery!=null) lanDiscovery.close(); if (dialogs!=null) dialogs.cancelPending(); clearSignIn(); web.stopLoading(); web.destroy(); worker.shutdown(); super.onDestroy(); }
+ @Override protected void onSaveInstanceState(Bundle out) {
+  out.putString("romarr.origin",restoringLocalSupport?pendingSupportOrigin:origin);out.putBoolean("romarr.wantLocal",wantLocal);
+  out.putInt("romarr.navigationGeneration",navigationGeneration);
+  out.putString("romarr.support.url",pendingSupportUrl);
+  out.putString("romarr.support.origin",pendingSupportOrigin);
+  out.putString("romarr.support.agent",pendingSupportUserAgent);
+  out.putInt("romarr.support.generation",pendingSupportGeneration);
+  if(restoringLocalSupport && deferredSupportTarget!=null)
+   out.putString("romarr.support.target",deferredSupportTarget.toString());
+  web.saveState(out);super.onSaveInstanceState(out);
+ }
+ @Override protected void onDestroy() { destroyed=true; cancelSupportTransfer(); supportWorker.shutdown(); supportWatchdog.shutdown(); if (lanDiscovery!=null) lanDiscovery.close(); if (dialogs!=null) dialogs.cancelPending(); clearSignIn(); web.stopLoading(); web.destroy(); worker.shutdown(); super.onDestroy(); }
 }

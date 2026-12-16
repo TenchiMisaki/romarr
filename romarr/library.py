@@ -34,13 +34,13 @@ import zipfile
 from contextlib import ExitStack
 from dataclasses import dataclass, field
 from functools import lru_cache
-from pathlib import Path, PurePosixPath
+from pathlib import Path, PurePosixPath, PureWindowsPath
 
 from .dat import BAD_DUMP, UNKNOWN, VERIFIED, Match, cartridge_hashes, hash_bytes, hash_stream, lookup_hash_variants
 from .platforms import Platform, resolve, romm_fs_slug
 from .nested_zip import (MAX_OUTER_ZIP_MEMBERS, NestedZipIndex, StagingBudget,
                          check_zip_central_directory)
-from .selection import (_basename, _cue_and_gdi_names, _names_in_sheet,
+from .selection import (_basename, _cue_and_gdi_names, _layout_member_name, _names_in_sheet,
                         _parent, pick_all_rom_sets, pick_rom_set)
 
 log = logging.getLogger(__name__)
@@ -1644,7 +1644,83 @@ def only_releasing_files(folder: Path) -> bool:
     return staging_residue_kind(folder) == "release"
 
 
-def remove_staging(folder: Path, *, attempts: int = 5, delay: float = 0.2) -> bool:
+def _same_stage(info, identity):
+    return (stat.S_ISDIR(info.st_mode) and not getattr(info, "st_file_attributes", 0) & 0x400
+            and (info.st_dev, info.st_ino) == identity)
+
+
+def _clear_verified_stage(folder: Path, identity: tuple[int, int]) -> bool:
+    """Only recursively delete children of the verified, pinned staging directory."""
+    def clear_entries(directory, *, fd=None):
+        with os.scandir(directory) as entries:
+            for entry in entries:
+                try:
+                    path = entry.name if fd is not None else Path(entry.path)
+                    info = entry.stat(follow_symlinks=False)
+                    if stat.S_ISDIR(info.st_mode) and not getattr(info, "st_file_attributes", 0) & 0x400:
+                        if fd is None:
+                            shutil.rmtree(path, ignore_errors=True)
+                        else:
+                            shutil.rmtree(path, dir_fd=fd, ignore_errors=True)
+                    elif stat.S_ISDIR(info.st_mode):
+                        # Windows directory reparse points are removed as links.
+                        os.rmdir(path)
+                    elif fd is None:
+                        os.unlink(path)
+                    else:
+                        os.unlink(path, dir_fd=fd)
+                except OSError:
+                    # A releasing filesystem object may remain for the next retry.
+                    continue
+
+    try:
+        if _SCANDIR_FD_SUPPORTED and shutil.rmtree.avoids_symlink_attacks:
+            fd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            try:
+                if not _same_stage(os.fstat(fd), identity):
+                    return False
+                clear_entries(fd, fd=fd)
+            finally:
+                os.close(fd)
+        elif os.name == "nt":
+            # The native directory handle does not share DELETE access. Hold
+            # the parent and directory through the child cleanup, and check
+            # their identity before using the bound pathname.
+            import ctypes
+            from ctypes import wintypes
+            from .file_reports import _windows_handle, _windows_verify_binding
+            close = ctypes.WinDLL("kernel32", use_last_error=True).CloseHandle
+            close.argtypes = [wintypes.HANDLE]
+            parent = _windows_handle(folder.parent, True)
+            try:
+                stage = _windows_handle(folder, True, parent)
+                try:
+                    _windows_verify_binding(folder.parent, parent)
+                    _windows_verify_binding(folder, stage)
+                    if not _same_stage(folder.lstat(), identity):
+                        return False
+                    clear_entries(folder)
+                finally:
+                    close(stage)
+            finally:
+                close(parent)
+        else:
+            # Recursive cleanup of an unpinned path is never safe.
+            return False
+        # Only remove an empty directory after the recursive operation. If a
+        # writer replaced the path, do not remove any of its contents.
+        if not _same_stage(folder.lstat(), identity):
+            return False
+        folder.rmdir()
+        return True
+    except FileNotFoundError:
+        return not folder.exists()
+    except (OSError, ValueError):
+        return False
+
+
+def remove_staging(folder: Path, *, attempts: int = 5, delay: float = 0.2,
+                   expected_identity: tuple[int, int] | None = None) -> bool:
     """Remove an import's staging folder without ever raising.
 
     Cleanup happens after the ROM is published, so a failure here must not
@@ -1655,7 +1731,21 @@ def remove_staging(folder: Path, *, attempts: int = 5, delay: float = 0.2) -> bo
     """
     folder = Path(folder)
     for attempt in range(max(1, attempts)):
-        shutil.rmtree(folder, ignore_errors=True)
+        if expected_identity is not None:
+            try:
+                current = folder.lstat()
+                junction = getattr(folder, "is_junction", lambda: False)()
+            except FileNotFoundError:
+                return True
+            except OSError:
+                return False
+            if not _same_stage(current, expected_identity) or junction:
+                log.warning("Import staging directory changed; leaving replacement untouched")
+                return False
+            if _clear_verified_stage(folder, expected_identity):
+                return True
+        else:
+            shutil.rmtree(folder, ignore_errors=True)
         if not folder.exists():
             return True
         if attempt + 1 < attempts:
@@ -1694,7 +1784,7 @@ def staging_dir(target_dir: Path):
         yield path
     finally:
         try:
-            remove_staging(Path(path))
+            remove_staging(Path(path), expected_identity=identity)
         finally:
             with _active_staging_lock:
                 _active_staging_ids.discard(identity)
@@ -1974,9 +2064,13 @@ def _import_rom_from_source(source, candidates, chosen_sets, download, platform,
                                   platform_folders=platform_folders)
 
         if chosen.is_multi_file:
-            name = (_digital_set_name(download) if platform.media == "digital"
-                    else _set_name(chosen.primary))
+            try:
+                name = multi_file_set_name(chosen, download, platform, chosen_sets)
+            except ValueError as exc:
+                return [ImportResult(False, None, str(exc))]
             destination = target_dir / name
+            if chosen.layout_root is not None and not is_real_directory_chain(target_dir, destination):
+                return [ImportResult(False, None, "unsafe layout destination")]
         else:
             destination = target_dir / _import_name(chosen.primary, verdict, rename=rename)
             if bundle_routes is not None:
@@ -2113,14 +2207,15 @@ def _import_rom_from_source(source, candidates, chosen_sets, download, platform,
             with staging_dir(target_dir) as staging:
                 staged_dir = Path(staging)
                 # Digital installers must retain their internal path layout,
-                # including subdirectories with data/configuration files.
-                # Other multi-file ROMs retain their established flat layout.
+                # including subdirectories with data/configuration files, and
+                # so must console folder layouts (Xbox 360 GoD/XBLA/XEX),
+                # relative to the set's own root. Other multi-file ROMs
+                # retain their established flat layout.
                 written: dict[str, str] = {}
                 folded: dict[str, str] = {}
                 folded_dirs: set[str] = set()
                 for member in chosen.members:
-                    relative = (member.replace("\\", "/") if platform.media == "digital"
-                                else Path(member.replace("\\", "/")).name)
+                    relative = _set_member_path(member, chosen, platform)
                     path = Path(relative)
                     if (not is_safe_name(relative, staged_dir)
                             or path.is_absolute() or ".." in path.parts
@@ -2228,6 +2323,96 @@ def _import_name(primary: str, verdict: Match, *, rename: bool) -> str:
     return stem + Path(original).suffix
 
 
+def _set_member_path(member: str, chosen, platform) -> str:
+    """Where `member` of a multi-file set lands inside the set's folder.
+
+    Digital installers keep their full path, folder layouts keep the path
+    below their `layout_root`, and everything else is flattened to its name.
+    """
+    normalised = member.replace("\\", "/")
+    if platform.media == "digital":
+        return normalised
+    root = chosen.layout_root
+    if root is None:
+        return Path(normalised).name
+    normalised = _layout_member_name(member)
+    _validate_layout_path(normalised)
+    root = _layout_member_name(root)
+    if not root:
+        return normalised
+    prefix = root + "/"
+    if not normalised.startswith(prefix):
+        raise ValueError(f"set member outside its layout root: {member!r}")
+    return normalised[len(prefix):]
+
+
+_PROFILE_FOLDER = re.compile(r"[0-9a-f]{16}", re.IGNORECASE)
+_TITLE_ID_FOLDER = re.compile(r"[0-9a-f]{8}", re.IGNORECASE)
+
+
+def _validate_layout_path(value: str) -> None:
+    """Require ordinary relative components before deriving a layout name.
+
+    Validate the original components, not a path already collapsed by Path.
+    Also refuse drive prefixes and Windows-trimmed dot/space aliases.
+    """
+    if any(not part or part.endswith((".", " ")) or ":" in part or "\x00" in part
+           for part in value.replace("\\", "/").split("/")):
+        raise ValueError("unsafe layout path")
+
+
+def _layout_set_name(chosen, download: Path) -> str:
+    """The folder name for a set published with its layout.
+
+    The layout root's own name when it has one (`Halo 3/default.xex` becomes
+    `Halo 3/`). Otherwise the download's, because a root at the top of the
+    download -- or an Xbox profile folder such as `Content/0000000000000000`
+    -- has nothing better than an ID or `default` to offer.
+    """
+    root = _layout_member_name(chosen.layout_root or "")
+    if root:
+        _validate_layout_path(root)
+    name = root.rsplit("/", 1)[-1]
+    if name and not _PROFILE_FOLDER.fullmatch(name):
+        return name
+    return _digital_set_name(download)
+
+
+def _layout_set_tag(chosen) -> str:
+    """What tells one layout set from a sibling with the same folder name.
+
+    The TitleID for a content package; otherwise the root's path, which is
+    unique within one download.
+    """
+    parts = _layout_member_name(chosen.primary).split("/")
+    if len(parts) >= 3 and _TITLE_ID_FOLDER.fullmatch(parts[-3]):
+        return parts[-3].upper()
+    return _layout_member_name(chosen.layout_root or "").replace("/", " - ") or _set_name(chosen.primary)
+
+
+def multi_file_set_name(chosen, download: Path, platform, siblings=()) -> str:
+    """The folder a multi-file set is published as, for import and preview.
+
+    One function for both, so a preview always shows the folder the import
+    will write. `siblings` are the other sets imported with this one: two
+    layout sets that would share a name (two TitleIDs at the top of one
+    download) each get their TitleID added instead of colliding.
+    """
+    if platform.media == "digital":
+        return _digital_set_name(download)
+    if chosen.layout_root is None:
+        return _set_name(chosen.primary)
+    name = _layout_set_name(chosen, download)
+    if any(other is not chosen and other.layout_root is not None
+           and _layout_set_name(other, download).casefold() == name.casefold()
+           for other in siblings):
+        name = f"{name} [{_layout_set_tag(chosen)}]"
+    _validate_layout_path(name)
+    if "/" in name or "\\" in name:
+        raise ValueError("unsafe layout folder name")
+    return name
+
+
 def _set_name(primary: str) -> str:
     """The directory name a multi-file game gets.
 
@@ -2271,8 +2456,20 @@ def map_remote_path(path, mappings, *, check=True):
         result = Path(text)
     else:
         remote, local = best
-        rest = text[len(remote):].lstrip("/\\")
-        result = Path(local) / rest if rest else Path(local)
+        # The suffix uses the source client's separators, not the host's.
+        # Preserve literal backslashes in a POSIX client's filenames.
+        local_root = Path(local)
+        windows_source = bool(PureWindowsPath(remote).drive or "\\" in remote)
+        rest = text[len(remote):].lstrip("/\\" if windows_source else "/")
+        if windows_source or isinstance(local_root, PureWindowsPath):
+            suffix = PureWindowsPath(rest)
+            if suffix.drive or suffix.root or ".." in suffix.parts:
+                raise ValueError("Unsafe relative download path")
+            if windows_source:
+                rest = rest.replace("\\", "/")
+        elif ".." in rest.split("/"):
+            raise ValueError("Unsafe relative download path")
+        result = local_root / rest if rest else local_root
     return _checked(result, text, mapped=best is not None) if check else result
 
 

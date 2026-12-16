@@ -76,9 +76,22 @@ def test_origin_check_and_no_sse_stream(server):
 
 def test_requests_are_bounded_and_json_errors_have_no_private_details(server):
     base, _ = server
-    too_big = requests.post(base + mcp.PATH, data=b"x" * (mcp.MAX_BODY + 1),
-                            headers={"X-Api-Key": "mcp-fixture-key", "Content-Type": "application/json"}, timeout=5)
-    assert too_big.status_code == 413
+    # An oversized declared body must be rejected before the server reads it.
+    # Do not race an unnecessary payload write against the server's early
+    # connection close: Windows can abort that TCP exchange before requests
+    # receives the already-generated 413.
+    from http.client import HTTPConnection
+    from urllib.parse import urlsplit
+    origin = urlsplit(base)
+    connection = HTTPConnection(origin.hostname, origin.port, timeout=5)
+    try:
+        connection.request("POST", mcp.PATH, headers={"X-Api-Key": "mcp-fixture-key",
+                           "Content-Type": "application/json", "Content-Length": str(mcp.MAX_BODY + 1)})
+        response = connection.getresponse()
+        assert response.status == 413
+        assert "exceeds" in json.loads(response.read())["error"]
+    finally:
+        connection.close()
     invalid = requests.post(base + mcp.PATH, data=b'{bad private input',
                             headers={"X-Api-Key": "mcp-fixture-key", "Content-Type": "application/json"}, timeout=5)
     assert invalid.status_code == 400 and invalid.json()["error"]["code"] == -32700

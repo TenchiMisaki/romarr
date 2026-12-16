@@ -86,6 +86,26 @@ def test_unverified_cartridge_download_is_refused(service):
     assert not any(lib.rglob("*.nes"))
 
 
+def test_mapping_error_is_not_mislabeled_as_a_bad_release(service, monkeypatch):
+    svc, _lib, tmp = service
+    drop = tmp / "dl" / "Galaxian (World).nes"
+    drop.parent.mkdir(exist_ok=True)
+    drop.write_bytes(GOOD)
+    item = QueueItem(game="Galaxian", platform="nes", release="Galaxian", indexer="x",
+                     seeders=1, state="grabbed", download_id="abc", download_client="fake-1")
+    item.release_fault = True
+    svc.queue = [item]
+    svc.clients = [_Client(drop)]
+    monkeypatch.setattr(svc, "_path_mappings_for",
+                        lambda *_: (_ for _ in ()).throw(ValueError("invalid mapping")))
+
+    result = svc._import_finished()
+
+    assert result[0]["ok"] is False
+    assert item.state == "import-failed"
+    assert item.release_fault is False
+
+
 def test_verified_download_still_imports(service):
     svc, _lib, tmp = service
     item, results = _sweep(svc, tmp, GOOD)

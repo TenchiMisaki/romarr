@@ -230,8 +230,10 @@ def _collect_secrets(value, found: set) -> None:
             if is_secret_key(key) and isinstance(val, (str, int)) \
                     and not isinstance(val, bool) and len(str(val)) >= 4:
                 found.add(str(val))
-            else:
-                _collect_secrets(val, found)
+            # A secret-classified field can itself contain a credentialed URL
+            # (for example a DSN). Keep the whole value and also collect its
+            # userinfo/query credentials for unlabelled log lines.
+            _collect_secrets(val, found)
     elif isinstance(value, (list, tuple)):
         for item in value:
             _collect_secrets(item, found)

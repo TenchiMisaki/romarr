@@ -71,6 +71,15 @@ def make_service(backend):
     return service
 
 
+def test_bare_refresh_service_creates_its_snapshot_lock():
+    service = ROMarr.__new__(ROMarr)
+    service._closed = SimpleNamespace(is_set=lambda: True)
+
+    service._refresh_counts()
+
+    assert service._library_snapshot_lock is not None
+
+
 def test_an_unchanged_library_is_not_read_again():
     server = Server()
     service = make_service(server)

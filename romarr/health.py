@@ -1315,15 +1315,17 @@ def build_report(service, *, deadline: float = PROBE_DEADLINE_SECONDS) -> dict:
     counts = {s: sum(1 for f in found if f["severity"] == s) for s in SEVERITIES}
     status = "error" if counts["error"] else "warning" if counts["warning"] else "ok"
     from .version import VERSION
-    ordinary_pending, backup_pending = fixes.repair_activity()
+    ordinary_pending, backup_pending, connection_pending = fixes.repair_activity()
     return {
         "status": status,
         "summary": _summary(status, counts),
         "counts": counts,
         "findings": found,
         "checks_run": len(CHECKS),
-        "repair_pending": ordinary_pending or backup_pending,
-        "nonbackup_repair_pending": ordinary_pending,
+        "repair_pending": ordinary_pending or backup_pending or connection_pending,
+        "nonbackup_repair_pending": ordinary_pending or connection_pending,
+        "ordinary_repair_pending": ordinary_pending,
+        "connection_pending": connection_pending,
         "backup_pending": backup_pending,
         "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "took_seconds": round(time.monotonic() - started, 2),

@@ -458,15 +458,16 @@ def _manage_plugin(service, args, user):
         raise ValueError("slug must be a valid ROM Hub plugin slug")
     action = args["action"]
     if action == "install":
-        res = hub.install(slug)
+        res = service.change_hub_plugin(hub.install, slug)
     elif action == "enable":
-        res = hub.enable(slug)
+        res = service.change_hub_plugin(hub.enable, slug)
     elif action == "disable":
-        res = hub.disable(slug)
+        res = service.change_hub_plugin(hub.disable, slug)
     elif action == "repair":
-        res = hub.repair_plugin(slug) if hasattr(hub, "repair_plugin") else {"ok": False, "error": "repair unavailable"}
+        res = (service.change_hub_plugin(hub.repair_plugin, slug) if hasattr(hub, "repair_plugin")
+               else {"ok": False, "error": "repair unavailable"})
     elif action == "update":
-        res = hub.update_plugin(slug) if hasattr(hub, "update_plugin") else hub.install(slug)
+        res = service.change_hub_plugin(getattr(hub, "update_plugin", hub.install), slug)
     else:
         raise ValueError("action must be install, enable, disable, repair, or update")
     return {"ok": bool(res.get("ok")), "slug": slug, "action": action,
@@ -569,8 +570,11 @@ def _library_doctor_scan(service, args, user, *, deadline=None):
     key = (user, getattr(service, "_library_generation", 0), str(getattr(service, "library", "")),
            max_files, recovery_id, selection)
     def verify_selection(*, recoverable=False):
-        if (key[1:3] != (getattr(service, "_library_generation", 0), str(getattr(service, "library", "")))
-                or capture_selection(recoverable=recoverable) != selection):
+        def identity():
+            return getattr(service, "_library_generation", 0), str(getattr(service, "library", ""))
+        if (key[1:3] != identity()
+                or capture_selection(recoverable=recoverable) != selection
+                or key[1:3] != identity()):
             raise ValueError("The library configuration changed. Run Library Doctor again.")
     with recovery_lock():
         verify_selection()
@@ -685,9 +689,10 @@ def _doctor_chat_report(rep):
         "root_count": len(rep.get("roots") or []),
         "roots_omitted": max(0, len(rep.get("roots") or []) - 5),
         "roots": [{**{k: row.get(k) for k in ("ok", "partial", "files_checked")},
+                   "root_number": index + 1,
                    "path": str(row.get("path") or "")[:180],
                    "error": str(row.get("error") or "")[:120]}
-                  for row in (rep.get("roots") or [])[:5]],
+                  for index, row in enumerate((rep.get("roots") or [])[:5])],
         "duplicate_groups": None if not complete else (rep.get("duplicate_groups") or [])[:15],
         "broken_cues": (rep.get("broken_cues") or [])[:15],
     }

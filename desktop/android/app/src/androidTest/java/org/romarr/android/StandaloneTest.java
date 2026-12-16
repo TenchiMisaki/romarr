@@ -161,6 +161,77 @@ public class StandaloneTest {
   inst.runOnMainSync(activity::finish);
  }
 
+ private static java.lang.reflect.Field nativeField(String name) throws Exception {
+  java.lang.reflect.Field field=MainActivity.class.getDeclaredField(name);
+  field.setAccessible(true);return field;
+ }
+
+ @Test public void remoteToolbarIdentitySurvivesRecreation() throws Exception {
+  java.lang.reflect.Method remote=MainActivity.class.getDeclaredMethod("remote",String.class);remote.setAccessible(true);
+  java.lang.reflect.Field statusField=nativeField("status");
+  String address="https://romarr-recreation.example.invalid:8443";
+  try(androidx.test.core.app.ActivityScenario<MainActivity> activity=androidx.test.core.app.ActivityScenario.launch(MainActivity.class)) {
+   activity.onActivity(a -> {
+    try{remote.invoke(a,address);}catch(Exception e){throw new AssertionError(e);}
+   });
+   activity.recreate();
+   activity.onActivity(a -> {
+    try{
+     android.widget.TextView status=(android.widget.TextView)statusField.get(a);
+     assertEquals("Server · romarr-recreation.example.invalid:8443",status.getText().toString());
+     assertTrue(status.getContentDescription().toString().contains(address));
+    }catch(Exception e){throw new AssertionError(e);}
+   });
+  }
+ }
+
+ @Test public void localPendingSupportSelectionSurvivesRecreation() throws Exception {
+  Context c=InstrumentationRegistry.getInstrumentation().getTargetContext();
+  File library=new File(c.getFilesDir(),"library");library.mkdirs();
+  File target=File.createTempFile("health-support-recreation-",".zip",library);
+  android.net.Uri selected=FileProvider.getUriForFile(c,c.getPackageName()+".files",target);
+  java.lang.reflect.Field origin=nativeField("origin"),local=nativeField("local"),
+    generation=nativeField("navigationGeneration"),url=nativeField("pendingSupportUrl"),
+    profile=nativeField("pendingSupportOrigin"),agent=nativeField("pendingSupportUserAgent"),
+    pendingGeneration=nativeField("pendingSupportGeneration");
+  try(androidx.test.core.app.ActivityScenario<MainActivity> activity=androidx.test.core.app.ActivityScenario.launch(MainActivity.class)) {
+   java.util.concurrent.atomic.AtomicReference<String> ready=new java.util.concurrent.atomic.AtomicReference<>("");
+   long deadline=android.os.SystemClock.elapsedRealtime()+30000;
+   while(ready.get().isEmpty() && android.os.SystemClock.elapsedRealtime()<deadline) {
+    activity.onActivity(a -> {
+     try{
+      String current=(String)origin.get(a);
+      if(!current.isEmpty() && current.equals(local.get(a)))ready.set(current);
+     }catch(Exception e){throw new AssertionError(e);}
+    });
+    Thread.sleep(50);
+   }
+   assertFalse("Authenticated process-owned local origin",ready.get().isEmpty());
+   // Model the saved native document-picker state without depending on any
+   // particular system DocumentsUI presentation. The actual result is a real
+   // content URI and must receive a real authenticated ZIP.
+   activity.onActivity(a -> {
+    try {
+     url.set(a,ready.get()+"/api/v1/health/support-bundle");
+     profile.set(a,ready.get());agent.set(a,"ROMarr-Android");
+     pendingGeneration.setInt(a,generation.getInt(a));
+    }catch(Exception e){throw new AssertionError(e);}
+   });
+   activity.recreate();
+   activity.onActivity(a -> a.onActivityResult(12,android.app.Activity.RESULT_OK,new android.content.Intent().setData(selected)));
+   deadline=android.os.SystemClock.elapsedRealtime()+60000;
+   boolean zip=false;
+   while(android.os.SystemClock.elapsedRealtime()<deadline && !zip) {
+    if(target.length()>4) {
+     try(java.util.zip.ZipFile opened=new java.util.zip.ZipFile(target)){zip=opened.size()>0;}
+     catch(java.io.IOException incomplete){/* Download still in progress. */}
+    }
+    if(!zip)Thread.sleep(100);
+   }
+   assertTrue("Recreated activity received authenticated support ZIP",zip);
+  } finally {target.delete();}
+ }
+
  @Test public void compactToolbarAndWebViewFitTheUsableWindowAndKeyboard() throws Exception {
   android.app.Instrumentation inst=InstrumentationRegistry.getInstrumentation();Context context=inst.getTargetContext();
   MainActivity activity=(MainActivity)inst.startActivitySync(new android.content.Intent(context,MainActivity.class).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK));

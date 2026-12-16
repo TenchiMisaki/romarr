@@ -86,8 +86,13 @@ def _move_no_replace(source, destination, *, source_dir_fd=None, destination_dir
 
 
 def _parts(relative):
-    """Accept plain relative components without platform aliases or parent traversal."""
-    if not isinstance(relative, str) or not relative or "\\" in relative or ":" in relative:
+    """Accept plain relative components without platform aliases or parent traversal.
+
+    A colon is refused on Windows, where it names a drive or an alternate data
+    stream; on POSIX it is an ordinary character (`Zelda: Link.gba`).
+    """
+    if (not isinstance(relative, str) or not relative or "\\" in relative
+            or (sys.platform == "win32" and ":" in relative)):
         raise ValueError("Unsafe library file path")
     parts = relative.split("/")
     if any(part in ("", ".", "..") or "\x00" in part for part in parts):
@@ -118,7 +123,8 @@ def _windows_handle(path, directory, parent=None, create=False, *, deleting=Fals
         if deleting:
             raise ValueError("A pinned parent is required for deletion")
         handle = create_file(str(path), 0xa0 if directory else 0x80000000,
-                        3 if directory else 1, None, 3, 0x00200000 | (0x02000000 if directory else 0), None)
+                        3 if directory else 5, None, 3,
+                        0x00200000 | (0x02000000 if directory else 0), None)
     if handle == wintypes.HANDLE(-1).value:
         raise ctypes.WinError(ctypes.get_last_error())
     class Information(ctypes.Structure):
@@ -176,7 +182,9 @@ def _windows_relative_open(parent, name, directory, *, create=False, deleting=Fa
     if exclusive_write:
         access = 0x40000000 | 0x10000 | 0x100000  # GENERIC_WRITE | DELETE | SYNCHRONIZE
     options = 0x00200000 | 0x20 | (1 if directory else 0x40)
-    share = 0 if exclusive_write else (3 if directory else 1)
+    # Regular read handles share DELETE as well as READ. The later
+    # handle-relative rename keeps that pinned read handle open on Windows.
+    share = 0 if exclusive_write else (3 if directory else 5)
     disposition = 2 if exclusive_write else (3 if create else 1)  # FILE_CREATE, never overwrite
     status = open_file(ctypes.byref(handle), access, ctypes.byref(attributes), ctypes.byref(io), None,
                        0, share, disposition, options, None, 0)
@@ -445,8 +453,8 @@ class _PinnedLibrary:
             return False
 
     @contextlib.contextmanager
-    def open(self, location):
-        """Read a regular non-linked final object while its ancestors remain pinned."""
+    def open(self, location, *, deleting=False):
+        """Open a regular non-linked object, requesting rename access only when needed."""
         descriptor, path, name = location
         self.validate()
         if not stat.S_ISREG(self.entry_stat(location).st_mode):
@@ -458,7 +466,10 @@ class _PinnedLibrary:
                 import ctypes
                 import msvcrt
                 from ctypes import wintypes
-                handle = _windows_handle(path / name, False, parent=descriptor)
+                # DELETE access is reserved for the transfer source. Plain
+                # review reads must continue to work for read-only files and
+                # handles which do not share delete access.
+                handle = _windows_handle(path / name, False, parent=descriptor, deleting=deleting)
                 try:
                     final = ctypes.WinDLL("kernel32", use_last_error=True).GetFinalPathNameByHandleW
                     final.argtypes = [wintypes.HANDLE, wintypes.LPWSTR, wintypes.DWORD, wintypes.DWORD]
@@ -511,11 +522,17 @@ class _PinnedLibrary:
         parent, _, name = self.parent(destination, create_windows_parents=create_parents)
         _windows_publish_new(parent, name, data, self.validate)
 
-    def move(self, source, destination):
+    def move(self, source, destination, *, opened=None):
         """Publish a non-replacing rename relative to the same pinned library root."""
         self.validate()
         if self.windows:
-            _move_no_replace(source[2], destination[2], source_dir_fd=source[0], destination_dir_fd=destination[0])
+            if opened is None:
+                _move_no_replace(source[2], destination[2],
+                                 source_dir_fd=source[0], destination_dir_fd=destination[0])
+            else:
+                import msvcrt
+                _windows_rename_handle(msvcrt.get_osfhandle(opened.fileno()),
+                                       destination[0], destination[2])
         else:
             _move_no_replace(source[2], destination[2], source_dir_fd=source[0], destination_dir_fd=destination[0])
             os.fsync(source[0]); os.fsync(destination[0])
@@ -611,6 +628,14 @@ class FileReports:
                     original = pins.parent(report["file"])
                     held_exists, original_exists = pins.exists(held), pins.exists(original)
                     candidate = held if held_exists and not original_exists else original if original_exists and not held_exists else None
+                    expected = report.get("_transfer_identity")
+                    # A crash after quarantine can leave a new import at the old
+                    # name. Only recover the held object if the moving journal
+                    # identified it before the rename, not merely by equal bytes.
+                    if (held_exists and original_exists and report["quarantine_state"] == "moving"
+                            and isinstance(expected, list) and len(expected) == 4
+                            and _object_id(pins.entry_stat(original)) != expected[:2]):
+                        candidate = held
                     if candidate is not None:
                         with pins.open(candidate) as source:
                             digest, identity = _digest(source)
@@ -618,8 +643,10 @@ class FileReports:
                             if not stat.S_ISREG(observation.st_mode) or _object_id(observation) != list(identity[:2]):
                                 raise ValueError("Recovery entry changed")
                         pins.validate()
-                        if digest == report.get("sha256"):
+                        if (digest == report.get("sha256")
+                                and (expected is None or expected == list(identity[:4]))):
                             report.update(quarantined=held_exists, quarantine_state="quarantined" if held_exists else "restored")
+                            report.pop("_transfer_identity", None)
                             self._save(report)
             except (OSError, ValueError):
                 # Preserve both bytes and the unresolved state; never hash a newly linked path.
@@ -789,7 +816,7 @@ class FileReports:
             source, destination = (quarantine, original) if restoring else (original, quarantine)
             if pins.exists(destination):
                 raise ValueError("Restore refused: destination exists" if restoring else "Quarantine destination already exists")
-            with pins.open(source) as opened:
+            with pins.open(source, deleting=True) as opened:
                 digest, before = _digest(opened)
                 if digest != report["sha256"]:
                     raise ValueError("File changed since review; scan it again")
@@ -797,16 +824,24 @@ class FileReports:
                 observation = pins.entry_stat(source)
                 if not stat.S_ISREG(observation.st_mode) or _object_id(observation) != list(before[:2]):
                     raise ValueError("File changed before quarantine or restore")
-            # Reopen the final source by its pinned parent for the native rename.
-            report["quarantine_state"] = "restoring" if restoring else "moving"
-            self._save(report)
-            pins.validate()
-            current = pins.entry_stat(source)
-            if not stat.S_ISREG(current.st_mode) or _stat_identity(current) != before:
-                raise ValueError("File changed before quarantine or restore")
-            pins.move(source, destination)
+                report["quarantine_state"] = "restoring" if restoring else "moving"
+                report["_transfer_identity"] = list(before[:4])
+                self._save(report)
+                pins.validate()
+                current = pins.entry_stat(source)
+                if not stat.S_ISREG(current.st_mode) or _stat_identity(current) != before:
+                    raise ValueError("File changed before quarantine or restore")
+                # Windows renames the exact handle whose bytes and identity
+                # were reviewed. POSIX keeps the parent-relative no-replace
+                # rename while the same read handle remains open.
+                pins.move(source, destination, opened=opened)
             try:
                 pins.validate()
+                # The original library name can legitimately be reused after
+                # quarantine. Verify the moved object itself; restore still
+                # refuses to overwrite any replacement at the original name.
+                if restoring and pins.exists(source):
+                    raise ValueError("The source name was replaced during the move")
                 with pins.open(destination) as moved:
                     moved_digest, moved_identity = _digest(moved)
                     if moved_identity[:4] != before[:4] or moved_digest != report["sha256"]:
@@ -814,6 +849,11 @@ class FileReports:
                     observation = pins.entry_stat(destination)
                     if _object_id(observation) != list(moved_identity[:2]) or not stat.S_ISREG(observation.st_mode):
                         raise ValueError("Moved directory entry changed")
+                    if not restoring and pins.exists(source):
+                        # A different replacement is valid. A hard link to the
+                        # reviewed object at the original name is not quarantine.
+                        if _object_id(pins.entry_stat(source)) == list(moved_identity[:2]):
+                            raise ValueError("Reviewed object remains at its original library name")
             except (OSError, ValueError) as exc:
                 # A hostile final-name replacement may itself have been moved. Preserve it;
                 # never assign the reviewed file's scanner verdict to these different bytes.
@@ -822,6 +862,7 @@ class FileReports:
                 self._save(report)
                 raise ValueError("Move conflict: preserved bytes require manual review") from exc
             report.update(quarantined=not restoring, quarantine_state="restored" if restoring else "quarantined")
+            report.pop("_transfer_identity", None)
             self._save(report)
             return self._public(report)
 

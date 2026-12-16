@@ -18,18 +18,22 @@ Two things here are load-bearing and easy to get wrong:
 from __future__ import annotations
 
 import html
+import json
 import logging
 import math
 import time
 from email.utils import parsedate_to_datetime
 import re
+from concurrent.futures import Future
 from dataclasses import dataclass
-from threading import Lock
+from threading import BoundedSemaphore, Lock, Thread
 from urllib.parse import (
     parse_qsl, unquote_plus, urlencode, urljoin, urlsplit, urlunsplit,
 )
 
 import requests
+from urllib3.exceptions import HTTPError as Urllib3HTTPError, ReadTimeoutError
+from urllib3.response import HTTPResponse
 
 from .release_guards import is_nzb_link, published_iso
 from .selection import CONSOLE_CATEGORIES, PC_GAME_CATEGORIES, Release, SearchResults
@@ -47,6 +51,7 @@ OTHER_SEARCH_CATEGORIES = (8000, 4000)
 # A .torrent metainfo file is small compared with the ROMs it describes. Keep
 # the local proxy bounded so a broken or hostile indexer cannot fill RAM.
 MAX_TORRENT_BYTES = 32 * 1024 * 1024
+MAX_PROWLARR_JSON_BYTES = 32 * 1024 * 1024
 MAX_BENCODE_TOKENS = 500_000
 MAX_BENCODE_DEPTH = 64
 
@@ -80,6 +85,7 @@ class _IndexerRequests:
         self._until = 0.0
         self._failures = 0
         self._generation = 0
+        self._json_slots = BoundedSemaphore(2)
 
     @staticmethod
     def _delay(response, failures: int) -> float:
@@ -118,6 +124,79 @@ class _IndexerRequests:
             if generation == self._generation and getattr(response, "ok", False):
                 self._failures = 0
         return response
+
+    def json_until(self, session, url: str, *, deadline: float, **kwargs):
+        """Bound callers even if a peer keeps an HTTP response active.
+
+        Copies of a Prowlarr client share this limiter. A timed-out worker
+        retains its slot until the actual request finishes; no queued or
+        unbounded replacement workers can accumulate.
+        """
+        if deadline <= time.monotonic():
+            raise requests.Timeout("Prowlarr search deadline expired")
+        if not self._json_slots.acquire(blocking=False):
+            raise requests.Timeout("Prowlarr search requests are still in flight")
+        result = Future()
+
+        def run():
+            response = None
+            error = None
+            value = None
+            try:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise requests.Timeout("Prowlarr search deadline expired")
+                response = self.get(session, url, timeout=remaining, stream=True, **kwargs)
+                response.raise_for_status()
+                raw = getattr(response, "raw", None)
+                if isinstance(raw, HTTPResponse) or isinstance(response, requests.Response):
+                    # read1 returns available bytes rather than waiting for a
+                    # whole block. Bound decoded bytes, including compressed
+                    # responses, before accumulating the body.
+                    chunks = (iter(lambda: raw.read1(8192, decode_content=True), b"")
+                              if isinstance(raw, HTTPResponse) else
+                              response.iter_content(chunk_size=8192))
+                    body = bytearray()
+                    while True:
+                        if time.monotonic() >= deadline:
+                            raise requests.Timeout("Prowlarr search deadline expired")
+                        chunk = next(chunks, None)
+                        if chunk is None:
+                            break
+                        if len(chunk) > MAX_PROWLARR_JSON_BYTES - len(body):
+                            raise ValueError("Prowlarr JSON response exceeds size limit")
+                        body.extend(chunk)
+                    if time.monotonic() >= deadline:
+                        raise requests.Timeout("Prowlarr search deadline expired")
+                    value = json.loads(body)
+                else:
+                    # Injected test sessions may return already-decoded objects;
+                    # real Requests responses always use the bounded byte path.
+                    value = response.json()
+            except ReadTimeoutError:
+                error = requests.Timeout("Prowlarr response timed out")
+            except Urllib3HTTPError:
+                error = requests.ConnectionError("Prowlarr response could not be read")
+            except BaseException as exc:
+                error = exc
+            finally:
+                _close_response(response)
+                self._json_slots.release()
+            if error is not None:
+                result.set_exception(error)
+            else:
+                result.set_result(value)
+
+        try:
+            Thread(target=run, daemon=True, name="romarr-prowlarr-json").start()
+        except BaseException:
+            self._json_slots.release()
+            raise
+        try:
+            return result.result(timeout=max(0, deadline - time.monotonic()))
+        except TimeoutError as exc:
+            # Requests read timeouts do not cap the wall-clock response time.
+            raise requests.Timeout("Prowlarr search deadline expired") from exc
 
 
 class ProwlarrDownloadError(ValueError):
@@ -251,7 +330,7 @@ _DEFAULT_TRACKERS = (
 )
 
 
-def _download_link(row: dict, *, private: bool = False) -> str:
+def _download_link(row: dict, *, private: bool | None = False) -> str:
     """The safest usable link for a Prowlarr result.
 
     Prowlarr's field names mislead. `magnetUrl` is frequently NOT a magnet: for
@@ -296,8 +375,9 @@ def _download_link(row: dict, *, private: bool = False) -> str:
         if value.startswith("magnet:"):
             return value
 
-    if private:
-        # No rebuild is possible, so any link that routes through Prowlarr will
+    if private is not False:
+        # Private or unclassified trackers must not use guessed public trackers.
+        # Any link that routes through Prowlarr will
         # do -- it holds the passkey and fetches the .torrent server-side.
         return http("downloadUrl", "magnetUrl", "guid")
 
@@ -371,44 +451,84 @@ class Prowlarr:
         query = urlencode({k: v for k, v in params.items() if v is not None}, doseq=True)
         return f"{base}/api/v1/{path.lstrip('/')}" + (f"?{query}" if query else "")
 
-    def _private_ids(self) -> dict[int, bool]:
+    def _remaining_timeout(self, deadline: float | None) -> float:
+        remaining = self._config.timeout if deadline is None else deadline - time.monotonic()
+        if remaining <= 0:
+            raise requests.Timeout("Prowlarr search deadline expired")
+        return remaining
+
+    def _private_ids(self, *, deadline: float | None = None,
+                     needed_ids: frozenset[int] = frozenset()) -> dict[int, bool]:
         """Which of Prowlarr's indexers are private trackers, by id.
 
         Search results do not say. `privacy` is a property of the indexer, and
         two decisions downstream need it per result -- whether a zero seeder
         count is fatal, and whether a magnet may be rebuilt from an infohash.
 
-        Successful lookups are cached for the life of the client. A failure
-        treats results as public for this search and leaves the cache cold
-        so the next search can retry.
+        Successful lookups remain cached unless a search discovers an
+        unfamiliar indexer. A failed refresh preserves verified metadata and
+        leaves unknown IDs unresolved. Unknown trackers may retain real links,
+        but cannot synthesize magnets.
         """
-        with self._privacy_lock:
-            if self._privacy is not None:
-                return self._privacy
+        cached = self._privacy
+        if getattr(self, "_privacy_lookup_deferred", False):
+            return cached or {}
+        if cached is not None and needed_ids.issubset(cached):
+            return cached
+        if deadline is None:
+            deadline = time.monotonic() + self._config.timeout
+        try:
+            remaining = self._remaining_timeout(deadline)
+        except requests.Timeout:
+            return cached or {}
+        if not self._privacy_lock.acquire(timeout=remaining):
+            return cached or {}
+        try:
+            cached = self._privacy
+            if cached is not None and needed_ids.issubset(cached):
+                return cached
             privacy: dict[int, bool] = {}
             try:
                 url = f"{self._config.base_url.rstrip('/')}/api/v1/indexer"
-                response = self._requests.get(self._session,
-                    url, headers={"X-Api-Key": self._config.api_key},
-                    timeout=self._config.timeout)
-                response.raise_for_status()
-                for row in response.json():
+                rows = self._requests.json_until(self._session,
+                    url, headers={"X-Api-Key": self._config.api_key}, deadline=deadline)
+                if not isinstance(rows, list):
+                    raise ValueError("Invalid Prowlarr privacy response")
+                for row in rows:
                     if isinstance(row, dict) and row.get("id") is not None:
-                        privacy[int(row["id"])] = str(row.get("privacy", "")).lower() == "private"
+                        visibility = str(row.get("privacy", "")).lower()
+                        if visibility in {"public", "private", "semiprivate"}:
+                            privacy[int(row["id"])] = visibility != "public"
             except (requests.RequestException, ValueError) as err:
                 log.warning("could not read indexer privacy from prowlarr: %s",
                             err.__class__.__name__)
-                return {}
+                return cached or {}
             self._privacy = privacy
             return privacy
+        finally:
+            self._privacy_lock.release()
+
+    @staticmethod
+    def _result_indexer_ids(rows, *, hash_only=False) -> frozenset[int]:
+        ids = set()
+        for row in rows:
+            if not isinstance(row, dict) or row.get("indexerId") is None:
+                continue
+            try:
+                if hash_only and (not row.get("infoHash") or _download_link(row, private=None)):
+                    continue
+                ids.add(int(row["indexerId"]))
+            except (TypeError, ValueError, OverflowError, AttributeError):
+                continue
+        return frozenset(ids)
 
     def search(self, term: str, *, limit: int = 100) -> list[Release]:
         """Search every configured indexer for a game.
 
-        Two queries: the game categories, then Other on its own. The second
-        is best-effort -- a failure there never costs the game results -- and
-        what it finds is only kept by the scorer when the title proves it is
-        a ROM (selection.other_has_rom_evidence).
+        Two queries: the game categories, then Other on its own. Recoverable
+        category failures do not discard the other category's results. An
+        active rate-limit cooldown or a definitive game request failure still
+        stops the search; Other releases need ROM evidence in the scorer.
         """
         if not self._config.base_url:
             return []
@@ -417,19 +537,49 @@ class Prowlarr:
         # limits requests per indexer: the Other query then hit the 60s
         # timeout and its results were lost, for little time saved (82s
         # against 93s on a 54-indexer install). In sequence each takes ~30s.
+        # One shared wall-clock budget for all requests. A Game-category
+        # timeout must not start another full timeout for Other or privacy.
+        deadline = time.monotonic() + self._config.timeout
         failed = 0
         try:
-            rows = self._search_rows(term, SEARCH_CATEGORIES, limit)
+            rows = self._search_rows(term, SEARCH_CATEGORIES, limit, deadline=deadline)
+        except IndexerBackoff:
+            raise
         except _InvalidSearchResponse:
             rows = []
             failed += 1
+        except requests.RequestException as err:
+            status = getattr(err.response, "status_code", None)
+            if not (isinstance(err, (requests.ConnectionError, requests.Timeout))
+                    or (status is not None and (status == 408 or 500 <= status < 600))):
+                raise
+            log.warning("prowlarr game-category search failed: %s", err.__class__.__name__)
+            rows = []
+            failed += 1
+        # A hash-only Game result needs a verified public tracker before it can
+        # be grabbed. Give that lookup a bounded slice before Other can consume
+        # the remaining deadline, without giving up the Other query altogether.
+        game_ids = self._result_indexer_ids(rows, hash_only=True)
+        refreshed = bool(game_ids.difference(self._privacy or {}))
+        if refreshed:
+            remaining = max(0.0, deadline - time.monotonic())
+            self._private_ids(deadline=time.monotonic() + remaining / 4,
+                              needed_ids=game_ids)
         try:
-            other = self._search_rows(term, OTHER_SEARCH_CATEGORIES, limit)
+            other = self._search_rows(term, OTHER_SEARCH_CATEGORIES, limit, deadline=deadline)
         except Exception as err:  # noqa: BLE001 - best effort; never costs the game results
             log.warning("prowlarr Other-category search failed: %s", err.__class__.__name__)
             other = []
             failed += 1
-        privacy = self._private_ids()
+        if refreshed:
+            # At most one metadata lookup/refresh per search, even when
+            # a newly reported ID is still missing or the lookup failed.
+            privacy = self._privacy or {}
+        elif rows or other:
+            privacy = self._private_ids(deadline=deadline,
+                                        needed_ids=self._result_indexer_ids(rows + other))
+        else:
+            privacy = {}
         # Decode independently before deduplication: a malformed row in one
         # category must not discard usable releases from either category.
         def decode(category_rows):
@@ -440,6 +590,8 @@ class Prowlarr:
                     continue
                 try:
                     release = self._to_release(row, privacy)
+                    if not release.title.strip():
+                        raise ValueError("Search result has no title")
                 except (ValueError, TypeError, AttributeError, OverflowError, KeyError):
                     malformed = True
                     continue
@@ -450,21 +602,23 @@ class Prowlarr:
         others, other_malformed = decode(other)
         failed += int(games_malformed) + int(other_malformed)
         seen = {identity for identity, _ in games}
-        return SearchResults([release for _, release in games] +
-                             [release for identity, release in others if identity not in seen],
-                             successful_queries=2-failed, failed_queries=failed)
+        converted = ([release for _, release in games] +
+                     [release for identity, release in others if identity not in seen])
+        # A partially malformed response can still contribute verified rows.
+        # Preserve that successful coverage even when the other category failed.
+        successful = max(2 - failed, int(bool(converted)))
+        return SearchResults(converted, successful_queries=successful,
+                             failed_queries=failed)
 
-    def _search_rows(self, term: str, categories, limit: int) -> list:
+    def _search_rows(self, term: str, categories, limit: int, *, deadline: float | None = None) -> list:
         indexer_ids = list(self._config.indexer_ids) if self._config.indexer_ids else None
         url = self._url("search", query=term, categories=list(categories),
                         indexerIds=indexer_ids, type="search", limit=limit)
-        response = self._requests.get(self._session,
-            url, headers={"X-Api-Key": self._config.api_key},
-            timeout=self._config.timeout,
-        )
-        response.raise_for_status()
+        if deadline is None:
+            deadline = time.monotonic() + self._config.timeout
         try:
-            body = response.json()
+            body = self._requests.json_until(self._session, url,
+                headers={"X-Api-Key": self._config.api_key}, deadline=deadline)
         except ValueError as err:
             raise _InvalidSearchResponse("Invalid Prowlarr search response") from err
         if not isinstance(body, list):
@@ -634,9 +788,9 @@ class Prowlarr:
         # Radarr and Sonarr do -- as long as it never reaches a browser or a
         # log. sanitise_for_display is what enforces that at the boundary.
         indexer_id = row.get("indexerId")
-        private = bool((privacy or {}).get(
-            int(indexer_id) if indexer_id is not None else -1, False))
-        download_url = _download_link(row, private=private)
+        visibility = (privacy or {}).get(int(indexer_id) if indexer_id is not None else -1)
+        private = visibility is True
+        download_url = _download_link(row, private=visibility)
 
         # The page a person can read about the release, distinct from the
         # link a client downloads. infoUrl is Prowlarr's own name for it.
@@ -797,7 +951,10 @@ class Torznab:
             if not item.tag.endswith("item"):
                 continue
             out.append(self._item_to_release(item))
-        return SearchResults((r for r in out if r.title), successful_queries=1)
+        usable = [r for r in out if r.title]
+        if out and not usable:
+            return SearchResults(failed_queries=1)
+        return SearchResults(usable, successful_queries=1)
 
     def _item_to_release(self, item) -> Release:
         def text(tag: str) -> str:
@@ -953,7 +1110,8 @@ class TorrentRss:
             return SearchResults(failed_queries=1)
 
         out = []
-        for item in root.iter("item"):
+        items = list(root.iter("item"))
+        for item in items:
             title = (item.findtext("title") or "").strip()
             enclosure = item.find("enclosure")
             link = ""
@@ -978,6 +1136,8 @@ class TorrentRss:
                 indexer=self.name, private=True,
                 published=published_iso(item.findtext("pubDate")),
             ))
+        if items and not out:
+            return SearchResults(failed_queries=1)
         return SearchResults(out, successful_queries=1)
 
 

@@ -136,3 +136,12 @@ def test_zip_members_and_loose_files_share_one_format_and_discs_do_not_collide(s
     assert w["state"] == "added", w["message"]
     assert sorted(romm.tracks[42].values()) == ["CD1 - 01 A.mp3", "CD2 - 01 A.mp3"]
     assert store._journal_count("42") == 2
+
+
+def test_unsafe_mapped_torrent_is_recorded_per_watch(store, api):
+    store.add_watch("42", "romarr-abc", "Thing")
+    def reject(_):
+        raise ValueError("Unsafe relative download path")
+    assert store.process_watches([row("romarr-abc", 1.0, "unsafe")], lambda k: (GAME, api), reject) == []
+    watch = store.watch_for("42")
+    assert watch["state"] == "failed" and "Unsafe relative" in watch["message"]

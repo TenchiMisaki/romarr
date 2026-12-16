@@ -927,7 +927,7 @@ html:not(.sidebar-ready):has(#fallback-accent-5:checked){--accent:#7bd88f;}
 .health-result:empty,.health-actions>.fix-result:empty{display:none}
 .health-report-meta{display:flex;flex-wrap:wrap;gap:4px 12px;color:var(--fg-2);font-size:.8125rem}
 #page .health-scanned-meta{justify-content:flex-end;text-align:right;margin-top:4px}
-#page #health-recheck[hidden]{display:inline-flex;visibility:hidden}
+#page #health-recheck[hidden]{display:inline-flex!important;visibility:hidden}
 .health-advanced details{margin-top:8px}
 #page .doctor-summary,#page .doctor-issues{grid-template-columns:repeat(2,minmax(0,1fr));margin-top:8px}
 #page .doctor-issues{grid-template-columns:repeat(3,minmax(0,1fr))}
@@ -1897,10 +1897,23 @@ SETTINGS_ICON = (
     '</svg>'
 )
 
-def _nav_html() -> str:
+_DOWNLOAD_ONLY_NAV_GROUPS = frozenset({"Wanted"})
+_DOWNLOAD_ONLY_NAV_PAGES = frozenset({"queue", "blocklist", "indexers", "clients", "cloud"})
+
+
+def _nav_html(*, downloads_enabled: bool = True) -> str:
     """Render native category disclosures, subgroups, and canonical route links."""
     out = []
-    for group, items in NAV:
+    for group, raw_items in NAV:
+        if not downloads_enabled and group in _DOWNLOAD_ONLY_NAV_GROUPS:
+            continue
+        items = (
+            raw_items
+            if downloads_enabled
+            else [row for row in raw_items if row[0] not in _DOWNLOAD_ONLY_NAV_PAGES]
+        )
+        if not items:
+            continue
         ident = group.lower()
         first_page = items[0][0]
         open_attr = ' open' if group == 'Library' else ''
@@ -2382,6 +2395,17 @@ function gameHref(platform,id,title,source="",libraryId=""){
   const route="#game/"+encodeURIComponent(platform||"")+"/"+encodeURIComponent(id?String(id):"~"+title)+"/"+encodeURIComponent(source);
   return libraryId?route+"/"+encodeURIComponent(libraryId)+"/"+encodeURIComponent(id?title||"":""):route;
 }
+async function refreshDownloadPolicy(){
+  const policy=$('#page')?.dataset;
+  if(policy?.downloadPluginRequired!=='1') return;
+  const version=pageVersion;
+  const status=await j('/api/v1/system/status').catch(()=>null);
+  if(version!==pageVersion) return;
+  if(typeof status?.downloads_enabled==='boolean'&&status.downloads_enabled!==(policy.downloadsEnabled!=='0')){
+    location.reload();
+  }
+}
+
 function go(pageSpec){
   const parts=String(pageSpec).split("/");
   let page=parts[0];
@@ -2416,6 +2440,16 @@ function go(pageSpec){
     hub:'ROM Hub — Plugins',emulators:'Emulator Hub',portal:'Library & Devices',assistant:'Chat Agent',cloud:'Cloud & File Hosts',agents:'AI Agents (MCP)'};
   $('#top h1').textContent=t(titles[page]||'ROMarr');
   $('#search').classList.toggle('hide', page !== 'library');
+  const _dlBlockedPages=new Set(['search','missing','lists','queue','blocklist','indexers','clients','cloud']);
+  if(page==='hub') refreshDownloadPolicy();
+  if($('#page')?.dataset.downloadsEnabled==='0'&&_dlBlockedPages.has(page)){
+    $('#page').innerHTML='<div class="card"><h3>Download Plugin Required</h3>'
+      +'<p class="help">Built-in downloading is disabled in this App Store build. '
+      +'ROMarr operates as a local library organizer, DAT checksum verifier, metadata manager, and remote server controller.</p>'
+      +'<p class="help">Install an external download plugin under <a href="#hub">Plugins</a> or connect to your self-hosted ROMarr server to manage remote transfers.</p>'
+      +'</div>';
+    return;
+  }
   (RENDER[page]||RENDER.library)();
 }
 addEventListener('hashchange',()=>{
@@ -2586,6 +2620,7 @@ const pluginDashboard=async(slug,onBack)=>{
     const r=await fetch('/api/v1/hub/plugin',{method:'POST',headers:{'Content-Type':'application/json'},
       body:JSON.stringify({slug,action:d.enabled?'disable':'enable'})}).then(r=>r.json()).catch(()=>({}));
     toast(r.ok?(d.enabled?'Disabled ':'Enabled ')+d.name:(r.err||r.error||'Could not change it'));
+    if(r.ok) refreshDownloadPolicy();
     reopen();
   };
   const sync=$('#pd-sync');
@@ -2920,7 +2955,8 @@ RENDER.hub=async()=>{
     const visibleStarters=starters.filter(([slug])=>
       items.some(x=>x.slug===slug)||(hs.searchable_plugins||[]).includes(slug)
     );
-    const starterBar=visibleStarters.length?'<div style="margin-top:10px;padding-top:10px;border-top:1px solid var(--line-soft)">'
+    const dlOn=($('#page')?.dataset.downloadsEnabled!=='0');
+    const starterBar=(dlOn&&visibleStarters.length)?'<div style="margin-top:10px;padding-top:10px;border-top:1px solid var(--line-soft)">'
       +'<div class="row" style="justify-content:space-between;align-items:center;margin-bottom:6px">'
       +'<span style="font-size:11.5px;font-weight:600;color:var(--fg-2)">Recommended Zero-Key Starter Sources</span>'
       +'<span class="dim" style="font-size:11px">One-click install, no API key needed</span></div>'
@@ -2951,17 +2987,18 @@ RENDER.hub=async()=>{
       +'<div><h3 style="margin:0">ROM Hub &mdash; Plugins &amp; Sources</h3>'
       +'<p class="help" style="margin:4px 0 0">Install game, mod, guide, and community plugins. ROMarr verifies and imports into your library.</p></div>'
       +'<div class="row" style="gap:8px;flex-wrap:wrap">'
-      +'<button class="btn" id="hub-connect">Set up downloads</button>'
-      +'<button class="btn ghost" id="hub-search">Interactive Search</button>'
+      +(dlOn?'<button class="btn" id="hub-connect">Set up downloads</button>'
+        +'<button class="btn ghost" id="hub-search">Interactive Search</button>':'')
       +'<a class="btn ghost" href="https://github.com/BlizzHacker/rom-hub" target="_blank" rel="noopener">Docs</a>'
       +'</div></div>'
+      +(dlOn?'':'<div class="panel-note" role="status" style="margin-top:8px"><b>Local Library Mode:</b> Built-in downloading is not included in this build. Install an external download plugin or connect to your self-hosted ROMarr server to enable remote transfers.</div>')
       +starterBar+'</div>'
       +acqNote+browserNote
       +'<div class="card"><div class="row" style="justify-content:space-between;align-items:center;margin-bottom:10px">'
       +'<h3 style="margin:0">Plugin Catalog <span class="pill" style="margin-left:6px">'+items.length+' of '+(d.total||0)+'</span></h3>'
       +'</div>'
       +pluginSources(d)
-      +(d.runtime===false?'':'<div class="panel" style="margin:8px 0"><b>Unofficial community plugins</b>'
+      +((d.runtime===false||!dlOn)?'':'<div class="panel" style="margin:8px 0"><b>Unofficial community plugins</b>'
         +'<p class="help">Add the maintained unofficial catalog to browse more plugins. Adding the catalog does not install or run plugins. Review each plugin before installing it.</p>'
         +'<button class="mini" type="button" id="hub-add-unofficial">Add unofficial catalog</button>'
         +(unofficialOnly?'<button class="mini" type="button" id="hub-all-catalogues">Show all catalogs</button>':'')
@@ -3085,8 +3122,8 @@ RENDER.hub=async()=>{
       +'entry and hands you a link to review and submit yourself.</div></div>'
       +'</div></details>';
 
-    $('#hub-connect').onclick=()=>editItem('downloadclient',{type:'hub'},()=>RENDER.hub());
-    $('#hub-search').onclick=()=>go('search');
+    {const hc=$('#hub-connect'); if(hc) hc.onclick=()=>editItem('downloadclient',{type:'hub'},()=>RENDER.hub());}
+    {const hsb=$('#hub-search'); if(hsb) hsb.onclick=()=>go('search');}
     const unofficial=$('#hub-add-unofficial');
     if(unofficial)unofficial.onclick=async()=>{
       unofficial.disabled=true;
@@ -3539,6 +3576,7 @@ RENDER.hub=async()=>{
       if(!isCurrentHub(version))return;
       hs=await j('/api/v1/hub/status').catch(()=>hs);
       if(!isCurrentHub(version))return;
+      if(!actionError) refreshDownloadPolicy();
       if(action==='repair'&&!actionError) toast('Plugin repaired.');
       if(action==='install'&&!actionError){
         toast('Installed. Here is what it does and how to set it up.');
@@ -3556,7 +3594,10 @@ RENDER.hub=async()=>{
           headers:{'Content-Type':'application/json'},body:JSON.stringify({url})});
         const d=await r.json();
         if(!r.ok||!d.ok)actionError=d.error||d.reason||d.err||d.out||'The plugin could not be installed.';
-        else toast('Plugin installed. Check its instructions for any account setup.');
+        else{
+          toast('Plugin installed. Check its instructions for any account setup.');
+          refreshDownloadPolicy();
+        }
       }catch(e){actionError='Could not reach ROMarr. Please try again.';}
       hs=await j('/api/v1/hub/status').catch(()=>hs);
       render(await load());
@@ -9274,7 +9315,7 @@ RENDER.stats=async()=>{
         +'<span class="update-check-icon" data-state="checking" aria-hidden="true"></span>Auditing… · '+prog+cur+'</span></div>';
       return;
     }
-    const badFiles=a.bad_files||[], allDupes=a.duplicates||[];
+    const badFiles=a.bad_files||[], allDupes=a.duplicate_detection_complete===false?[]:(a.duplicates||[]);
     for(const [selected,rows] of [[selectedBadFiles,badFiles],[selectedDuplicateFiles,allDupes]]){
       const available=new Set(rows.map(row=>row.file));
       for(const file of selected){if(!available.has(file))selected.delete(file);}
@@ -11624,8 +11665,8 @@ RENDER.general=async()=>{
     OIDC signature verification setting: <b>${SETTINGS.oidc_signature_verification_requested===false
       ?'Disabled':'Enabled'}</b> (read-only).
     ${SETTINGS.oidc_signature_verification_requested===false
-      ?' Warning: ROMarr is not checking token signatures. Re-enable verification in your server configuration.'
-      :' Asymmetric signatures require the cryptography package. Without it, eligible HTTPS providers use TLS channel trust instead.'}</div>`
+      ?' Warning: OIDC sign-in is blocked. Set ROMARR_OIDC_VERIFY_SIGNATURE=true in the server environment (it overrides saved settings), then restart or redeploy ROMarr.'
+      :' Asymmetric signatures require the cryptography package. ROMarr rejects tokens it cannot verify.'}</div>`
   +chk('oidc_enabled','Enable OIDC sign-in',SETTINGS.oidc_enabled)
   +fld('oidc_display_name','Button label',SETTINGS.oidc_display_name||'SSO',
        'text','placeholder="Authentik"')
@@ -12954,9 +12995,12 @@ let CAL={view:'releases',month:'',day:''};
 RENDER.calendar=async()=>{
   const version=pageVersion;
   const current=()=>activePage==='calendar'&&pageVersion===version;
-  const view=ROUTE_ARGS[0]==='giveaways'?'giveaways':CAL.view;
+  const downloadsEnabled=$('#page')?.dataset?.downloadsEnabled!=='0';
+  const requestedView=ROUTE_ARGS[0]==='giveaways'?'giveaways':CAL.view;
+  const view=!downloadsEnabled&&requestedView==='giveaways'?'releases':requestedView;
   const views=[['releases','Anniversaries'],['added','Added'],['updated','Updated'],
-               ['upcoming','Upcoming releases'],['giveaways','Giveaways']];
+               ['upcoming','Upcoming releases'],['giveaways','Giveaways']]
+    .filter(([id])=>downloadsEnabled||id!=='giveaways');
   const tabs='<div class="row" style="margin-bottom:10px;gap:6px;flex-wrap:wrap">'
     +views.map(([id,label])=>'<button class="btn '+(id===view?'':'ghost')
       +'" data-calview="'+id+'" aria-pressed="'+(id===view)+'">'+label+'</button>').join('')+'</div>';
@@ -13663,7 +13707,9 @@ RENDER.collections=async()=>{
   const current=()=>activePage==='collections'&&pageVersion===version;
   const st=await j('/api/v1/collection').catch(()=>({dats:[],batches:[]}));
   if(!current())return;
-  const sourceState=await j('/api/v1/collection/source?all=1').catch(()=>({torrents:[],jobs:[]}));
+  const downloadsEnabled=$('#page')?.dataset?.downloadsEnabled!=='0';
+  const sourceState=downloadsEnabled
+    ? await j('/api/v1/collection/source?all=1').catch(()=>({torrents:[],jobs:[]})) : {};
   if(!current())return;
   const allSources=sourceState.torrents||[];
   const sourceTorrents=allSources.filter(t=>t.game!==false)
@@ -13749,7 +13795,7 @@ RENDER.collections=async()=>{
       :collectionsNoDat())
     +'<div id="cres" style="margin-top:16px"></div></div>'
     +arcadeRebuildCard(st)
-    +'<details class="adv" style="margin-top:16px"><summary>Advanced: Fill a set from a whole-set torrent you already have (optional)</summary>'
+    +(downloadsEnabled?'<details class="adv" style="margin-top:16px"><summary>Advanced: Fill a set from a whole-set torrent you already have (optional)</summary>'
     +'<div class="card" style="margin-top:8px"><h3>Fill a set from a torrent you already have (optional)</h3>'
     +(sourceState.errors||[]).map(error=>'<div class="panel-note panel-warn">'+esc(error)+'</div>').join('')
     +(hiddenSources>0
@@ -13789,8 +13835,8 @@ RENDER.collections=async()=>{
     +'<div id="cbatch"></div></div>'
     +inlineConfig('collection-schedule-settings','Collection schedule',
       fld('collection_batch_interval_minutes','Minutes between automatic set passes',passMinutes,
-        'number','required min="1" max="2147483647" step="1"'));
-  wireInlineConfig('collection-schedule-settings',saved=>{
+        'number','required min="1" max="2147483647" step="1"')):'');
+  if(downloadsEnabled)wireInlineConfig('collection-schedule-settings',saved=>{
     $('#collection-pass-minutes').textContent=String(saved.collection_batch_interval_minutes);
   });
   wireArcadeRebuild(current);
@@ -13863,7 +13909,7 @@ RENDER.collections=async()=>{
       drawBatches();
     });
   };
-  drawBatches();
+  if(downloadsEnabled)drawBatches();
 
   let sourceJobsSeq=0;
   const drawSourceJobs=async()=>{
@@ -13913,7 +13959,7 @@ RENDER.collections=async()=>{
       drawSourceJobs();
     });
   };
-  drawSourceJobs();
+  if(downloadsEnabled)drawSourceJobs();
   const sourceSelect=$('#csrc-torrent');
   const sourcePlanButton=$('#csrc-plan');
   const sourcePlatform=$('#cplat');
@@ -14033,7 +14079,7 @@ RENDER.collections=async()=>{
     const d=await j('/api/v1/collection/plan?'+q).catch(()=>({error:'plan failed'}));
     if(!current()||seq!==cplanSeq)return;
     if(d.error){out.innerHTML='<div class="panel-note panel-warn">'+esc(d.error)+'</div>';return;}
-    out.innerHTML=collectionsPlanHtml(d,previewPolicy.platform,passMinutes);
+    out.innerHTML=collectionsPlanHtml(d,previewPolicy.platform,passMinutes,downloadsEnabled);
     wireCollectionPlanRows(out,d.titles);
     const startBtn=$('#cstart');
     if(!startBtn)return;
@@ -14105,7 +14151,7 @@ function collectionsNoDat(){
     +'<p class="help" style="margin:10px 0 0"><a href="'+COLLECTIONS_GUIDE+'" target="_blank" rel="noopener">'
     +'Read the Collections guide</a></p></div>';
 }
-function collectionsPlanHtml(d,platform,passMinutes){
+function collectionsPlanHtml(d,platform,passMinutes,downloadsEnabled=true){
   const c=d.counts;
   const scan=d.library_scan;
   const scanned=scan?(scan.folders||[]).map(f=>{
@@ -14120,7 +14166,9 @@ function collectionsPlanHtml(d,platform,passMinutes){
     +(hint?' title="'+esc(hint)+'"':'')+'>'
     +'<div style="font-size:22px;font-weight:600;color:'+colour+'">'+n+'</div>'
     +'<div class="help" style="margin:0">'+label+'</div></div>';
-  const action=c.missing
+  const action=!downloadsEnabled&&c.missing
+    ? '<p class="help">A download plugin is required to request missing games.</p>'
+    : c.missing
     ?(platform
       ?'<div class="row" style="align-items:center;gap:10px"><button class="btn" id="cstart">Request '+c.missing
        +' missing</button>'
@@ -14980,7 +15028,7 @@ RENDER.health=async()=>{
       // server-issued attempt ID even when that outcome arrives as HTTP 409.
       if((body?.unknown_outcome===true||body?.request_expired===true)&&options?.method==='POST')
         return {body:null,detail:explain(body,response.status),unknown:true,terminalUnknown:true};
-      if(!response.ok)return {body:url==='/api/v1/doctor/scan'&&body&&typeof body==='object'?body:null,detail:explain(body,response.status),backupHint:body?.needs_backup===true?explain(body):'',busy:body?.busy===true,definitive:response.status===409&&body?.ok===false&&!body?.busy,unknown:options?.method==='POST'&&response.status>=500};
+      if(!response.ok)return {body:url==='/api/v1/doctor/scan'&&body&&typeof body==='object'?body:null,detail:explain(body,response.status),backupHint:body?.needs_backup===true?explain(body):'',busy:body?.busy===true,definitive:response.status===409&&body?.ok===false&&!body?.busy,preDispatch:options?.method==='POST'&&(response.status===429||response.status===401||response.status===403||body?.busy===true),unknown:options?.method==='POST'&&response.status>=500};
       if(!body||typeof body!=='object'||Array.isArray(body))return {body:null,detail:t('Invalid server response.'),unknown:options?.method==='POST'};
       return {body,detail:'',definitive:typeof body.ok==='boolean'};
     }catch(_){return {body:null,unknown:options?.method==='POST',detail:t(controller.signal.aborted?(options?.method==='POST'?'The action timed out. Its outcome is unknown. Check again before retrying.':'The request timed out. Try again.'):'The server could not be reached.')};}
@@ -15104,8 +15152,9 @@ RENDER.health=async()=>{
   const repairStorageSlot='romarr-health-attempts-v1';
   const validBackupOrder=value=>value&&typeof value.instance==='string'&&/^[0-9a-f]{32}$/.test(value.instance)&&
     Number.isSafeInteger(value.sequence)&&value.sequence>0;
+  const connectionFix=fixId=>['retest-client','retest-indexer','retest-metadata'].includes(fixId.split(':',1)[0]);
   const restoreRepairState=()=>{
-    const state={ordinary:newLane(),backup:newLane(),lastBackup:null,lastBackupServer:null,lastBackupGeneration:0,backupObservation:null,backupObservationOrder:null,backupObservationGeneration:0,lastBackupOrder:null,attempts:new Map(),terminalAttempts:new Set()};
+    const state={ordinary:newLane(),backup:newLane(),connection:newLane(),lastBackup:null,lastBackupServer:null,lastBackupGeneration:0,backupObservation:null,backupObservationOrder:null,backupObservationGeneration:0,lastBackupOrder:null,attempts:new Map(),dispatchedAttempts:new Set(),terminalAttempts:new Set()};
     try{
       const saved=JSON.parse(sessionStorage.getItem(repairStorageSlot)||'null');
       if(!saved||!Array.isArray(saved.attempts))return state;
@@ -15114,8 +15163,9 @@ RENDER.health=async()=>{
           typeof entry[1]!=='string'||!/^[0-9a-f]{32}$/.test(entry[1]))continue;
         const [fixId,requestId]=entry;
         state.attempts.set(fixId,requestId);
+        if(Array.isArray(saved.dispatched)&&saved.dispatched.includes(fixId))state.dispatchedAttempts.add(fixId);
         if(Array.isArray(saved.terminal)&&saved.terminal.includes(fixId))state.terminalAttempts.add(fixId);
-        const lane=fixId==='create-backup'?state.backup:state.ordinary;
+        const lane=fixId==='create-backup'?state.backup:connectionFix(fixId)?state.connection:state.ordinary;
         if(lane===state.backup)lane.feedbackTarget='health-backup-result';
         lane.needsReport=true;
         lane.lastResult={unconfirmed:true,needsReport:true,fixId,detail:''};
@@ -15130,18 +15180,19 @@ RENDER.health=async()=>{
     try{
       if(!repairState.attempts.size)sessionStorage.removeItem(repairStorageSlot);
       else sessionStorage.setItem(repairStorageSlot,JSON.stringify({
-        attempts:[...repairState.attempts],terminal:[...repairState.terminalAttempts],
+        attempts:[...repairState.attempts],dispatched:[...repairState.dispatchedAttempts],terminal:[...repairState.terminalAttempts],
         backupObservation:repairState.backupObservation,backupObservationOrder:repairState.backupObservationOrder
       }));
       return true;
     }catch{return false;}
   };
-  const {ordinary,backup}=repairState;
-  const laneFor=btn=>btn.dataset.fix==='create-backup'?backup:ordinary;
-  const fixBusy=()=>Boolean(ordinary.pending||backup.pending);
+  const {ordinary,backup,connection}=repairState;
+  const laneForId=fixId=>fixId==='create-backup'?backup:connectionFix(fixId)?connection:ordinary;
+  const laneFor=btn=>laneForId(btn.dataset.fix);
+  const fixBusy=()=>Boolean(ordinary.pending||backup.pending||connection.pending);
   let reportBusy=false,supportBusy=false,refreshQueued=false;
-  const blocked=lane=>reportBusy||Boolean(lane.pending)||lane.needsReport||lane.serverPending||(lane===ordinary&&refreshQueued);
-  const laneFeedback=lane=>lane===ordinary?actionResult:lane.feedbackTarget==='health-backup-result'?$('#health-backup-result'):inlineBackupResult;
+  const blocked=lane=>reportBusy||Boolean(lane.pending)||lane.needsReport||lane.serverPending||(lane!==backup&&refreshQueued);
+  const laneFeedback=lane=>lane!==backup?actionResult:lane.feedbackTarget==='health-backup-result'?$('#health-backup-result'):inlineBackupResult;
   let backupTimestamp=null,backupAgeStale=false,backupServerTimestamp=repairState.backupObservation,
     backupServerOrder=repairState.backupObservationOrder,backupAgeTimer=null;
   const receiptNewer=(order,cutoffOrder,saved,cutoff,legacyNewer=false)=>{
@@ -15163,16 +15214,35 @@ RENDER.health=async()=>{
   const applyBackupResult=()=>{
     const saved=repairState.lastBackupServer;
     if(repairState.lastBackup===null||!Number.isFinite(saved))return;
-    if(receiptNewer(repairState.lastBackupOrder,backupServerOrder,saved,backupServerTimestamp,true)){
+    if(receiptNewer(repairState.lastBackupOrder,backupServerOrder,saved,backupServerTimestamp,
+      repairState.lastBackupGeneration>repairState.backupObservationGeneration)){
       backupServerTimestamp=saved;backupServerOrder=repairState.lastBackupOrder;
       backupTimestamp=repairState.lastBackup;backupAgeStale=false;updateBackupAge();
     }
   };
+  // A new Health view retains a locally acknowledged backup until the report
+  // confirms newer evidence. An unavailable report will mark that age stale.
+  applyBackupResult();
   if(typeof window.setInterval==='function')backupAgeTimer=window.setInterval(updateBackupAge,30000);
   const supportBtn=$('#health-support-download'),supportResult=$('#health-support-result');
+  const nativeSupport=typeof navigator!=='undefined'&&/\bROMarr-Android\b/.test(navigator.userAgent||'');
+  window.romarrNativeSupportDownloadComplete=(state,message)=>{
+    if(!current())return;
+    supportBusy=false;supportBtn.disabled=false;
+    if(state==='saved')paint(supportResult,'current','Support Bundle Saved');
+    else if(state==='cancelled')paint(supportResult,'info','Support Bundle Download Cancelled');
+    else paint(supportResult,'failed','Support Bundle Failed',message||t('The download could not be completed.'));
+  };
   supportBtn.onclick=async()=>{
     if(supportBusy||!current())return;
     supportBusy=true;supportBtn.disabled=true;paint(supportResult,'checking','Preparing…');
+    if(nativeSupport){
+      const a=document.createElement('a');
+      a.href='/api/v1/health/support-bundle';a.download='romarr-support.zip';
+      document.body.append(a);a.click();a.remove();
+      paint(supportResult,'checking','Choose where to save the ZIP.');
+      return;
+    }
     const controller=new AbortController();
     const timeout=setTimeout(()=>controller.abort(),120000);
     try{
@@ -15191,7 +15261,8 @@ RENDER.health=async()=>{
       if(!blob.size){paint(supportResult,'failed','Support Bundle Failed',t('The server returned an empty file.'));return;}
       // Only accept the filename shape returned by the support-bundle endpoint.
       const name=(response.headers.get('content-disposition')||'').match(/romarr-support-\d{8}-\d{6}\.zip/i)?.[0]||'romarr-support.zip';
-      const url=URL.createObjectURL(blob),a=document.createElement('a');
+      const a=document.createElement('a');
+      const url=URL.createObjectURL(blob);
       a.href=url;a.download=name;document.body.append(a);a.click();a.remove();
       setTimeout(()=>URL.revokeObjectURL(url),1000);
       paint(supportResult,'current','Support Bundle Ready');
@@ -15238,9 +15309,10 @@ RENDER.health=async()=>{
     for(const btn of fixButtons())btn.onclick=async()=>{
       const lane=laneFor(btn);
       if(!current()||blocked(lane))return;
-      const out=lane===backup
+      const feedback=button=>lane===backup
         ?(btn.dataset.feedbackTarget==='health-backup-result'?$('#health-backup-result'):inlineBackupResult)
-        :(btn.parentElement?.querySelector('.fix-result')||btn.parentElement?.parentElement?.querySelector('.fix-result'))||actionResult;
+        :(button?.parentElement?.querySelector('.fix-result')||button?.parentElement?.parentElement?.querySelector('.fix-result'))||actionResult;
+      let out=feedback(btn);
       const destructive=btn.dataset.destructive==='1';
       if(destructive&&!window.confirm((btn.dataset.confirm||'Run this repair?')
           +'\n\nIt cannot be undone automatically and needs a settings backup '
@@ -15253,12 +15325,13 @@ RENDER.health=async()=>{
         if(!window.confirm('The previous repair outcome is unknown. Check its effects before starting a new attempt. Start a new attempt?'))return;
         repairState.terminalAttempts.delete(fixId);
         repairState.attempts.delete(fixId);
+        repairState.dispatchedAttempts.delete(fixId);
         saveRepairState();
       }
-      const freshAttempt=!repairState.attempts.has(fixId);
+      const freshAttempt=!repairState.dispatchedAttempts.has(fixId);
       const backupOrderAtDispatch=backupServerOrder;
       lane.lastResult=null;
-      if(lane===ordinary)actionResult.textContent='';
+      if(lane!==backup)actionResult.textContent='';
       else{inlineBackupResult.textContent='';$('#health-backup-result').textContent='';lane.feedbackTarget=btn.dataset.feedbackTarget;}
       paint(out,'checking','Working…');
       // Reuse the same attempt after an unknown response, even across a route
@@ -15275,12 +15348,14 @@ RENDER.health=async()=>{
         // Without session storage a lost reply cannot be recovered after reload.
         if(!saveRepairState()&&!window.confirm(t('This browser cannot save the repair ID. If the reply is lost, check the result before retrying. Continue?')))
           return {body:{ok:false},detail:t('Action cancelled.'),definitive:false};
+        repairState.dispatchedAttempts.add(fixId);
+        saveRepairState();
         return request('/api/v1/health/fix',{method:'POST',
           headers:{'content-type':'application/json'},
           body:JSON.stringify({id:fixId,confirm:destructive,request_id:requestId})});
       })();
       lane.pending=pending;lane.generation++;syncControls();
-      const {body:res,detail,unknown,terminalUnknown,backupHint,busy,definitive}=await pending;
+      const {body:res,detail,unknown,terminalUnknown,backupHint,busy,definitive,preDispatch}=await pending;
       const unconfirmed=unknown||Boolean(res&&typeof res.ok!=='boolean');
       const ok=res?.ok===true;
       lane.pending=null;lane.generation++;
@@ -15289,8 +15364,9 @@ RENDER.health=async()=>{
       // A pre-dispatch refusal (for example HTTP 429) says nothing about an
       // earlier uncertain attempt. Only a definitive endpoint result clears it.
       if(terminalUnknown)repairState.terminalAttempts.add(fixId);
+      if(preDispatch&&freshAttempt)repairState.dispatchedAttempts.delete(fixId);
       if(definitive&&!lane.needsReport&&!lane.serverPending){
-        repairState.attempts.delete(fixId);repairState.terminalAttempts.delete(fixId);
+        repairState.attempts.delete(fixId);repairState.dispatchedAttempts.delete(fixId);repairState.terminalAttempts.delete(fixId);
       }
       saveRepairState();
       lane.lastResult={res,detail:unconfirmed?(detail||t('Invalid server response. Check again before retrying.')):detail,unconfirmed,needsReport:unconfirmed,backupHint,busy,fixId,freshAttempt,backupOrderAtDispatch};
@@ -15303,6 +15379,9 @@ RENDER.health=async()=>{
         repairState.lastBackupGeneration=lane.generation;
       }
       if(!current())return;
+      // Another independent repair can redraw the findings during this POST.
+      // Resolve the feedback target again instead of writing to a detached row.
+      out=feedback(fixButtons().find(button=>button.dataset.fix===fixId));
       if(unconfirmed){
         out.textContent='';
         showRepairResult(lane===backup?out:actionResult,lane.lastResult);
@@ -15322,7 +15401,8 @@ RENDER.health=async()=>{
         // Preserve feedback if the successful repair removes its finding.
         paint(actionResult,'current',message);
         if(out!==actionResult)out.textContent='';
-        await refreshReport();
+        if(reportBusy)refreshQueued=true;
+        else await refreshReport();
       }
       if(!current())return;
       syncControls();
@@ -15333,7 +15413,7 @@ RENDER.health=async()=>{
     const restoreFocus=document.activeElement===recheck;
     reportBusy=true;syncControls();
     const scanStarted=Date.now();
-    const ordinaryGeneration=ordinary.generation,backupGeneration=backup.generation;
+    const ordinaryGeneration=ordinary.generation,backupGeneration=backup.generation,connectionGeneration=connection.generation;
     summary.innerHTML=statusMarkup('checking','Checking…','',false);
     reportFeedback.textContent='';
     const {body:r,detail}=await request('/api/v1/health/report');
@@ -15346,8 +15426,8 @@ RENDER.health=async()=>{
       reportFeedback.innerHTML=feedbackDetails('failed','Health Check Failed',detail||t('Invalid health report.'));
       findings.innerHTML='';
       findings.hidden=true;
-      backupTimestamp=null;
-      $('#health-backup-row-age').textContent=t('Unknown');
+      if(backupTimestamp===null)$('#health-backup-row-age').textContent=t('Unknown');
+      else{backupAgeStale=true;updateBackupAge();}
     }else{
       const b=r.backup||{};
       const observed=Date.parse(b.observed_at),generated=Date.parse(r.generated_at);
@@ -15381,7 +15461,8 @@ RENDER.health=async()=>{
       $('#health-backup-row-age').textContent=backupAgeText;
       // A fresh report is required before repeating a repair with an unknown outcome.
       for(const [lane,generation,pending] of [
-        [ordinary,ordinaryGeneration,r.nonbackup_repair_pending??r.repair_pending],
+        [ordinary,ordinaryGeneration,r.ordinary_repair_pending??r.nonbackup_repair_pending??r.repair_pending],
+        [connection,connectionGeneration,r.connection_pending??r.nonbackup_repair_pending??r.repair_pending],
         [backup,backupGeneration,r.backup_pending]
       ]){
         if(lane.pending||lane.generation!==generation)continue;
@@ -15392,6 +15473,26 @@ RENDER.health=async()=>{
         lane.needsReport=false;
         lane.serverPending=Boolean(pending);
       }
+      // Only retire an unused ID. A lost or unconfirmed POST may still arrive
+      // after a report temporarily omits its finding; preserve replay identity.
+      {
+        const offered=new Set(r.findings.flatMap(f=>
+          Array.isArray(f.fixes)?f.fixes.map(fix=>fix.id):[]));
+        let retired=false;
+        for(const fixId of [...repairState.attempts.keys()]){
+          if(fixId==='create-backup'||offered.has(fixId)||repairState.dispatchedAttempts.has(fixId)||repairState.terminalAttempts.has(fixId))continue;
+          const lane=laneForId(fixId);
+          const observedGeneration=lane===connection?connectionGeneration:ordinaryGeneration;
+          // A report that overlaps this attempt cannot retire its replay ID.
+          // Wait for a later fresh report after the lane has fully settled.
+          if(lane.pending||lane.generation!==observedGeneration||lane.needsReport||lane.serverPending)continue;
+          repairState.attempts.delete(fixId);
+          repairState.dispatchedAttempts.delete(fixId);
+          repairState.terminalAttempts.delete(fixId);
+          retired=true;
+        }
+        if(retired)saveRepairState();
+      }
       // After a fresh successful report, use its authoritative backup status.
       const state={ok:'current',warning:'warning',error:'failed'}[r.status];
       const counts=r.findings.reduce((acc,f)=>(acc[f.severity]++,acc),{error:0,warning:0,info:0});
@@ -15401,11 +15502,12 @@ RENDER.health=async()=>{
       summary.innerHTML=statusMarkup(state,heading,'',false)+reportMeta(fmt(r.checks_run)+' '+t('checks completed in')+' '+r.took_seconds+' s',backupAgeText,r.generated_at);
       findings.innerHTML=r.findings.length?groupedFindings(r.findings):'';
       findings.hidden=!r.findings.length;
-      if(ordinary.lastResult&&!ordinary.lastResult.unconfirmed&&ordinary.lastResult.res?.ok!==true&&!ordinary.pending){
-        const prior=fixButtons().find(btn=>btn.dataset.fix===ordinary.lastResult.fixId);
+      for(const lane of [ordinary,connection]){
+        if(!lane.lastResult||lane.lastResult.unconfirmed||lane.lastResult.res?.ok===true||lane.pending)continue;
+        const prior=fixButtons().find(btn=>btn.dataset.fix===lane.lastResult.fixId);
         const priorOut=prior?.parentElement?.querySelector('.fix-result')||
           prior?.parentElement?.parentElement?.querySelector('.fix-result')||actionResult;
-        showRepairResult(priorOut,ordinary.lastResult);
+        showRepairResult(priorOut,lane.lastResult);
       }
     }
     bindFixes();reportBusy=false;
@@ -15430,8 +15532,10 @@ RENDER.health=async()=>{
       return t(Object.prototype.hasOwnProperty.call(labels,raw)?labels[raw]:'Path Not Checked');
     };
   const scanIssues=(errors,open=false)=>{
-    const rows=(Array.isArray(errors)?errors:[]).filter(r=>r&&typeof r==='object');
-    return rows.length?`<details class="health-coverage-errors"${open?' open':''}><summary>${esc(t('Scan Issues'))} (${esc(fmt(rows.length))} shown)</summary><ul>${rows.slice(0,200).map(r=>`<li><code>${esc(r.path)}</code> — ${esc(coverageLabel(r.reason))}${r.reason?` <code>${esc(r.reason)}</code>`:''}</li>`).join('')}</ul></details>`:'';
+    const all=(Array.isArray(errors)?errors:[]).filter(r=>r&&typeof r==='object');
+    const rows=all.slice(0,200);
+    const count=all.length>rows.length?`${fmt(rows.length)} ${t('of')} ${fmt(all.length)} shown`:`${fmt(rows.length)} shown`;
+    return rows.length?`<details class="health-coverage-errors"${open?' open':''}><summary>${esc(t('Scan Issues'))} (${esc(count)})</summary><ul>${rows.map(r=>`<li><code>${esc(r.path)}</code> — ${esc(coverageLabel(r.reason))}${r.reason?` <code>${esc(r.reason)}</code>`:''}</li>`).join('')}</ul></details>`:'';
   };
   const docBtn=$('#run-library-doctor');
   docBtn.onclick=async()=>{
@@ -15505,7 +15609,11 @@ RENDER.health=async()=>{
         <a class="doctor-open-conversion" href="#conversion">${esc(t('Go to Conversion'))}</a>
       </div>
     </details>`:s.estimated_compression_savings_bytes?`<div class="doctor-compression"><div class="doctor-compression-row">${savingsValue}</div></div>`:'';
-    const detailList=(label,items,format,extraClass="")=>items?.length?`<details${extraClass?' class="'+esc(extraClass)+'"':''}><summary>${esc(label)} (${esc(fmt(items.length))} shown)</summary><ul>${items.slice(0,200).map(item=>`<li>${format(item)}</li>`).join('')}</ul></details>`:'';
+    const detailList=(label,items,format,extraClass="")=>{
+      const rows=(items||[]).slice(0,200);
+      const count=items?.length>rows.length?`${fmt(rows.length)} ${t('of')} ${fmt(items.length)} shown`:`${fmt(rows.length)} shown`;
+      return rows.length?`<details${extraClass?' class="'+esc(extraClass)+'"':''}><summary>${esc(label)} (${esc(count)})</summary><ul>${rows.map(item=>`<li>${format(item)}</li>`).join('')}</ul></details>`:'';
+    };
     const brokenDetails=detailList(t('Disc Set Issues'),d.broken_cues,r=>`<code>${esc(r.cue)}</code> — ${esc(t('Missing track files:'))} ${esc((r.missing_tracks||[]).join(', '))}${r.missing_track_count>(r.missing_tracks||[]).length?' ('+esc(fmt(r.missing_track_count))+' '+esc(t('total'))+')':''}`);
     const emptyDetails=detailList(t('Empty Files'),d.empty_files,r=>`<code>${esc(r)}</code>`);
     const scanDetails=scanIssues(coverageErrors);
@@ -15561,15 +15669,15 @@ RENDER.health=async()=>{
     finally{if(current())upBtn.disabled=false;}
   };
   bindFixes();syncControls();
-  // A previous route may still own a request. Do not block the other lane
+  // A previous route may still own a request. Do not block the other lanes
   // while waiting; synchronize controls as soon as that request settles.
-  for(const lane of [ordinary,backup]){
+  for(const lane of [ordinary,backup,connection]){
     if(lane.lastResult)showRepairResult(laneFeedback(lane),lane.lastResult);
     if(lane.pending)lane.pending.then(({body:res})=>{
       if(!current())return;
       showRepairResult(laneFeedback(lane),lane.lastResult);
       syncControls();
-      if(lane===ordinary&&res?.ok===true){
+      if(lane!==backup&&res?.ok===true){
         if(reportBusy)refreshQueued=true;
         else refreshReport();
         syncControls();
@@ -18620,7 +18728,8 @@ FAVICON_SVG = (
     + '</svg>'
 )
 
-FAVICON_LINK = '<link rel="icon" type="image/svg+xml" href="/favicon.svg">'
+FAVICON_LINK = ('<link rel="icon" type="image/svg+xml" href="/favicon.svg">'
+                '<link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png">')
 
 
 def favicon_svg() -> str:
@@ -18644,10 +18753,10 @@ def service_worker() -> str:
     return "self.addEventListener('install', () => self.skipWaiting());\nself.addEventListener('activate', event => event.waitUntil(self.clients.claim()));\n"
 
 
-@lru_cache(maxsize=2)
+@lru_cache(maxsize=3)
 def app_icon(size: int) -> bytes:
     """Draw the cartridge brand as a PNG using the standard library."""
-    if size not in (192, 512):
+    if size not in (180, 192, 512):
         raise ValueError("Unsupported app icon size")
     rows = bytearray()
     for y in range(size):
@@ -19281,7 +19390,8 @@ from .targets.ui_page import JS as _SEND_TO_JS  # noqa: E402
 JS += _SEND_TO_JS
 
 
-def page() -> str:
+def page(*, downloads_enabled: bool = True, app_store_mode: bool = False,
+         download_plugin_required: bool = False) -> str:
     """Render the shared web, desktop and mobile interface."""
     # Installers mark their own backend so packaged guidance is explicit.
     update_method = ""
@@ -19291,6 +19401,13 @@ def page() -> str:
         method = os.environ.get("ROMARR_INSTALL_METHOD")
         if method in ("lxc", "homeassistant", "truenas", "synology-spk", "qnap-qpkg", "asustor-apk"):
             update_method = f' data-romarr-update-method="{method}"'
+    policy_attrs = ""
+    if not downloads_enabled:
+        policy_attrs += ' data-downloads-enabled="0"'
+    if app_store_mode:
+        policy_attrs += ' data-app-store-mode="1"'
+    if download_plugin_required:
+        policy_attrs += ' data-download-plugin-required="1"'
     return f"""<!doctype html><html lang="en"><head><meta charset="utf-8">
 <title>ROMarr</title><meta name="viewport" content="width=device-width,initial-scale=1">
 {FAVICON_LINK}{APP_HEAD}<style>{CSS}</style><script>{THEME_BOOT}</script></head><body>
@@ -19298,7 +19415,7 @@ def page() -> str:
 <input id="sidebar-native-toggle" type="checkbox" aria-label="Toggle navigation" aria-controls="rail">
 <nav id="rail" aria-label="Main navigation"><div id="brand">{BRAND_ICON_SVG}ROM<span>arr</span></div>
 <button id="sidebar-close" type="button" aria-label="Close navigation">×</button>
-<div id="navwrap">{_nav_html()}</div>
+<div id="navwrap">{_nav_html(downloads_enabled=downloads_enabled)}</div>
 {_theme_control_html()}</nav>
 <div id="sidebar-scrim" hidden></div>
 <label id="sidebar-native-scrim" for="sidebar-native-toggle" aria-hidden="true"></label>
@@ -19306,7 +19423,7 @@ def page() -> str:
   <div id="top"><label id="sidebar-menu-native" for="sidebar-native-toggle">☰</label>
   <button id="sidebar-menu" type="button" aria-label="Open navigation"
     aria-controls="rail" aria-expanded="false">☰</button><h1>Games</h1><button id="cmd-trigger" class="btn ghost" type="button" title="Quick jump or search any game">Quick Launch <kbd>⌘K</kbd></button><button id="ui-mode-toggle" class="btn ghost" type="button" aria-pressed="false" title="Toggle Simple / Advanced view">Simple view</button><button id="install-app" class="btn ghost" type="button" hidden>Install app</button><input id="search" aria-label="Filter current page" placeholder="Filter…" data-i18n-placeholder="Filter…" autocomplete="off"></div>
-  <div class="page" id="page"{update_method}></div>
+  <div class="page" id="page"{update_method}{policy_attrs}></div>
 </div>
 <div id="chat-dock-fab-wrap"><button id="chat-dock-fab" type="button" aria-label="Open AI Assistant" title="Open ROMarr AI Assistant (drag to move)">✦ AI Chat</button><button id="chat-dock-fab-hide" type="button" aria-label="Hide AI Chat button" title="Hide AI Chat button (restore in Appearance or Quick Launch)">×</button></div>
 <aside id="chat-dock" aria-label="AI Assistant" hidden>
