@@ -15,7 +15,7 @@ import androidx.test.uiautomator.UiObject2;
 import androidx.test.uiautomator.Until;
 import org.junit.Test;
 import org.junit.runner.RunWith;
-import java.util.concurrent.atomic.AtomicReference;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.Assert.*;
 
@@ -27,27 +27,32 @@ public class PairingInvitationTest {
   return item;
  }
 
- private static MainActivity currentActivity(ActivityScenario<MainActivity> scenario) {
-  AtomicReference<MainActivity> current=new AtomicReference<>();
-  scenario.onActivity(current::set);
-  assertNotNull("Expected a resumed ROMarr activity",current.get());
-  return current.get();
+ /** Read the resumed activity identity without retaining a reference across recreation. */
+ private static int activityInstanceId(ActivityScenario<MainActivity> scenario) {
+  AtomicInteger id=new AtomicInteger();
+  scenario.onActivity(activity -> id.set(System.identityHashCode(activity)));
+  return id.get();
  }
 
- private static void openPairingInvitation(ActivityScenario<MainActivity> scenario,UiDevice device,Runnable afterOpening) {
-  MainActivity before=currentActivity(scenario);
+ /** Attempt the complete opening gesture, returning null if recreation removed the menu or dialog. */
+ private static UiObject2 tryOpenPairingInvitation(UiDevice device,Runnable afterMenuTap,Runnable afterOpening) {
   waitFor(device,By.desc("ROMarr menu")).click();
-  waitFor(device,By.text("Paste pairing invitation…")).click();
+  if (afterMenuTap!=null) afterMenuTap.run();
+  UiObject2 item=device.wait(Until.findObject(By.text("Paste pairing invitation…")),10000);
+  if (item==null) return null;
+  item.click();
   if (afterOpening!=null) afterOpening.run();
-  UiObject2 dialog=device.wait(Until.findObject(By.text("Paste pairing invitation")),10000);
-  // A freshly booted emulator can recreate the activity while its keyboard
-  // configuration settles. Retry the opening gesture once only when the old
-  // activity really went away, before any address or name has been entered.
-  if (dialog==null && currentActivity(scenario)!=before) {
+  return device.wait(Until.findObject(By.text("Paste pairing invitation")),10000);
+ }
+
+ /** Retry once on replacement of the activity, before any pairing data is entered. */
+ private static void openPairingInvitation(ActivityScenario<MainActivity> scenario,UiDevice device,
+                                          Runnable afterMenuTap,Runnable afterOpening) {
+  int initialActivity=activityInstanceId(scenario);
+  UiObject2 dialog=tryOpenPairingInvitation(device,afterMenuTap,afterOpening);
+  if (dialog==null && activityInstanceId(scenario)!=initialActivity) {
    android.util.Log.i("ROMarrPlugins","Activity recreated while opening pairing; reopening once.");
-   waitFor(device,By.desc("ROMarr menu")).click();
-   waitFor(device,By.text("Paste pairing invitation…")).click();
-   dialog=device.wait(Until.findObject(By.text("Paste pairing invitation")),10000);
+   dialog=tryOpenPairingInvitation(device,null,null);
   }
   assertNotNull("No visible Android pairing invitation dialog",dialog);
  }
@@ -117,13 +122,24 @@ public class PairingInvitationTest {
   UiDevice device=UiDevice.getInstance(InstrumentationRegistry.getInstrumentation());
   try (ActivityScenario<MainActivity> activity=ActivityScenario.launch(MainActivity.class)) {
    // Reproduce recreation after the first dialog is visible, before input.
-   openPairingInvitation(activity,device,() -> {
+   openPairingInvitation(activity,device,null,() -> {
     waitFor(device,By.text("Paste pairing invitation"));
     activity.recreate();
    });
    waitFor(device,By.clazz(EditText.class.getName()));
    assertTrue("Expected Review button", "Review".equalsIgnoreCase(
        waitFor(device,By.res("android","button1")).getText()));
+  }
+ }
+
+ @Test public void reopensPairingInvitationAfterMenuActivityRecreation() {
+  UiDevice device=UiDevice.getInstance(InstrumentationRegistry.getInstrumentation());
+  try (ActivityScenario<MainActivity> activity=ActivityScenario.launch(MainActivity.class)) {
+   openPairingInvitation(activity,device,() -> {
+    waitFor(device,By.text("Paste pairing invitation…"));
+    activity.recreate();
+   },null);
+   waitFor(device,By.clazz(EditText.class.getName()));
   }
  }
 
@@ -135,7 +151,7 @@ public class PairingInvitationTest {
   String origin="https://romarr.example.org:8443";
   try (ActivityScenario<MainActivity> activity=ActivityScenario.launch(MainActivity.class)) {
    assertFalse(saved.contains(name));
-   openPairingInvitation(activity,device,null);
+   openPairingInvitation(activity,device,null,null);
    waitFor(device,By.clazz(EditText.class.getName()))
        .setText("romarr://pair?server=https%3A%2F%2Fromarr.example.org%3A8443");
    clickPositive(device,"Review");
