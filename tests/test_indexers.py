@@ -509,3 +509,62 @@ def test_hash_only_game_resolves_public_privacy_before_slow_other(monkeypatch):
     assert calls == ["game", "privacy", "other"]
     assert result[0].download_url.startswith("magnet:?xt=urn:btih:")
     assert (result.successful_queries, result.failed_queries) == (1, 1)
+
+
+def test_prowlarr_trickling_json_releases_worker_slots():
+    """Real HTTP body activity must not indefinitely occupy either JSON slot."""
+    import threading
+    import time
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    import requests
+
+    stop = threading.Event()
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            if self.path == "/ready":
+                self.send_header("Content-Length", "2")
+                self.end_headers()
+                self.wfile.write(b"[]")
+                return
+            self.send_header("Content-Length", "100000")
+            self.end_headers()
+            try:
+                while not stop.wait(0.015):
+                    self.wfile.write(b" ")
+                    self.wfile.flush()
+            except OSError:
+                pass
+
+        def log_message(self, *_args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    url = f"http://127.0.0.1:{server.server_port}"
+    client = Prowlarr(ProwlarrConfig(base_url=url, api_key="fixture"))
+    try:
+        for _ in range(2):
+            with pytest.raises(requests.Timeout):
+                client._requests.json_until(client._session, url + "/slow",
+                                            deadline=time.monotonic() + 0.15)
+        # Give each expired worker a bounded opportunity to finish its active
+        # socket read, without allowing an unbounded replacement worker.
+        limit = time.monotonic() + 2
+        while True:
+            try:
+                assert client._requests.json_until(
+                    client._session, url + "/ready", deadline=time.monotonic() + 0.5) == []
+                break
+            except requests.Timeout:
+                if time.monotonic() >= limit:
+                    pytest.fail("Expired active response did not release a worker slot")
+                time.sleep(0.03)
+    finally:
+        stop.set()
+        server.shutdown()
+        server.server_close()
+        thread.join(2)

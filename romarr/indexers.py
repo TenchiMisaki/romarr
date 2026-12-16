@@ -18,6 +18,7 @@ Two things here are load-bearing and easy to get wrong:
 from __future__ import annotations
 
 import html
+import json
 import logging
 import math
 import time
@@ -31,6 +32,8 @@ from urllib.parse import (
 )
 
 import requests
+from urllib3.exceptions import HTTPError as Urllib3HTTPError, ReadTimeoutError
+from urllib3.response import HTTPResponse
 
 from .release_guards import is_nzb_link, published_iso
 from .selection import CONSOLE_CATEGORIES, PC_GAME_CATEGORIES, Release, SearchResults
@@ -142,9 +145,28 @@ class _IndexerRequests:
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     raise requests.Timeout("Prowlarr search deadline expired")
-                response = self.get(session, url, timeout=remaining, **kwargs)
+                response = self.get(session, url, timeout=remaining, stream=True, **kwargs)
                 response.raise_for_status()
-                value = response.json()
+                raw = getattr(response, "raw", None)
+                if isinstance(raw, HTTPResponse):
+                    # read1 returns available bytes rather than waiting for a
+                    # whole block. Check the deadline during a trickling body
+                    # so a response cannot hold a worker slot indefinitely.
+                    body = bytearray()
+                    while True:
+                        if time.monotonic() >= deadline:
+                            raise requests.Timeout("Prowlarr search deadline expired")
+                        chunk = raw.read1(8192, decode_content=True)
+                        if not chunk:
+                            break
+                        body.extend(chunk)
+                    value = json.loads(body)
+                else:
+                    value = response.json()
+            except ReadTimeoutError:
+                error = requests.Timeout("Prowlarr response timed out")
+            except Urllib3HTTPError:
+                error = requests.ConnectionError("Prowlarr response could not be read")
             except BaseException as exc:
                 error = exc
             finally:
