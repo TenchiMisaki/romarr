@@ -439,6 +439,22 @@ build-provenance attestations, and releases carry software bills of materials;
 older releases do not. What is and is not covered, and how to verify a download,
 is in [docs/SUPPLY-CHAIN.md](docs/SUPPLY-CHAIN.md).
 
+## Integration transport
+
+- **Encrypted NNTP requires certificate and hostname verification.** If a
+  private CA issues the server certificate, configure the trusted PEM CA file
+  on the Standalone Usenet downloader. Existing settings that disable
+  verification must be enabled before connecting with TLS.
+- **Sunshine admin credentials require an authenticated TLS connection.**
+  The normal system trust store and hostname verification are used by default.
+  For Sunshine's generated self-signed certificate, copy its public PEM
+  certificate through a trusted route to the ROMarr host and set
+  `MOONLIGHT_CERT_FILE`. ROMarr verifies that exact certificate before sending
+  credentials. Renew the configured certificate when Sunshine rotates it.
+  No unverified TLS fallback is supported. Wolf's native pairing page is
+  HTTP-only; ROMarr does not advertise that address. Use the in-app PIN relay
+  or set `WOLF_PIN_BASE_URL` to a trusted HTTPS reverse proxy for the pairing page.
+
 ## What is not protected
 
 Stated so nobody assumes otherwise:
@@ -453,16 +469,6 @@ Stated so nobody assumes otherwise:
   group, but ROMarr does not distinguish users or keep per-user permissions.
 - **No audit log of who did what**, because there is no "who".
 - **No rate limiting on the API generally** — only on login.
-- **The Sunshine admin credential travels over an unverified TLS
-  connection.** Sunshine generates its own certificate on first run and
-  nobody signs it, so ROMarr disables certificate verification to talk to
-  `https://<host>:47990` at all. That connection is encrypted and **not
-  authenticated**: anything already on the path between ROMarr and the host
-  can impersonate it and collect `MOONLIGHT_PASS`. There is no fix available
-  from ROMarr's side — pinning would need a certificate the operator has no
-  way to supply — so treat that credential as LAN-only, and give Sunshine an
-  admin password you do not use anywhere else. Wolf has no equivalent
-  exposure: its API is a UNIX socket, and ROMarr sends it no credential.
 - **Wolf's API is a full-privilege API and ROMarr does not narrow it.** Wolf's
   own documentation says that through it "you can pair clients to the server,
   execute arbitrary commands, and more". Setting `WOLF_SOCKET_PATH` or

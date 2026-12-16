@@ -22,6 +22,7 @@ import sys
 import tempfile
 import threading
 import time
+import uuid
 from pathlib import Path
 from .libraries import initial_library_kind, lite_install
 from .platforms import resolve, same_machine
@@ -2784,7 +2785,6 @@ DEVICE_PROFILES: list[dict] = [
 ]
 
 TRANSPORTS = ("local", "ssh", "rclone")
-STAGE_ROOT = "/tmp/romarr-stage"
 
 
 def _device(device_id: str) -> dict | None:
@@ -2855,7 +2855,9 @@ def build_fleet_sync_plan(spec: dict | None = None) -> dict:
                if str(r).strip()]
     ssh_host = str(spec.get("ssh_host") or profile.get("default_ssh_host") or "user@device.local").strip()
     token = profile["igir_token"]
-    stage = f"{STAGE_ROOT}/{device_id}"
+    # The operator runs the plan in their own shell. Each remote plan gets
+    # a fresh, private directory in that operator's home, never a shared /tmp path.
+    stage = f"~/.romarr-stage-{device_id}-{uuid.uuid4().hex}" if transport != "local" else ""
     output = f"{target_root}/{token}" if transport == "local" else f"{stage}/{token}"
 
     commands = ["copy", "extract", "test", "report"]
@@ -2884,17 +2886,20 @@ def build_fleet_sync_plan(spec: dict | None = None) -> dict:
 
     preview = quoted(build_igir_command({**igir_cfg, "commands": ["test", "report"], "dry_run": True}))
     copy = quoted(build_igir_command({**igir_cfg, "commands": commands}))
+    if stage and not igir_cfg["dry_run"]:
+        # mkdir must create the directory, not accept a pre-existing path.
+        copy = f"mkdir -m 700 -- {shell_arg(stage)} && {copy}"
 
     transfer = ""
     if transport == "ssh":
         delete = " --delete-after" if mirror else ""
         # rsync resolves a relative remote path from the login's home folder.
         remote = target_root[2:] if target_root.startswith("~/") else target_root
-        transfer = (f"rsync -avz --progress{delete} {shlex.quote(stage + '/')} "
+        transfer = (f"rsync -avz --progress{delete} {shell_arg(stage + '/')} "
                     f"{shlex.quote(ssh_host + ':' + remote + '/')}")
     elif transport == "rclone":
         verb = "sync" if mirror else "copy"
-        transfer = f"rclone {verb} {shlex.quote(stage + '/')} {shlex.quote(target_root + '/')} --progress"
+        transfer = f"rclone {verb} {shell_arg(stage + '/')} {shlex.quote(target_root + '/')} --progress"
 
     gamelist = (f"/api/v1/frontend/export?format={profile['gamelist_format']}"
                 if profile["gamelist_format"] in ("esde", "launchbox", "playnite") else "")
