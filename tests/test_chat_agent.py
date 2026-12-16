@@ -801,3 +801,20 @@ def test_chat_doctor_preserves_result_if_verification_snapshot_blocks(service, m
     ok, result = chat_agent.execute(service, tool, {"scan_id": scan_id}, "owner")
     assert ok and json.loads(result)["summary"]["empty_files"] == 3
     assert calls == [1]
+
+
+def test_tracked_turn_ids_are_saved_not_forwarded_and_busy_retry_is_unaccepted(service, provider):
+    configure(service, provider)
+    FakeProvider.script["/api/chat"] = [ollama_text("hi")]
+    user = chat_agent.user_key("owner")
+    events = run(chat_agent.chat(service, "owner", "same prompt", track_turn=True))
+    assert events[0]["type"] == "turn"
+    turn_id = events[0]["id"]
+    assert chat_agent.load_history(service, user)[0]["turn_id"] == turn_id
+    assert turn_id not in json.dumps(FakeProvider.seen[0]["body"])
+    assert "turn_id" not in json.dumps(chat_agent._wire(chat_agent.load_history(service, user), True))
+    with chat_agent._user_lock(user):
+        rejected = run(chat_agent.chat(service, "owner", "same prompt", track_turn=True))
+    assert [event["type"] for event in rejected] == ["error"]
+    assert [row["turn_id"] for row in chat_agent.load_history(service, user)
+            if row["role"] == "user"] == [turn_id]
