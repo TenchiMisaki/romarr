@@ -222,3 +222,26 @@ def test_disc_set_publication_holds_one_guard_for_all_members(tmp_path, monkeypa
     assert result and all(item.ok for item in result)
     assert events[0] == "enter" and events[-1] == "exit"
     assert set(events[1:-1]) == {"game.cue", "game.bin"}
+
+
+def test_publication_guard_requires_fresh_context_factory(tmp_path):
+    from contextlib import contextmanager
+
+    source = tmp_path / "game.gb"
+    source.write_bytes(b"x" * 32768)
+    root = tmp_path / "lib"
+    entered = []
+
+    @contextmanager
+    def guard():
+        entered.append(True)
+        yield
+
+    for invalid in (guard(), lambda: None, lambda arg: guard()):
+        outcome = import_rom(source, resolve("gb"), root, publication_guard=invalid)
+        assert outcome and not any(item.ok for item in outcome)
+        assert not list(root.rglob("*.gb"))
+        assert not entered
+    outcome = import_rom(source, resolve("gb"), root, publication_guard=guard)
+    assert outcome and all(item.ok for item in outcome)
+    assert entered == [True]

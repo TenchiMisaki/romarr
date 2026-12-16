@@ -1940,7 +1940,12 @@ def import_rom(download: Path, platform: Platform, library_root: Path, *,
     `staged_scan`, when given, is called with each extracted file or set
     folder before it is published and raises `ValueError` to refuse it; it is
     skipped for loose files, whose bytes were already scanned as downloaded.
+    `publication_guard` is None or a zero-argument factory returning a fresh
+    context manager for every publication, not an already-enterable instance.
     """
+    if publication_guard is not None and (
+            not callable(publication_guard) or hasattr(publication_guard, "__enter__")):
+        return [ImportResult(False, None, "publication guard must be a context manager factory")]
     if not download.exists():
         msg = (
             f"download path does not exist in this container: {download}. "
@@ -2009,8 +2014,15 @@ def _import_rom_from_source(source, candidates, chosen_sets, download, platform,
                             publication_guard=None):
     """Finish import while the validated source and its scratch ZIPs remain open."""
     def publication_scope():
-        return (publication_guard() if callable(publication_guard)
-                else publication_guard or contextlib.nullcontext())
+        if publication_guard is None:
+            return contextlib.nullcontext()
+        try:
+            scope = publication_guard()
+        except TypeError as err:
+            raise ValueError("publication guard must be a zero-argument context manager factory") from err
+        if not hasattr(scope, "__enter__") or not hasattr(scope, "__exit__"):
+            raise ValueError("publication guard factory must return a context manager")
+        return scope
 
     if selected_primaries is not None:
         selected = set(selected_primaries)
