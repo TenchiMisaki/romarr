@@ -6,6 +6,8 @@ category attributes on one item -- and those are exactly what a live indexer
 will not reliably produce on demand.
 """
 
+from contextlib import contextmanager
+
 import pytest
 
 from romarr.indexers import (
@@ -527,11 +529,29 @@ def test_hash_only_game_resolves_public_privacy_before_slow_other(monkeypatch):
     assert (result.successful_queries, result.failed_queries) == (1, 1)
 
 
+
+@contextmanager
+def _local_http_server(handler, *, stop=None):
+    import threading
+    from http.server import ThreadingHTTPServer
+    server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield f"http://127.0.0.1:{server.server_port}"
+    finally:
+        if stop is not None:
+            stop.set()
+        server.shutdown()
+        server.server_close()
+        thread.join(2)
+
+
 def test_prowlarr_trickling_json_releases_worker_slots():
     """Real HTTP body activity must not indefinitely occupy either JSON slot."""
     import threading
     import time
-    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from http.server import BaseHTTPRequestHandler
     import requests
 
     stop = threading.Event()
@@ -557,12 +577,8 @@ def test_prowlarr_trickling_json_releases_worker_slots():
         def log_message(self, *_args):
             pass
 
-    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-    url = f"http://127.0.0.1:{server.server_port}"
-    client = Prowlarr(ProwlarrConfig(base_url=url, api_key="fixture"))
-    try:
+    with _local_http_server(Handler, stop=stop) as url:
+        client = Prowlarr(ProwlarrConfig(base_url=url, api_key="fixture"))
         for _ in range(2):
             with pytest.raises(requests.Timeout):
                 client._requests.json_until(client._session, url + "/slow",
@@ -579,11 +595,6 @@ def test_prowlarr_trickling_json_releases_worker_slots():
                 if time.monotonic() >= limit:
                     pytest.fail("Expired active response did not release a worker slot")
                 time.sleep(0.03)
-    finally:
-        stop.set()
-        server.shutdown()
-        server.server_close()
-        thread.join(2)
 
 
 @pytest.mark.parametrize("visibility", ["public", "private", "missing", "failed"])
@@ -621,8 +632,7 @@ def test_warm_privacy_refresh_is_bounded_and_does_not_guess(visibility):
 @pytest.mark.parametrize("compressed", [False, True])
 def test_prowlarr_json_byte_limit_preserves_other_and_releases_slot(monkeypatch, compressed):
     import gzip
-    import threading
-    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from http.server import BaseHTTPRequestHandler
     from romarr import indexers
     payload = b"[" + b" " * 4096 + b"]"
 
@@ -645,21 +655,15 @@ def test_prowlarr_json_byte_limit_preserves_other_and_releases_slot(monkeypatch,
             pass
 
     monkeypatch.setattr(indexers, "MAX_PROWLARR_JSON_BYTES", 64)
-    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-    client = Prowlarr(ProwlarrConfig(base_url=f"http://127.0.0.1:{server.server_port}",
-                                    api_key="fixture", timeout=2))
-    try:
-        for _ in range(3):
-            result = client.search("Fixture")
-            assert result == []
-            assert (result.successful_queries, result.failed_queries) == (1, 1)
-    finally:
-        client._session.close()
-        server.shutdown()
-        server.server_close()
-        thread.join(timeout=2)
+    with _local_http_server(Handler) as url:
+        client = Prowlarr(ProwlarrConfig(base_url=url, api_key="fixture", timeout=2))
+        try:
+            for _ in range(3):
+                result = client.search("Fixture")
+                assert result == []
+                assert (result.successful_queries, result.failed_queries) == (1, 1)
+        finally:
+            client._session.close()
 
 
 def test_prowlarr_json_cap_also_applies_to_requests_adapter(monkeypatch):
@@ -685,9 +689,8 @@ def test_prowlarr_json_cap_also_applies_to_requests_adapter(monkeypatch):
 @pytest.mark.parametrize("code", [301, 302, 307, 308])
 def test_prowlarr_json_redirect_is_not_read_or_followed(monkeypatch, code):
     """Reject a redirect before Requests can buffer its body or send the key."""
-    import threading
     import time
-    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from http.server import BaseHTTPRequestHandler
     import requests
 
     paths = []
@@ -719,11 +722,7 @@ def test_prowlarr_json_redirect_is_not_read_or_followed(monkeypatch, code):
         def log_message(self, *_args):
             pass
 
-    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-    url = f"http://127.0.0.1:{server.server_port}"
-    try:
+    with _local_http_server(Handler) as url:
         with requests.Session() as session:
             session.trust_env = False
             client = Prowlarr(ProwlarrConfig(base_url=url, api_key="fixture"), session)
@@ -734,7 +733,3 @@ def test_prowlarr_json_redirect_is_not_read_or_followed(monkeypatch, code):
             assert client._requests.json_until(session, url + "/target",
                                                deadline=time.monotonic() + 3) == []
             assert paths == ["/redirect", "/target"]
-    finally:
-        server.shutdown()
-        server.server_close()
-        thread.join(2)

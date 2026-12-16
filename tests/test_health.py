@@ -1143,11 +1143,16 @@ def test_health_http_exception_and_rate_limit_diagnostics(served, monkeypatch, c
     assert not any("private-exception-value" in r["message"] or KEY in r["message"] for r in records)
 
 
-def test_health_log_shape_validation_and_report_repeat_window(monkeypatch, caplog):
+def _captured_health_audit(caplog):
     import logging
     from romarr import health_logging
     caplog.set_level(logging.INFO, logger="romarr.health_logging")
-    audit = health_logging.HealthAudit()
+    return health_logging.HealthAudit()
+
+
+def test_health_log_shape_validation_and_report_repeat_window(monkeypatch, caplog):
+    from romarr import health_logging
+    audit = _captured_health_audit(caplog)
     fix = "/api/v1/health/fix"
     audit.record(fix, 409, {"ok": False, "message": "Connection refused: private-id"},
                  action="retest-client")
@@ -1715,9 +1720,7 @@ def test_health_nested_windows_mapping_matches_import(service, tmp_path):
 
 def test_health_audit_deduplicates_each_report_outcome_and_logs_uncertainty(caplog):
     import logging
-    from romarr import health_logging
-    caplog.set_level(logging.INFO, logger="romarr.health_logging")
-    audit = health_logging.HealthAudit()
+    audit = _captured_health_audit(caplog)
     path = "/api/v1/health/report"
     warning = {"status": "warning", "checks_run": 2, "findings": [{"severity": "warning", "title": "Fixture warning"}]}
     error = {"status": "error", "checks_run": 2, "findings": [{"severity": "error", "title": "Fixture error"}]}
@@ -1767,10 +1770,7 @@ def test_indexer_probe_keeps_tested_identity_after_settings_change(service, monk
 
 def test_health_audit_fingerprints_changed_findings_without_logging_private_data(caplog):
     """Same severity with a changed diagnostic is logged; ordering is immaterial."""
-    import logging
-    from romarr import health_logging
-    caplog.set_level(logging.INFO, logger="romarr.health_logging")
-    audit = health_logging.HealthAudit()
+    audit = _captured_health_audit(caplog)
     def report(*names):
         return {"status": "warning", "findings": [
             {"id": name, "title": name, "severity": "warning", "detail": "private path"} for name in names]}
