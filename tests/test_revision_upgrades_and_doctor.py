@@ -1097,3 +1097,23 @@ def test_configured_reserved_import_root_cannot_authorize_ownership(tmp_path):
     assert roots == (tmp_path,) and unavailable
     assert not doctor.audit_configured_disc_ownership(service, tmp_path)[1]
     assert not doctor.scan_configured_libraries(service)["duplicate_detection_complete"]
+
+
+def test_combined_doctor_checks_shared_track_view_once(tmp_path, monkeypatch):
+    from romarr import library_doctor as doctor
+    first, second = tmp_path / "first", tmp_path / "second"
+    for root in (first, second):
+        root.mkdir()
+        (root / "track.bin").write_bytes(b"track")
+        (root / "Game.cue").write_text('FILE "track.bin" BINARY\n')
+    original = doctor._DiscTrackLookup.revalidate
+    calls = []
+
+    def count(lookup, budget):
+        calls.append(len(lookup.cache))
+        return original(lookup, budget)
+
+    monkeypatch.setattr(doctor._DiscTrackLookup, "revalidate", count)
+    report = doctor.scan_configured_libraries(_doctor_service(first, first, second))
+    assert report["duplicate_detection_complete"]
+    assert len(calls) == 1 and calls[0] >= 2

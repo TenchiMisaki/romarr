@@ -234,3 +234,14 @@ def test_unknown_tracker_privacy_does_not_charge_or_retire_release(server, monke
                         lambda *a: SearchResults([unavailable, METROID], successful_queries=2, failed_queries=1))
     assert service.request("Super Metroid", "snes")["ok"]
     assert service.clients[0].added == [METROID.download_url]
+
+
+def test_linkless_search_result_does_not_hide_usable_release(server, monkeypatch):
+    from dataclasses import replace
+    from romarr.selection import SearchResults
+    service, _ = server
+    linkless = replace(METROID, download_url="")
+    monkeypatch.setattr(service, "_search_releases", lambda *args: SearchResults(
+        [linkless, METROID], successful_queries=2, failed_queries=1))
+    assert service.request("Super Metroid", "snes")["ok"]
+    assert service.clients[0].added == [METROID.download_url]

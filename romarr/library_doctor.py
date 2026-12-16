@@ -750,11 +750,15 @@ def scan_library_health(root: Path, *, max_files: int | None = None,
         truncated or skipped_files or directory_errors)
     if duplicate_coverage_complete:
         recheck_budget = [MAX_OWNERSHIP_ENTRIES]
-        try:
-            lookup.revalidate(recheck_budget)
-        except (OSError, OverflowError) as exc:
-            duplicate_coverage_complete = False
-            coverage_error(base, exc)
+        # The combined scan validates the shared lookup once, after every
+        # root has been scanned. Rechecking its growing cache for every root
+        # would multiply the bounded inventory work.
+        if _duplicate_records is None:
+            try:
+                lookup.revalidate(recheck_budget)
+            except (OSError, OverflowError) as exc:
+                duplicate_coverage_complete = False
+                coverage_error(base, exc)
         for directory, (stamp, names) in directory_inventory.items():
             try:
                 if not _inventory_matches(directory, stamp, names, recheck_budget):
