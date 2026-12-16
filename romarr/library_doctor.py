@@ -794,7 +794,10 @@ def audit_configured_disc_ownership(service, library_root: Path) -> tuple[set[st
     selected, unavailable = configured_scan_selection(service)
     roots = tuple(dict.fromkeys((library_root, *selected)))
     owned, complete = audit_disc_ownership(roots)
-    return owned, complete and not unavailable
+    # A newly configured root may own a track even when every root from the
+    # earlier inventory was complete. Revalidate the selection after the walk.
+    current = configured_scan_selection(service)
+    return owned, complete and not unavailable and current == (selected, unavailable)
 
 
 def scan_configured_libraries(service, *, max_files: int | None = None, _selection=None) -> dict:

@@ -755,3 +755,45 @@ def test_prowlarr_json_redirect_is_not_read_or_followed(monkeypatch, code):
             assert client._requests.json_until(session, url + "/target",
                                                deadline=time.monotonic() + 3) == []
             assert paths == ["/redirect", "/target"]
+
+
+def test_other_new_tracker_can_use_remaining_privacy_budget():
+    """An early Game lookup failure must not suppress a distinct Other ID."""
+    import requests
+    calls = []
+    class Session:
+        def get(self, url, **kwargs):
+            if "/indexer" in url:
+                calls.append("privacy")
+                if calls.count("privacy") == 1:
+                    raise requests.Timeout("first lookup")
+                return _FakeResponse([{"id": 12, "privacy": "public"}])
+            if "categories=8000" in url:
+                calls.append("other")
+                return _FakeResponse([{"title": "Other", "indexerId": 12, "infoHash": "AB" * 20}])
+            calls.append("game")
+            return _FakeResponse([{"title": "Game", "indexerId": 11, "infoHash": "CD" * 20}])
+    client = Prowlarr(ProwlarrConfig(base_url="http://fixture.invalid", api_key="fixture"), Session())
+    game, other = client.search("Fixture")
+    assert calls == ["game", "privacy", "other", "privacy"]
+    assert game.privacy_lookup_incomplete and not game.download_url
+    assert other.download_url.startswith("magnet:") and not other.privacy_lookup_incomplete
+
+
+@pytest.mark.parametrize("game_usable", [False, True])
+def test_category_duplicate_retains_usable_link_and_own_categories(game_usable):
+    class Session:
+        def get(self, url, **kwargs):
+            if "/indexer" in url:
+                return _FakeResponse([])
+            common = {"title": "Fixture", "guid": "same", "indexerId": 11, "infoHash": "AB" * 20}
+            if "categories=8000" in url:
+                return _FakeResponse([{**common, "downloadUrl": "https://fixture.invalid/other",
+                                       "categories": [{"id": 8000}]}])
+            return _FakeResponse([{**common, "downloadUrl": "https://fixture.invalid/game" if game_usable else "",
+                                   "categories": [{"id": 1000}]}])
+    client = Prowlarr(ProwlarrConfig(base_url="http://fixture.invalid", api_key="fixture"), Session())
+    result = client.search("Fixture")
+    assert len(result) == 1
+    assert result[0].download_url == "https://fixture.invalid/" + ("game" if game_usable else "other")
+    assert result[0].categories == ((1000,) if game_usable else (8000,))

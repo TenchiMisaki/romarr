@@ -1038,3 +1038,17 @@ def test_native_reparse_attribute_is_rejected_without_is_junction():
     import stat
     assert _linked_path(SimpleNamespace(st_mode=stat.S_IFDIR, st_file_attributes=0x400))
     assert not _linked_path(SimpleNamespace(st_mode=stat.S_IFDIR, st_file_attributes=0))
+
+
+def test_audit_ownership_rejects_configuration_changed_during_walk(tmp_path, monkeypatch):
+    from romarr import library_doctor
+    first, second = tmp_path / "first", tmp_path / "second"
+    first.mkdir()
+    second.mkdir()
+    service = _doctor_service(first, first)
+    def raced_inventory(roots):
+        assert roots == (first,)
+        service.game_libraries.append(({"path": second}, None))
+        return set(), True
+    monkeypatch.setattr(library_doctor, "audit_disc_ownership", raced_inventory)
+    assert library_doctor.audit_configured_disc_ownership(service, first) == (set(), False)

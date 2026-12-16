@@ -648,6 +648,13 @@ class FileReports:
                             if not stat.S_ISREG(observation.st_mode) or _object_id(observation) != list(identity[:2]):
                                 raise ValueError("Recovery entry changed")
                         pins.validate()
+                        if candidate == held and report["quarantine_state"] == "moving":
+                            try:
+                                current_original = pins.entry_stat(original)
+                            except FileNotFoundError:
+                                current_original = None
+                            if current_original is not None and _object_id(current_original) == list(identity[:2]):
+                                raise ValueError("Reviewed object remains at its original library name")
                         if (digest == report.get("sha256")
                                 and (expected is None or expected == list(identity[:4]))):
                             report.update(quarantined=held_exists, quarantine_state="quarantined" if held_exists else "restored")

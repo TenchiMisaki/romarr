@@ -601,9 +601,12 @@ class Prowlarr:
             other = []
             failed += 1
         if refreshed:
-            # At most one metadata lookup/refresh per search, even when
-            # a newly reported ID is still missing or the lookup failed.
+            # Do not retry the same missing Game IDs in this search. A new
+            # Other-category ID may still use the remaining shared budget.
             privacy = self._privacy or {}
+            other_ids = self._result_indexer_ids(other) - game_ids
+            if other_ids.difference(privacy):
+                privacy = self._private_ids(deadline=deadline, needed_ids=other_ids)
         elif rows or other:
             privacy = self._private_ids(deadline=deadline,
                                         needed_ids=self._result_indexer_ids(rows + other))
@@ -630,8 +633,10 @@ class Prowlarr:
         games, games_malformed = decode(rows)
         others, other_malformed = decode(other)
         failed += int(games_malformed) + int(other_malformed)
+        usable_other = {identity: release for identity, release in others if release.download_url}
         seen = {identity for identity, _ in games}
-        converted = ([release for _, release in games] +
+        converted = ([release if release.download_url else usable_other.get(identity, release)
+                      for identity, release in games] +
                      [release for identity, release in others if identity not in seen])
         # A partially malformed response can still contribute verified rows.
         # Preserve that successful coverage even when the other category failed.

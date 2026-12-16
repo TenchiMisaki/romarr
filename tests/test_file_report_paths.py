@@ -643,3 +643,32 @@ def test_android_anchor_is_native_identified_and_contains_library(tmp_path, monk
     with pytest.raises(ValueError):
         with reports._PinnedLibrary(tmp_path if invalid == "outside" else root):
             pass
+
+
+@pytest.mark.usefixtures("secure_report_move")
+def test_interrupted_quarantine_rechecks_original_after_hash(fixture, monkeypatch):
+    service, root, outside, seen, pending = fixture
+    row = review(fixture)
+    original = root / "snes/game.rom"
+    held = root / ".romarr-file-quarantine" / row["id"]
+    real_save = service._save
+    def interrupted(report):
+        if report.get("quarantine_state") == "quarantined":
+            original.write_bytes(b"replacement import")
+            raise OSError("interrupted journal update")
+        real_save(report)
+    monkeypatch.setattr(service, "_save", interrupted)
+    with pytest.raises(OSError, match="interrupted journal update"):
+        service.quarantine(row["id"])
+    monkeypatch.setattr(service, "_save", real_save)
+    real_digest = reports._digest
+    def raced_digest(source):
+        value = real_digest(source)
+        original.unlink()
+        os.link(held, original)
+        return value
+    monkeypatch.setattr(reports, "_digest", raced_digest)
+    recovered = service._read(row["id"])
+    assert recovered["quarantine_state"] == "moving"
+    assert original.samefile(held)
+    assert original.read_bytes() == held.read_bytes() == b"reviewed fixture"
