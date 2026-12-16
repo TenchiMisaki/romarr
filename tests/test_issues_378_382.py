@@ -108,8 +108,8 @@ def test_windows_client_override_precedes_global_mapping(tmp_path, monkeypatch):
         {"remote": "/downloads", "local": "E:/Other"}]
     client = SimpleNamespace(romarr_path_mapping={"remote": "/downloads", "local": "D:/ROM Downloads"})
     reported = "/downloads/Game.zip"
-    mappings = svc._path_mappings_for(client, reported)
     monkeypatch.setattr(library, "Path", PureWindowsPath)
+    mappings = svc._path_mappings_for(client, reported)
     assert library.map_remote_path(reported, mappings, check=False) == PureWindowsPath("D:/ROM Downloads/Game.zip")
 
 

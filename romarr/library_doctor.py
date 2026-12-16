@@ -337,14 +337,17 @@ def audit_disc_ownership(root: Path | tuple[Path, ...]) -> tuple[set[str], bool]
     descriptors: list[Path] = []
     lookup = _DiscTrackLookup(roots)
     directory_stamps = {}
+    directory_names: dict[Path, set[str]] = {}
     # A separately configured child is already covered by its parent.
     pending = [root for root in roots if not any(parent in root.parents for parent in roots)]
     while pending:
         parent = pending.pop()
         try:
             directory_stamps[parent] = _directory_stamp(parent.lstat())
+            names = directory_names[parent] = set()
             with os.scandir(parent) as children:
                 for child in children:
+                    names.add(child.name)
                     entries += 1
                     if entries > 50_000:
                         raise OverflowError("Disc ownership inventory limit reached")
@@ -393,9 +396,24 @@ def audit_disc_ownership(root: Path | tuple[Path, ...]) -> tuple[set[str], bool]
                 complete = False
         except OSError:
             complete = False
+    rechecked_entries = 0
     for directory, stamp in directory_stamps.items():
         try:
             if _directory_stamp(directory.lstat()) != stamp:
+                complete = False
+                continue
+            # Timestamp granularity can hide a new directory entry.
+            remaining = directory_names[directory].copy()
+            with os.scandir(directory) as children:
+                for child in children:
+                    rechecked_entries += 1
+                    if rechecked_entries > 50_000:
+                        return owned, False
+                    if child.name not in remaining:
+                        complete = False
+                        break
+                    remaining.remove(child.name)
+            if remaining or _directory_stamp(directory.lstat()) != stamp:
                 complete = False
         except OSError:
             complete = False
