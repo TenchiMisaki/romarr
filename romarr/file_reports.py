@@ -627,12 +627,13 @@ def _stat_identity(observation):
 class FileReports:
     """Persist evidence locally; scanner availability is never a clean verdict."""
 
-    def __init__(self, library, data_dir, settings, env, version=""):
+    def __init__(self, library, data_dir, settings, env, version="", *, publication_guard=None):
         """Accept live configuration readers without starting background work on boot."""
         self.library = library
         self.settings = settings
         self.env = env
         self.version = version
+        self.publication_guard = publication_guard or contextlib.nullcontext
         self.directory = Path(data_dir) / "file-reports"
         self.lock = threading.RLock()
         self.slots = threading.BoundedSemaphore(2)
@@ -880,7 +881,10 @@ class FileReports:
                 # Windows renames the exact handle whose bytes and identity
                 # were reviewed. POSIX keeps the parent-relative no-replace
                 # rename while the same read handle remains open.
-                pins.move(source, destination, opened=opened)
+                # Coordinate only the publication boundary, not the potentially
+                # long hashing work, with duplicate ownership proof/commit.
+                with self.publication_guard():
+                    pins.move(source, destination, opened=opened)
             returned_replacement = False
             try:
                 pins.validate()
@@ -902,7 +906,8 @@ class FileReports:
                                 if (_regular_unlinked(entry)
                                         and _stat_identity(entry) == moved_identity
                                         and not pins.exists(source)):
-                                    pins.move(destination, source)
+                                    with self.publication_guard():
+                                        pins.move(destination, source)
                                     pins.validate()
                                     returned_replacement = (
                                         _object_id(pins.regular_entry_stat(source)) == list(moved_identity[:2])

@@ -3405,7 +3405,8 @@ class ROMarr:
         with self._lock:
             if not hasattr(self, "_reports_manager"):
                 self._reports_manager = FileReports(lambda: self.library, self.store.path.parent,
-                    lambda: dict(self.store.settings), self._env, version=VERSION)
+                    lambda: dict(self.store.settings), self._env, version=VERSION,
+                    publication_guard=self._library_publication)
             return self._reports_manager
 
     def _cloud_close(self) -> None:

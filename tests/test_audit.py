@@ -1004,6 +1004,50 @@ def test_duplicate_quarantine_restores_track_if_owner_appears_after_precheck(tmp
     assert state["duplicates"] == [row]
 
 
+@pytest.mark.usefixtures("secure_report_move")
+def test_file_report_restore_invalidates_final_duplicate_ownership_proof(tmp_path, monkeypatch):
+    import time
+    from pathlib import Path
+    from romarr import file_reports, library_doctor
+
+    monkeypatch.setattr(file_reports.scanners, "defender_path", lambda: "")
+    svc, shelf, state = _audited_snes_duplicates(tmp_path)
+    row = state["duplicates"][0]
+    selected = shelf.parent / row["file"]
+    descriptor = shelf / "Held.m3u"
+    descriptor.write_text(Path(row["file"]).name + "\n", encoding="utf-8")
+    reports = svc.report_manager()
+    report = reports.submit(str(descriptor.relative_to(svc.library)), "unwanted-file")
+    for _ in range(200):
+        with reports.lock:
+            if report["id"] not in reports.active:
+                break
+        time.sleep(.01)
+    else:
+        raise AssertionError("fixture report did not finish")
+    assert reports.quarantine(report["id"])["quarantined"]
+    assert not descriptor.exists()
+
+    actual = library_doctor.audit_configured_disc_ownership
+    calls = 0
+
+    def restore_after_final_scan(service, library_root, **kwargs):
+        nonlocal calls
+        result = actual(service, library_root, **kwargs)
+        calls += 1
+        if calls == 3:
+            revision = service._library_publication_revision
+            assert not reports.restore(report["id"])["quarantined"]
+            assert service._library_publication_revision == revision + 1
+        return result
+
+    monkeypatch.setattr(library_doctor, "audit_configured_disc_ownership", restore_after_final_scan)
+    result = svc.quarantine_duplicates("snes", [{"file": row["file"]}])
+    assert "run a new audit" in result["error"]
+    assert calls == 3
+    assert descriptor.exists() and selected.read_bytes() == b"identical bytes"
+
+
 @pytest.mark.parametrize("changed", ["keeper", "moved"])
 def test_duplicate_quarantine_rechecks_bytes_after_post_move_scan(tmp_path, monkeypatch, changed):
     from romarr import library_doctor
