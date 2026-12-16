@@ -5,8 +5,7 @@ stored as `romarr.ant1695.fyi` made every Friends-page fetch die with
 `MissingSchema: Invalid URL ... No scheme supplied` -- requests never
 sent anything, and the operator read "could not reach" for what was a
 missing `https://`. The rule now: an explicit scheme is honoured; a
-scheme-less public address uses HTTPS only; the LAN fallback remains
-available. Junk is refused with a message that says what to type.
+scheme-less address uses HTTPS only; explicit HTTP remains available. Junk is refused with a message that says what to type.
 """
 
 import pytest
@@ -31,13 +30,8 @@ def test_a_scheme_less_public_address_is_https_only():
 @pytest.mark.parametrize("host", ["localhost:7878", "peer.local", "peer.lan",
                                   "192.168.1.50:7878", "10.0.0.1", "172.16.0.1",
                                   "[::1]:7878", "[fd00::1]:7878"])
-def test_a_scheme_less_lan_address_may_try_http(host):
-    assert url_candidates(host) == [f"https://{host}", f"http://{host}"]
-
-
-def test_explicit_lan_slot_may_try_http_even_for_a_dns_name():
-    assert url_candidates("lan.example", lan=True) == [
-        "https://lan.example", "http://lan.example"]
+def test_a_scheme_less_lan_address_uses_https(host):
+    assert url_candidates(host) == [f"https://{host}"]
 
 
 @pytest.mark.parametrize("host", ["peer.example", "8.8.8.8", "192.0.2.1",
@@ -161,23 +155,16 @@ def test_the_reported_bug_now_completes_instead_of_erroring(monkeypatch):
     assert "MissingSchema" not in err
 
 
-def test_https_first_http_fallback_and_the_first_answer_wins(monkeypatch):
+def test_lan_tls_failure_does_not_retry_over_http(monkeypatch):
     import requests
-    seen = []
 
     def responder(url):
-        seen.append(url)
-        if url.startswith("https://"):
-            raise requests.exceptions.ConnectionError("refused")
-        return _StubResponse(payload={"rows": ["ok"]})
+        raise requests.exceptions.ConnectionError("refused")
 
     (body, err), calls = _call(_StubPeer("peer.lan"), monkeypatch, responder)
-    assert err == ""
-    assert body == {"rows": ["ok"]}
-    assert calls == ["https://peer.lan/api/v1/peer/shelf",
-                     "http://peer.lan/api/v1/peer/shelf"], (
-        "https must be tried first, http second -- not the reverse")
-    assert seen == calls
+    assert body is None
+    assert "could not reach" in err
+    assert calls == ["https://peer.lan/api/v1/peer/shelf"]
 
 
 def test_an_explicit_http_peer_is_not_upgraded_to_https(monkeypatch):

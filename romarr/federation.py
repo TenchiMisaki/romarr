@@ -38,7 +38,6 @@ from __future__ import annotations
 
 import hashlib
 import hmac
-import ipaddress
 import logging
 import secrets
 import time
@@ -54,7 +53,7 @@ def _now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
-def url_candidates(raw: str, *, lan: bool = False) -> list[str]:
+def url_candidates(raw: str) -> list[str]:
     """Every absolute URL worth trying for a user-supplied address, in order.
 
     A peer's public URL is typed or carried in an invitation, and plenty of
@@ -67,9 +66,7 @@ def url_candidates(raw: str, *, lan: bool = False) -> list[str]:
       * An explicit `http://` or `https://` is honoured as-is (one candidate).
         Somebody who typed a scheme told us which one; guessing a second would
         silently downgrade a deliberate choice.
-      * A scheme-less public address yields HTTPS only. Plain HTTP fallback
-        is limited to a configured LAN address or a literal local address.
-        A public peer must never silently change transport.
+      * A scheme-less address uses HTTPS. HTTP requires an explicit scheme.
       * Anything else (empty, a bare path, a non-http scheme) yields nothing,
         so the caller reports "no address" rather than constructing a URL that
         cannot be right.
@@ -86,24 +83,10 @@ def url_candidates(raw: str, *, lan: bool = False) -> list[str]:
         return []
     secure = f"https://{text}"
     try:
-        host = (urlsplit(secure).hostname or "").lower().rstrip(".")
+        host = urlsplit(secure).hostname
     except ValueError:
         return []
-    local = host == "localhost" or host.endswith((".local", ".lan"))
-    try:
-        ip = ipaddress.ip_address(host)
-    except ValueError:
-        pass
-    else:
-        local = ip.is_loopback or ip.is_link_local or any(
-            ip in network for network in (
-                ipaddress.ip_network("10.0.0.0/8"),
-                ipaddress.ip_network("172.16.0.0/12"),
-                ipaddress.ip_network("192.168.0.0/16"),
-                ipaddress.ip_network("fc00::/7"),
-            )
-        )
-    return [secure, f"http://{text}"] if lan or local else [secure]
+    return [secure] if host else []
 
 
 def ensure_scheme(raw: str) -> str:
@@ -252,8 +235,8 @@ class Peer:
         and public addresses are the same is called once.
         """
         out: list[str] = []
-        for raw, is_lan in ((self.lan_url, True), (self.url, False)):
-            for candidate in url_candidates(raw, lan=is_lan):
+        for raw in (self.lan_url, self.url):
+            for candidate in url_candidates(raw):
                 if candidate not in out:
                     out.append(candidate)
         return out
