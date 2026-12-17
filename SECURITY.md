@@ -447,6 +447,15 @@ Stated so nobody assumes otherwise:
   confined; a plugin can still read any file ROMarr can. See above.
 - **No protection against a malicious library or indexer you configured.**
   ROMarr trusts responses from services you pointed it at.
+- **Library filesystem access is an operator trust boundary.** Restrict write
+  permissions on configured import destinations to trusted accounts. Import
+  staging uses unique private directories, verifies their observed identities,
+  and refuses nonempty or replaced stages during subsequent checks. Portable
+  directory creation does not provide an atomic creation-and-open handle:
+  an account already allowed to replace directory entries could substitute
+  an empty stage before the first identity observation. These checks are not
+  a security boundary against another writer with the service's permissions,
+  including a remote filesystem that grants equivalent access.
 - **No encryption at rest.** `romarr.json` and `.env` hold credentials in
   plaintext; they are `chmod 600` and rely on filesystem permissions.
 - **No multi-user model.** There is one operator. Forward auth can require a

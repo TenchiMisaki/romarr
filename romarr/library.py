@@ -1792,9 +1792,13 @@ def staging_dir(target_dir: Path):
     Like `tempfile.TemporaryDirectory`, except that a cleanup failure is
     logged rather than raised, so it cannot be mistaken for a failed import.
     """
-    # A fresh random stage has no files and cannot be a stale released stage.
-    # Register before yielding it to the importer, without holding a global
-    # lock during a possibly stalled mkdir or stat on a network share.
+    # Use a random one-use stage under the operator's configured library.
+    # mkdir does not return a pinned directory handle on all supported
+    # platforms. The first identity observation cannot distinguish an
+    # empty replacement installed before that observation by a principal
+    # already allowed to replace entries here. See SECURITY.md; subsequent
+    # identity checks and cleanup must still refuse changed or nonempty stages.
+    # Avoid holding a global lock during mkdir or stat on network shares.
     path = tempfile.mkdtemp(prefix=".romarr-import-", dir=target_dir)
     try:
         folder = Path(path)
