@@ -1,6 +1,8 @@
 """Synthetic browser uploads through the real authenticated ROMarr handler."""
 
 import hashlib
+import http.client
+import json
 import io
 import os
 from pathlib import Path
@@ -64,6 +66,28 @@ def chunk(base, http, identifier, offset, bytes_, index=0):
                     data=bytes_, headers=RAW, timeout=25)
 
 
+def rejected_chunk_before_body(base, identifier, offset, length):
+    """Prove a real HTTP refusal before the server reads any payload.
+
+    Sending bytes to a handler that deliberately closes with unread data can
+    reset a Windows loopback socket before the client receives the status.
+    Declare a valid nonzero length but do not send the body, so the response
+    proves that the pre-body validation occurs without waiting for input.
+    """
+    conn = http.client.HTTPConnection("127.0.0.1", int(base.rsplit(":", 1)[1]), timeout=3)
+    try:
+        conn.putrequest("PUT", f"{PREFIX}chunk?id={identifier}&index=0&offset={offset}")
+        for name, value in RAW.items():
+            conn.putheader(name, value)
+        conn.putheader("Content-Length", str(length))
+        conn.putheader("Connection", "close")
+        conn.endheaders()
+        response = conn.getresponse()
+        return response.status, json.loads(response.read())["error"]
+    finally:
+        conn.close()
+
+
 def control(base, http, action, identifier):
     """Finish or discard one known fixture batch."""
     return http.post(base + PREFIX + action, json={"id": identifier}, headers=KEY, timeout=5)
@@ -108,7 +132,10 @@ def test_authenticated_resume_preview_and_review_use_normal_import(upload_server
     break_chunk(base, identifier, 40, 50, NES_ROM[40:61])
     assert state(base, http, identifier).json()["files"][0]["offset"] == 40
     assert (incoming / file()["name"]).read_bytes() == NES_ROM[:40]
-    assert chunk(base, http, identifier, 0, b"no").status_code == 409
+    status, error = rejected_chunk_before_body(base, identifier, 0, 2)
+    assert status == 409 and "saved offset" in error
+    assert state(base, http, identifier).json()["files"][0]["offset"] == 40
+    assert (incoming / file()["name"]).read_bytes() == NES_ROM[:40]
     assert chunk(base, http, identifier, 40, NES_ROM[40:]).status_code == 200
     done = control(base, http, "finish", identifier).json()
     assert done["directory"] == control(base, http, "finish", identifier).json()["directory"]
@@ -141,7 +168,9 @@ def test_limits_expiration_auth_and_existing_file_dont_overwrite(upload_server, 
     folder = svc.manual_uploads.batches[batch].folder
     manual = folder / "incoming" / file()["name"]
     manual.write_bytes(b"already here")
-    assert chunk(base, http, batch, 0, b"new").status_code == 409
+    status, error = rejected_chunk_before_body(base, batch, 0, 3)
+    assert status == 409 and "staging file changed" in error
+    assert state(base, http, batch).json()["files"][0]["offset"] == 0
     assert manual.read_bytes() == b"already here"
     monkeypatch.setattr(svc.auth, "enabled", False)
     assert state(base, http, batch).status_code == 403
@@ -159,7 +188,8 @@ def test_insufficient_disk_space_before_start_and_mid_batch(upload_server, monke
     batch = start(base, http, [file()]).json()["id"]
     monkeypatch.setattr(manual_upload.shutil, "disk_usage", lambda _path: type("Disk", (), {"free": 0})())
     assert start(base, http, [file()]).status_code == 507
-    assert chunk(base, http, batch, 0, b"some").status_code == 507
+    status, error = rejected_chunk_before_body(base, batch, 0, 4)
+    assert status == 507 and "staging disk space" in error
     assert state(base, http, batch).json()["files"][0]["offset"] == 0
 
 

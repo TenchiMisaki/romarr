@@ -1017,7 +1017,7 @@ def test_file_report_restore_invalidates_final_duplicate_ownership_proof(tmp_pat
     descriptor = shelf / "Held.m3u"
     descriptor.write_text(Path(row["file"]).name + "\n", encoding="utf-8")
     reports = svc.report_manager()
-    report = reports.submit(str(descriptor.relative_to(svc.library)), "unwanted-file")
+    report = reports.submit(descriptor.relative_to(svc.library).as_posix(), "unwanted-file")
     for _ in range(200):
         with reports.lock:
             if report["id"] not in reports.active:
