@@ -142,3 +142,29 @@ def test_update_buttons_and_read_only_preview(page, origin):
     expect(page.locator("#up-pr-apply")).to_have_count(0)
     assert page.locator("#up-update-heading").evaluate("(el) => el.scrollWidth <= el.clientWidth + 1")
     assert not unexpected
+
+
+@pytest.mark.parametrize("width", [320, 768])
+def test_health_advanced_card_matches_update_spacing(page, origin, width):
+    """Keep Health's Advanced heading inset aligned with Update at narrow and wide widths."""
+    page.set_viewport_size({"width": width, "height": 700})
+
+    def opened_heading_insets(slug, prefix):
+        page.goto(origin + "/#" + slug)
+        if slug == "health":
+            expect(page.locator("#health-recheck")).to_be_visible()
+        toggle = page.locator(f"#{prefix}-advanced-toggle")
+        if toggle.get_attribute("aria-expanded") != "true":
+            toggle.click()
+        expect(toggle).to_have_attribute("aria-expanded", "true")
+        card = page.locator(f"#{prefix}-advanced-card")
+        expect(card).to_be_visible()
+        assert_shell_fits(page, slug)
+        assert page.locator("#page").evaluate("el => el.scrollWidth <= el.clientWidth + 1")
+        return card.locator(":scope > h3").evaluate(
+            "el => { const s = getComputedStyle(el); return [s.paddingLeft, s.paddingRight]; }"
+        )
+
+    expected = opened_heading_insets("update", "up")
+    actual = opened_heading_insets("health", "health")
+    assert actual == expected, f"Health Advanced heading padding at {width}px: {actual} != {expected}"
