@@ -153,10 +153,10 @@ def test_health_advanced_card_matches_update_spacing(page, origin, width):
         page.goto(origin + "/#" + slug)
         if slug == "health":
             expect(page.locator("#health-recheck")).to_be_visible()
-        toggle = page.locator(f"#{prefix}-advanced-toggle")
-        if toggle.get_attribute("aria-expanded") != "true":
-            toggle.click()
-        expect(toggle).to_have_attribute("aria-expanded", "true")
+        # Advanced mode is shared across routes. Set it explicitly instead of
+        # toggling transient aria state while a different page is mounting.
+        page.evaluate("ROMTHEME.setUiMode('advanced')")
+        expect(page.locator(f"#{prefix}-advanced-toggle")).to_have_attribute("aria-expanded", "true")
         card = page.locator(f"#{prefix}-advanced-card")
         expect(card).to_be_visible()
         assert_shell_fits(page, slug)
