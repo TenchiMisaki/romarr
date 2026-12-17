@@ -144,4 +144,3 @@ final class HealthSupportDownload {
   if(!closed&&!activity.isFinishing())android.widget.Toast.makeText(activity,text,android.widget.Toast.LENGTH_LONG).show();
  });}
 }
-

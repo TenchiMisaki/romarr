@@ -976,12 +976,6 @@ html:not(.sidebar-ready):has(#fallback-accent-5:checked){--accent:#7bd88f;}
   .health-finding+.health-finding,#health-findings>.health-finding-group+:is(.health-finding,.health-finding-group),#health-findings>.health-finding+.health-finding-group{padding-top:10px;margin-top:10px}
 }
 
-#page .health-advanced>h3{padding-inline:18px}
-#page .health-advanced>.status-section{padding-inline:18px}
-@media(max-width:540px){
-  #page .health-advanced>h3,#page .health-advanced>.status-section{padding-inline:14px}
-}
-
 /* System → Update */
 .update-overview{container-type:inline-size}
 :is(.update-head,.status-connections-head){display:grid;grid-template-columns:minmax(0,1fr) max-content max-content;align-items:center;column-gap:8px}
@@ -1199,8 +1193,8 @@ html:not(.sidebar-ready):has(#fallback-accent-5:checked){--accent:#7bd88f;}
 }
 #page :is(.update-advanced,.status-advanced){margin:0 0 16px;padding:0;background:var(--surface);border-color:var(--line)}
 #page :is(.update-advanced,.status-advanced)[hidden]{display:none}
-#page :is(.update-advanced,.status-advanced)>h3{margin:0;padding:13px 20px}
-:is(.update-advanced-section,.status-advanced>.status-section){border-top:1px solid var(--line);padding:14px 20px}
+#page :is(.update-advanced,.status-advanced)>h3{margin:0;padding:13px 18px}
+:is(.update-advanced-section,.status-advanced>.status-section){border-top:1px solid var(--line);padding:14px 18px}
 :is(.update-advanced-section,.status-section) h3{margin-bottom:6px}
 .card :is(.update-advanced-section,.status-section) p.help,.update-plugins>p.help{margin:0 0 10px}
 .card .status-section p.help{max-width:none;text-wrap:pretty}
@@ -1345,7 +1339,7 @@ body:has(#chat-dock-fab-wrap:not([hidden])) #page:has(.update-overview){
   .update-comparison,.update-comparison.has-build-dates,.status-metrics,.status-playback-metrics{grid-template-columns:repeat(2,minmax(0,1fr))}
   :is(.update-comparison,.status-metrics,.status-playback-metrics)>div:nth-child(odd){border-left:0}
   :is(.update-comparison,.status-metrics,.status-playback-metrics)>div:nth-child(n+3){border-top:1px solid var(--line)}
-  #page :is(.update-advanced,.status-advanced)>h3,.update-advanced-section{padding:12px 14px}
+  #page :is(.update-advanced,.status-advanced)>h3,#page :is(.update-advanced-section,.status-advanced>.status-section){padding-block:12px}
   .update-pr-table .update-plugin-details-cell{text-align:center}
 }
 """
@@ -1353,6 +1347,10 @@ body:has(#chat-dock-fab-wrap:not([hidden])) #page:has(.update-overview){
 
 # Narrow screens keep the full navigation drawer and independently scroll tables.
 CSS += """
+@media(max-width:540px){
+  #page :is(.update-advanced,.status-advanced)>h3,#page :is(.update-advanced-section,.status-advanced>.status-section){padding-inline:14px}
+}
+
 #main,.page,.card,.panels>*{min-width:0}
 .library-platform-choice select{min-height:40px;max-width:100%;margin-bottom:8px}
 .library-platforms{max-width:100%}

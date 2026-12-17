@@ -73,6 +73,24 @@ def assert_shell_fits(page, slug):
     expect(page.locator("#cmd-trigger")).to_be_visible()
 
 
+def assert_advanced_insets(page, card_id):
+    """Shared Advanced headings and sections match the regular card inset."""
+    card = page.locator(card_id)
+    expect(card).to_be_visible()
+    original = page.viewport_size
+    try:
+        for width in (320, 540, 541, 844, 1280):
+            page.set_viewport_size({"width": width, "height": 900})
+            expected = "14px" if width <= 540 else "18px"
+            elements = card.locator(":scope > h3, :scope > .status-section, :scope > .update-advanced-section")
+            assert elements.count() > 1
+            for element in elements.all():
+                expect(element).to_have_css("padding-left", expected)
+                expect(element).to_have_css("padding-right", expected)
+    finally:
+        page.set_viewport_size(original)
+
+
 def test_all_sidebar_pages_can_be_opened(page, origin):
     """Exercise the actual sidebar on both viewport sizes."""
     page.goto(origin + "/#library")
@@ -132,6 +150,7 @@ def test_update_buttons_and_read_only_preview(page, origin):
     expect(page.locator("#up-check")).to_be_visible()
     page.locator("#up-advanced-toggle").click()
     expect(page.locator("#up-advanced-card")).to_be_visible()
+    assert_advanced_insets(page, "#up-advanced-card")
     page.locator("#up-release-trigger").click()
     page.get_by_role("button", name="Beta", exact=True).click()
     expect(page.locator("#up-channel")).to_have_value("beta")
@@ -177,6 +196,7 @@ def test_health_ui_preserves_existing_actions_and_responsive_layout(page, origin
     expect(page.locator(".health-technical-content")).to_be_visible()
     page.locator("#health-advanced-toggle").click()
     expect(page.locator("#health-advanced-card")).to_be_visible()
+    assert_advanced_insets(page, "#health-advanced-card")
     expect(page.locator("#health-support-download")).to_have_attribute("href", "/api/v1/health/support-bundle")
     with page.expect_download(timeout=60000) as download:
         page.locator("#health-support-download").click()
@@ -195,3 +215,6 @@ def test_health_ui_preserves_existing_actions_and_responsive_layout(page, origin
     expect(page.locator("#doctor-out")).to_contain_text("Game.iso")
     assert_shell_fits(page, "health")
     assert page.locator("#page").evaluate("el=>el.scrollWidth<=el.clientWidth+1")
+    page.goto(origin + "/#status")
+    expect(page.locator("#status-advanced-toggle")).to_have_attribute("aria-expanded", "true")
+    assert_advanced_insets(page, "#status-advanced-card")
