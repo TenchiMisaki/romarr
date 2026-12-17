@@ -363,10 +363,11 @@ def test_collection_requests_minerva_without_a_hub_downloader(tmp_path, monkeypa
     row["magnet"] = magnet
     calls = []
 
-    def search(game, platform=None, only=None, respect_platform=False):
+    def search(game, platform=None, only=None, respect_platform=False, timeout=None):
         """Return one file from MiNERVA and one unavailable direct download."""
         assert (game, platform, only) == ("Chrono Trigger", "snes", "minerva-archive")
         assert respect_platform
+        assert 0 < timeout <= 90
         return [row, _row(plugin="archive-org")], ""
 
     def select(url, file_path, **_kwargs):
@@ -378,7 +379,7 @@ def test_collection_requests_minerva_without_a_hub_downloader(tmp_path, monkeypa
 
     monkeypatch.setattr(hub, "searchable_plugins", lambda: ["archive-org", "minerva-archive"])
     monkeypatch.setattr(hub, "search", search)
-    monkeypatch.setattr(hub, "resolve_torrents", lambda rows: rows)
+    monkeypatch.setattr(hub, "resolve_torrents", lambda rows, **kwargs: rows)
     monkeypatch.setattr(qbit, "add_magnet_selective", select)
     service.store.put_item("batches", Batch(
         id="set-fixture", platform="snes", dat="Fixture DAT",
