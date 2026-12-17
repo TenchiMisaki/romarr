@@ -9,8 +9,14 @@ WORKFLOWS = Path(__file__).resolve().parents[1] / ".github" / "workflows"
 
 
 @pytest.mark.parametrize(("workflow", "target"), [
+    ("actionlint.yml", "actionlint.tar.gz"),
+    ("actionlint.yml", "$RUNNER_TEMP/zizmor.tar.gz"),
+    ("fork-nas-smoke.yml", "$RUNNER_TEMP/apkg-tools.py"),
     ("helm-chart.yml", "$RUNNER_TEMP/helm.tgz"),
     ("nas-packages.yml", "$RUNNER_TEMP/apkg-tools.py"),
+    ("shell-and-docker-lint.yml", "$RUNNER_TEMP/shellcheck.tar.xz"),
+    ("shell-and-docker-lint.yml", "$RUNNER_TEMP/hadolint"),
+    ("ui-browser-smoke.yml", "$captures/axe.tgz"),
 ])
 def test_ci_artifact_download_requires_https(workflow, target):
     """Restrict the initial URL and redirects without forbidding HTTPS redirects."""
@@ -28,7 +34,10 @@ def test_ci_artifact_download_requires_https(workflow, target):
 
 @pytest.mark.parametrize(("workflow", "lock"), [
     ("docker.yml", "ci.txt"),
+    ("docker.yml", "coverage.txt"),
     ("snyk.yml", "ci.txt"),
+    ("state-properties.yml", "extra-checks.txt"),
+    ("ui-browser-smoke.yml", "extra-checks.txt"),
 ])
 def test_ci_installs_hash_pinned_wheels_with_only_the_rom_hub_source_exception(workflow, lock):
     """Require wheels except the explicitly pinned ROM Hub source archive."""

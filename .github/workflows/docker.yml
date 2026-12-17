@@ -112,7 +112,7 @@ jobs:
           git diff --no-ext-diff --no-textconv "$PR_BASE...HEAD" -- ':(glob)romarr/**/*.py' > "$RUNNER_TEMP/romarr-coverage.diff"
           if [[ -s "$RUNNER_TEMP/romarr-coverage.diff" ]] ||
              [[ -n "$(git diff --name-only "$PR_BASE...HEAD" -- .github/workflows/docker.yml scripts/ci_evidence.py locks/coverage.in locks/coverage.txt)" ]]; then
-            pip install --require-hashes -r locks/coverage.txt
+            pip install --only-binary=:all: --require-hashes -r locks/coverage.txt
             printf 'enabled=true\n' >> "$GITHUB_OUTPUT"
           fi
 
