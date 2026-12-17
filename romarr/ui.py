@@ -15405,13 +15405,11 @@ RENDER.health=async()=>{
     // Refresh the report without discarding the scanner panels. Keep feedback
     // in the stable summary when a successful repair removes its finding.
     if(res?.ok===true){
-      showRepairResult(backup?$('#health-backup-result'):actionResult,res,backup);
+      showRepairResult(backup&&btn.dataset.feedbackTarget?$('#health-backup-result'):actionResult,res,backup);
       await refreshReport();
     }else{
       showRepairResult(out,res,backup);sync();
-      if(!res) {
-        reportValid=false;sync();
-      }
+      if(typeof res?.ok!=='boolean'){reportValid=false;sync();}
     }
   });
   recheck.onclick=refreshReport;
