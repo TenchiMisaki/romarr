@@ -5,6 +5,7 @@ import ipaddress
 import os
 import re
 import socket
+import zipfile
 from threading import Thread
 from urllib.parse import urlsplit
 
@@ -142,3 +143,55 @@ def test_update_buttons_and_read_only_preview(page, origin):
     expect(page.locator("#up-pr-apply")).to_have_count(0)
     assert page.locator("#up-update-heading").evaluate("(el) => el.scrollWidth <= el.clientWidth + 1")
     assert not unexpected
+
+
+def test_health_ui_preserves_existing_actions_and_responsive_layout(page, origin):
+    """Run Health in both supported browser engines using the existing API schema."""
+    report = {"status": "error", "checks_run": 14, "took_seconds": 0.2,
+              "generated_at": "2026-12-16T20:00:00Z", "backup": {"exists": False},
+              "findings": [{"id": "unreachable:client:qb", "title": "qBittorrent is not answering",
+                            "severity": "error", "explanation": "Could not connect.",
+                            "fix": "Check the connection.", "detail": "Connection refused",
+                            "fixes": [{"id": "retest-client:qb", "label": "Test again", "destructive": False}]}]}
+    doctor = {"ok": True, "root": "/library", "total_files": 4, "health_score": 90, "truncated": False,
+              "summary": {"compressible_disc_count": 1, "estimated_compression_savings_bytes": 1073741824},
+              "broken_cues": [], "empty_files": [], "duplicate_groups": [],
+              "compressible_discs": [{"path": "psx/Game.iso", "estimated_savings_bytes": 1073741824}]}
+    calls = []
+    page.route("**/api/v1/health/report", lambda route: route.fulfill(json=report))
+    page.route("**/api/v1/doctor/scan", lambda route: route.fulfill(json=doctor))
+    page.route("**/api/v1/upgrades/revisions", lambda route: route.fulfill(json={
+        "scanned": 1, "upgradeable_count": 1,
+        "opportunities": [{"title": "Game", "platform": "psx", "current_tier": "beta"}]}))
+
+    def repair(route):
+        calls.append(route.request.post_data_json)
+        route.fulfill(json={"ok": True, "message": "Settings backup created."})
+
+    page.route("**/api/v1/health/fix", repair)
+    page.goto(origin + "/#health")
+    expect(page.locator("#health-title")).to_have_text("System Health")
+    expect(page.locator("#health-summary")).to_contain_text("1 Problem")
+    expect(page.locator("#health-findings")).to_contain_text("Connection Failed")
+    page.locator("#health-findings summary").click()
+    expect(page.locator(".health-technical-content")).to_be_visible()
+    page.locator("#health-advanced-toggle").click()
+    expect(page.locator("#health-advanced-card")).to_be_visible()
+    expect(page.locator("#health-support-download")).to_have_attribute("href", "/api/v1/health/support-bundle")
+    with page.expect_download(timeout=60000) as download:
+        page.locator("#health-support-download").click()
+    with zipfile.ZipFile(download.value.path()) as bundle:
+        assert bundle.namelist() and bundle.testzip() is None
+    page.locator("#run-library-doctor").click()
+    expect(page.locator("#doctor-out")).to_contain_text("Review Compression")
+    page.locator(".doctor-compression summary").click()
+    expect(page.locator(".doctor-eligible")).to_be_visible()
+    expect(page.locator(".doctor-eligible")).to_contain_text("Game.iso")
+    page.locator("#run-rev-upgrades").click()
+    expect(page.locator("#upgrades-out")).to_contain_text("Potential Upgrades")
+    page.locator("#health-advanced-card [data-fix=create-backup]").click()
+    expect(page.locator("#health-backup-result")).to_contain_text("Settings backup created.")
+    assert calls == [{"id": "create-backup", "confirm": False}]
+    expect(page.locator("#doctor-out")).to_contain_text("Game.iso")
+    assert_shell_fits(page, "health")
+    assert page.locator("#page").evaluate("el=>el.scrollWidth<=el.clientWidth+1")

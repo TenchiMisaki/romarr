@@ -19,6 +19,20 @@ public class StandaloneTest {
   while((n=in.read(buffer))!=-1) out.write(buffer,0,n);
   return out.toByteArray();
  }
+
+ @Test public void healthSupportDownloadRequiresExactOriginAndDistinctPicker() throws Exception {
+  String origin="http://127.0.0.1:8765",path="/api/v1/health/support-bundle";
+  assertTrue(HealthSupportDownload.allowed(origin+path,origin));
+  assertTrue(HealthSupportDownload.allowed("https://romarr.example"+path,"https://romarr.example"));
+  assertFalse(HealthSupportDownload.allowed("http://127.0.0.1:8766"+path,origin));
+  assertFalse(HealthSupportDownload.allowed(origin+path+"?key=x",origin));
+  assertFalse(HealthSupportDownload.allowed(origin+path+"#extra",origin));
+  assertFalse(HealthSupportDownload.allowed(origin+"/api/v1/backup",origin));
+  assertFalse(HealthSupportDownload.allowed("http://user@127.0.0.1:8765"+path,origin));
+  assertNotEquals(WebDialogs.FILE_CHOOSER,HealthSupportDownload.REQUEST);
+  assertNotEquals(10,HealthSupportDownload.REQUEST);
+  assertNotEquals(11,HealthSupportDownload.REQUEST);
+ }
  @Test public void bundledServerAndStdlibWorkWithoutExternalPython() throws Exception {
   Context c=InstrumentationRegistry.getInstrumentation().getTargetContext();
   String base=Python.getInstance().getModule("android_backend").callAttr("start",c.getFilesDir().getAbsolutePath()).toString();
