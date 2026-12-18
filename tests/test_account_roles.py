@@ -171,8 +171,10 @@ def test_oidc_role_map_rejects_insecure_modes_and_duplicate_groups():
             load_oidc_roles(value, mode)
 
 
-def test_member_download_stays_in_the_indexed_library(server, tmp_path):
+def test_member_download_stays_in_the_indexed_library(server, tmp_path, monkeypatch):
     from types import SimpleNamespace
+
+    from romarr import game_manuals
 
     svc, call = server
     library = tmp_path / "library"
@@ -195,7 +197,19 @@ def test_member_download_stays_in_the_indexed_library(server, tmp_path):
     assert result["items"][1]["title"] == "Sample"
     url = result["items"][1]["download"]
     assert call("GET", url, user="alice")[0] == 403
+    download_closed = threading.Event()
+    open_scoped = game_manuals._open_scoped
+
+    def observe_download_close(root, filename, stack):
+        """Signal when the download handler has released the opened file."""
+        # Register first so the file close runs before the signal (LIFO).
+        stack.callback(download_closed.set)
+        return open_scoped(root, filename, stack)
+
+    monkeypatch.setattr(game_manuals, "_open_scoped", observe_download_close)
     assert call("GET", url, user="bob") == (200, b"synthetic cartridge")
+    # The client can finish reading before the server exits its file context.
+    assert download_closed.wait(3), "Download handler did not close the file"
     rom.unlink()
     assert call("GET", url, user="bob")[0] == 404
 
