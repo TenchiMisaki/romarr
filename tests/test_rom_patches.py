@@ -247,7 +247,7 @@ def manual_patch_http(tmp_path):
     ("ips", IPS, SHA),
     ("ups", ups(BASE, TARGET_IPS), ""),
     ("bps", bps_commands(BASE, TARGET_IPS, command(1, len(TARGET_IPS)) + TARGET_IPS), ""),
-])
+], ids=["ips", "ups", "bps"])
 def test_manual_patch_reviews_and_imports_copy(manual_patch_http, suffix, patch, expected):
     svc, api, src, lib, auth = manual_patch_http
     sidecar = src.with_suffix("." + suffix)
@@ -268,7 +268,9 @@ def test_manual_patch_reviews_and_imports_copy(manual_patch_http, suffix, patch,
     assert preview["preview"]["output_sha256"] == hashlib.sha256(TARGET_IPS).hexdigest(), preview
     assert list(lib.rglob("*.nes")) == []
     confirmed = {**body, "confirm": True, "review": preview["review"]}
-    result = requests.post(api + "/patch", json=confirmed, headers=auth, timeout=3)
+    # Confirmation writes the variant and fsyncs history; allow a busy
+    # Windows disk more time without retrying the state-changing request.
+    result = requests.post(api + "/patch", json=confirmed, headers=auth, timeout=(3, 15))
     assert result.status_code == 200, result.text
     destination = lib / "nes" / "Translations" / f"Example [Patched {suffix.upper()}].nes"
     assert destination.read_bytes() == TARGET_IPS

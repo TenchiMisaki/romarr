@@ -17548,6 +17548,9 @@ def make_handler(service: ROMarr):
             if (self.headers.get("X-ROMarr-Request") != "1"
                     or self.headers.get_content_type() != "application/json"
                     or self.headers.get("Sec-Fetch-Site") in {"cross-site", "same-site"}):
+                # Discard the bounded body without parsing it so closing the
+                # socket does not hide the refusal behind a TCP reset.
+                self._refuse_body(length)
                 return None, (403, "Request was not same-origin JSON")
             try:
                 body = json.loads(self.rfile.read(length))
