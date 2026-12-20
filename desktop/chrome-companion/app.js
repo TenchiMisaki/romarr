@@ -6,6 +6,8 @@ let localFiles = [];
 let crawledLinks = [];
 let crawlCandidates = [];
 let selectedTabUrl = '';
+let tabRefreshVersion = 0;
+const operationErrors = new Map();
 let serverProfile = { url: '', apiKey: '', defaultPlatform: '' };
 
 function sendMsg(payload) {
@@ -30,8 +32,10 @@ function toHex(buf) {
   return Array.from(new Uint8Array(buf)).map((b) => b.toString(16).padStart(2, '0')).join('');
 }
 
-function reportRefreshError(message) {
-  $('#side-status').textContent = message;
+function reportRefreshError(operation, message = '') {
+  if (message) operationErrors.set(operation, message);
+  else operationErrors.delete(operation);
+  $('#side-operation-status').textContent = Array.from(operationErrors.values()).join(' ');
 }
 
 function switchView(name) {
@@ -39,9 +43,9 @@ function switchView(name) {
   ['library', 'crawler', 'downloads', 'remote', 'history'].forEach((v) => {
     $('#view-' + v).classList.toggle('hidden', v !== name);
   });
-  if (name === 'crawler') refreshTabs().catch(() => reportRefreshError('Could not load browser tabs.'));
-  if (name === 'downloads') refreshDownloads().catch(() => reportRefreshError('Could not load downloads.'));
-  if (name === 'history') refreshHistory().catch(() => reportRefreshError('Could not load history.'));
+  if (name === 'crawler') refreshTabs().catch(() => reportRefreshError('tabs', 'Could not load browser tabs.'));
+  if (name === 'downloads') refreshDownloads().catch(() => reportRefreshError('downloads', 'Could not load downloads.'));
+  if (name === 'history') refreshHistory().catch(() => reportRefreshError('history', 'Could not load history.'));
 }
 
 // ---------------- 1. Standalone Local Folder Library ----------------
@@ -187,24 +191,40 @@ function downloadBlob(filename, mime, content) {
 
 // ---------------- 2. Scanner & Crawler ----------------
 async function refreshTabs() {
-  const r = await sendMsg({ type: 'listTabs' });
-  if (!r || r.ok === false) throw new Error('Could not load browser tabs.');
+  const generation = ++tabRefreshVersion;
   const sel = $('#tab-select');
   sel.textContent = '';
-  const tabs = (r && r.tabs) || [];
-  if (!tabs.length) {
-    const opt = document.createElement('option');
-    opt.value = '';
-    opt.textContent = 'No http(s) browser tabs open';
-    sel.appendChild(opt);
-    return;
-  }
-  for (const t of tabs) {
-    const opt = document.createElement('option');
-    opt.value = String(t.id);
-    opt.dataset.url = t.url;
-    opt.textContent = `${t.title || t.url} — ${t.url}`;
-    sel.appendChild(opt);
+  sel.disabled = true;
+  $('#btn-scan-tab').disabled = true;
+  selectedTabUrl = '';
+  crawlCandidates = [];
+  try {
+    const r = await sendMsg({ type: 'listTabs' });
+    if (generation !== tabRefreshVersion) return;
+    if (!r || !r.ok || !Array.isArray(r.tabs)) throw new Error('Could not load browser tabs.');
+    const tabs = r.tabs;
+    reportRefreshError('tabs');
+    if (!tabs.length) {
+      const opt = document.createElement('option');
+      opt.value = '';
+      opt.textContent = 'No http(s) browser tabs open';
+      sel.appendChild(opt);
+      return;
+    }
+    for (const t of tabs) {
+      const opt = document.createElement('option');
+      opt.value = String(t.id);
+      opt.dataset.url = t.url;
+      opt.textContent = `${t.title || t.url} — ${t.url}`;
+      sel.appendChild(opt);
+    }
+    sel.disabled = false;
+    $('#btn-scan-tab').disabled = false;
+  } catch {
+    if (generation === tabRefreshVersion) {
+      sel.textContent = '';
+      reportRefreshError('tabs', 'Could not load browser tabs.');
+    }
   }
 }
 
@@ -296,6 +316,7 @@ function renderCrawledLinks() {
 async function refreshDownloads() {
   const r = await sendMsg({ type: 'listDownloads' });
   if (!r || r.ok === false) throw new Error('Could not load downloads.');
+  reportRefreshError('downloads');
   const tbody = $('#dl-tbody');
   tbody.textContent = '';
   const items = (r && r.items) || [];
@@ -329,9 +350,10 @@ async function refreshDownloads() {
       try {
         const result = await sendMsg({ type: 'controlDownload', id: d.id, action });
         if (!result || !result.ok) throw new Error('Download action failed.');
-        await refreshDownloads();
+        reportRefreshError('download-action');
+        await refreshDownloads().catch(() => reportRefreshError('downloads', 'Could not load downloads.'));
       } catch {
-        reportRefreshError('Could not update downloads.');
+        reportRefreshError('download-action', 'Could not update downloads.');
       }
     };
     tdAct.appendChild(btn);
@@ -366,6 +388,7 @@ async function loadRemote() {
 async function refreshHistory() {
   const r = await sendMsg({ type: 'getHistory' });
   if (!r || r.ok === false) throw new Error('Could not load history.');
+  reportRefreshError('history');
   const tbody = $('#hist-tbody');
   tbody.textContent = '';
   const items = (r && r.items) || [];
@@ -446,25 +469,31 @@ document.addEventListener('DOMContentLoaded', async () => {
     downloadBlob('romarr-chromeos-library.json', 'application/json', JSON.stringify(data, null, 2));
   };
 
-  $('#btn-refresh-tabs').onclick = () => refreshTabs().catch(() => reportRefreshError('Could not load browser tabs.'));
+  $('#btn-refresh-tabs').onclick = () => refreshTabs().catch(() => reportRefreshError('tabs', 'Could not load browser tabs.'));
   $('#btn-scan-tab').onclick = async () => {
     const sel = $('#tab-select');
     const tabId = Number(sel.value);
     const opt = sel.options[sel.selectedIndex];
-    selectedTabUrl = opt ? (opt.dataset.url || '') : '';
-    if (!tabId || !selectedTabUrl) return;
-    const originPattern = new URL(selectedTabUrl).origin + '/*';
+    const expectedUrl = opt ? (opt.dataset.url || '') : '';
+    if (sel.disabled || !tabId || !expectedUrl) return;
+    const generation = tabRefreshVersion;
+    selectedTabUrl = '';
+    crawlCandidates = [];
+    const originPattern = new URL(expectedUrl).origin + '/*';
     const granted = await chrome.permissions.request({ origins: [originPattern] });
     if (!granted) {
       setStatus($('#crawl-status'), 'Host permission declined.', 'err');
       return;
     }
+    if (generation !== tabRefreshVersion) return;
     setStatus($('#crawl-status'), 'Scanning tab…');
-    const r = await sendMsg({ type: 'scanTab', tabId });
+    const r = await sendMsg({ type: 'scanTab', tabId, expectedUrl });
+    if (generation !== tabRefreshVersion) return;
     if (!r || !r.ok) {
       setStatus($('#crawl-status'), (r && r.error) || 'Scan failed.', 'err');
       return;
     }
+    selectedTabUrl = expectedUrl;
     crawledLinks = r.links || [];
     crawlCandidates = r.crawlCandidates || [];
     renderCrawledLinks();
@@ -511,7 +540,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     setStatus($('#crawl-status'), `Started ${n} Chrome downloads.`, 'ok');
   };
 
-  $('#btn-refresh-dl').onclick = () => refreshDownloads().catch(() => reportRefreshError('Could not load downloads.'));
+  $('#btn-refresh-dl').onclick = () => refreshDownloads().catch(() => reportRefreshError('downloads', 'Could not load downloads.'));
   $('#btn-r-save').onclick = async () => {
     const rawUrl = ($('#r-url').value || '').trim();
     let urlEnd = rawUrl.length;
@@ -535,9 +564,10 @@ document.addEventListener('DOMContentLoaded', async () => {
     try {
       const result = await sendMsg({ type: 'clearHistory' });
       if (!result || !result.ok) throw new Error('Could not clear history.');
-      await refreshHistory();
+      reportRefreshError('history-clear');
+      await refreshHistory().catch(() => reportRefreshError('history', 'Could not load history.'));
     } catch {
-      reportRefreshError('Could not update history.');
+      reportRefreshError('history-clear', 'Could not update history.');
     }
   };
   $('#btn-backup').onclick = async () => {

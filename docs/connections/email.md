@@ -59,6 +59,8 @@ Security modes:
 - `prefer_tls` (usually port 25) attempts STARTTLS when offered. It permits unauthenticated plaintext only when the server does not advertise STARTTLS, logs a warning, and never retries in plaintext after a failed upgrade. An active attacker could remove the STARTTLS advertisement, so use required TLS for confidential mail;
 - `plain` preserves explicitly configured unencrypted relay delivery, with a warning. Neither relay mode permits credentials. Existing configurations are unchanged.
 
+Before downgrading to a ROMarr version that does not support `prefer_tls`, change each saved connection using that mode to a supported, secure mode (prefer required `starttls` or `ssl`), test the connection, and save it. Older versions reject the new mode instead of silently downgrading encryption.
+
 Certificates are always checked. Line breaks in the subject, sender or recipients are refused, so nothing can smuggle extra headers into the mail.
 
 ## Platforms

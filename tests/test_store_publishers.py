@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import io
 import json
+import os
+import subprocess
 import sys
 import urllib.parse
 import zipfile
@@ -160,3 +162,9 @@ def test_cws_main_dry_run_and_missing_secrets_do_not_publish(tmp_path, monkeypat
         output = tmp_path / "cws.zip"
         assert cws.main(["--output", str(output), "--version", "1.30.0", *flags]) is None
         assert output.is_file()
+
+def test_cws_cli_dry_run_exits_successfully(tmp_path):
+    env = {key: value for key, value in os.environ.items() if not key.startswith("CWS_")}
+    output = tmp_path / "cli.zip"
+    result = subprocess.run([sys.executable, cws.__file__, "--dry-run", "--output", str(output)], env=env, check=True, capture_output=True, text=True)
+    assert result.returncode == 0 and output.is_file()

@@ -294,6 +294,7 @@ def test_prefer_tls_uses_verified_tls_context_before_mail(monkeypatch, caplog):
     monkeypatch.setattr(smtplib.SMTP, "send_message", checked_send)
     with RawServer(script=SMTPPlayer(extensions=(b"STARTTLS",))) as srv:
         assert SEND(cfg(srv.port, mode="prefer_tls"), GRAB)
-        srv.wait()
+        said = commands(srv.wait())
+    assert b"quit" in said
     assert calls == ["tls", "mail"]
     assert "unencrypted relay delivery" not in caplog.text
