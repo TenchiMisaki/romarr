@@ -30,14 +30,18 @@ function toHex(buf) {
   return Array.from(new Uint8Array(buf)).map((b) => b.toString(16).padStart(2, '0')).join('');
 }
 
+function reportRefreshError(message) {
+  $('#side-status').textContent = message;
+}
+
 function switchView(name) {
   document.querySelectorAll('.nav-btn').forEach((b) => b.classList.toggle('active', b.dataset.view === name));
   ['library', 'crawler', 'downloads', 'remote', 'history'].forEach((v) => {
     $('#view-' + v).classList.toggle('hidden', v !== name);
   });
-  if (name === 'crawler') refreshTabs();
-  if (name === 'downloads') refreshDownloads();
-  if (name === 'history') refreshHistory();
+  if (name === 'crawler') refreshTabs().catch(() => reportRefreshError('Could not load browser tabs.'));
+  if (name === 'downloads') refreshDownloads().catch(() => reportRefreshError('Could not load downloads.'));
+  if (name === 'history') refreshHistory().catch(() => reportRefreshError('Could not load history.'));
 }
 
 // ---------------- 1. Standalone Local Folder Library ----------------
@@ -99,6 +103,7 @@ function filteredLocalFiles() {
 async function computeHashFor(entry) {
   const file = await entry.handle.getFile();
   const buf = await file.arrayBuffer();
+  // SHA-1 is retained for legacy ROM/DAT identification, not security.
   entry.sha1 = toHex(await crypto.subtle.digest('SHA-1', buf));
   entry.sha256 = toHex(await crypto.subtle.digest('SHA-256', buf));
 }
@@ -183,6 +188,7 @@ function downloadBlob(filename, mime, content) {
 // ---------------- 2. Scanner & Crawler ----------------
 async function refreshTabs() {
   const r = await sendMsg({ type: 'listTabs' });
+  if (!r || r.ok === false) throw new Error('Could not load browser tabs.');
   const sel = $('#tab-select');
   sel.textContent = '';
   const tabs = (r && r.tabs) || [];
@@ -289,6 +295,7 @@ function renderCrawledLinks() {
 // ---------------- 3. Downloads ----------------
 async function refreshDownloads() {
   const r = await sendMsg({ type: 'listDownloads' });
+  if (!r || r.ok === false) throw new Error('Could not load downloads.');
   const tbody = $('#dl-tbody');
   tbody.textContent = '';
   const items = (r && r.items) || [];
@@ -319,8 +326,13 @@ async function refreshDownloads() {
     btn.textContent = d.state === 'complete' ? 'Show in Folder' : (d.paused ? 'Resume' : 'Pause');
     btn.onclick = async () => {
       const action = d.state === 'complete' ? 'show' : (d.paused ? 'resume' : 'pause');
-      await sendMsg({ type: 'controlDownload', id: d.id, action });
-      refreshDownloads();
+      try {
+        const result = await sendMsg({ type: 'controlDownload', id: d.id, action });
+        if (!result || !result.ok) throw new Error('Download action failed.');
+        await refreshDownloads();
+      } catch {
+        reportRefreshError('Could not update downloads.');
+      }
     };
     tdAct.appendChild(btn);
     tr.appendChild(tdName);
@@ -353,6 +365,7 @@ async function loadRemote() {
 
 async function refreshHistory() {
   const r = await sendMsg({ type: 'getHistory' });
+  if (!r || r.ok === false) throw new Error('Could not load history.');
   const tbody = $('#hist-tbody');
   tbody.textContent = '';
   const items = (r && r.items) || [];
@@ -433,7 +446,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     downloadBlob('romarr-chromeos-library.json', 'application/json', JSON.stringify(data, null, 2));
   };
 
-  $('#btn-refresh-tabs').onclick = refreshTabs;
+  $('#btn-refresh-tabs').onclick = () => refreshTabs().catch(() => reportRefreshError('Could not load browser tabs.'));
   $('#btn-scan-tab').onclick = async () => {
     const sel = $('#tab-select');
     const tabId = Number(sel.value);
@@ -498,7 +511,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     setStatus($('#crawl-status'), `Started ${n} Chrome downloads.`, 'ok');
   };
 
-  $('#btn-refresh-dl').onclick = refreshDownloads;
+  $('#btn-refresh-dl').onclick = () => refreshDownloads().catch(() => reportRefreshError('Could not load downloads.'));
   $('#btn-r-save').onclick = async () => {
     const rawUrl = ($('#r-url').value || '').trim();
     let urlEnd = rawUrl.length;
@@ -519,8 +532,13 @@ document.addEventListener('DOMContentLoaded', async () => {
     b.onclick = () => sendMsg({ type: 'openServerRoute', hash: b.dataset.route });
   });
   $('#btn-h-clear').onclick = async () => {
-    await sendMsg({ type: 'clearHistory' });
-    refreshHistory();
+    try {
+      const result = await sendMsg({ type: 'clearHistory' });
+      if (!result || !result.ok) throw new Error('Could not clear history.');
+      await refreshHistory();
+    } catch {
+      reportRefreshError('Could not update history.');
+    }
   };
   $('#btn-backup').onclick = async () => {
     const hist = await sendMsg({ type: 'getHistory' });

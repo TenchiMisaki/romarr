@@ -17,12 +17,21 @@ function sendMsg(payload) {
   return new Promise((resolve) => chrome.runtime.sendMessage(payload, resolve));
 }
 
+function reportHistoryError() {
+  const list = $('#hist-list');
+  list.textContent = '';
+  const item = document.createElement('li');
+  item.className = 'empty';
+  item.textContent = 'Could not load history.';
+  list.appendChild(item);
+}
+
 function switchTab(name) {
   document.querySelectorAll('.tab').forEach((b) => b.classList.toggle('active', b.dataset.tab === name));
   ['links', 'remote', 'history'].forEach((t) => {
     $('#tab-' + t).classList.toggle('hidden', t !== name);
   });
-  if (name === 'history') renderHistory();
+  if (name === 'history') renderHistory().catch(reportHistoryError);
 }
 
 function updateCounts() {
@@ -242,6 +251,7 @@ async function loadRemoteProfile() {
 
 async function renderHistory() {
   const r = await sendMsg({ type: 'getHistory' });
+  if (!r || r.ok === false) throw new Error('Could not load history.');
   const list = $('#hist-list');
   list.textContent = '';
   const items = (r && r.items) || [];
@@ -331,8 +341,13 @@ document.addEventListener('DOMContentLoaded', async () => {
     b.onclick = () => sendMsg({ type: 'openServerRoute', hash: b.dataset.route });
   });
   $('#btn-clear-hist').onclick = async () => {
-    await sendMsg({ type: 'clearHistory' });
-    renderHistory();
+    try {
+      const result = await sendMsg({ type: 'clearHistory' });
+      if (!result || !result.ok) throw new Error('Could not clear history.');
+      await renderHistory();
+    } catch {
+      reportHistoryError();
+    }
   };
 
   await loadRemoteProfile();

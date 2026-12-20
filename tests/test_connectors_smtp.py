@@ -233,3 +233,11 @@ def test_missing_fields_and_bad_values_are_named():
 def test_a_down_server_does_not_raise():
     assert not SEND(cfg(9), GRAB)
     assert "could not reach the mail server" in notify._last.reason
+
+
+def test_default_smtp_security_never_falls_back_to_plaintext():
+    with RawServer(script=SMTPPlayer()) as srv:
+        assert not SEND(cfg(srv.port, mode=""), GRAB)
+        dialogue = srv.wait()
+    assert "does not offer STARTTLS" in notify._last.reason
+    assert b"auth" not in commands(dialogue) and b"mail from" not in commands(dialogue)

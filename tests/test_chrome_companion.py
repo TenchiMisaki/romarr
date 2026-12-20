@@ -79,3 +79,46 @@ def test_scanner_js_extracts_archives_signed_s3_magnets_forms_and_crawl_links():
     assert any(x["category"] == "media" and x["url"].endswith("trailer.mp4") for x in res["links"])
     assert not any(x["url"].startswith(("javascript:", "data:", "vbscript:")) for x in res["links"])
     assert "https://archive.example.org/vault/page2" in res["crawlCandidates"]
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
+def test_navigation_reports_failed_companion_requests():
+    script = r"""
+    const assert = require('node:assert/strict');
+    const fs = require('node:fs');
+    const vm = require('node:vm');
+    const path = require('node:path');
+    const nodes = new Map();
+    const node = () => ({
+      textContent: '', classList: {toggle() {}}, children: [],
+      appendChild(child) { this.children.push(child); }
+    });
+    const document = {
+      querySelector(key) {
+        if (!nodes.has(key)) nodes.set(key, node());
+        return nodes.get(key);
+      },
+      querySelectorAll() { return []; },
+      createElement: node,
+      addEventListener() {}
+    };
+    async function check(file, call, selector, message, list = false) {
+      nodes.clear();
+      const context = vm.createContext({
+        document,
+        chrome: {runtime: {sendMessage(_payload, reply) { reply({ok: false}); }}}
+      });
+      vm.runInContext(fs.readFileSync(path.join(process.argv[1], file), 'utf8'), context);
+      vm.runInContext(call, context);
+      await new Promise(resolve => setImmediate(resolve));
+      const result = nodes.get(selector);
+      assert.equal(list ? result.children[0].textContent : result.textContent, message);
+    }
+    (async () => {
+      await check('app.js', 'switchView("crawler")', '#side-status', 'Could not load browser tabs.');
+      await check('app.js', 'switchView("downloads")', '#side-status', 'Could not load downloads.');
+      await check('app.js', 'switchView("history")', '#side-status', 'Could not load history.');
+      await check('popup.js', 'switchTab("history")', '#hist-list', 'Could not load history.', true);
+    })().catch(error => { console.error(error); process.exitCode = 1; });
+    """
+    subprocess.run(["node", "--unhandled-rejections=strict", "-e", script, str(EXT_DIR)], check=True)
