@@ -74,7 +74,7 @@ function updateLibraryMetrics() {
   allOpt.value = '';
   allOpt.textContent = `All platforms (${localFiles.length})`;
   sel.appendChild(allOpt);
-  Array.from(plats).sort().forEach((p) => {
+  Array.from(plats).sort((a, b) => a < b ? -1 : a > b ? 1 : 0).forEach((p) => {
     const opt = document.createElement('option');
     opt.value = p;
     opt.textContent = p;
@@ -500,7 +500,10 @@ document.addEventListener('DOMContentLoaded', async () => {
 
   $('#btn-refresh-dl').onclick = refreshDownloads;
   $('#btn-r-save').onclick = async () => {
-    const url = ($('#r-url').value || '').trim().replace(/\/+$/, '');
+    const rawUrl = ($('#r-url').value || '').trim();
+    let urlEnd = rawUrl.length;
+    while (urlEnd > 0 && rawUrl[urlEnd - 1] === '/') urlEnd -= 1;
+    const url = rawUrl.slice(0, urlEnd);
     if (url) {
       try {
         await chrome.permissions.request({ origins: [new URL(url).origin + '/*'] });

@@ -303,7 +303,10 @@ document.addEventListener('DOMContentLoaded', async () => {
     setStatus($('#status-line'), `Started ${started} Chrome download${started === 1 ? '' : 's'}.`, 'ok');
   };
   $('#btn-save-srv').onclick = async () => {
-    const url = ($('#srv-url').value || '').trim().replace(/\/+$/, '');
+    const rawUrl = ($('#srv-url').value || '').trim();
+    let urlEnd = rawUrl.length;
+    while (urlEnd > 0 && rawUrl[urlEnd - 1] === '/') urlEnd -= 1;
+    const url = rawUrl.slice(0, urlEnd);
     if (url) {
       try {
         const originPattern = new URL(url).origin + '/*';

@@ -18,7 +18,10 @@ async function getServerProfile() {
 }
 
 async function saveServerProfile(profile) {
-  const cleanUrl = (profile.url || '').trim().replace(/\/+$/, '');
+  const rawUrl = (profile.url || '').trim();
+  let urlEnd = rawUrl.length;
+  while (urlEnd > 0 && rawUrl[urlEnd - 1] === '/') urlEnd -= 1;
+  const cleanUrl = rawUrl.slice(0, urlEnd);
   const clean = {
     url: cleanUrl,
     apiKey: (profile.apiKey || '').trim(),
@@ -269,6 +272,6 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
       return sendResponse({ ok: true });
     }
     return sendResponse({ ok: false, error: `Unknown type: ${msg.type}` });
-  })();
+  })().catch(() => sendResponse({ ok: false, error: 'ROMarr companion request failed.' }));
   return true;
 });
