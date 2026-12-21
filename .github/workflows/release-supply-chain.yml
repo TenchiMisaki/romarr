@@ -210,6 +210,7 @@ jobs:
     # Report even when the verification above failed: that is when it matters.
     if: ${{ !cancelled() && github.repository_id != '1486459831' && needs.meta.result == 'success' }}
     permissions:
+      actions: read # trivy.yml's published job declares it (used only after a docker run)
       contents: read
       security-events: write
     uses: ./.github/workflows/trivy.yml
