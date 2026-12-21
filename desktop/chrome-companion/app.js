@@ -321,13 +321,7 @@ async function refreshDownloads() {
   tbody.textContent = '';
   const items = (r && r.items) || [];
   if (!items.length) {
-    const tr = document.createElement('tr');
-    const td = document.createElement('td');
-    td.colSpan = 4;
-    td.className = 'empty';
-    td.textContent = 'No recent Chrome downloads.';
-    tr.appendChild(td);
-    tbody.appendChild(tr);
+    renderEmptyRow(tbody, 4, 'empty', 'No recent Chrome downloads.');
     return;
   }
   for (const d of items) {
@@ -393,13 +387,7 @@ async function refreshHistory() {
   tbody.textContent = '';
   const items = (r && r.items) || [];
   if (!items.length) {
-    const tr = document.createElement('tr');
-    const td = document.createElement('td');
-    td.colSpan = 4;
-    td.className = 'empty';
-    td.textContent = 'No history recorded yet.';
-    tr.appendChild(td);
-    tbody.appendChild(tr);
+    renderEmptyRow(tbody, 4, 'empty', 'No history recorded yet.');
     return;
   }
   for (const h of items) {
@@ -578,3 +566,13 @@ document.addEventListener('DOMContentLoaded', async () => {
 
   await loadRemote();
 });
+
+function renderEmptyRow(tbody, colSpan, className, message) {
+  const tr = document.createElement('tr');
+  const td = document.createElement('td');
+  td.colSpan = colSpan;
+  td.className = className;
+  td.textContent = message;
+  tr.appendChild(td);
+  tbody.appendChild(tr);
+}
