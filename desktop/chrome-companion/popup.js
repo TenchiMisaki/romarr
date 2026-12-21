@@ -17,12 +17,12 @@ function sendMsg(payload) {
   return new Promise((resolve) => chrome.runtime.sendMessage(payload, resolve));
 }
 
-function reportHistoryError() {
+function reportHistoryError(message) {
   const list = $('#hist-list');
   list.textContent = '';
   const item = document.createElement('li');
   item.className = 'empty';
-  item.textContent = 'Could not load history.';
+  item.textContent = typeof message === 'string' ? message : 'Could not load history.';
   list.appendChild(item);
 }
 
@@ -344,6 +344,11 @@ document.addEventListener('DOMContentLoaded', async () => {
     try {
       const result = await sendMsg({ type: 'clearHistory' });
       if (!result || !result.ok) throw new Error('Could not clear history.');
+    } catch {
+      reportHistoryError('Could not clear history.');
+      return;
+    }
+    try {
       await renderHistory();
     } catch {
       reportHistoryError();
