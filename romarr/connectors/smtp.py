@@ -100,6 +100,7 @@ def _said(code, text) -> str:
 
 
 def send(cfg: dict, message) -> bool:
+    """Sends an email using the given configuration and message."""
     missing = require(cfg, "server", "from", "to")
     if missing:
         return fail(f"Email needs its {LABELS[missing]}")

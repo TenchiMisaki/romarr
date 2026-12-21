@@ -27,6 +27,7 @@
 
       <div class="side-foot">
         <div id="side-status" class="help">Zero-server standalone mode</div>
+        <div id="side-operation-status" class="help" role="status"></div>
       </div>
     </aside>
 
@@ -91,7 +92,7 @@
 
         <div class="toolbar">
           <select id="tab-select" aria-label="Browser tab to scan" style="flex:1"></select>
-          <button id="btn-scan-tab" class="btn" type="button">Scan Selected Tab</button>
+          <button id="btn-scan-tab" class="btn" type="button" disabled>Scan Selected Tab</button>
           <select id="app-crawl-max" aria-label="Maximum pages to crawl">
             <option value="5">Crawl 5 pages</option>
             <option value="10" selected>Crawl 10 pages</option>
