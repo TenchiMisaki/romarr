@@ -12,6 +12,11 @@ import pytest
 
 EXT_DIR = Path(__file__).resolve().parents[1] / "desktop" / "chrome-companion"
 
+_NODE_TEST_SETUP_A2E5F6B4FC89 = r"""    const fs = require('node:fs');
+    const vm = require('node:vm');
+    const path = require('node:path');
+    const nodes = new Map();
+    const node = () => ({"""
 
 def test_companion_manifest_is_valid_mv3_with_least_privilege():
     manifest = json.loads((EXT_DIR / "manifest.json").read_text(encoding="utf-8"))
@@ -83,13 +88,10 @@ def test_scanner_js_extracts_archives_signed_s3_magnets_forms_and_crawl_links():
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
 def test_navigation_reports_failed_companion_requests():
-    script = r"""
+    script = (
+        r"""
     const assert = require('node:assert/strict');
-    const fs = require('node:fs');
-    const vm = require('node:vm');
-    const path = require('node:path');
-    const nodes = new Map();
-    const node = () => ({
+""" + _NODE_TEST_SETUP_A2E5F6B4FC89 + r"""
       _text: '', classList: {toggle() {}}, children: [], dataset: {}, disabled: false,
       set textContent(value) { this._text = value; this.children = []; },
       get textContent() { return this._text; },
@@ -123,18 +125,16 @@ def test_navigation_reports_failed_companion_requests():
       await check('popup.js', 'switchTab("history")', '#hist-list', 'Could not load history.', true);
     })().catch(error => { console.error(error); process.exitCode = 1; });
     """
+    )
     subprocess.run(["node", "--unhandled-rejections=strict", "-e", script, str(EXT_DIR)], check=True)
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
 def test_companion_refresh_recovery_invalidates_old_tab_and_preserves_connection_status():
-    script = r"""
+    script = (
+        r"""
     const assert = require('node:assert/strict');
-    const fs = require('node:fs');
-    const vm = require('node:vm');
-    const path = require('node:path');
-    const nodes = new Map();
-    const node = () => ({
+""" + _NODE_TEST_SETUP_A2E5F6B4FC89 + r"""
       _text: '', children: [], dataset: {}, disabled: false,
       set textContent(value) { this._text = value; this.children = []; },
       get textContent() { return this._text; },
@@ -194,6 +194,7 @@ def test_companion_refresh_recovery_invalidates_old_tab_and_preserves_connection
       console.log("TEST_PASS_1");
     })().catch(error => {console.error(error); process.exitCode = 1;});
     """
+    )
     result = subprocess.run(["node", "--unhandled-rejections=strict", "-e", script, str(EXT_DIR)], check=True, capture_output=True, text=True, timeout=50)
     assert "TEST_PASS_1" in result.stdout.splitlines()
 
