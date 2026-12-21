@@ -191,9 +191,11 @@ def test_companion_refresh_recovery_invalidates_old_tab_and_preserves_connection
       assert.equal(get('#tab-select').children[0].value, '8');
       assert.equal(get('#btn-scan-tab').disabled, false);
       assert.equal(get('#side-status').textContent, 'Connected');
+      console.log("TEST_PASS_1");
     })().catch(error => {console.error(error); process.exitCode = 1;});
     """
-    subprocess.run(["node", "--unhandled-rejections=strict", "-e", script, str(EXT_DIR)], check=True)
+    result = subprocess.run(["node", "--unhandled-rejections=strict", "-e", script, str(EXT_DIR)], check=True, capture_output=True, text=True, timeout=50)
+    assert "TEST_PASS_1" in result.stdout.splitlines()
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
@@ -236,6 +238,8 @@ def test_companion_scan_matches_selected_page_before_reading_or_parsing():
       scriptUrl = selected;
       assert.equal((await request(selected)).ok, true);
       assert.equal(parses, 1);
+      console.log("TEST_PASS_2");
     })().catch(error => {console.error(error); process.exitCode = 1;});
     """
-    subprocess.run(["node", "--unhandled-rejections=strict", "-e", script, str(EXT_DIR)], check=True)
+    result = subprocess.run(["node", "--unhandled-rejections=strict", "-e", script, str(EXT_DIR)], check=True, capture_output=True, text=True, timeout=50)
+    assert "TEST_PASS_2" in result.stdout.splitlines()
