@@ -424,6 +424,37 @@ def test_restore_round_trips_a_backup(server):
     assert "password" in json.loads(body)["warning"].lower()
 
 
+@pytest.mark.parametrize("legacy", [False, True], ids=["redacted", "legacy"])
+def test_credential_free_restore_preserves_auth_after_restart(server, tmp_path, legacy):
+    base, service = server
+    credentials = {
+        "_password_hash": service.auth.hash_password("original test password"),
+        "_api_key": "persisted-test-key",
+        "_totp_secret": "JBSWY3DPEHPK3PXP",
+        "_totp_backup": ["fixture-backup-code"],
+    }
+    service.store.settings.update(credentials, min_seeders=7)
+    service.store.save(raise_on_error=True)
+    status, raw, _ = get(base + "/api/v1/backup", key="testkey")
+    assert status == 200
+    backup = json.loads(raw)
+    assert backup["contains_secrets"] is False
+    assert all(backup["settings"][key] == "" for key in credentials)
+    if legacy:
+        del backup["contains_secrets"]
+    service.store.settings["min_seeders"] = 1
+
+    status, _, _ = get(base + "/api/v1/restore", key="testkey", method="POST",
+                       body=backup)
+    assert status == 200
+
+    restarted = ROMarr({"ROMARR_DATA": str(tmp_path / "s.json")})
+    assert restarted.store.settings["min_seeders"] == 7
+    assert restarted.auth.check_password("original test password")
+    assert restarted.auth.check_key("persisted-test-key")
+    assert {key: restarted.store.settings[key] for key in credentials} == credentials
+
+
 def test_restore_settings_are_serialized_with_update_launch(server):
     """A restore must hold the same settings lock as update launching."""
     base, service = server

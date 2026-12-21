@@ -39,6 +39,14 @@ tasks.register('stageROMarr', Sync) {
   new File(destinationDir, '_version.py').text = "__version__ = '${android.defaultConfig.versionName}'\n"
  }
 }
+// Preserve the fork's opt-in instrumented test source set.
+def starterPluginTest = providers.gradleProperty('romarrStarterPluginTest').orNull == 'true'
+if (starterPluginTest) {
+ android.sourceSets.androidTest.java.srcDir 'src/starterPluginTest/java'
+ androidComponents.beforeVariants(androidComponents.selector().withBuildType('release')) { variant ->
+  variant.enable = false
+ }
+}
 // ROM Hub plugins need pydantic-core, which nobody publishes for Android:
 // scripts/build-android-wheels.sh builds it into this directory.
 def androidWheels = file(System.getenv('ROMARR_ANDROID_WHEELS') ?: '../wheels')
@@ -64,7 +72,10 @@ chaquopy {
   }
   extractPackages 'romarr'
  }
- sourceSets { main { srcDir layout.buildDirectory.dir('generated/python') } }
+ sourceSets {
+  main { srcDir layout.buildDirectory.dir('generated/python') }
+  if (starterPluginTest) debug { srcDir 'src/starterPluginTest/python' }
+ }
 }
 tasks.configureEach {
  if (name.startsWith('merge') && name.endsWith('PythonSources')) dependsOn 'stageROMarr'

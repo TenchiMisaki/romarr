@@ -1,6 +1,5 @@
 """Switch updates and DLC land inside their game's folder, never through a link."""
 import os
-import sys
 
 import pytest
 
@@ -21,7 +20,6 @@ def make(root, relative, data=b"x"):
     return path
 
 
-needs_symlinks = pytest.mark.skipif(sys.platform == "win32", reason="symlinks need privileges on Windows")
 
 
 def test_update_goes_into_the_games_update_folder(tmp_path):
@@ -67,22 +65,22 @@ def test_title_id_requires_exactly_one_bracketed_id():
     assert title_id_of("01007960049A0800.nsp") == ""
 
 
-@needs_symlinks
+@pytest.mark.usefixtures("symlink_capability")
 def test_a_linked_game_folder_is_never_followed(tmp_path):
     outside = tmp_path / "outside"
     make(outside, "Bayonetta 2 [01007960049A0000][v0].nsz")
     shelf = tmp_path / "switch"
     shelf.mkdir()
-    os.symlink(outside, shelf / "Bayonetta 2")
+    os.symlink(outside, shelf / "Bayonetta 2", target_is_directory=True)
     assert attach_dir(UPDATE, shelf) is None
 
 
-@needs_symlinks
+@pytest.mark.usefixtures("symlink_capability")
 def test_a_linked_update_folder_is_refused(tmp_path):
     make(tmp_path, BASE)
     elsewhere = tmp_path.parent / (tmp_path.name + "-elsewhere")
     elsewhere.mkdir()
-    os.symlink(elsewhere, tmp_path / "Bayonetta 2" / "update")
+    os.symlink(elsewhere, tmp_path / "Bayonetta 2" / "update", target_is_directory=True)
     assert attach_dir(UPDATE, tmp_path) is None
     assert not is_real_directory_chain(tmp_path, tmp_path / "Bayonetta 2" / "update")
 
@@ -115,7 +113,7 @@ def test_import_keeps_the_flat_layout_when_switched_off(tmp_path):
     assert result.destination == library / "switch" / UPDATE
 
 
-@needs_symlinks
+@pytest.mark.usefixtures("symlink_capability")
 def test_folder_swapped_for_a_link_before_publication_is_refused(tmp_path, monkeypatch):
     library, download = _library_with_base(tmp_path)
     outside = tmp_path / "outside"

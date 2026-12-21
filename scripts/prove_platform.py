@@ -77,14 +77,21 @@ class Server:
         self.proc: subprocess.Popen | None = None
 
     def env(self) -> dict:
-        env = dict(os.environ)
-        for name in ("LIBRARY_PATH", "ROMM_LIBRARY", "ROMARR_INSTALL_PROFILE"):
-            env.pop(name, None)
+        # Keep OS runtime settings while isolating the proof from live integrations.
+        runtime_keys = {
+            "PATH", "SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT",
+            "HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA",
+            "TEMP", "TMP", "TMPDIR", "LANG", "LC_ALL",
+            "SSL_CERT_FILE", "SSL_CERT_DIR",
+        }
+        env = {key: value for key, value in os.environ.items()
+               if key.upper() in runtime_keys}
         env.update({
             "ROMARR_HOST": "127.0.0.1",
             "ROMARR_PORT": str(self.port),
             "ROMARR_DATA": str(self.data / "romarr.json"),
             "ROMARR_API_KEY": KEY,
+            "ROMARR_AUTH": "enabled",
             "ROMARR_PUBLIC_URL": self.base,
             "LIBRARY_KIND": "folder",
             "LIBRARY_PATH": str(self.library),
@@ -275,17 +282,16 @@ def install_starter_pack(server: Server) -> list[str]:
               outcome in {"installed", "present", "offered", "repaired"}, outcome)
     check("the starter pack reports success", status == 200 and reply.get("ok") is True,
           f"HTTP {status} {reply.get('error') or ''}".strip())
-    try:
-        state = json.loads((server.hub_home / "state.json").read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        state = {}
-    return sorted(state)
+    return wanted
 
 
 IMPORT_PROBE = (
     "import importlib, sys\n"
-    "sys.path.insert(0, sys.argv[1])\n"
     "module, _, name = sys.argv[2].partition(':')\n"
+    "if sys.platform.startswith('linux'):\n"
+    "    from rom_hub.sandbox import install\n"
+    "    install()\n"
+    "sys.path.insert(0, sys.argv[1])\n"
     "obj = importlib.import_module(module)\n"
     "obj = getattr(obj, name) if name else obj\n"
     "print(getattr(obj, '__name__', type(obj).__name__))\n"
@@ -305,19 +311,21 @@ def prove_plugins(server: Server) -> None:
     print("ROM Hub plugins", flush=True)
     try:
         from rom_hub import registry as hub_registry  # noqa: PLC0415
-        from rom_hub.broker.host import PluginProcess  # noqa: PLC0415
+        from rom_hub.broker.host import PluginProcess, plugin_environment  # noqa: PLC0415
     except Exception as err:  # noqa: BLE001
         check("ROM Hub is installed", False, f"{err.__class__.__name__}: {err}")
         return
     check("ROM Hub is installed", True)
     linux = sys.platform.startswith("linux")
-    installed = install_starter_pack(server)
-    if not installed:
-        print(server.tail(), flush=True)
-        return
+    expected = set(install_starter_pack(server))
     os.environ["ROM_HUB_HOME"] = str(server.hub_home)
     reg = hub_registry.Registry(server.hub_home)
-    for plugin in reg.installed():
+    installed = list(reg.installed())
+    missing = expected - {plugin.slug for plugin in installed}
+    if not check("the registry contains every starter plugin", bool(expected) and not missing,
+                 f"missing {sorted(missing)}" if missing else f"{len(installed)} installed"):
+        return
+    for plugin in installed:
         slug = plugin.slug
         try:
             with PluginProcess(plugin.path, plugin.manifest, dict(plugin.config or {}),
@@ -335,9 +343,9 @@ def prove_plugins(server: Server) -> None:
             check(f"{slug}: starts (unconfined on this OS, as documented)", True, reason)
         for capability, entrypoint in sorted(plugin.manifest.capabilities.items()):
             done = subprocess.run(  # noqa: S603
-                [sys.executable, "-c", IMPORT_PROBE, str(plugin.path), entrypoint],
+                [sys.executable, "-P", "-c", IMPORT_PROBE, str(plugin.path), entrypoint],
                 cwd=plugin.path, capture_output=True, text=True, timeout=120,
-                env={**os.environ, "PYTHONUTF8": "1"})
+                env={**plugin_environment(), "PYTHONUTF8": "1"})
             last = (done.stderr.strip().splitlines() or [""])[-1]
             check(f"{slug}: {capability} loads ({entrypoint})", done.returncode == 0, last)
 

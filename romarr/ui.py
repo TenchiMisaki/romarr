@@ -509,8 +509,9 @@ table .rp-selector .rp-arrow-icon{right:8px;width:12px;height:12px}
   border-radius:var(--r-sm) var(--r-sm) 0 0;transition:all var(--t)}
 .tab:hover{color:var(--fg);background:var(--surface-2)}
 .tab.on{color:var(--accent-text);border-bottom-color:var(--accent)}
+/* Modal controls must sit above the floating AI Chat controls and dock. */
 .modal{position:fixed;inset:0;background:color-mix(in srgb,#000 55%,transparent);
-  -webkit-backdrop-filter:blur(3px);backdrop-filter:blur(3px);z-index:60;
+  -webkit-backdrop-filter:blur(3px);backdrop-filter:blur(3px);z-index:97;
   display:flex;align-items:flex-start;justify-content:center;
   padding:60px 20px;overflow-y:auto;animation:fade .16s ease}
 .modal .box{background:var(--surface);border:1px solid var(--line);
@@ -1379,7 +1380,8 @@ CSS += """
 }
 @media(max-width:700px){
   #top{flex-wrap:wrap}
-  #top h1{min-width:0;overflow-wrap:anywhere;flex:1}
+  #top h1{min-width:0;white-space:normal;overflow-wrap:anywhere;flex:1}
+  #page .help{overflow-wrap:anywhere}
   #top #search{flex:1 1 100%;width:100%;margin-left:0}
   button,.btn,.mini,.tab,.navlinks .nav,.navhead{min-height:44px}
   input:not([type=checkbox]):not([type=radio]),select{min-height:44px;font-size:16px}
@@ -3588,6 +3590,7 @@ RENDER.hub=async()=>{
     };
 
     p.querySelectorAll('button[data-act]').forEach(b=>b.onclick=async()=>{
+      if(b.disabled||!isCurrentHub(version))return;
       const slug=b.dataset.slug, action=b.dataset.act;
       b.disabled=true; b.textContent='Working…'; actionError='';
       try{
@@ -3596,6 +3599,7 @@ RENDER.hub=async()=>{
           body:JSON.stringify({slug,action})});
         let result={};
         try{result=await r.json();}catch(_){result={};}
+        if(!isCurrentHub(version))return;
         if(!r.ok||result.ok!==true){
           actionError=result.error||result.reason
             ||('Could not '+action+' '+slug+' (HTTP '+r.status+').');
@@ -3604,14 +3608,16 @@ RENDER.hub=async()=>{
         actionError='Could not '+action+' '+slug+': '
           +(e&&e.message?e.message:'ROMarr did not answer.');
       }
+      if(!isCurrentHub(version))return;
       hs=await j('/api/v1/hub/status').catch(()=>hs);
+      if(!isCurrentHub(version))return;
       if(!actionError) refreshDownloadPolicy();
       if(action==='repair'&&!actionError) toast('Plugin repaired.');
       if(action==='install'&&!actionError){
         toast('Installed. Here is what it does and how to set it up.');
         return openDashboard(slug);
       }
-      render(await load());
+      await reloadAndRender();
     });
 
     $('#ownadd').onclick=async()=>{
@@ -10272,6 +10278,8 @@ RENDER.queue=async()=>{
       body:JSON.stringify({state:'failed'})});
     go('queue'); refreshCounts();
   };
+  let rowActionPending=false;
+  const ownsQueueView=()=>activePage==='queue'&&pageVersion===ver;
   const cd=$('#q-cleardone');
   if(cd) cd.onclick=async()=>{
     clearInterval(RENDER._queueTimer); RENDER._queueTimer=null;
@@ -10282,12 +10290,22 @@ RENDER.queue=async()=>{
     go('queue'); refreshCounts();
   };
   const act=async(index,action)=>{
+    if(rowActionPending||!ownsQueueView())return;
+    rowActionPending=true;
+    const controls=Array.from(document.querySelectorAll(
+      '#q-import,#q-refresh,#q-clearfail,[data-qplan],[data-qresume],[data-qretry],[data-qremove]'
+    )).filter(button=>!button.disabled);
+    controls.forEach(button=>button.disabled=true);
     clearInterval(RENDER._queueTimer); RENDER._queueTimer=null;
     RENDER._qVer=(RENDER._qVer||0)+1;
     const r=await j('/api/v1/queue/action',{method:'POST',
       headers:{'content-type':'application/json'},
-      body:JSON.stringify({index:Number(index),action})});
+      body:JSON.stringify({index:Number(index),action})})
+      .catch(()=>({error:'Could not complete the queue action.'}));
+    if(!ownsQueueView())return;
     toast(r.error||r.message||(action==='retry'?(r.ok?'Grabbed':'Still no luck'):'Removed'));
+    rowActionPending=false;
+    controls.forEach(button=>button.disabled=false);
     go('queue'); refreshCounts();
   };
   document.querySelectorAll('[data-qplan]').forEach(b=>b.onclick=async()=>{
@@ -10298,9 +10316,10 @@ RENDER.queue=async()=>{
     const previewQVer=RENDER._qVer;
     const index=Number(b.dataset.qplan);
     const post=body=>j('/api/v1/queue/import-plan',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({index,...body})});
-    const data=await j('/api/v1/queue/import-plan?index='+index);
+    const data=await j('/api/v1/queue/import-plan?index='+index)
+      .catch(()=>({error:'Could not load the import preview.'}));
     if((typeof activePage!=='undefined'&&activePage!=='queue')||(typeof pageVersion==='number'&&pageVersion!==previewVer)||(RENDER._qVer||0)!==previewQVer) return;
-    if(data.error){toast(data.error);return;}
+    if(data.error){toast(data.error);go('queue');return;}
     const plan=data.preview;
     const saved=d.items[index].import_intent||{};
     const selected=new Map((saved.choices||[]).map(c=>[c.primary,c.role]));
@@ -10548,7 +10567,10 @@ function settingsPage(title, help, body, after){
     <p class="help">${help}</p>${body}
     <button class="btn" id="s-save">${esc(t('Save'))}</button></div>`;
   if(after) after();
-  $('#s-save').onclick=async()=>{
+  const save=$('#s-save'), version=pageVersion;
+  const current=()=>pageVersion===version&&save.isConnected;
+  save.onclick=async()=>{
+    if(save.disabled||!current())return;
     const patch={};
     try{
       document.querySelectorAll('[data-k]').forEach(el=>{
@@ -10567,13 +10589,25 @@ function settingsPage(title, help, body, after){
         : el.value;
       });
     }catch(err){toast(err.message||'Invalid DAT mapping');return;}
-    const saved=await j('/api/v1/config',{method:'PUT',
-      headers:{'content-type':'application/json'},body:JSON.stringify(patch)});
-    if(saved.error){toast(saved.error);return;}
-    const relang=(SETTINGS.ui_language||'')!==(saved.ui_language||'');
-    SETTINGS=saved;
-    if(relang) await loadI18n();
-    toast(t('Saved'));
+    save.disabled=true;
+    try{
+      const response=await fetch('/api/v1/config',{method:'PUT',
+        headers:{'content-type':'application/json'},body:JSON.stringify(patch)});
+      const saved=await response.json();
+      if(!response.ok||saved.error){
+        if(current())toast(saved.error||'Could not save settings.');
+        return;
+      }
+      const relang=(SETTINGS.ui_language||'')!==(saved.ui_language||'');
+      // Other settings pages reuse this cache even after the saving form closes.
+      SETTINGS=saved;
+      if(relang) await loadI18n();
+      if(current())toast(t('Saved'));
+    }catch(_){
+      if(current())toast('Could not save settings.');
+    }finally{
+      if(current())save.disabled=false;
+    }
   };
 }
 const fld=(k,label,val,type='text',extra='')=>`<div class="field"><label>${label}</label>

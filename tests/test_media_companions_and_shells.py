@@ -248,5 +248,3 @@ def test_local_game_manuals_discovered_and_served_safely(tmp_path):
 
     bad_code, *_ = media_companions.serve_local_manual(svc, "0", "../../etc/passwd")
     assert bad_code == 400
-
-

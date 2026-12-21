@@ -1,0 +1,62 @@
+name: Shell and Dockerfile lint
+
+on:
+  pull_request:
+    paths:
+      - 'docker/**/*.sh'
+      - 'packaging/**/*.sh'
+      - 'proxmox/**/*.sh'
+      - 'scripts/**/*.sh'
+      - 'Dockerfile'
+      - 'Dockerfile.browser'
+      - '.github/workflows/shell-and-docker-lint.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: ShellCheck changed shell scripts
+        shell: bash
+        run: |
+          scripts="$RUNNER_TEMP/changed-shell-scripts"
+          git diff --name-only --diff-filter=ACMRT -z HEAD^1 HEAD -- \
+            ':(glob)docker/**/*.sh' ':(glob)packaging/**/*.sh' ':(glob)proxmox/**/*.sh' \
+            ':(glob)scripts/**/*.sh' > "$scripts"
+          if [[ ! -s "$scripts" ]]; then
+            if git diff --quiet HEAD^1 HEAD -- .github/workflows/shell-and-docker-lint.yml; then
+              exit 0
+            fi
+            printf '%s\0' 'docker/entrypoint.sh' 'proxmox/ct/update.sh' > "$scripts"
+          fi
+          curl --fail --silent --show-error --location --output "$RUNNER_TEMP/shellcheck.tar.xz" \
+            https://github.com/koalaman/shellcheck/releases/download/v0.11.0/shellcheck-v0.11.0.linux.x86_64.tar.xz
+          printf '%s  %s\n' '8c3be12b05d5c177a04c29e3c78ce89ac86f1595681cab149b65b97c4e227198' "$RUNNER_TEMP/shellcheck.tar.xz" \
+            | sha256sum --check
+          tar -C "$RUNNER_TEMP" -xJf "$RUNNER_TEMP/shellcheck.tar.xz" shellcheck-v0.11.0/shellcheck
+          xargs -0 -r "$RUNNER_TEMP/shellcheck-v0.11.0/shellcheck" --severity=warning -- < "$scripts"
+      - name: Hadolint changed Dockerfiles
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          dockerfiles="$RUNNER_TEMP/changed-dockerfiles"
+          git diff --name-only --diff-filter=ACMRT -z HEAD^1 HEAD -- Dockerfile Dockerfile.browser > "$dockerfiles"
+          if [[ ! -s "$dockerfiles" ]]; then
+            if git diff --quiet HEAD^1 HEAD -- .github/workflows/shell-and-docker-lint.yml; then
+              exit 0
+            fi
+            printf '%s\0' 'Dockerfile' 'Dockerfile.browser' > "$dockerfiles"
+          fi
+          curl --fail --silent --show-error --location --output "$RUNNER_TEMP/hadolint" \
+            https://github.com/hadolint/hadolint/releases/download/v2.15.1/hadolint-linux-x86_64
+          printf '%s  %s\n' 'c7187db94eeeeca956519a6af171adc31453941a1e777961f6e680f697c8c507' "$RUNNER_TEMP/hadolint" \
+            | sha256sum --check
+          chmod +x "$RUNNER_TEMP/hadolint"
+          xargs -0 -r "$RUNNER_TEMP/hadolint" --failure-threshold error -- < "$dockerfiles"

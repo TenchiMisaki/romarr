@@ -2,14 +2,16 @@
 """Record exact-source pytest evidence without publishing test inputs or logs.
 
 Independent implementation inspired by TenchiMisaki/romarr-ci-controller.
-Raw output stays in the private directory. Public evidence includes aggregate facts,
-anonymous case outcomes, and failure names verified against the public base. This is an evidence
+Raw output stays private. Public output contains aggregate facts and anonymous
+case outcomes. Named diagnostics are verified against repository-specific
+source before publication. This is an evidence
 quality guard, not a sandbox against malicious code on the same runner.
 """
 from __future__ import annotations
 
 import argparse
 import ast
+from functools import partial
 import hashlib
 import importlib.util
 import json
@@ -26,6 +28,8 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 import xml.etree.ElementTree as ET
 
 REPOSITORY = "BlizzHacker/romarr"
+FORK = "TenchiMisaki/romarr"
+REPOSITORY_IDS = {REPOSITORY: 1314859463, FORK: 1486459831}
 STATES = ("passed", "failed", "error", "skipped")
 FILES = {"summary.json", "cases.json"}
 STRUCTURAL = [f"tests/test_{name}.py" for name in (
@@ -34,6 +38,14 @@ STRUCTURAL = [f"tests/test_{name}.py" for name in (
 
 class SourcePinError(ValueError):
     """A fixed, safe explanation for a rejected source pin."""
+
+
+class PullRequestClosedError(ValueError):
+    """Carry the verified head and base of a closed pull request."""
+
+    def __init__(self, source):
+        super().__init__("pull request is closed")
+        self.source = source
 
 
 def sha(value):
@@ -58,6 +70,15 @@ def read(path):
     return json.loads(path.read_text(encoding="utf-8"))
 
 
+def workflow_repository():
+    """Match the runner's repository name and immutable ID."""
+    repository = os.environ.get("GITHUB_REPOSITORY", "")
+    if (repository not in REPOSITORY_IDS
+            or os.environ.get("GITHUB_REPOSITORY_ID") != str(REPOSITORY_IDS[repository])):
+        raise SourcePinError("workflow repository does not match")
+    return repository
+
+
 class NoMetadataRedirect(HTTPRedirectHandler):
     """Reject redirects: live source metadata must come from the exact route."""
 
@@ -68,17 +89,17 @@ class NoMetadataRedirect(HTTPRedirectHandler):
 urlopen = build_opener(NoMetadataRedirect()).open
 
 
-def api(path):
+def api(path, *, repository=REPOSITORY):
     """Read live official repository metadata, with one quota-only fallback."""
     pr_route = re.fullmatch(r"pulls/[1-9][0-9]{0,6}", path)
     ref_route = re.fullmatch(r"commits/refs/(heads|tags)/[A-Za-z0-9._/-]+", path)
-    if not (pr_route or ref_route) or ".." in path:
+    if repository not in REPOSITORY_IDS or not (pr_route or ref_route) or ".." in path:
         raise ValueError("invalid source metadata route")
     headers = {"Accept": "application/vnd.github+json", "User-Agent": "ROMarr-CI-evidence"}
     token = os.environ.get("GH_TOKEN")
     public_pr = pr_route and os.environ.get("CI_EVIDENCE_PUBLIC_PR") == "true"
     authorized = bool(token and not public_pr)
-    url = "https://api.github.com/repos/" + REPOSITORY + "/" + path
+    url = "https://api.github.com/repos/" + repository + "/" + path
     delays = (2, 4, 0)
     attempt = 0
     alternate = False
@@ -126,7 +147,7 @@ def rate_limited(error):
             and error.headers.get("X-RateLimit-Remaining") == "0")
 
 
-def ls_remote(ref):
+def ls_remote(ref, *, repository=REPOSITORY):
     """Resolve one branch or tag of the official repository over Git.
 
     `git ls-remote` reads the same refs as the REST API but is not counted
@@ -135,7 +156,7 @@ def ls_remote(ref):
     """
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
     output = subprocess.check_output(
-        ["git", "ls-remote", "--", "https://github.com/" + REPOSITORY, ref, ref + "^{}"],
+        ["git", "ls-remote", "--", "https://github.com/" + repository, ref, ref + "^{}"],
         env=env, stderr=subprocess.DEVNULL, text=True, timeout=30)
     found = {}
     for line in output.splitlines():
@@ -145,16 +166,25 @@ def ls_remote(ref):
     return sha(found.get(ref + "^{}") or found[ref])
 
 
-def live(pr, ref, fetch=api, remote=ls_remote):
-    """Resolve official base identity and immutable PR head/base, or one ref."""
+def live(pr, ref, fetch=None, remote=None, *, repository=REPOSITORY):
+    """Resolve the approved PR base identity and exact source, or one ref."""
+    fetch = fetch if fetch is not None else partial(api, repository=repository)
+    remote = remote if remote is not None else partial(ls_remote, repository=repository)
     if pr:
         if not re.fullmatch(r"[1-9][0-9]{0,6}", pr):
             raise ValueError("invalid PR")
         data = fetch("pulls/" + pr)
-        if (data["base"]["repo"]["full_name"] != REPOSITORY
-                or data["number"] != int(pr) or data["state"] != "open"):
+        base_repository = data["base"]["repo"]
+        if (base_repository["full_name"] != repository
+                or base_repository.get("id") != REPOSITORY_IDS[repository]
+                or data["number"] != int(pr)):
             raise ValueError("unexpected source identity")
-        return {"head": sha(data["head"]["sha"]), "base": sha(data["base"]["sha"])}
+        source = {"head": sha(data["head"]["sha"]), "base": sha(data["base"]["sha"])}
+        if data["state"] == "closed":
+            raise PullRequestClosedError(source)
+        if data["state"] != "open":
+            raise ValueError("unexpected source identity")
+        return source
     if not re.fullmatch(r"refs/(heads|tags)/[A-Za-z0-9._/-]+", ref) or ".." in ref:
         raise ValueError("invalid source ref")
     try:
@@ -230,7 +260,58 @@ def public_test_name(case, root, base):
     return "::".join(part for part in (path, class_name, name) if part)
 
 
-def collect(path, checkout=None, base=None):
+def source_test_name(root, case, cache):
+    """Match a JUnit case to a declared test without exposing its parameters."""
+    module, _, class_name = case.get("classname", "").rpartition(".")
+    if not class_name.startswith("Test"):
+        module, class_name = case.get("classname", ""), ""
+    name = case.get("name", "").partition("[")[0]
+    if (not re.fullmatch(r"tests(?:\.[a-zA-Z0-9_]+)*\.test_[a-zA-Z0-9_]+", module)
+            or not re.fullmatch(r"test_[a-zA-Z0-9_]+", name)
+            or (class_name and not re.fullmatch(r"Test[a-zA-Z0-9_]*", class_name))):
+        return None
+    relative = module.replace(".", "/") + ".py"
+    if relative not in cache:
+        source = root / relative
+        declarations = {}
+        if source.is_file() and source.resolve() == source:
+            try:
+                tree = ast.parse(source.read_bytes())
+            except (OSError, SyntaxError, ValueError, RecursionError, MemoryError):
+                cache[relative] = declarations
+                return None
+            for node in tree.body:
+                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    declarations["", node.name] = node.lineno
+                if isinstance(node, ast.ClassDef):
+                    declarations.update(((node.name, method.name), method.lineno) for method in node.body
+                                        if isinstance(method, (ast.FunctionDef, ast.AsyncFunctionDef)))
+        cache[relative] = declarations
+    if (class_name, name) in cache[relative]:
+        return ("::".join(part for part in (relative, class_name, name) if part),
+                cache[relative][class_name, name])
+    return None
+
+
+def write_diagnostics(diagnostics, head):
+    """Show a bounded list in the job summary; the artifact has the full list."""
+    path = os.environ.get("GITHUB_STEP_SUMMARY")
+    if not path or not diagnostics:
+        return
+    with open(path, "a", encoding="utf-8") as output:
+        output.write("## Failed, errored, and skipped tests\n\n")
+        for case in diagnostics[:50]:
+            test = case["test"] or "source name unavailable"
+            ordinal = f'case {case["id"]}'
+            if case["line"] is not None:
+                source = test.split("::", 1)[0]
+                ordinal = f"[{ordinal}](https://github.com/{FORK}/blob/{head}/{source}#L{case['line']})"
+            output.write(f'- {case["outcome"]} · {ordinal} · `{test}`\n')
+        if len(diagnostics) > 50:
+            output.write("\nSee verified-source-evidence for the full list.\n")
+
+
+def collect(path, source_root=None, *, public_root=None, public_base=None):
     """Reconcile declared JUnit totals with every serialized anonymous case."""
     if path.stat().st_size > 32 * 1024 * 1024:
         raise ValueError("oversized JUnit")
@@ -240,7 +321,8 @@ def collect(path, checkout=None, base=None):
         raise ValueError("invalid JUnit structure")
     counts = dict.fromkeys(STATES, 0)
     cases = []
-    failures = []
+    diagnostics = []
+    declarations = {}
     for suite in suites:
         if suite.tag != "testsuite" or suite.find("testsuite") is not None:
             raise ValueError("invalid nested suite")
@@ -252,10 +334,14 @@ def collect(path, checkout=None, base=None):
                 raise ValueError("conflicting outcomes")
             state = outcomes[0] if outcomes else "passed"
             actual[state] += 1
-            cases.append({"id": len(cases) + 1, "outcome": state})
-            if state in ("failed", "error") and len(failures) < 25:
-                name = public_test_name(case, checkout, base)
-                failures.append({"id": len(cases), "test": name})
+            record = {"id": len(cases) + 1, "outcome": state}
+            cases.append(record)
+            if source_root is not None and state != "passed":
+                test, line = source_test_name(source_root, case.attrib, declarations) or (None, None)
+                diagnostics.append({**record, "test": test, "line": line})
+            if public_root is not None and state in ("failed", "error") and len(diagnostics) < 25:
+                name = public_test_name(case.attrib, public_root, public_base)
+                diagnostics.append({"id": record["id"], "test": name})
         expected = {key: int(suite.attrib[key]) for key in ("tests", "failures", "errors", "skipped")}
         if (min(expected.values()) < 0 or expected["tests"] != sum(actual.values())
                 or expected["failures"] != actual["failed"] or expected["errors"] != actual["error"]
@@ -265,19 +351,19 @@ def collect(path, checkout=None, base=None):
             counts[state] += actual[state]
     if not cases:
         raise ValueError("no test cases")
-    return counts, cases, failures
+    return counts, cases, diagnostics
 
 
 def pin(args):
-    """Save the pre-test official source snapshot after checking exact checkout."""
-    if os.environ.get("GITHUB_REPOSITORY") != REPOSITORY:
-        raise SourcePinError("workflow repository does not match")
-    target = live(args.pr, args.ref)
+    """Save the pre-test source snapshot after checking the exact checkout."""
+    repository = workflow_repository()
+    target = live(args.pr, args.ref, repository=repository)
     if target["head"] != sha(args.expected):
         raise SourcePinError("live revision does not match the expected revision")
     if not clean(args.root, target["head"]):
         raise SourcePinError("checkout is unclean, inaccessible, or at the wrong revision")
-    write(args.private / "pin.json", {**target, "pr": args.pr, "ref": args.ref})
+    write(args.private / "pin.json", {
+        **target, "repository": repository, "pr": args.pr, "ref": args.ref})
 
 
 def run(args):
@@ -286,8 +372,12 @@ def run(args):
     result = {"environment": "FAIL", "test": "NOT_RUN", "exit": None}
     if test_environment() and clean(args.root, sha(target["head"])):
         result["environment"] = "PASS"
-        command = [sys.executable, "-m", "pytest", *(["tests/"] if args.scope == "full" else STRUCTURAL),
-                   "-q", "--junitxml=" + str(args.private / "junit.xml")]
+        command = [sys.executable, "-m"]
+        if args.coverage:
+            command.extend(("coverage", "run", "--source=romarr",
+                            "--data-file=" + str(args.private / ".coverage"), "-m"))
+        command.extend(("pytest", *(["tests/"] if args.scope == "full" else STRUCTURAL),
+                        "-q", "--junitxml=" + str(args.private / "junit.xml")))
         with (args.private / "pytest.log").open("wb") as output:
             worker = subprocess.Popen(command, cwd=args.root, env=test_env(), stdout=output,
                                       stderr=subprocess.STDOUT, start_new_session=True)
@@ -305,11 +395,12 @@ def finalize(args):
     """Publish sanitized accounting and independently verify the live source."""
     target = read(args.private / "pin.json")
     args.public.mkdir(parents=True, exist_ok=False)
-    summary = {"schema": 1, "repository": REPOSITORY, "tested_head": sha(target["head"]),
+    summary = {"schema": 1, "repository": target["repository"], "tested_head": sha(target["head"]),
                "tested_base": sha(target["base"]), "scope": args.scope,
                "environment": "FAIL", "test": "NOT_RUN", "collection": "FAIL",
                "source": "STALE_OR_UNVERIFIED", "exit": None, "counts": None}
-    failures = []
+    diagnostics = []
+    source_root = None
     try:
         result = read(args.private / "run.json")
         if (result["environment"] not in ("PASS", "FAIL")
@@ -317,19 +408,31 @@ def finalize(args):
                 or (result["exit"] is not None and type(result["exit"]) is not int)):
             raise ValueError("invalid run status")
         summary.update({key: result[key] for key in ("environment", "test", "exit")})
-        counts, cases, failures = collect(args.private / "junit.xml", args.root, target["base"])
+        source_root = (args.root.resolve() if target["repository"] == FORK
+                       and clean(args.root, target["head"]) else None)
+        public_root = args.root if target["repository"] == REPOSITORY else None
+        counts, cases, diagnostics = collect(args.private / "junit.xml", source_root,
+                                             public_root=public_root, public_base=target["base"])
         summary.update(counts=counts, collection="PASS")
         if summary["exit"] == 0 and (counts["failed"] or counts["error"]):
             summary["test"] = "FAIL"
         write(args.public / "cases.json", cases)
     except (OSError, ValueError, KeyError, ET.ParseError):
         pass
+    pinned = {key: target[key] for key in ("head", "base")}
     try:
-        observed = live(target["pr"], target["ref"])
-        if observed == {key: target[key] for key in ("head", "base")} and clean(args.root, target["head"]):
-            summary["source"] = "UNCHANGED"
-            if failures:
-                summary["failed_cases"] = failures
+        repository = workflow_repository()
+        if repository == target["repository"]:
+            observed = live(target["pr"], target["ref"], repository=repository)
+            if observed == pinned and clean(args.root, target["head"]):
+                summary["source"] = "UNCHANGED"
+                if repository == FORK and source_root is not None:
+                    summary["diagnostics"] = diagnostics
+                if repository == REPOSITORY and diagnostics:
+                    summary["failed_cases"] = diagnostics
+    except PullRequestClosedError as error:
+        if error.source == pinned:
+            summary["source"] = "PR_CLOSED_DURING_RUN"
     except HTTPError as error:
         if rate_limited(error):
             print(
@@ -344,6 +447,10 @@ def finalize(args):
     except (OSError, ValueError, KeyError):
         pass
     write(args.public / "summary.json", summary)
+    try:
+        write_diagnostics(summary.get("diagnostics", []), summary["tested_head"])
+    except OSError:
+        print("Job summary unavailable; publishing the evidence artifact.", file=sys.stderr)
     members = sorted(p.name for p in args.public.iterdir() if p.name in FILES)
     write(args.public / "manifest.json", {name: hashlib.sha256((args.public / name).read_bytes()).hexdigest()
                                         for name in members})
@@ -377,6 +484,7 @@ def main():
     parser.add_argument("--root", type=Path, default=Path.cwd())
     parser.add_argument("--private", type=Path, required=True)
     parser.add_argument("--public", type=Path, required=True)
+    parser.add_argument("--coverage", action="store_true")
     parser.add_argument("--scope", choices=("full", "structural"), default="full")
     parser.add_argument("--pr", default=os.environ.get("CI_EVIDENCE_PR", ""))
     parser.add_argument("--ref", default=os.environ.get("GITHUB_REF", ""))

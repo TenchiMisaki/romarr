@@ -301,7 +301,7 @@ def read_backup(payload, *, cipher=None) -> tuple[dict, str]:
     if not isinstance(settings, dict):
         raise ValueError("backup contains no settings")
     warning = ""
-    if not payload.get("contains_secrets"):
+    if payload.get("contains_secrets") is not True:
         if payload.get("limited"):
             warning = ("This protected export only contains basic preferences. "
                        "Connections and credentials were not exported or restored.")
@@ -310,6 +310,9 @@ def read_backup(payload, *, cipher=None) -> tuple[dict, str]:
                        "clients, indexers and libraries will need their passwords "
                        "and API keys entered again.")
     settings = _backup_settings(settings)
+    if payload.get("contains_secrets") is not True:
+        for key in SECRET_KEYS:
+            settings.pop(key, None)
     if type(payload.get("version")) is int and payload["version"] == 1:
         from .store import normalize_legacy_update_toggles
 

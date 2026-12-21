@@ -87,6 +87,8 @@ jobs:
         run: gh release upload "$TAG" "ROMarr-${VERSION}-source.spdx.json" --clobber --repo "$GITHUB_REPOSITORY"
 
   images:
+    # This job attests official images and can write to their registry.
+    if: github.repository_id != '1486459831'
     name: image SBOM and verification (${{ matrix.name }})
     needs: meta
     runs-on: ubuntu-latest
@@ -206,7 +208,7 @@ jobs:
     name: Trivy report
     needs: [meta, images]
     # Report even when the verification above failed: that is when it matters.
-    if: ${{ !cancelled() && needs.meta.result == 'success' }}
+    if: ${{ !cancelled() && github.repository_id != '1486459831' && needs.meta.result == 'success' }}
     permissions:
       contents: read
       security-events: write

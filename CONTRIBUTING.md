@@ -92,6 +92,14 @@ fails after your change, the change is incomplete, not the test. The list is in
 - Packaging and CI changes (`Dockerfile*`, `.github/workflows/`, `packaging/`)
   state in the description whether they add, remove or change a required check.
 
+### Hosted checks on the TenchiMisaki fork
+
+On pull requests to `TenchiMisaki/romarr`, add `run-docker` or `run-windows`
+to request the corresponding hosted workflow. Keep the labels on the PR while
+collecting the exact-head results required by the fork's merge guard.
+CodeRabbit feedback is optional. A skipped or rate-limited review does not
+block fork validation or merge.
+
 ## Licence
 
 ROMarr is released under the [MIT licence](LICENSE). By sending a pull request

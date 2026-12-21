@@ -139,6 +139,8 @@ def test_http_preview_is_read_only_and_confirm_survives_restart(tmp_path, monkey
     # moves completed bundles to import-review and persists the queue.
     monkeypatch.setattr(Scheduler, "start", lambda self: None)
     service = ROMarr({"ROMARR_DATA": str(tmp_path / "state.json"), "ROMARR_API_KEY": "testkey"})
+    # Exercise HTTP persistence without the scheduler independently importing the queue.
+    service.scheduler.stop()
     service.queue.append(QueueItem("A", "gb", "bundle", 1, "grabbed"))
     service.clients = [SimpleNamespace(configured=True, completed=lambda: [{"name": "bundle", "content_path": str(path)}])]
     cfg = {"path": str(tmp_path / "lib")}

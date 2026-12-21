@@ -4,6 +4,7 @@ import logging
 import os
 import threading
 import secrets
+import sys
 from pathlib import Path
 from http.server import ThreadingHTTPServer
 
@@ -29,6 +30,8 @@ def start(root):
                 # default (/opt/romarr/.rom-hub) does not exist on a phone.
                 "ROM_HUB_HOME": str(root / "rom-hub"),
             }
+            if "android_plugin_proof" in sys.modules:
+                native_env["ROM_HUB_HOME"] = str(root / "rom-hub")
             # Only the native Context supplies this private directory trust anchor.
             os.environ.update(native_env)
             env = dict(os.environ)

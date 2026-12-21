@@ -15606,10 +15606,17 @@ class ROMarr:
                         est = (os.lstat(entry.path) if os.name == "nt"
                                else entry.stat(follow_symlinks=False))
                         rel = os.path.relpath(entry.path, path)
-                        marks.append((rel, est.st_size, est.st_mtime_ns))
+                        directory = entry.is_dir(follow_symlinks=False)
+                        # Windows directory listings can report stale metadata for
+                        # nested directories. Their names and children still track
+                        # tree changes, including additions and removals.
+                        if directory and os.name == "nt":
+                            marks.append((rel, -1, 0))
+                        else:
+                            marks.append((rel, est.st_size, est.st_mtime_ns))
                         if len(marks) > ROMarr._DOWNLOAD_STAMP_MAX:
                             return None
-                        if entry.is_dir(follow_symlinks=False):
+                        if directory:
                             pending.append(Path(entry.path))
         except OSError:
             return None
@@ -18630,7 +18637,16 @@ def make_handler(service: ROMarr):
                     }
                     for g in ((getattr(service, "_library_cache", None) or (None,))[0] or [])
                 ]
-                return self._json(200, scan_upgrade_candidates(shelf_rows))
+                started = time.monotonic()
+                try:
+                    report = scan_upgrade_candidates(shelf_rows)
+                except Exception:
+                    log.warning("Health Revision Upgrades scan failed (%d ms)",
+                                int((time.monotonic() - started) * 1000))
+                    raise
+                log.info("Health Revision Upgrades scan completed (%d ms)",
+                         int((time.monotonic() - started) * 1000))
+                return self._json(200, report)
             if route.path == "/api/v1/upgrades/compare":
                 cur = (query.get("current") or [""])[0]
                 cand = (query.get("candidate") or [""])[0]

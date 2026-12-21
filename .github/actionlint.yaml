@@ -1,0 +1,5 @@
+paths:
+  .github/workflows/pr_agent.yml:
+    ignore:
+      # GitHub supports concurrency.queue; actionlint does not yet parse it.
+      - '^unexpected key "queue" for "concurrency" section\. expected one of "cancel-in-progress", "group"$'
