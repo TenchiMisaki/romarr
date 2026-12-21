@@ -33,10 +33,10 @@ def _ensure_fake_sdk():
     except ImportError:
         pass
     else:
-        # The dispatcher binds PluginProcess at import time. Load it before
-        # _wire replaces the broker class so later search tests use the real one.
-        from rom_hub import dispatcher  # noqa: F401
-
+        # The SDK dispatcher captures PluginProcess at import time. Load it
+        # before _wire patches the broker, so later real-plugin tests do not
+        # inherit a dispatcher bound to this module's fake process.
+        import rom_hub.dispatcher  # noqa: F401
         return
     root = types.ModuleType("rom_hub")
     registry = types.ModuleType("rom_hub.registry")
