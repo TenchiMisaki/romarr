@@ -198,6 +198,7 @@ async function refreshTabs() {
   $('#btn-scan-tab').disabled = true;
   selectedTabUrl = '';
   crawlCandidates = [];
+  if ($("#crawl-status").textContent === "Scanning tab…") setStatus($("#crawl-status"), "");
   try {
     const r = await sendMsg({ type: 'listTabs' });
     if (generation !== tabRefreshVersion) return;
