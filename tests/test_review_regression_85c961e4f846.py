@@ -1,13 +1,16 @@
+"""Module containing 6 test declarations, including health ui partial score not green."""
 import json
 from types import SimpleNamespace
+
+from test_health_ui import REPORT, run_health
 
 from romarr import chat_agent
 from romarr.library_doctor import _InventoryBudget
 from romarr.openapi import spec
-from test_health_ui import REPORT, run_health
 
 
 def _partial_doctor_response():
+    """Function partial doctor response with no declared parameters."""
     return {
         "ok": True,
         "root": "/library",
@@ -32,6 +35,7 @@ def _partial_doctor_response():
 
 
 def test_health_ui_partial_score_not_green():
+    """Test health ui partial score not green with 3 assertion statements."""
     doc = _partial_doctor_response()
     result = run_health(REPORT, "doctor", doctor=doc)
     html = result["doctor"]
@@ -41,6 +45,7 @@ def test_health_ui_partial_score_not_green():
 
 
 def test_health_ui_complete_score_green_unchanged():
+    """Test health ui complete score green unchanged with 3 assertion statements."""
     doc = _partial_doctor_response()
     doc["coverage_complete"] = True
     result = run_health(REPORT, "doctor", doctor=doc)
@@ -51,6 +56,7 @@ def test_health_ui_complete_score_green_unchanged():
 
 
 def test_chat_agent_preserves_coverage_complete_partial(monkeypatch):
+    """Test chat agent preserves coverage complete partial with 3 assertion statements."""
     fake_rep = _partial_doctor_response()
     monkeypatch.setattr(
         "romarr.library_doctor.scan_library_health",
@@ -64,6 +70,7 @@ def test_chat_agent_preserves_coverage_complete_partial(monkeypatch):
 
 
 def test_chat_agent_preserves_coverage_complete_complete(monkeypatch):
+    """Test chat agent preserves coverage complete complete with 1 assertion statement."""
     fake_rep = _partial_doctor_response()
     fake_rep["coverage_complete"] = True
     monkeypatch.setattr(
@@ -76,6 +83,7 @@ def test_chat_agent_preserves_coverage_complete_complete(monkeypatch):
 
 
 def test_openapi_documents_coverage_complete():
+    """Test openapi documents coverage complete with 1 assertion statement."""
     doc = spec("1.0.0")
     path_item = doc["paths"]["/api/v1/doctor/scan"]
     get_op = path_item["get"]

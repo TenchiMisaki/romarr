@@ -514,6 +514,7 @@ def _add_unofficial_catalog(service, args, user):
 
 
 def _library_doctor_scan(service, args, user):
+    """Function library doctor scan with parameters service, args, user."""
     from .library_doctor import scan_library_health
     max_files = args.get("max_files")
     rep = scan_library_health(Path(service.library), max_files=max_files)
