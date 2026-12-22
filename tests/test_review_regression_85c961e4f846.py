@@ -2,8 +2,8 @@ import json
 from types import SimpleNamespace
 
 from romarr import chat_agent
-from romarr.openapi import spec
 from romarr.library_doctor import _InventoryBudget
+from romarr.openapi import spec
 from test_health_ui import REPORT, run_health
 
 
