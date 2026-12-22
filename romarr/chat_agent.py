@@ -524,6 +524,7 @@ def _library_doctor_scan(service, args, user):
         "max_files": rep.get("max_files"),
         "truncated": rep.get("truncated"),
         "summary": rep.get("summary"),
+        "coverage_complete": rep.get("coverage_complete"),
         "duplicate_groups": (rep.get("duplicate_groups") or [])[:15],
         "broken_cues": (rep.get("broken_cues") or [])[:15],
     }
