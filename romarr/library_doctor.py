@@ -210,6 +210,7 @@ def _linked(info: os.stat_result) -> bool:
 
 
 def _local_directory(path: Path) -> bool:
+    """Returns true if the path is a local directory and not a symbolic link."""
     try:
         info = path.lstat()
         return stat.S_ISDIR(info.st_mode) and not _linked(info)
@@ -325,6 +326,7 @@ def scan_library_health(
     budget = inventory_budget if inventory_budget is not None else _InventoryBudget()
     partial = False
     def incomplete(error=None):
+        """Marks the scan as incomplete and invokes the error callback if provided."""
         nonlocal partial
         partial = True
         if on_walk_error is not None and isinstance(error, OSError):

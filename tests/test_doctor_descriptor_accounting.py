@@ -3,12 +3,14 @@ from romarr import library_doctor as doctor
 
 
 def test_failed_read_still_counts(tmp_path, monkeypatch):
+    """Verifies that a read failure after partial consumption still decrements the inventory budget."""
     path = tmp_path/"sample.cue"
     path.write_bytes(b"test")
     budget = doctor._InventoryBudget(descriptor_bytes=200)
     called = []
 
     def fail_after_read(base, path, expected, identity, limit):
+        """Simulates a read operation that records the filename before raising an OSError."""
         called.append(path.name)
         raise OSError("fixture: an error was reported after reading four bytes")
 
@@ -20,6 +22,7 @@ def test_failed_read_still_counts(tmp_path, monkeypatch):
 
 
 def test_success_charges_actual_bytes(tmp_path):
+    """Confirms that a successful read deducts the exact number of bytes from the budget."""
     (tmp_path/"sample.cue").write_bytes(b"test")
     budget = doctor._InventoryBudget(descriptor_bytes=200)
     report = doctor.scan_library_health(tmp_path, inventory_budget=budget)
@@ -28,6 +31,7 @@ def test_success_charges_actual_bytes(tmp_path):
 
 
 def test_file_and_bounded_parsers_agree(tmp_path):
+    """Ensures that file-based and line-bounded parsers return identical track lists for supported formats."""
     fixtures = {
         "cue": ('FILE "first.bin" BINARY\nFILE "second.bin" BINARY\n', ["first.bin", "second.bin"]),
         "gdi": ('2\n1 0 4 2352 "first.bin" 0\n2 10 4 2352 "second.bin" 0\n', ["first.bin", "second.bin"]),

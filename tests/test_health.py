@@ -637,6 +637,7 @@ def test_http_library_doctor_logs_partial_on_directory_read_error(served, monkey
     real_scandir = library_doctor._scoped_scandir
 
     def scandir_with_error(base, path, identity):
+        """Raises a PermissionError when the path matches the unreadable marker, otherwise delegates to the real scandir function."""
         if path == unreadable:
             raise PermissionError(13, "Permission denied", str(path))
         return real_scandir(base, path, identity)
@@ -992,9 +993,11 @@ def test_library_doctor_reports_partial_coverage_on_file_read_errors(tmp_path, m
         real_scandir = library_doctor._scoped_scandir
 
         class UnreadableEntry:
+            """Simulates a file entry that raises a PermissionError when its stat method is called."""
             name = "Example Game.bin"
 
             def stat(self, *, follow_symlinks):
+                """Raises a PermissionError to simulate an unreadable file entry."""
                 _ = follow_symlinks
                 raise PermissionError(13, "Permission denied")
 
@@ -1002,6 +1005,7 @@ def test_library_doctor_reports_partial_coverage_on_file_read_errors(tmp_path, m
 
         @contextmanager
         def scandir(base, path, identity):
+            """Yields an UnreadableEntry for the specific game file and delegates other entries to the real scandir function."""
             with real_scandir(base, path, identity) as entries:
                 yield (UnreadableEntry() if entry.name == "Example Game.bin" else entry
                        for entry in entries)
@@ -1009,6 +1013,7 @@ def test_library_doctor_reports_partial_coverage_on_file_read_errors(tmp_path, m
         monkeypatch.setattr(library_doctor, "_scoped_scandir", scandir)
     else:
         def unreadable_descriptor(*_args, **_kwargs):
+            """Raises a PermissionError to simulate an unreadable file descriptor."""
             raise PermissionError(13, "Permission denied")
 
         monkeypatch.setattr(library_doctor, "_read_inventory_descriptor", unreadable_descriptor)
