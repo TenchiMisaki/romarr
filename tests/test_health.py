@@ -995,6 +995,7 @@ def test_library_doctor_reports_partial_coverage_on_file_read_errors(tmp_path, m
             name = "Example Game.bin"
 
             def stat(self, *, follow_symlinks):
+                _ = follow_symlinks
                 raise PermissionError(13, "Permission denied")
 
         from contextlib import contextmanager
