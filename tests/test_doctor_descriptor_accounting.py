@@ -38,3 +38,18 @@ def test_file_and_bounded_parsers_agree(tmp_path):
         path.write_text(text)
         assert getattr(doctor, f"_parse_{ext}_tracks")(path) == names
         assert getattr(doctor, f"_parse_{ext}_lines")(text.splitlines(), stop_after=1) == names[:1]
+
+
+def test_scoped_descriptor_snapshot_matches_open_file(tmp_path):
+    """The shared snapshot and opened stream use comparable file identity."""
+    import os
+
+    base = tmp_path.resolve()
+    descriptor = base / "ordinary.cue"
+    payload = b'FILE "track.bin" BINARY\n'
+    descriptor.write_bytes(payload)
+    root = base.stat()
+    identity = (root.st_dev, root.st_ino)
+    snapshot = doctor._scoped_stat(base, descriptor, identity)
+    assert os.path.samestat(snapshot, descriptor.stat())
+    assert doctor._read_inventory_descriptor(base, descriptor, snapshot, identity, 256) == payload

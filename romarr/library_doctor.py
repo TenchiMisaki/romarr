@@ -366,7 +366,11 @@ def scan_library_health(
                     budget.entries -= 1
                     try:
                         info = entry.stat(follow_symlinks=False)
-                    except OSError as exc:
+                        if (os.name == "nt" and stat.S_ISREG(info.st_mode)
+                                and Path(entry.name).suffix.lower() in parsers):
+                            # Windows DirEntry.stat() does not provide file IDs.
+                            info = _scoped_stat(base, cur_dir / entry.name, identity)
+                    except (OSError, ValueError) as exc:
                         incomplete(exc)
                         continue
                     if _linked(info):
