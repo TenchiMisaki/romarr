@@ -7786,6 +7786,30 @@ class ROMarr:
                                     detail="request dropped"))
         return removed
 
+    def drop_requests(self, items: list[dict]) -> int:
+        """Drop multiple Wanted/Wishlist requests in one store write."""
+        targets: list[tuple[str, str]] = []
+        for entry in items:
+            if not isinstance(entry, dict):
+                continue
+            game = str(entry.get("game") or "").strip()
+            if not game:
+                continue
+            platform_name = str(entry.get("platform") or "").strip()
+            platform = resolve(platform_name) if platform_name else None
+            slug = (platform.slug if platform is not None else platform_name)
+            targets.append((game, slug))
+        removed = self.store.unwant_many(targets)
+        if removed:
+            if len(removed) <= 10:
+                for game, slug in removed:
+                    self.store.record(Event(kind="ignored", game=game, platform=slug,
+                                            detail="request dropped"))
+            else:
+                self.store.record(Event(kind="ignored", game=f"{len(removed)} games",
+                                        platform="", detail=f"bulk dropped {len(removed)} requests"))
+        return len(removed)
+
     def reload_policy(self) -> None:
         """Rebuild the operator's selection policy and notification fan-out.
 
@@ -20683,9 +20707,17 @@ def make_handler(service: ROMarr):
                         ]
                         if safe_cookies:
                             fwd_headers["Cookie"] = "; ".join(safe_cookies)
+                    temp_sess = None
                     try:
-                        _, portal_sess = service._portal_auth_context(gg_origin, create=True)
-                        client = portal_sess if portal_sess is not None else requests
+                        if self._authorised():
+                            _, portal_sess = service._portal_auth_context(gg_origin, create=True)
+                            client = portal_sess if portal_sess is not None else requests
+                        else:
+                            # Unauthenticated callers must not read or mutate the
+                            # shared server-side portal cookie jar.
+                            temp_sess = requests.Session()
+                            temp_sess.trust_env = False
+                            client = temp_sess
                         resp = client.get(
                             f"{gg_origin}{suffix}",
                             headers=fwd_headers,
@@ -20729,6 +20761,9 @@ def make_handler(service: ROMarr):
                         self.send_header("Content-Length", "0")
                         self.end_headers()
                         return
+                    finally:
+                        if temp_sess is not None:
+                            temp_sess.close()
             if route.path.startswith(("/oauth2/authorization/", "/login/oauth2/code/")):
                 komga_url = ""
                 for lib in (service.store.list_items("libraries") or []):
@@ -20748,9 +20783,15 @@ def make_handler(service: ROMarr):
                     if req_host and "\r" not in req_host and "\n" not in req_host:
                         fwd_headers["Host"] = req_host
                         fwd_headers["X-Forwarded-Host"] = req_host
+                    komga_temp_sess = None
                     try:
-                        _, portal_sess = service._portal_auth_context(komga_url, create=True)
-                        client = portal_sess if portal_sess is not None else requests
+                        if self._authorised():
+                            _, portal_sess = service._portal_auth_context(komga_url, create=True)
+                            client = portal_sess if portal_sess is not None else requests
+                        else:
+                            komga_temp_sess = requests.Session()
+                            komga_temp_sess.trust_env = False
+                            client = komga_temp_sess
                         resp = client.get(f"{komga_url}{suffix}", headers=fwd_headers, allow_redirects=False, timeout=10)
                         loc = resp.headers.get("Location") or ""
                         if route.path.startswith("/login/oauth2/code/") and resp.status_code in (301, 302, 303):
@@ -20776,6 +20817,9 @@ def make_handler(service: ROMarr):
                         return
                     except Exception:
                         pass
+                    finally:
+                        if komga_temp_sess is not None:
+                            komga_temp_sess.close()
             if is_portal_subpath(route.path):
                 return self._serve_portal_proxy(
                     target="", sub_path=self.path, method="GET")
@@ -22588,6 +22632,24 @@ def make_handler(service: ROMarr):
                 ok = service.store.set_monitored(game, platform.slug,
                                                  bool(body.get("monitored", True)))
                 return self._json(200 if ok else 404, {"ok": ok})
+            if route.path == "/api/v1/wanted/missing/bulk-delete":
+                if not isinstance(body, dict):
+                    return self._json(400, {"error": "JSON object body is required"})
+                items = body.get("items")
+                if not isinstance(items, list) or not items:
+                    return self._json(400, {"error": "items must be a non-empty list"})
+                if len(items) > 5000:
+                    return self._json(400, {"error": "at most 5000 items may be deleted per request"})
+                valid_items = [
+                    {"game": str(entry.get("game") or "").strip(),
+                     "platform": str(entry.get("platform") or "").strip()}
+                    for entry in items
+                    if isinstance(entry, dict) and str(entry.get("game") or "").strip() and "platform" in entry
+                ]
+                if not valid_items:
+                    return self._json(400, {"error": "each item must include game and platform"})
+                deleted = service.drop_requests(valid_items)
+                return self._json(200, {"ok": True, "deleted": deleted, "requested": len(valid_items)})
             if route.path == "/api/v1/release/grab":
                 release_id = (body.get("id") or "").strip()
                 if not release_id:
