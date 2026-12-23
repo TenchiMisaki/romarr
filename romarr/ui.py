@@ -2975,7 +2975,7 @@ RENDER.hub=async()=>{
     renderCompanion(++companionRenderToken).catch(()=>{});
   if(!current()||!showingCatalogue)return;
   const confined=hs.sandboxed===true;
-  const sandboxNote=hs.available===false ? '' :
+  const sandboxNote=(hs.available===false ? '' :
     (confined
       ? '<div class="panel-note" style="border-left:3px solid var(--ok)">'
         +'<b>Plugins run confined.</b> Each runs as its own subprocess with no '
@@ -2983,7 +2983,14 @@ RENDER.hub=async()=>{
         +'hosts it declared. It can still read files ROMarr can.</div>'
       : '<div class="panel-note panel-warn"><b>Plugins run with no '
         +'confinement.</b> '+esc(hs.sandbox_detail||'')+' A plugin you install '
-        +'can reach any host and read any file ROMarr can.</div>');
+        +'can reach any host and read any file ROMarr can.</div>'))
+    +'<div class="panel-note panel-warn" id="vimm-malware-advisory">'
+    +'<b>Active Security Advisory (Windows Users &mdash; Vimm&#39;s Lair):</b> '
+    +'Malicious fake Setup/Installer <code>.exe</code> files have been reported on Vimm&#39;s Lair downloads '
+    +'(<a href="https://kypwny.net/weblog/vimms-lair-setup-instaler-malware" target="_blank" rel="noopener noreferrer">Read Advisory &#8599;</a>). '
+    +'Never run unexpected executables from console ROM archives. ROMarr automatically blocks and deletes '
+    +'executables inside console ROM downloads; enable <b>ClamAV</b> and <b>DAT verification</b> in '
+    +'<a href="#media">Media Management</a>.</div>';
     const acq=hs.acquisition||'';
     const browserSources=hs.browser_search_plugins||[];
     const interactiveSources=(hs.searchable_plugins||[]).filter(slug=>!browserSources.includes(slug));
@@ -11006,7 +11013,7 @@ RENDER.switch=async()=>{
         <p>${Number(summary.games)||0} applications · ${Number(summary.update_gaps)||0} update gaps · ${Number(summary.dlc_gaps)||0} known DLC gaps · ${Number(summary.unknown_to_titledb)||0} unknown versions</p>
         ${summary.scan_complete?'':'<p role="status">Scan incomplete: results may omit files.</p>'}
         ${Object.entries(data.scans||{}).map(([slug,v])=>(v.warnings||[]).map(w=>`<p role="status">${esc(slug)}: ${esc(w)}</p>`).join('')).join('')}
-        ${(data.items||[]).length?'':'<p>No tagged Switch dumps found. Supported files: NSP, NSZ, XCI, XCZ, NUP. A single [16-digit title ID] identifies each file; [v65536] supplies a version. Metadata downloads start only after a tagged file is found.</p>'}
+        ${(data.items||[]).length?'':'<p>No tagged Switch dumps found. Supported files: NSP, NSZ, XCI, XCZ, NUP. A single [16-digit title ID] identifies each file, in its own name or for updates in that of the game folder; [v65536] supplies a version. Metadata downloads start only after a tagged file is found.</p>'}
         <div id="switch-rows">${(data.items||[]).map(row=>`<article class="card"><h3>${esc(row.name||row.game)} <small>${esc(row.platform)}</small></h3>
           <code>${esc(row.base_tid)}</code><p>Update: <strong>${esc(row.update)}</strong> · installed ${esc(row.installed_version??'unknown')} / latest ${esc(row.latest_version??'unknown')}${row.base_present?'':' · base file missing'}</p>
           <p>${Number(row.dlc_installed)||0} installed DLC IDs · ${row.dlc_total===null?'catalogue coverage unknown':esc(row.dlc_total)+' known regional IDs'}${row.catalog_region?' ('+esc(row.catalog_region)+')':''}</p>
