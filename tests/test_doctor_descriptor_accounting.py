@@ -57,3 +57,41 @@ def test_scoped_descriptor_snapshot_matches_open_file(tmp_path):
     snapshot = doctor._scoped_stat(base, descriptor, identity)
     assert os.path.samestat(snapshot, descriptor.stat())
     assert doctor._read_inventory_descriptor(base, descriptor, snapshot, identity, 256) == payload
+
+
+def test_directory_budget_reports_truncated_without_losing_admitted_files(tmp_path):
+    """Directory admission limits mark coverage partial while retaining scanned files."""
+    (tmp_path / "root.bin").write_bytes(b"root")
+    for name in ("first", "second"):
+        child = tmp_path / name
+        child.mkdir()
+        (child / f"{name}.bin").write_bytes(b"child")
+
+    report = doctor.scan_library_health(tmp_path, inventory_budget=doctor._InventoryBudget(directories=2))
+
+    assert report["truncated"] is True
+    assert report["coverage_complete"] is False
+    assert report["total_files"] == 2
+    assert report["health_score"] == 100
+
+
+def test_directory_budget_exact_fit_is_complete(tmp_path):
+    """An admitted child at the exact directory limit does not truncate traversal."""
+    child = tmp_path / "child"
+    child.mkdir()
+    (child / "track.bin").write_bytes(b"data")
+    report = doctor.scan_library_health(tmp_path, inventory_budget=doctor._InventoryBudget(directories=2))
+    assert report["truncated"] is False
+    assert report["coverage_complete"] is True
+    assert report["total_files"] == 1
+    assert report["health_score"] == 100
+
+
+def test_directory_budget_root_only_preserves_root_files(tmp_path):
+    """A rejected child cannot prevent counting an already admitted root file."""
+    (tmp_path / "root.bin").write_bytes(b"data")
+    (tmp_path / "child").mkdir()
+    report = doctor.scan_library_health(tmp_path, inventory_budget=doctor._InventoryBudget(directories=1))
+    assert report["truncated"] is True
+    assert report["coverage_complete"] is False
+    assert report["total_files"] == 1

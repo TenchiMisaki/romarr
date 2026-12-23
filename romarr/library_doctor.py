@@ -339,6 +339,7 @@ def scan_library_health(
     total_files = 0
     total_bytes = 0
     truncated = False
+    directory_limit_reached = False
     empty_files: list[str] = []
     broken_cues: list[dict] = []
     compressible_files: list[dict] = []
@@ -385,6 +386,7 @@ def scan_library_health(
                         if len(children) + len(pending) < budget.directories:
                             children.append(cur_dir / entry.name)
                         else:
+                            directory_limit_reached = True
                             incomplete()
                     elif stat.S_ISREG(info.st_mode):
                         if total_files + len(selected) >= limit:
@@ -505,6 +507,8 @@ def scan_library_health(
                             units[unit_key] = (prev[0], prev[1] + size)
         if truncated:
             break
+
+    truncated = truncated or directory_limit_reached
 
     duplicate_groups: list[dict] = []
     duplicate_reclaim_bytes = 0
