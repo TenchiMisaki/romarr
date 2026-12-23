@@ -263,7 +263,7 @@ def _read_inventory_descriptor(base: Path, path: Path, expected: os.stat_result,
 
 
 def _contained_track(base: Path, parent: Path, name: str, identity: tuple[int, int],
-                     *, missing: list[str] | None = None) -> Path | None:
+                     *, missing: list[str] | None = None, budget: _InventoryBudget | None = None) -> Path | None:
     """Check descriptor path components in order, without following links."""
     if not name or any(ord(ch) < 32 for ch in name):
         return None
@@ -287,6 +287,10 @@ def _contained_track(base: Path, parent: Path, name: str, identity: tuple[int, i
                 continue
             current /= part
             if index < len(parts) - 1:
+                if budget is not None:
+                    if budget.references <= 0:
+                        return None
+                    budget.references -= 1
                 info = _scoped_stat(base, current, identity)
                 if _linked(info):
                     return None
@@ -422,7 +426,7 @@ def scan_library_health(
             missing = [] if suffix == ".cue" else None
             for ref in refs:
                 before = len(missing) if missing is not None else 0
-                target = _contained_track(base, cur_dir, ref, identity, missing=missing)
+                target = _contained_track(base, cur_dir, ref, identity, missing=missing, budget=budget)
                 if target is None:
                     if missing is None or len(missing) == before:
                         incomplete()
