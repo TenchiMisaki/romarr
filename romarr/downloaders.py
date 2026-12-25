@@ -147,6 +147,7 @@ class SabConfig:
     api_key: str = ""
     category: str = "romarr"
     timeout: int = 30
+    remove_completed: bool = False
 
 
 _MAX_NZB_UPLOAD_BYTES = 32 * 1024 * 1024
@@ -670,6 +671,26 @@ class SABnzbd(_UsenetJobs):
             for s in slots
             if str(s.get("status", "")).lower() == "completed"
         ]
+
+    @property
+    def remove_completed(self) -> bool:
+        """Whether an imported job and its files are to be removed."""
+        return self._config.remove_completed
+
+    def forget_completed(self, job_id: str) -> bool:
+        """Take one finished job out of the history.
+
+        It goes to SABnzbd's archive, as Sonarr and Radarr do it, so SABnzbd
+        can still recognise a duplicate. The files are not touched: SABnzbd
+        never deletes those of a completed job, even with `del_files`.
+        """
+        # These words are commands here and a comma makes a list. An id is
+        # "SABnzbd_nzo_..." or, from SABnzbd 5, a UUID.
+        job_id = str(job_id or "")
+        if job_id.lower() in ("all", "failed", "completed") or not re.fullmatch(r"[\w-]+", job_id):
+            return False
+        out = self._call("history", name="delete", value=job_id, archive=1)
+        return bool(out and out.get("status"))
 
     #: SABnzbd's queue states in the words the queue page knows.
     _QUEUE_STATES = {"downloading": "downloading", "fetching": "downloading",
@@ -6775,6 +6796,10 @@ CLIENT_TYPES = {
         "fields": _COMMON + [
             FIELD("api_key", "API Key", "secret"),
             FIELD("category", "Category", default="romarr"),
+            FIELD("remove_completed", "Remove Completed", "bool", False,
+                  help="After a fully successful import, delete the download's "
+                       "own folder and take the job out of SABnzbd's history. "
+                       "ROMarr needs write access to the download folder."),
         ] + _PATH_MAPPING_FIELDS,
     },
     "nzbget": {
@@ -7092,7 +7117,8 @@ def build_client(cfg: dict, *, data_dir: str = ""):
             verify_tls=bool(cfg.get("verify_tls", False))))
     elif kind == "sabnzbd":
         client = SABnzbd(SabConfig(
-            base_url=url, api_key=cfg.get("api_key", ""), category=category))
+            base_url=url, api_key=cfg.get("api_key", ""), category=category,
+            remove_completed=_checkbox(cfg.get("remove_completed"), False)))
     elif kind == "nzbget":
         client = NZBGet(NzbgetConfig(
             base_url=url, username=cfg.get("username", ""),
@@ -7173,9 +7199,17 @@ def build_client(cfg: dict, *, data_dir: str = ""):
     return client
 
 
+def _all_client_specs() -> dict:
+    """Return every known client schema (including gated ones) for secret redaction/merging."""
+    specs = dict(_CORE_CLIENT_TYPES)
+    specs.update(_KNOWN_MODULE_SPECS)
+    specs.update(CLIENT_TYPES)
+    return specs
+
+
 def redact(cfg: dict) -> dict:
     """A client configuration safe to send to a browser."""
-    secrets = {f["name"] for spec in CLIENT_TYPES.values()
+    secrets = {f["name"] for spec in _all_client_specs().values()
                for f in spec.get("fields", []) if f["type"] == "secret"}
     return {
         k: (SECRET_PLACEHOLDER if k in secrets and v else v)
@@ -7192,7 +7226,7 @@ def merge_secrets(new: dict, old: dict | None) -> dict:
     """
     if not old:
         return new
-    spec = CLIENT_TYPES.get(str(new.get("type") or "").lower(), {})
+    spec = _all_client_specs().get(str(new.get("type") or "").lower(), {})
     for field in spec.get("fields", []):
         if field["type"] != "secret":
             continue
@@ -7307,19 +7341,32 @@ def _service_text(text) -> str:
 # plugin adapters dynamically so installing `rom-hub-downloaders` unlocks
 # all modular clients without a restart.
 _MODULE_BUILDERS: dict = {}
+_CORE_CLIENT_TYPES: dict = dict(CLIENT_TYPES)
+_KNOWN_MODULE_SPECS: dict = {}
 
 
 def refresh_client_modules(*, env=None) -> list[str]:
-    """Load/reload modular `dl_*.py` download client adapters and remove stale ones."""
+    """Load/reload download client adapters according to plugin policy and remove stale ones."""
     from . import downloader_plugins
+
+    allowed_core = downloader_plugins.allowed_core_client_kinds(env=env)
+    # Restore or gate core client specs depending on App Store / plugin-only policy.
+    for _kind, _spec in _CORE_CLIENT_TYPES.items():
+        if allowed_core is None or _kind in allowed_core:
+            CLIENT_TYPES[_kind] = _spec
+        else:
+            CLIENT_TYPES.pop(_kind, None)
 
     loaded_kinds: list[str] = []
     next_builders: dict = {}
     next_specs: dict = {}
     for _module in downloader_plugins.load_client_modules(env=env):
         for _kind, _spec in _module.CLIENT_TYPES.items():
-            if _kind in CLIENT_TYPES and _kind not in _MODULE_BUILDERS:
+            _KNOWN_MODULE_SPECS[_kind] = _spec
+            if _kind in _CORE_CLIENT_TYPES and _kind not in _MODULE_BUILDERS:
                 raise RuntimeError(f"download client kind {_kind!r} is defined twice")
+            if allowed_core is not None and _kind not in allowed_core:
+                continue
             next_specs[_kind] = _spec
             next_builders[_kind] = _module.build
             loaded_kinds.append(_kind)
