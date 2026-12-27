@@ -19,7 +19,7 @@ from . import release_classifier
 from .release_guards import demo_refusal, executable_refusal, release_age_minutes
 from .platforms import DISC, PLATFORMS, Platform, all_extensions, by_slug, resolve, same_machine
 from .game_packages import (BASE, DLC, PACKAGE_PLATFORMS, UPDATE, describe_parts,
-                           PLATFORM_CATEGORIES, extras_are_parts, held_parts, names_platform,
+                           PLATFORM_CATEGORIES, extras_are_parts, filed_under, held_parts, names_platform,
                            normalise_parts, real_name, release_parts, starts_with_serial, title_before_parts)
 from . import update_versions
 
@@ -1467,9 +1467,10 @@ def judge(release: Release, wanted: str,
     content_refusal = collection_content_refusal(release)
     if content_refusal:
         return Judgement(-1200, verdict=content_refusal)
-    if blocklist is not None and release in blocklist:
+    blocked_for = platform.slug if platform else ""
+    if blocklist is not None and blocklist.refuses(release, blocked_for):
         return Judgement(-2000,
-                         verdict=f"blocklisted: {blocklist.reason_for(release)}")
+                         verdict=f"blocklisted: {blocklist.reason_for(release, blocked_for)}")
     executable = executable_refusal(release.title, platform.slug if platform else "")
     if executable:
         return Judgement(-1500, verdict=executable)
@@ -1825,6 +1826,16 @@ def judge(release: Release, wanted: str,
         # platform, so PC keeps its category rules instead.
         return Judgement(-300, verdict=f"no {platform.name} evidence "
                                        "(platform name, extension, title ID, category or path)")
+    if platform is not None and platform.media != "digital" and not (
+            has_platform_evidence or in_dat or names_platform(release.title, platform.slug)):
+        # `Bionicle Heroes (us)` names no console, and its indexer files it
+        # under Nintendo DS. The category only breaks that silence: some
+        # indexers file every handheld under DS, so `Trogdor GBA-MiRAGE` found
+        # there is still a GBA release. A title ID or an exact DAT entry says
+        # as much as the name does.
+        filed = filed_under(release.categories)
+        if filed and not same_machine(filed, platform.slug):
+            return Judgement(-300, verdict=f"the indexer files it under another platform ({filed})")
     if has_platform_evidence:
         add(10, "title matches")
     if release.protocol == "hub":
