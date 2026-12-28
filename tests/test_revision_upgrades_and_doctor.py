@@ -204,3 +204,40 @@ def test_configured_doctor_root_permission_error_keeps_other_root(tmp_path, monk
     assert report["roots"][0]["ok"] is False
     assert report["roots"][0]["error"]
     assert report["roots"][1]["coverage_complete"]
+
+
+def test_configured_doctor_excludes_alias_subtree_by_identity(tmp_path, monkeypatch):
+    """An alternate mount path for a nested configured root counts its files once."""
+    from contextlib import contextmanager
+
+    from romarr import library_doctor
+
+    parent, alias = tmp_path / "parent", tmp_path / "alias"
+    subtree = parent / "nested"
+    subtree.mkdir(parents=True)
+    alias.mkdir()
+    (parent / "other.nes").write_bytes(b"other")
+    for root in (subtree, alias):
+        (root / "shared.nes").write_bytes(b"shared")
+    real_scandir = library_doctor._scoped_scandir
+
+    class MountedEntry:
+        """Model the directory metadata exposed by an alternate bind mount."""
+
+        name = subtree.name
+
+        def stat(self, *, follow_symlinks=False):
+            return alias.stat(follow_symlinks=follow_symlinks)
+
+    @contextmanager
+    def scandir(base, path, identity):
+        with real_scandir(base, path, identity) as entries:
+            yield (MountedEntry() if path == parent.resolve() and entry.name == subtree.name
+                   else entry for entry in entries)
+
+    monkeypatch.setattr(library_doctor, "_scoped_scandir", scandir)
+    for roots in ([parent, alias], [alias, parent]):
+        report = scan_configured_libraries(roots, max_files=3)
+        assert report["ok"] and report["coverage_complete"]
+        assert report["total_files"] == 2 and report["total_bytes"] == 11
+        assert [row["files_checked"] for row in report["roots"]] == [1, 1]

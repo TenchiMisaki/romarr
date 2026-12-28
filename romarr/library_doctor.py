@@ -336,6 +336,7 @@ def scan_library_health(
     on_walk_error: Callable[[OSError], None] | None = None,
     inventory_budget: _InventoryBudget | None = None,
     exclude_roots: frozenset[Path] = frozenset(),
+    exclude_root_identities: frozenset[tuple[int, int]] = frozenset(),
     expected_identity: tuple[int, int] | None = None,
 ) -> dict:
     """Audit a local folder without modifying its files."""
@@ -396,13 +397,18 @@ def scan_library_health(
                                 and Path(entry.name).suffix.lower() in parsers):
                             # Windows DirEntry.stat() does not provide file IDs.
                             info = _scoped_stat(base, cur_dir / entry.name, identity)
+                        elif (os.name == "nt" and exclude_root_identities and stat.S_ISDIR(info.st_mode)
+                              and not _linked(info) and not info.st_ino):
+                            # Windows DirEntry metadata omits directory file IDs.
+                            info = _scoped_stat(base, cur_dir / entry.name, identity)
                     except (OSError, ValueError) as exc:
                         incomplete(exc)
                         continue
                     if _linked(info):
                         incomplete()
                     elif stat.S_ISDIR(info.st_mode):
-                        if cur_dir / entry.name in exclude_roots:
+                        if (cur_dir / entry.name in exclude_roots
+                                or (info.st_ino and (info.st_dev, info.st_ino) in exclude_root_identities)):
                             continue  # This configured subroot has its own scan.
                         if len(children) + len(pending) < budget.directories:
                             children.append(cur_dir / entry.name)
@@ -620,9 +626,11 @@ def scan_configured_libraries(
                              "files_checked": None, "error": "Scan limit reached."})
             continue
         children = frozenset(other for other in (*selected, *aliases) if root in other.parents)
+        other_identities = frozenset(item for item in identities if item[1] and item != identity)
         report = scan_library_health(root, max_files=limit - total_files,
                                      on_walk_error=on_walk_error, inventory_budget=budget,
-                                     exclude_roots=children, expected_identity=identity)
+                                     exclude_roots=children, exclude_root_identities=other_identities,
+                                     expected_identity=identity)
         if not report["ok"]:
             coverage.append({"path": str(root), "ok": False, "coverage_complete": False,
                              "files_checked": None, "error": report["error"]})

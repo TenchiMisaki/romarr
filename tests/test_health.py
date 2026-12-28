@@ -1047,3 +1047,44 @@ def test_http_library_doctor_uses_enabled_configured_roots(served, tmp_path, cap
     assert report["empty_files"] == [str(second.resolve() / "second-empty.nes")]
     assert {row["path"] for row in report["roots"]} == {str(first.resolve()), str(second.resolve())}
     assert any("Health Library Doctor scan completed" in record.getMessage() for record in caplog.records)
+
+
+def test_http_library_doctor_identifies_unreadable_single_configured_root(served, tmp_path, monkeypatch):
+    """Retain the failing configured folder's coverage row on a read refusal."""
+    from romarr import library_doctor
+
+    svc, url = served
+    denied = tmp_path / "unreadable"
+    denied.mkdir()
+    svc.store.settings["libraries"] = []
+    svc.store.put_item("libraries", {"type": "folder", "path": str(denied), "enable": True})
+    real_scandir = library_doctor._scoped_scandir
+
+    def refuse_root(base, path, identity):
+        if path == denied.resolve():
+            raise PermissionError("denied")
+        return real_scandir(base, path, identity)
+
+    monkeypatch.setattr(library_doctor, "_scoped_scandir", refuse_root)
+    status, body, _headers = _call(url + "/api/v1/doctor/scan", key=KEY)
+    report = json.loads(body)
+    assert status == 200 and not report["ok"]
+    assert report["coverage_complete"] is False
+    assert report["roots"] == [{
+        "path": str(denied.resolve()), "ok": False, "coverage_complete": False,
+        "files_checked": None, "error": "Library folder could not be read.",
+    }]
+
+
+def test_http_library_doctor_does_not_fall_back_when_all_libraries_disabled(served):
+    """No configuration uses the default; explicitly disabled roots do not."""
+    svc, url = served
+    (Path(svc.library) / "default.nes").write_bytes(b"default")
+    svc.store.settings["libraries"] = []
+    status, body, _headers = _call(url + "/api/v1/doctor/scan", key=KEY)
+    assert status == 200 and json.loads(body)["total_files"] == 1
+    svc.store.put_item("libraries", {"type": "folder", "path": str(svc.library), "enable": False})
+    status, body, _headers = _call(url + "/api/v1/doctor/scan", key=KEY)
+    report = json.loads(body)
+    assert status == 200 and not report["ok"]
+    assert report["roots"] == [] and report["coverage_complete"] is False

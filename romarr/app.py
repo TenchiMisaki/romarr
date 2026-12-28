@@ -20486,6 +20486,12 @@ def make_handler(service: ROMarr):
                     report = scan_library_health(
                         roots[0], max_files=max_files, on_walk_error=record_walk_error
                     )
+                    if configs and report.get("ok") is not True:
+                        report = {**report, "coverage_complete": False, "roots": [{
+                            "path": str(roots[0].absolute()), "ok": False,
+                            "coverage_complete": False, "files_checked": None,
+                            "error": report["error"],
+                        }]}
                 else:
                     report = scan_configured_libraries(
                         roots, max_files=max_files, on_walk_error=record_walk_error,

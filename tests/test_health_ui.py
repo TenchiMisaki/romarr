@@ -232,3 +232,14 @@ def test_doctor_displays_partial_and_unavailable_root_coverage():
     })["doctor"]
     assert "Library Scan Failed" in failed and "/second" in failed
     assert "100/100" not in failed
+
+
+def test_doctor_preserves_valid_root_details_with_malformed_entries():
+    """An invalid coverage entry must not obscure the available server error."""
+    result = run_health(REPORT, "doctor", doctor={
+        "ok": False, "error": "No available libraries", "coverage_complete": False,
+        "roots": [{"path": "/denied", "ok": False, "coverage_complete": False,
+                   "files_checked": None, "error": "Access denied"}, None, {}],
+    })["doctor"]
+    assert "No available libraries" in result and "/denied" in result
+    assert "Access denied" in result and "Library Scan Failed" in result
