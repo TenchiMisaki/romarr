@@ -242,3 +242,31 @@ jobs:
               ;;
             *) echo 'Gitleaks scan NOT VERIFIED.' >> "$GITHUB_STEP_SUMMARY"; exit "$status" ;;
           esac
+
+  pmd-java:
+    name: Android Java quality (PMD)
+    if: github.repository_id == '1486459831'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 7
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install and verify pinned PMD
+        run: |
+          java -version
+          curl --fail --silent --show-error --location --output "$RUNNER_TEMP/pmd.zip" https://github.com/pmd/pmd/releases/download/pmd_releases/7.31.0/pmd-dist-7.31.0-bin.zip
+          printf '%s  %s\n' 'bbffa3d79e76af8079b2c879ef47d1dff083f42b15384d08b54b15263c077925' "$RUNNER_TEMP/pmd.zip" | sha256sum --check
+          unzip -q "$RUNNER_TEMP/pmd.zip" -d "$RUNNER_TEMP"
+      - name: Check production Android Java sources
+        run: |
+          # Java source is outside the existing SonarCloud CI source paths.
+          # Use Java quality rules only, not PMD CPD (jscpd handles duplication).
+          test -n "$(find desktop/android/app/src/main/java -type f -name '*.java' -print -quit)"
+          status=0
+          "$RUNNER_TEMP/pmd-bin-7.31.0/bin/pmd" check -d desktop/android/app/src/main/java -f text -R rulesets/java/quickstart.xml --no-cache || status=$?
+          case "$status" in
+            0) echo 'PMD Android Java quality: clean.' >> "$GITHUB_STEP_SUMMARY" ;;
+            4) echo 'PMD: advisory Java quality findings; see log.' >> "$GITHUB_STEP_SUMMARY" ;;
+            *) echo 'PMD analysis NOT VERIFIED.' >> "$GITHUB_STEP_SUMMARY"; exit "$status" ;;
+          esac
