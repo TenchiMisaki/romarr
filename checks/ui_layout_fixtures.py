@@ -22,10 +22,10 @@ CAPTURE_VIEWS.update({name: CAPTURE_VIEWS[view] for name, (view, _) in THEMED_VI
 
 
 QUEUE_ROWS = [
-    {"game": "Fixture Game with a long title that needs to wrap on a phone",
+    {"id": "fixture-queue-first", "game": "Fixture Game with a long title that needs to wrap on a phone",
      "platform": "snes", "release": "Fixture release with a long but ordinary filename.zip",
      "state": "failed", "seeders": 1},
-    {"game": "Second Fixture Game", "platform": "nes", "release": "Second release",
+    {"id": "fixture-queue-second", "game": "Second Fixture Game", "platform": "nes", "release": "Second release",
      "state": "imported", "seeders": 12},
 ]
 SYSTEM_STATUS = {

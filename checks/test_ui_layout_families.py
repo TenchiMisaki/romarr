@@ -26,11 +26,12 @@ def test_table_stays_usable_when_populated_or_empty(page, origin):
     expect(table.get_by_role("row").filter(has_text=rows[1]["game"])).to_contain_text("imported")
     assert_fits_viewport(table)
     second_game = rows[1]["game"]
+    second_id = rows[1]["id"]
     remove = table.get_by_role("row").filter(has_text=second_game).get_by_role("button", name="Remove")
 
     def remove_row(route):
-        assert route.request.post_data_json == {"index": 1, "action": "remove"}
-        rows.pop(1)
+        assert route.request.post_data_json == {"id": second_id, "action": "remove"}
+        rows[:] = [row for row in rows if row["id"] != second_id]
         route.fulfill(json={"ok": True})
 
     page.route(f"{origin}/api/v1/queue/action", remove_row)
