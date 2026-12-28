@@ -1,0 +1,60 @@
+name: Python type analysis
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/python-types.yml'
+      - 'romarr/**'
+      - 'requirements*.txt'
+      - 'locks/additional-checks.*'
+      - 'checks/quality/pyrightconfig.json'
+      - 'checks/quality/package*.json'
+  workflow_dispatch:
+
+concurrency:
+  group: pr-validation-python-types-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+jobs:
+  pyright:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+      - name: Install locked check dependencies
+        run: 'python -m pip install --only-binary=:all: --require-hashes -r locks/additional-checks.txt'
+      - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
+        with:
+          node-version: '24'
+      - name: Install locked development tools
+        run: npm ci --prefix checks/quality --ignore-scripts --no-audit --no-fund
+      - name: Run Pyright (advisory findings)
+        shell: bash
+        run: |
+          set +e
+          checks/quality/node_modules/.bin/pyright --project checks/quality/pyrightconfig.json --pythonpath "$(command -v python)" --outputjson > pyright.json
+          status=$?
+          set -e
+          python - "$status" <<'PY'
+          import json, sys
+          summary = json.load(open("pyright.json"))["summary"]
+          assert int(sys.argv[1]) in (0, 1) and summary["filesAnalyzed"] > 0, summary
+          with open(__import__("os").environ["GITHUB_STEP_SUMMARY"], "a") as out:
+              print("Pyright:", summary, file=out)
+          print(summary)
+          PY
+      - name: Retain check evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pyright-report
+          path: pyright.json
+          if-no-files-found: warn
+          retention-days: 14

@@ -24,8 +24,8 @@ on:
 
 concurrency:
   group: every-platform-${{ github.ref }}
-  # Let running PR suites finish so new pushes do not interrupt runner assignment.
-  cancel-in-progress: ${{ github.event_name != 'pull_request' }}
+  # Keep only the latest validation run for each PR or branch.
+  cancel-in-progress: true
 
 permissions:
   contents: read

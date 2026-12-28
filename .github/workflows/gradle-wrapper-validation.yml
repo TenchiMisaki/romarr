@@ -19,6 +19,10 @@ on:
       - ".github/workflows/gradle-wrapper-validation.yml"
   workflow_dispatch:
 
+concurrency:
+  group: pr-validation-gradle-wrapper-validation-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 permissions:
   contents: read
 

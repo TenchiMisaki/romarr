@@ -1,0 +1,78 @@
+name: API contract checks
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/api-contracts.yml'
+      - 'romarr/**'
+      - 'requirements*.txt'
+      - 'locks/additional-checks.*'
+      - 'checks/quality/test_api_contract.py'
+
+concurrency:
+  group: pr-validation-api-contracts-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+jobs:
+  schemathesis:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+      - name: Install locked check dependencies
+        run: 'python -m pip install --only-binary=:all: --require-hashes -r locks/additional-checks.txt'
+      - name: Exercise generated read-only API cases
+        run: python -m pytest -q checks/quality/test_api_contract.py --junitxml=schemathesis.xml
+      - name: Retain check evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: schemathesis-report
+          path: schemathesis.xml
+          if-no-files-found: warn
+          retention-days: 14
+  oasdiff:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: api-base
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+      - name: Install locked check dependencies
+        run: 'python -m pip install --only-binary=:all: --require-hashes -r locks/additional-checks.txt'
+      - name: Generate base and candidate OpenAPI from source
+        run: |
+          (cd api-base && python -c 'import json; from romarr.openapi import spec; print(json.dumps(spec()))') > base-openapi.json
+          python -c 'import json; from romarr.openapi import spec; print(json.dumps(spec()))' > candidate-openapi.json
+      - name: Compare API compatibility locally
+        shell: bash
+        run: |
+          curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --retry 2 --output "$RUNNER_TEMP/oasdiff.tar.gz" https://github.com/oasdiff/oasdiff/releases/download/v1.46.0/oasdiff_1.46.0_linux_amd64.tar.gz
+          echo "f426537c8798109d096d2b72e63b02bfcc1de03f3b732c215032b872f76b39c9  $RUNNER_TEMP/oasdiff.tar.gz" | sha256sum --check
+          tar -xzf "$RUNNER_TEMP/oasdiff.tar.gz" -C "$RUNNER_TEMP" oasdiff
+          "$RUNNER_TEMP/oasdiff" breaking base-openapi.json candidate-openapi.json --format json > oasdiff-report.json
+          python -m json.tool oasdiff-report.json
+          echo "See oasdiff-report for compatibility changes (advisory)." >> "$GITHUB_STEP_SUMMARY"
+      - name: Retain check evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: oasdiff-report
+          path: oasdiff-report.json
+          if-no-files-found: warn
+          retention-days: 14

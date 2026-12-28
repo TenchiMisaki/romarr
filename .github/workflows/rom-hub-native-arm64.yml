@@ -17,6 +17,10 @@ on:
       - 'tests/test_hub*.py'
       - 'tests/test_update_controls_http.py'
 
+concurrency:
+  group: pr-validation-rom-hub-native-arm64-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 permissions:
   contents: read
 

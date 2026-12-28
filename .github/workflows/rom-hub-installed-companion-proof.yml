@@ -8,6 +8,10 @@ on:
       - 'scripts/stage_published_host_companion.py'
       - 'scripts/check_installed_host_companion_sdk.py'
 
+concurrency:
+  group: pr-validation-rom-hub-installed-companion-proof-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 permissions: {}
 
 jobs:
