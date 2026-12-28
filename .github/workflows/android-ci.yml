@@ -42,41 +42,10 @@ jobs:
           ROMARR_BUILD_PYTHON: ${{ steps.python.outputs.python-path }}
         run: bash scripts/build-android-wheels.sh
       - name: Build APKs and release bundle
+        id: android_build
         env:
           ROMARR_BUILD_PYTHON: ${{ steps.python.outputs.python-path }}
         run: bash scripts/build-android.sh
-      - name: Android Lint (advisory findings)
-        env:
-          ROMARR_BUILD_PYTHON: ${{ steps.python.outputs.python-path }}
-        shell: bash
-        run: |
-          report=desktop/android/app/build/reports/lint-results-debug.xml
-          rm -f "$report"
-          set +e
-          bash scripts/build-android.sh lintDebug
-          status=$?
-          set -e
-          python - "$report" "$status" <<'PY'
-          import os, sys
-          from xml.etree import ElementTree
-          root = ElementTree.parse(sys.argv[1]).getroot()
-          assert root.tag == "issues"
-          issues = root.findall("issue")
-          errors = sum(i.get("severity") in ("Error", "Fatal") for i in issues)
-          assert int(sys.argv[2]) == 0 or (int(sys.argv[2]) == 1 and errors), "Lint execution failed"
-          summary = f"Android Lint: {len(issues)} findings, {errors} errors (advisory)"
-          print(summary)
-          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as out:
-              print(summary, file=out)
-          PY
-      - name: Retain Android Lint report
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: android-lint-report
-          path: desktop/android/app/build/reports/lint-results-debug.xml
-          if-no-files-found: warn
-          retention-days: 14
       - name: Enable emulator acceleration
         run: |
           sudo chgrp "$(id -gn)" /dev/kvm
@@ -117,3 +86,52 @@ jobs:
           name: android-ci-instrumentation-results
           path: desktop/android/app/build/outputs/androidTest-results/
           if-no-files-found: ignore
+      - name: Android Lint (advisory findings)
+        id: android_lint
+        if: ${{ !cancelled() && steps.android_build.outcome == 'success' }}
+        continue-on-error: true
+        env:
+          ROMARR_BUILD_PYTHON: ${{ steps.python.outputs.python-path }}
+        shell: bash
+        run: |
+          report=desktop/android/app/build/reports/lint-results-debug.xml
+          rm -f "$report"
+          set +e
+          bash scripts/build-android.sh lintDebug
+          status=$?
+          set -e
+          python - "$report" "$status" <<'PY'
+          import os, sys
+          from xml.etree import ElementTree
+          root = ElementTree.parse(sys.argv[1]).getroot()
+          assert root.tag == "issues"
+          issues = root.findall("issue")
+          errors = sum(i.get("severity") in ("Error", "Fatal") for i in issues)
+          assert int(sys.argv[2]) == 0 or (int(sys.argv[2]) == 1 and errors), "Lint execution failed"
+          summary = f"Android Lint: {len(issues)} findings, {errors} errors (advisory)"
+          print(summary)
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as out:
+              print(summary, file=out)
+          PY
+      - name: Retain Android Lint report
+        id: android_lint_artifact
+        if: ${{ !cancelled() && steps.android_build.outcome == 'success' && steps.android_lint.outcome != 'skipped' }}
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: android-lint-report
+          path: desktop/android/app/build/reports/lint-results-debug.xml
+          if-no-files-found: error
+          retention-days: 14
+      - name: Report advisory Lint execution status
+        if: ${{ !cancelled() && steps.android_build.outcome == 'success' }}
+        continue-on-error: true
+        env:
+          LINT_OUTCOME: ${{ steps.android_lint.outcome }}
+          ARTIFACT_OUTCOME: ${{ steps.android_lint_artifact.outcome }}
+        shell: bash
+        run: |
+          if [[ "$LINT_OUTCOME" != success || "$ARTIFACT_OUTCOME" != success ]]; then
+            echo "::warning::Android Lint or report publication was not successful; instrumentation remains independent."
+            printf 'Android Lint execution: %s; report publication: %s (advisory, not verified).\n' "$LINT_OUTCOME" "$ARTIFACT_OUTCOME" >> "$GITHUB_STEP_SUMMARY"
+          fi
