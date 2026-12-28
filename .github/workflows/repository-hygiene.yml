@@ -117,8 +117,13 @@ jobs:
           python -m pip install --disable-pip-version-check --only-binary=:all: skylos==5.13.0
       - name: Report unused code candidates
         run: |
-          skylos romarr --format concise
-          echo 'Skylos reports dead-code candidates, not proof that code may be deleted. Check analysis coverage in the log.' >> "$GITHUB_STEP_SUMMARY"
+          status=0
+          skylos romarr --format concise || status=$?
+          case "$status" in
+            0) echo 'Skylos completed (exit 0); review findings and coverage in the log.' >> "$GITHUB_STEP_SUMMARY" ;;
+            1) echo 'Skylos reported findings (exit 1); advisory only, not a clean scan.' >> "$GITHUB_STEP_SUMMARY" ;;
+            *) echo "Skylos analysis NOT VERIFIED (exit $status)." >> "$GITHUB_STEP_SUMMARY"; exit "$status" ;;
+          esac
 
   duplicates:
     name: Duplicate code (jscpd)
@@ -131,5 +136,5 @@ jobs:
           persist-credentials: false
       - name: Report duplicate source and tests
         run: |
-          npx --yes --package=jscpd@5.5.0 -- jscpd --reporters console romarr desktop tests checks scripts
+          npx --yes --package=jscpd@5.5.0 -- jscpd --max-size 10mb --reporters console romarr desktop tests checks scripts
           echo 'jscpd reports duplication without a new threshold or automatic edits. See the check log.' >> "$GITHUB_STEP_SUMMARY"
