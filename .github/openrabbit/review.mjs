@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import { once } from 'node:events';
 import { appendFileSync } from 'node:fs';
 import { createServer } from 'node:http';
@@ -226,10 +227,16 @@ export async function run({ mode, env, fetch, review }) {
   let retryCount = 0;
   const jobDeadline = resetTime(env.OPENRABBIT_JOB_DEADLINE_MS);
   const originalFetch = globalThis.fetch;
+  // Use an ephemeral bearer token for the loopback relay; never expose the provider key.
+  const relayToken = randomBytes(32).toString('hex');
   // OpenRabbit uses its own Undici fetch. Route that client through a loopback endpoint.
   const relay = createServer(async (request, reply) => {
     if (request.method !== 'POST' || request.url !== '/api/v1/chat/completions') {
       reply.writeHead(404).end();
+      return;
+    }
+    if (request.headers.authorization !== `Bearer ${relayToken}`) {
+      reply.writeHead(401).end();
       return;
     }
     try {
@@ -386,7 +393,7 @@ export async function run({ mode, env, fetch, review }) {
   try {
     await review({
       owner: 'TenchiMisaki', repo: 'romarr', pullNumber: Number(number),
-      githubToken: env.GITHUB_TOKEN, llmApiKey: 'loopback',
+      githubToken: env.GITHUB_TOKEN, llmApiKey: relayToken,
       llmProvider: 'openrouter', llmApiUrl: `${relayOrigin}/api/v1`, llmModel: plan.model,
       reviewMode: 'summary', toneMode: 'balanced', reviewLens: 'default',
     });

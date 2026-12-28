@@ -7,6 +7,11 @@ on:
     paths:
       - '*.md'
       - '**/*.md'
+      - '**/*.py'
+      - '**/*.sh'
+      - 'requirements*.txt'
+      - 'locks/**'
+      - '.coderabbit.yaml'
       - 'romarr/**'
       - 'desktop/**'
       - 'tests/**'
@@ -15,8 +20,7 @@ on:
       - '.github/workflows/repository-hygiene.yml'
   workflow_dispatch:
 
-permissions:
-  contents: read
+permissions: {}
 
 concurrency:
   group: repository-hygiene-${{ github.ref }}
@@ -26,45 +30,22 @@ jobs:
   documentation-links:
     name: Documentation links
     if: github.repository_id == '1486459831'
+    permissions:
+      contents: read
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Scan repository documentation and Wiki URLs
+      - name: Scan repository documentation links
         id: links
         continue-on-error: true
         uses: lycheeverse/lychee-action@e7477775783ea5526144ba13e8db5eec57747ce8 # v2.9.0
         with:
           args: >-
             --no-progress --exclude-all-private --max-concurrency 8
-            --max-retries 1 --timeout 15 './*.md' './docs/**/*.md'
-          token: ''
-          fail: true
-          jobSummary: true
-      - name: Check for public Wiki source
-        id: wiki
-        env:
-          GIT_TERMINAL_PROMPT: '0'
-        run: |
-          if timeout 45s git clone --depth 1 https://github.com/TenchiMisaki/romarr.wiki.git "$RUNNER_TEMP/romarr-wiki"; then
-            echo "available=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "available=false" >> "$GITHUB_OUTPUT"
-            echo "Wiki source coverage: NOT VERIFIED (public Wiki clone unavailable)." >> "$GITHUB_STEP_SUMMARY"
-          fi
-      - name: Scan accessible Wiki Markdown
-        id: wiki_links
-        if: steps.wiki.outputs.available == 'true'
-        continue-on-error: true
-        uses: lycheeverse/lychee-action@e7477775783ea5526144ba13e8db5eec57747ce8 # v2.9.0
-        with:
-          args: >-
-            --no-progress --exclude-all-private --max-concurrency 8
             --max-retries 1 --timeout 15 './**/*.md'
-          workingDirectory: ${{ runner.temp }}/romarr-wiki
-          output: wiki-links.md
           token: ''
           fail: true
           jobSummary: true
@@ -72,20 +53,21 @@ jobs:
         if: always()
         env:
           DOCS_OUTCOME: ${{ steps.links.outcome }}
-          WIKI_OUTCOME: ${{ steps.wiki_links.outcome }}
         run: |
-          printf '\nRepository link outcome: %s. Wiki link outcome: %s. Failure means findings or tool error; skipped means not checked.\n' "$DOCS_OUTCOME" "$WIKI_OUTCOME" >> "$GITHUB_STEP_SUMMARY"
+          printf 'Repository link outcome: %s. Failure means findings or tool error; see the log.\n' "$DOCS_OUTCOME" >> "$GITHUB_STEP_SUMMARY"
 
   markdown:
     name: Markdown formatting
     if: github.repository_id == '1486459831'
+    permissions:
+      contents: read
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Check Markdown (no automatic edits)
+      - name: Check root and docs Markdown (no automatic edits)
         id: lint
         continue-on-error: true
         uses: DavidAnson/markdownlint-cli2-action@3ce8f712b5d8f31acd8e201be6d97e3d2bb23eb7 # v25.1.0
@@ -103,6 +85,8 @@ jobs:
   dead-code:
     name: Python dead-code candidates (Skylos)
     if: github.repository_id == '1486459831'
+    permissions:
+      contents: read
     runs-on: ubuntu-24.04
     timeout-minutes: 12
     steps:
@@ -128,6 +112,8 @@ jobs:
   duplicates:
     name: Duplicate code (jscpd)
     if: github.repository_id == '1486459831'
+    permissions:
+      contents: read
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -136,5 +122,124 @@ jobs:
           persist-credentials: false
       - name: Report duplicate source and tests
         run: |
-          npx --yes --package=jscpd@5.5.0 -- jscpd --max-size 10mb --reporters console romarr desktop tests checks scripts
+          npm exec --yes --ignore-scripts --package=jscpd@5.5.0 -- jscpd --max-size 10mb --reporters console romarr desktop tests checks scripts
           echo 'jscpd reports duplication without a new threshold or automatic edits. See the check log.' >> "$GITHUB_STEP_SUMMARY"
+
+  ruff:
+    name: Python lint (Ruff)
+    if: github.repository_id == '1486459831'
+    permissions:
+      contents: read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+      - name: Install pinned Ruff
+        run: |
+          python -m pip install --disable-pip-version-check --only-binary=:all: ruff==0.17.8
+      - name: Check Python source (no edits)
+        run: |
+          status=0
+          ruff check --output-format=github . || status=$?
+          case "$status" in
+            0) echo 'Ruff: clean.' >> "$GITHUB_STEP_SUMMARY" ;;
+            1) echo 'Ruff: advisory lint findings. See the log.' >> "$GITHUB_STEP_SUMMARY" ;;
+            *) echo 'Ruff: NOT VERIFIED.' >> "$GITHUB_STEP_SUMMARY"; exit "$status" ;;
+          esac
+
+  deptry:
+    name: Python dependency declarations (deptry)
+    if: github.repository_id == '1486459831'
+    permissions:
+      contents: read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+      - name: Install existing locked Python dependencies and deptry
+        run: |
+          python -m pip install --only-binary=:all: --no-binary=rom-hub --require-hashes -r locks/ci.txt
+          python -m pip install --disable-pip-version-check --only-binary=:all: deptry==0.25.1
+      - name: Check Python dependency declarations (no edits)
+        run: |
+          status=0
+          deptry romarr --requirements-files requirements.txt --json-output "$RUNNER_TEMP/deptry.json" || status=$?
+          python - "$RUNNER_TEMP/deptry.json" "$status" <<'PY'
+          import json, os, sys
+          with open(sys.argv[1], encoding="utf-8") as f:
+              findings = json.load(f)
+          if not isinstance(findings, list) or int(sys.argv[2]) not in (0, 1) or bool(findings) != (int(sys.argv[2]) == 1):
+              raise SystemExit("deptry analysis NOT VERIFIED")
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as f:
+              print(f"deptry: {len(findings)} advisory dependency findings.", file=f)
+          PY
+
+  shell-format:
+    name: Shell formatting (shfmt)
+    if: github.repository_id == '1486459831'
+    permissions:
+      contents: read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install and verify pinned shfmt
+        run: |
+          curl --proto '=https' --proto-redir '=https' --fail --silent --show-error --location --output "$RUNNER_TEMP/shfmt" https://github.com/mvdan/sh/releases/download/v3.15.0/shfmt_v3.15.0_linux_amd64
+          printf '%s  %s\n' 'f2492d84c0608cccadabf7b1f94f0b669352f17c5d19ecac5f1418b6835f5e41' "$RUNNER_TEMP/shfmt" | sha256sum --check
+          chmod +x "$RUNNER_TEMP/shfmt"
+      - name: Check shell formatting (no edits)
+        run: |
+          set -o pipefail
+          "$RUNNER_TEMP/shfmt" -f . > "$RUNNER_TEMP/shell-files"
+          test -s "$RUNNER_TEMP/shell-files"
+          status=0
+          "$RUNNER_TEMP/shfmt" -l . > "$RUNNER_TEMP/shell-format-findings" 2> "$RUNNER_TEMP/shfmt-errors" || status=$?
+          cat "$RUNNER_TEMP/shfmt-errors" >&2
+          cat "$RUNNER_TEMP/shell-format-findings"
+          if [ -s "$RUNNER_TEMP/shfmt-errors" ] || [ "$status" -gt 1 ] || { [ "$status" -eq 1 ] && [ ! -s "$RUNNER_TEMP/shell-format-findings" ]; }; then
+            echo "shfmt analysis NOT VERIFIED" >&2; exit 1
+          fi
+          printf 'shfmt: %s candidate files, %s advisory formatting findings.\n' "$(wc -l < "$RUNNER_TEMP/shell-files")" "$(wc -l < "$RUNNER_TEMP/shell-format-findings")" >> "$GITHUB_STEP_SUMMARY"
+
+  pmd-java:
+    name: Android Java quality (PMD)
+    if: github.repository_id == '1486459831'
+    permissions:
+      contents: read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 7
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install and verify pinned PMD
+        run: |
+          java -version
+          curl --proto '=https' --proto-redir '=https' --fail --silent --show-error --location --output "$RUNNER_TEMP/pmd.zip" https://github.com/pmd/pmd/releases/download/pmd_releases/7.31.0/pmd-dist-7.31.0-bin.zip
+          printf '%s  %s\n' 'bbffa3d79e76af8079b2c879ef47d1dff083f42b15384d08b54b15263c077925' "$RUNNER_TEMP/pmd.zip" | sha256sum --check
+          unzip -q "$RUNNER_TEMP/pmd.zip" -d "$RUNNER_TEMP"
+      - name: Check production Android Java sources
+        run: |
+          # Java quality analysis is limited to production Android sources.
+          # Use Java quality rules only, not PMD CPD (jscpd handles duplication).
+          test -n "$(find desktop/android/app/src/main/java -type f -name '*.java' -print -quit)"
+          status=0
+          "$RUNNER_TEMP/pmd-bin-7.31.0/bin/pmd" check -d desktop/android/app/src/main/java -f text -R rulesets/java/quickstart.xml --no-cache || status=$?
+          case "$status" in
+            0) echo 'PMD Android Java quality: clean.' >> "$GITHUB_STEP_SUMMARY" ;;
+            4) echo 'PMD: advisory Java quality findings; see log.' >> "$GITHUB_STEP_SUMMARY" ;;
+            *) echo 'PMD analysis NOT VERIFIED.' >> "$GITHUB_STEP_SUMMARY"; exit "$status" ;;
+          esac

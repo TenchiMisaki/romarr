@@ -22,18 +22,18 @@ CAPTURE_VIEWS.update({name: CAPTURE_VIEWS[view] for name, (view, _) in THEMED_VI
 
 
 QUEUE_ROWS = [
-    {"game": "Fixture Game with a long title that needs to wrap on a phone",
+    {"id": "fixture-queue-first", "game": "Fixture Game with a long title that needs to wrap on a phone",
      "platform": "snes", "release": "Fixture release with a long but ordinary filename.zip",
      "state": "failed", "seeders": 1},
-    {"game": "Second Fixture Game", "platform": "nes", "release": "Second release",
+    {"id": "fixture-queue-second", "game": "Second Fixture Game", "platform": "nes", "release": "Second release",
      "state": "imported", "seeders": 12},
 ]
 SYSTEM_STATUS = {
     "version": "1.8.1", "platforms": 24, "dats": 2, "dat_games": 1200,
     "events": 6, "uptime": "1 hour", "prowlarr": True,
-    "prowlarr_url": "http://fixture-indexer.invalid:9696",
+    "prowlarr_url": "https://fixture-indexer.invalid:9696",
     "clients": [{"name": "Fixture torrent client", "protocol": "torrent", "ok": False,
-                 "configured": True, "url": "http://fixture-client.invalid:8080"}],
+                 "configured": True, "url": "https://fixture-client.invalid:8080"}],
 }
 
 
@@ -53,7 +53,7 @@ def open_palette(page):
 def mock_clients(page, origin):
     client = {"name": "Fixture torrent client with a long download destination name",
               "protocol": "torrent", "configured": True, "ok": True,
-              "url": "http://fixture-client.invalid:8080", "category": "fixture"}
+              "url": "https://fixture-client.invalid:8080", "category": "fixture"}
     page.route(f"{origin}/api/v1/downloadclient", lambda route: route.fulfill(json={"items": [client]}))
 
 

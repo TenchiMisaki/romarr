@@ -177,9 +177,9 @@ reviews:
 
   tools:
     ruff:
-      enabled: true
+      enabled: false # Covered by the fork's standalone Ruff job.
     gitleaks:
-      enabled: true
+      enabled: false # Covered by the fork's standalone Gitleaks job.
     semgrep:
       enabled: true
     hadolint:

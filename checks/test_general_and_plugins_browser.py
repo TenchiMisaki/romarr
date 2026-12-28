@@ -106,7 +106,7 @@ def test_plugins_filter_install_and_recover_from_failed_actions(page, origin, pl
     assert plugin_catalogue == [("fixture-guides", action) for action in ("install", "install", "disable", "disable")]
 
 
-QUEUE_ITEM = {"game": "Fixture Game", "platform": "snes", "release": "Fixture Release",
+QUEUE_ITEM = {"id": "fixture-queue-main", "game": "Fixture Game", "platform": "snes", "release": "Fixture Release",
               "seeders": 1, "state": "failed"}
 
 PAGES = [
@@ -156,8 +156,8 @@ ACTIONS = [
     pytest.param("general", "/api/v1/config", "PUT", "#s-save", None, id="general"),
     pytest.param("hub", "/api/v1/hub/plugin", "POST", '[data-slug="fixture-guides"][data-act="install"]',
                  {"slug": "fixture-guides", "action": "install"}, id="plugins"),
-    pytest.param("queue", "/api/v1/queue/action", "POST", '[data-qretry="0"]',
-                 {"index": 0, "action": "retry"}, id="queue"),
+    pytest.param("queue", "/api/v1/queue/action", "POST", '[data-qretry="fixture-queue-main"]',
+                 {"id": QUEUE_ITEM["id"], "action": "retry"}, id="queue"),
 ]
 
 
@@ -270,7 +270,7 @@ def test_queue_row_action_works_after_import_preview_fails(page, origin):
     expect(page.locator(".toast").last).to_have_text("Fixture preview failed")
     with page.expect_request(f"{origin}/api/v1/queue/action") as action:
         page.get_by_role("button", name="Remove", exact=True).click()
-    assert action.value.post_data_json == {"index": 0, "action": "remove"}
+    assert action.value.post_data_json == {"id": QUEUE_ITEM["id"], "action": "remove"}
     expect(page.locator(".toast").last).to_have_text("Fixture queue action succeeded")
 
 

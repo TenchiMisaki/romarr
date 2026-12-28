@@ -18,6 +18,7 @@ def test_populated_queue_scrolls_locally_and_retries_the_focused_row(page, origi
     """Reach a row action by Tab and verify that Enter retries the intended row."""
     page.set_viewport_size({"width": width, "height": 640})
     rows = [{
+        "id": f"fixture-queue-{number:02d}",
         "game": f"Fixture game {number:02d}",
         "platform": "snes",
         "release": f"Fixture Game {number:02d} (North America) (Collector Edition) (Revision 2).zip",
@@ -25,13 +26,14 @@ def test_populated_queue_scrolls_locally_and_retries_the_focused_row(page, origi
         "seeders": 1,
     } for number in range(32)]
     target = len(rows) - 1
+    target_id = rows[target]["id"]
     writes = []
 
     def retry(route):
         """Update the local row only after recording its exact request."""
         request = route.request.post_data_json
         writes.append(request)
-        rows[request["index"]]["state"] = "imported"
+        next(row for row in rows if row["id"] == request["id"])["state"] = "imported"
         route.fulfill(json={"ok": True, "message": "Fixture retry completed"})
 
     mock_queue(page, origin, rows)
@@ -60,7 +62,7 @@ def test_populated_queue_scrolls_locally_and_retries_the_focused_row(page, origi
     expect(row).to_contain_text("imported")
     expect(row.get_by_role("button", name="Retry", exact=True)).to_have_count(0)
     expect(previous).to_contain_text("failed")
-    assert writes == [{"index": target, "action": "retry"}]
+    assert writes == [{"id": target_id, "action": "retry"}]
 
 
 @pytest.mark.parametrize("width", [320, 1366])

@@ -592,6 +592,14 @@ code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
   .sw{width:17px;height:17px}
   .grid{grid-template-columns:repeat(auto-fill,minmax(126px,1fr));gap:12px}
   .pgrid{grid-template-columns:1fr}
+  /* Hub cards and long security badges must fit within the catalogue, even
+     when text spacing is increased on a narrow viewport. */
+  .hub-summary .pill,.cat-scroll .pcard .pill{white-space:normal;max-width:100%;overflow-wrap:anywhere}
+  .hub-summary .row>div{min-width:0;max-width:100%}
+  .cat-scroll .pgrid{grid-template-columns:minmax(0,1fr)}
+  .cat-scroll .pcard{min-width:0;overflow-wrap:anywhere}
+  .cat-scroll .pcard .foot{flex-wrap:wrap}
+  .cat-bar input{min-width:min(220px,100%)}
   .panels{grid-template-columns:1fr}
 }
 @media(max-width:540px){
@@ -3504,7 +3512,7 @@ RENDER.hub=async()=>{
 
     const updatesAvail=d.updates_count||items.filter(x=>x.update_available).length||0;
     const safetyInfo=d.safety||{};
-    p.innerHTML='<div class="card">'
+    p.innerHTML='<div class="card hub-summary">'
       +'<div class="row" style="justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:6px">'
       +'<div><h3 style="margin:0">ROM Hub &mdash; Plugins &amp; Sources</h3>'
       +'<p class="help" style="margin:4px 0 0">Install game, homebrew, mod, guide, and downloader plugins. Every download passes ROMarr\'s Strict Payload Guard (ROM-only by default; executables blocked outside verified PC repacks).</p></div>'
