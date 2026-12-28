@@ -4,7 +4,7 @@ on:
   # Run from the default branch and use PR CI metadata without checking out PR code.
   workflow_run:
     workflows: [Every platform]
-    types: [requested]
+    types: [completed]
 
 permissions: {}
 
@@ -13,6 +13,7 @@ jobs:
     if: >-
       github.repository_id == '1486459831' &&
       github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.conclusion != 'cancelled' &&
       github.event.workflow_run.head_repository.id == github.event.repository.id
     runs-on: ubuntu-24.04
     timeout-minutes: 2
