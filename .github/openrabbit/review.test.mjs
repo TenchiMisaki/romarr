@@ -136,9 +136,9 @@ function fixture(changeSize = { changed_files: 11, additions: 40, deletions: 10 
   return { state, env, invoke };
 }
 
-test('model selection follows PR size and uses a free large-diff model when size is unknown', async t => {
-  const small = 'nvidia/nemotron-3-ultra-550b-a55b:free';
-  const large = 'nvidia/nemotron-3.5-super-vl:free';
+test('uses the configured free model for all PR sizes, including unknown size', async t => {
+  const small = 'nvidia/nemotron-3.5-lightning:free';
+  const large = 'nvidia/nemotron-3.5-lightning:free';
   const cases = [
     ['small diff', { changed_files: 2, additions: 20, deletions: 4 }, small],
     ['both small-diff limits', { changed_files: 10, additions: 400, deletions: 100 }, small],
@@ -409,8 +409,8 @@ function stalledBody(request) {
 
 test('one stalled HTTP 200 body retries the same model request and posts only one review', async t => {
   const cases = [
-    ['small diff', { changed_files: 2, additions: 20, deletions: 4 }, 'nvidia/nemotron-3-ultra-550b-a55b:free'],
-    ['large diff', { changed_files: 11, additions: 20, deletions: 4 }, 'nvidia/nemotron-3.5-super-vl:free'],
+    ['small diff', { changed_files: 2, additions: 20, deletions: 4 }, 'nvidia/nemotron-3.5-lightning:free'],
+    ['large diff', { changed_files: 11, additions: 20, deletions: 4 }, 'nvidia/nemotron-3.5-lightning:free'],
   ];
   for (const [label, size, model] of cases) {
     await t.test(label, async t => {

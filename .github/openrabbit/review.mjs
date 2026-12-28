@@ -68,7 +68,8 @@ function reviewPlan(pull) {
   // OpenRabbit uses multiple passes for large diffs and may request extra source for each pass.
   const estimatedRequests = !knownSize ? 24 : small ? 4 : files <= 20 && lines <= 800 ? 8
     : Math.min(freeReviewBudget, Math.max(16, Math.ceil(lines / 400) + 4, Math.ceil(files / 3) + 4));
-  const model = small ? 'nvidia/nemotron-3-ultra-550b-a55b:free' : 'nvidia/nemotron-3.5-super-vl:free';
+  // Use one available free text model for both diff sizes; size still controls the request budget.
+  const model = 'nvidia/nemotron-3.5-lightning:free';
   return { estimatedRequests, model, small };
 }
 
