@@ -61,14 +61,14 @@ jobs:
           curl --fail --silent --show-error --location --retry 2 --output "$RUNNER_TEMP/oasdiff.tar.gz" https://github.com/oasdiff/oasdiff/releases/download/v1.46.0/oasdiff_1.46.0_linux_amd64.tar.gz
           echo "f426537c8798109d096d2b72e63b02bfcc1de03f3b732c215032b872f76b39c9  $RUNNER_TEMP/oasdiff.tar.gz" | sha256sum --check
           tar -xzf "$RUNNER_TEMP/oasdiff.tar.gz" -C "$RUNNER_TEMP" oasdiff
-          "$RUNNER_TEMP/oasdiff" breaking base-openapi.json candidate-openapi.json --format json > oasdiff.json
-          python -m json.tool oasdiff.json
+          "$RUNNER_TEMP/oasdiff" breaking base-openapi.json candidate-openapi.json --format json > oasdiff-report.json
+          python -m json.tool oasdiff-report.json
           echo "See oasdiff-report for compatibility changes (advisory)." >> "$GITHUB_STEP_SUMMARY"
       - name: Retain check evidence
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: oasdiff-report
-          path: oasdiff.json
+          path: oasdiff-report.json
           if-no-files-found: warn
           retention-days: 14
