@@ -224,6 +224,8 @@ def test_doctor_displays_partial_and_unavailable_root_coverage():
     })["doctor"]
     assert "Partial Health Score" in result and "/first" in result and "/second" in result
     assert "Access denied" in result and "Unavailable" in result
+    for label in ("Broken Cue Sheets", "Empty Files", "Duplicate Groups"):
+        assert f"<b>0</b><span>{label}</span>" in result
     failed = run_health(REPORT, "doctor", doctor={
         "ok": False, "error": "No available libraries", "roots": roots[1:],
         "coverage_complete": False,

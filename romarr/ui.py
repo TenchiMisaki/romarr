@@ -16849,7 +16849,7 @@ RENDER.health=async()=>{
     const scoreValid=checked>0&&typeof d.health_score==='number'&&Number.isFinite(d.health_score)&&d.health_score>=0&&d.health_score<=100;
     const coverageComplete=d.coverage_complete!==false;
     const isPartial=d.truncated||!coverageComplete;
-    const issue=(label,count)=>metric(label,Number.isInteger(count)&&(count>0||!isPartial)?fmt(count):t('Unavailable'),count>0?'warn':isPartial?'':'ok');
+    const issue=(label,count)=>{const known=Number.isInteger(count)&&count>=0;return metric(label,known?fmt(count):t('Unavailable'),!known?'':count>0?'warn':isPartial?'':'ok');};
     const score=metric(isPartial?'Partial Health Score':'Health Score',scoreValid?d.health_score+'/100':t('Unavailable'),
       !scoreValid||isPartial?'':d.health_score===100?'ok':'warn');
     const root=rootDetails||(d.root?'<details class="doctor-detail"><summary>'+esc(t('Library Folders'))+' (1)</summary><ul class="health-detail-list">'+detailRow(d.root,t('Files checked'),fmt(checked))+'</ul></details>':'');
