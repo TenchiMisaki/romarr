@@ -58,7 +58,7 @@ jobs:
       - name: Compare API compatibility locally
         shell: bash
         run: |
-          curl --fail --silent --show-error --location --retry 2 --output "$RUNNER_TEMP/oasdiff.tar.gz" https://github.com/oasdiff/oasdiff/releases/download/v1.46.0/oasdiff_1.46.0_linux_amd64.tar.gz
+          curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --retry 2 --output "$RUNNER_TEMP/oasdiff.tar.gz" https://github.com/oasdiff/oasdiff/releases/download/v1.46.0/oasdiff_1.46.0_linux_amd64.tar.gz
           echo "f426537c8798109d096d2b72e63b02bfcc1de03f3b732c215032b872f76b39c9  $RUNNER_TEMP/oasdiff.tar.gz" | sha256sum --check
           tar -xzf "$RUNNER_TEMP/oasdiff.tar.gz" -C "$RUNNER_TEMP" oasdiff
           "$RUNNER_TEMP/oasdiff" breaking base-openapi.json candidate-openapi.json --format json > oasdiff-report.json
