@@ -116,10 +116,22 @@ function fixture(changeSize = { changed_files: 11, additions: 40, deletions: 10 
       head: { sha: state.latest, repo: fork }, base: { ref: 'main', repo: fork },
     });
   }
-  async function review({ llmApiUrl, llmModel }) {
+  async function review({ llmApiUrl, llmApiKey, llmModel }) {
+    assert.match(llmApiKey, /^[a-f0-9]{64}$/);
+    if (state.probeUnauthorized) {
+      for (const headers of [{}, { Authorization: 'Bearer invalid-fixture' }]) {
+        const denied = await globalThis.fetch(`${llmApiUrl}/chat/completions`, {
+          method: 'POST', headers, body: '{}', signal: AbortSignal.timeout(1500),
+        });
+        assert.equal(denied.status, 401);
+        assert.equal(state.providerCalls, 0);
+        assert.equal(state.budget.length, 0);
+      }
+    }
     for (let attempt = 0; attempt < (state.requestedCalls ?? 1); attempt++) {
       const response = await globalThis.fetch(`${llmApiUrl}/chat/completions`, {
-        method: 'POST', body: JSON.stringify({ model: llmModel, messages: [] }), signal: AbortSignal.timeout(1500),
+        method: 'POST', headers: { Authorization: `Bearer ${llmApiKey}` },
+        body: JSON.stringify({ model: llmModel, messages: [] }), signal: AbortSignal.timeout(1500),
       });
       state.relayStatus = response.status;
       if (!response.ok && !state.tryPartialReview) throw new Error('Review provider returned an error.');
@@ -154,6 +166,14 @@ test('model selection follows PR size and uses a free large-diff model when size
       assert.equal(JSON.parse(state.payloads[0]).model, model);
     });
   }
+});
+
+test('loopback relay denies missing and incorrect tokens before spending quota', async () => {
+  const { state, invoke } = fixture();
+  state.probeUnauthorized = true;
+  assert.match(await invoke(), /OpenRabbit reviewed/);
+  assert.equal(state.providerCalls, 1);
+  assert.equal(state.budget[0].description, 'used:1');
 });
 
 test('the same remaining allowance admits a small review and defers a large one', async () => {
