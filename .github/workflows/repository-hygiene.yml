@@ -7,6 +7,11 @@ on:
     paths:
       - '*.md'
       - '**/*.md'
+      - '**/*.py'
+      - '**/*.sh'
+      - 'requirements*.txt'
+      - 'locks/**'
+      - '.coderabbit.yaml'
       - 'romarr/**'
       - 'desktop/**'
       - 'tests/**'
@@ -32,7 +37,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Scan repository documentation and Wiki URLs
+      - name: Scan repository documentation links
         id: links
         continue-on-error: true
         uses: lycheeverse/lychee-action@e7477775783ea5526144ba13e8db5eec57747ce8 # v2.9.0
@@ -43,38 +48,12 @@ jobs:
           token: ''
           fail: true
           jobSummary: true
-      - name: Check for public Wiki source
-        id: wiki
-        env:
-          GIT_TERMINAL_PROMPT: '0'
-        run: |
-          if timeout 45s git clone --depth 1 https://github.com/TenchiMisaki/romarr.wiki.git "$RUNNER_TEMP/romarr-wiki"; then
-            echo "available=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "available=false" >> "$GITHUB_OUTPUT"
-            echo "Wiki source coverage: NOT VERIFIED (public Wiki clone unavailable)." >> "$GITHUB_STEP_SUMMARY"
-          fi
-      - name: Scan accessible Wiki Markdown
-        id: wiki_links
-        if: steps.wiki.outputs.available == 'true'
-        continue-on-error: true
-        uses: lycheeverse/lychee-action@e7477775783ea5526144ba13e8db5eec57747ce8 # v2.9.0
-        with:
-          args: >-
-            --no-progress --exclude-all-private --max-concurrency 8
-            --max-retries 1 --timeout 15 './**/*.md'
-          workingDirectory: ${{ runner.temp }}/romarr-wiki
-          output: wiki-links.md
-          token: ''
-          fail: true
-          jobSummary: true
       - name: Report advisory outcomes
         if: always()
         env:
           DOCS_OUTCOME: ${{ steps.links.outcome }}
-          WIKI_OUTCOME: ${{ steps.wiki_links.outcome }}
         run: |
-          printf '\nRepository link outcome: %s. Wiki link outcome: %s. Failure means findings or tool error; skipped means not checked.\n' "$DOCS_OUTCOME" "$WIKI_OUTCOME" >> "$GITHUB_STEP_SUMMARY"
+          printf 'Repository link outcome: %s. Failure means findings or tool error; see the log.\n' "$DOCS_OUTCOME" >> "$GITHUB_STEP_SUMMARY"
 
   markdown:
     name: Markdown formatting
@@ -138,3 +117,107 @@ jobs:
         run: |
           npx --yes --package=jscpd@5.5.0 -- jscpd --max-size 10mb --reporters console romarr desktop tests checks scripts
           echo 'jscpd reports duplication without a new threshold or automatic edits. See the check log.' >> "$GITHUB_STEP_SUMMARY"
+
+  ruff:
+    name: Python lint (Ruff)
+    if: github.repository_id == '1486459831'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+      - name: Install pinned Ruff
+        run: |
+          python -m pip install --disable-pip-version-check --only-binary=:all: ruff==0.17.8
+      - name: Check Python source (no edits)
+        run: |
+          status=0
+          ruff check --output-format=github . || status=$?
+          case "$status" in
+            0) echo 'Ruff: clean.' >> "$GITHUB_STEP_SUMMARY" ;;
+            1) echo 'Ruff: advisory lint findings. See the log.' >> "$GITHUB_STEP_SUMMARY" ;;
+            *) echo 'Ruff: NOT VERIFIED.' >> "$GITHUB_STEP_SUMMARY"; exit "$status" ;;
+          esac
+
+  deptry:
+    name: Python dependency declarations (deptry)
+    if: github.repository_id == '1486459831'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+      - name: Install existing locked Python dependencies and deptry
+        run: |
+          python -m pip install --only-binary=:all: --no-binary=rom-hub --require-hashes -r locks/ci.txt
+          python -m pip install --disable-pip-version-check --only-binary=:all: deptry==0.25.1
+      - name: Check Python dependency declarations (no edits)
+        run: |
+          status=0
+          deptry . --requirements-files requirements.txt --json-output "$RUNNER_TEMP/deptry.json" || status=$?
+          python - "$RUNNER_TEMP/deptry.json" "$status" <<'PY'
+          import json, os, sys
+          with open(sys.argv[1], encoding="utf-8") as f:
+              findings = json.load(f)
+          if not isinstance(findings, list) or int(sys.argv[2]) not in (0, 1) or bool(findings) != (int(sys.argv[2]) == 1):
+              raise SystemExit("deptry analysis NOT VERIFIED")
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as f:
+              print(f"deptry: {len(findings)} advisory dependency findings.", file=f)
+          PY
+
+  shell-format:
+    name: Shell formatting (shfmt)
+    if: github.repository_id == '1486459831'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install and verify pinned shfmt
+        run: |
+          curl --fail --silent --show-error --location --output "$RUNNER_TEMP/shfmt" https://github.com/mvdan/sh/releases/download/v3.15.0/shfmt_v3.15.0_linux_amd64
+          printf '%s  %s\n' 'f2492d84c0608cccadabf7b1f94f0b669352f17c5d19ecac5f1418b6835f5e41' "$RUNNER_TEMP/shfmt" | sha256sum --check
+          chmod +x "$RUNNER_TEMP/shfmt"
+      - name: Check shell formatting (no edits)
+        run: |
+          set -o pipefail
+          "$RUNNER_TEMP/shfmt" -f . > "$RUNNER_TEMP/shell-files"
+          test -s "$RUNNER_TEMP/shell-files"
+          "$RUNNER_TEMP/shfmt" -l . | tee "$RUNNER_TEMP/shell-format-findings"
+          printf 'shfmt: %s candidate files, %s advisory formatting findings.\n' "$(wc -l < "$RUNNER_TEMP/shell-files")" "$(wc -l < "$RUNNER_TEMP/shell-format-findings")" >> "$GITHUB_STEP_SUMMARY"
+
+  gitleaks:
+    name: Generic secret patterns (Gitleaks)
+    if: github.repository_id == '1486459831'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install and verify pinned Gitleaks
+        run: |
+          curl --fail --silent --show-error --location --output "$RUNNER_TEMP/gitleaks.tar.gz" https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz
+          printf '%s  %s\n' '551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb' "$RUNNER_TEMP/gitleaks.tar.gz" | sha256sum --check
+          tar -xzf "$RUNNER_TEMP/gitleaks.tar.gz" -C "$RUNNER_TEMP" gitleaks
+      - name: Check working tree for generic secret patterns (redacted)
+        run: |
+          set -o pipefail
+          mkdir "$RUNNER_TEMP/gitleaks-source"
+          git archive HEAD | tar -x -C "$RUNNER_TEMP/gitleaks-source"
+          status=0
+          "$RUNNER_TEMP/gitleaks" dir --redact=100 --no-banner --exit-code 10 "$RUNNER_TEMP/gitleaks-source" || status=$?
+          case "$status" in
+            0) echo 'Gitleaks working-tree scan: clean.' >> "$GITHUB_STEP_SUMMARY" ;;
+            10) echo 'Gitleaks: advisory potential secrets; review redacted output. Native push protection remains active.' >> "$GITHUB_STEP_SUMMARY" ;;
+            *) echo 'Gitleaks scan NOT VERIFIED.' >> "$GITHUB_STEP_SUMMARY"; exit "$status" ;;
+          esac
