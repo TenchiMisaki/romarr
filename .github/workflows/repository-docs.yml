@@ -1,0 +1,74 @@
+# Fork-only quality checks; individual findings retain their original policy.
+name: Docs
+
+on:
+  pull_request:
+    paths:
+      - '*.md'
+      - '**/*.md'
+      - '**/*.py'
+      - '**/*.sh'
+      - 'requirements*.txt'
+      - 'locks/**'
+      - '.coderabbit.yaml'
+      - 'romarr/**'
+      - 'desktop/**'
+      - 'tests/**'
+      - 'checks/**'
+      - 'scripts/**'
+      - '.github/workflows/repository-hygiene.yml'
+      - '.github/workflows/repository-docs.yml'
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: fork-docs-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  documentation:
+    name: Links + Markdown
+    if: github.repository_id == '1486459831'
+    permissions:
+      contents: read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        id: checkout
+        with:
+          persist-credentials: false
+      - name: Scan repository documentation links
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}
+        id: links
+        continue-on-error: true
+        uses: lycheeverse/lychee-action@e7477775783ea5526144ba13e8db5eec57747ce8 # v2.9.0
+        with:
+          args: >-
+            --no-progress --exclude-all-private --max-concurrency 8
+            --max-retries 1 --timeout 15 './**/*.md'
+          token: ''
+          fail: true
+          jobSummary: true
+      - name: Report advisory outcomes
+        if: always()
+        env:
+          DOCS_OUTCOME: ${{ steps.links.outcome }}
+        run: |
+          printf 'Repository link outcome: %s. Failure means findings or tool error; see the log.\n' "$DOCS_OUTCOME" >> "$GITHUB_STEP_SUMMARY"
+      - name: Check root and docs Markdown (no automatic edits)
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}
+        id: lint
+        continue-on-error: true
+        uses: DavidAnson/markdownlint-cli2-action@3ce8f712b5d8f31acd8e201be6d97e3d2bb23eb7 # v25.1.0
+        with:
+          globs: |
+            *.md
+            docs/**/*.md
+      - name: Report advisory outcome
+        if: always()
+        env:
+          OUTCOME: ${{ steps.lint.outcome }}
+        run: |
+          printf 'Markdownlint outcome: %s. Failure means findings or tool error; see the check log.\n' "$OUTCOME" >> "$GITHUB_STEP_SUMMARY"

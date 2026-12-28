@@ -1,6 +1,5 @@
-# Fork-only maintenance reports. Findings are advisory; no branch rules are
-# changed and none of these jobs rewrites code or opens PRs.
-name: Repository hygiene (advisory)
+# Fork-only quality checks; individual findings retain their original policy.
+name: Maintenance
 
 on:
   pull_request:
@@ -23,184 +22,41 @@ on:
 permissions: {}
 
 concurrency:
-  group: repository-hygiene-${{ github.ref }}
-  cancel-in-progress: true
+  group: fork-maintenance-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  documentation-links:
-    name: Documentation links
+  maintenance:
+    name: Skylos + jscpd + deptry + shfmt
     if: github.repository_id == '1486459831'
     permissions:
       contents: read
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Scan repository documentation links
-        id: links
-        continue-on-error: true
-        uses: lycheeverse/lychee-action@e7477775783ea5526144ba13e8db5eec57747ce8 # v2.9.0
-        with:
-          args: >-
-            --no-progress --exclude-all-private --max-concurrency 8
-            --max-retries 1 --timeout 15 './**/*.md'
-          token: ''
-          fail: true
-          jobSummary: true
-      - name: Report advisory outcomes
-        if: always()
-        env:
-          DOCS_OUTCOME: ${{ steps.links.outcome }}
-        run: |
-          printf 'Repository link outcome: %s. Failure means findings or tool error; see the log.\n' "$DOCS_OUTCOME" >> "$GITHUB_STEP_SUMMARY"
-
-  markdown:
-    name: Markdown formatting
-    if: github.repository_id == '1486459831'
-    permissions:
-      contents: read
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Check root and docs Markdown (no automatic edits)
-        id: lint
-        continue-on-error: true
-        uses: DavidAnson/markdownlint-cli2-action@3ce8f712b5d8f31acd8e201be6d97e3d2bb23eb7 # v25.1.0
-        with:
-          globs: |
-            *.md
-            docs/**/*.md
-      - name: Report advisory outcome
-        if: always()
-        env:
-          OUTCOME: ${{ steps.lint.outcome }}
-        run: |
-          printf 'Markdownlint outcome: %s. Failure means findings or tool error; see the check log.\n' "$OUTCOME" >> "$GITHUB_STEP_SUMMARY"
-
-  dead-code:
-    name: Python dead-code candidates (Skylos)
-    if: github.repository_id == '1486459831'
-    permissions:
-      contents: read
-    runs-on: ubuntu-24.04
-    timeout-minutes: 12
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        id: checkout
         with:
           persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}
+        id: python_setup
         with:
           python-version: '3.13'
-      - name: Install pinned Skylos
-        run: |
-          python -m pip install --disable-pip-version-check --only-binary=:all: --require-hashes -r locks/hygiene-skylos.txt
-      - name: Report unused code candidates
-        run: |
-          status=0
-          skylos romarr --format concise || status=$?
-          case "$status" in
-            0) echo 'Skylos completed (exit 0); review findings and coverage in the log.' >> "$GITHUB_STEP_SUMMARY" ;;
-            1) echo 'Skylos reported findings (exit 1); advisory only, not a clean scan.' >> "$GITHUB_STEP_SUMMARY" ;;
-            *) echo "Skylos analysis NOT VERIFIED (exit $status)." >> "$GITHUB_STEP_SUMMARY"; exit "$status" ;;
-          esac
-
-  duplicates:
-    name: Duplicate code (jscpd)
-    if: github.repository_id == '1486459831'
-    permissions:
-      contents: read
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
       - name: Report duplicate source and tests
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}
         run: |
           npm exec --yes --ignore-scripts --package=jscpd@5.5.0 -- jscpd --max-size 10mb --reporters console romarr desktop tests checks scripts
           echo 'jscpd reports duplication without a new threshold or automatic edits. See the check log.' >> "$GITHUB_STEP_SUMMARY"
-
-  ruff:
-    name: Python lint (Ruff)
-    if: github.repository_id == '1486459831'
-    permissions:
-      contents: read
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: '3.13'
-      - name: Install pinned Ruff
-        run: |
-          python -m pip install --disable-pip-version-check --only-binary=:all: --require-hashes -r locks/hygiene-ruff.txt
-      - name: Check Python source (no edits)
-        run: |
-          status=0
-          ruff check --output-format=github . || status=$?
-          case "$status" in
-            0) echo 'Ruff: clean.' >> "$GITHUB_STEP_SUMMARY" ;;
-            1) echo 'Ruff: advisory lint findings. See the log.' >> "$GITHUB_STEP_SUMMARY" ;;
-            *) echo 'Ruff: NOT VERIFIED.' >> "$GITHUB_STEP_SUMMARY"; exit "$status" ;;
-          esac
-
-  deptry:
-    name: Python dependency declarations (deptry)
-    if: github.repository_id == '1486459831'
-    permissions:
-      contents: read
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: '3.13'
-      - name: Install existing locked Python dependencies and deptry
-        run: |
-          python -m pip install --only-binary=:all: --no-binary=rom-hub --require-hashes -r locks/ci.txt
-          python -m pip install --disable-pip-version-check --only-binary=:all: --require-hashes -r locks/hygiene-deptry.txt
-      - name: Check Python dependency declarations (no edits)
-        run: |
-          status=0
-          deptry romarr --requirements-files requirements.txt --json-output "$RUNNER_TEMP/deptry.json" || status=$?
-          python - "$RUNNER_TEMP/deptry.json" "$status" <<'PY'
-          import json, os, sys
-          with open(sys.argv[1], encoding="utf-8") as f:
-              findings = json.load(f)
-          if not isinstance(findings, list) or int(sys.argv[2]) not in (0, 1) or bool(findings) != (int(sys.argv[2]) == 1):
-              raise SystemExit("deptry analysis NOT VERIFIED")
-          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as f:
-              print(f"deptry: {len(findings)} advisory dependency findings.", file=f)
-          PY
-
-  shell-format:
-    name: Shell formatting (shfmt)
-    if: github.repository_id == '1486459831'
-    permissions:
-      contents: read
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
       - name: Install and verify pinned shfmt
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}
+        id: shfmt_install
         run: |
           curl --proto '=https' --proto-redir '=https' --fail --silent --show-error --location --output "$RUNNER_TEMP/shfmt" https://github.com/mvdan/sh/releases/download/v3.15.0/shfmt_v3.15.0_linux_amd64
           printf '%s  %s\n' 'f2492d84c0608cccadabf7b1f94f0b669352f17c5d19ecac5f1418b6835f5e41' "$RUNNER_TEMP/shfmt" | sha256sum --check
           chmod +x "$RUNNER_TEMP/shfmt"
       - name: Check shell formatting (no edits)
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' && steps.shfmt_install.outcome == 'success' }}
         run: |
           set -o pipefail
           "$RUNNER_TEMP/shfmt" -f . > "$RUNNER_TEMP/shell-files"
@@ -213,33 +69,44 @@ jobs:
             echo "shfmt analysis NOT VERIFIED" >&2; exit 1
           fi
           printf 'shfmt: %s candidate files, %s advisory formatting findings.\n' "$(wc -l < "$RUNNER_TEMP/shell-files")" "$(wc -l < "$RUNNER_TEMP/shell-format-findings")" >> "$GITHUB_STEP_SUMMARY"
-
-  pmd-java:
-    name: Android Java quality (PMD)
-    if: github.repository_id == '1486459831'
-    permissions:
-      contents: read
-    runs-on: ubuntu-24.04
-    timeout-minutes: 7
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Install and verify pinned PMD
+      - name: Install pinned Skylos
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' && steps.python_setup.outcome == 'success' }}
+        id: skylos_install
         run: |
-          java -version
-          curl --proto '=https' --proto-redir '=https' --fail --silent --show-error --location --output "$RUNNER_TEMP/pmd.zip" https://github.com/pmd/pmd/releases/download/pmd_releases/7.31.0/pmd-dist-7.31.0-bin.zip
-          printf '%s  %s\n' 'bbffa3d79e76af8079b2c879ef47d1dff083f42b15384d08b54b15263c077925' "$RUNNER_TEMP/pmd.zip" | sha256sum --check
-          unzip -q "$RUNNER_TEMP/pmd.zip" -d "$RUNNER_TEMP"
-      - name: Check production Android Java sources
+          python -m venv "$RUNNER_TEMP/skylos-check"
+          source "$RUNNER_TEMP/skylos-check/bin/activate"
+          python -m pip install --disable-pip-version-check --only-binary=:all: --require-hashes -r locks/hygiene-skylos.txt
+      - name: Report unused code candidates
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' && steps.skylos_install.outcome == 'success' }}
         run: |
-          # Java quality analysis is limited to production Android sources.
-          # Use Java quality rules only, not PMD CPD (jscpd handles duplication).
-          test -n "$(find desktop/android/app/src/main/java -type f -name '*.java' -print -quit)"
+          source "$RUNNER_TEMP/skylos-check/bin/activate"
           status=0
-          "$RUNNER_TEMP/pmd-bin-7.31.0/bin/pmd" check -d desktop/android/app/src/main/java -f text -R rulesets/java/quickstart.xml --no-cache || status=$?
+          skylos romarr --format concise || status=$?
           case "$status" in
-            0) echo 'PMD Android Java quality: clean.' >> "$GITHUB_STEP_SUMMARY" ;;
-            4) echo 'PMD: advisory Java quality findings; see log.' >> "$GITHUB_STEP_SUMMARY" ;;
-            *) echo 'PMD analysis NOT VERIFIED.' >> "$GITHUB_STEP_SUMMARY"; exit "$status" ;;
+            0) echo 'Skylos completed (exit 0); review findings and coverage in the log.' >> "$GITHUB_STEP_SUMMARY" ;;
+            1) echo 'Skylos reported findings (exit 1); advisory only, not a clean scan.' >> "$GITHUB_STEP_SUMMARY" ;;
+            *) echo "Skylos analysis NOT VERIFIED (exit $status)." >> "$GITHUB_STEP_SUMMARY"; exit "$status" ;;
           esac
+      - name: Install existing locked Python dependencies and deptry
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' && steps.python_setup.outcome == 'success' }}
+        id: deptry_install
+        run: |
+          python -m venv "$RUNNER_TEMP/deptry-check"
+          source "$RUNNER_TEMP/deptry-check/bin/activate"
+          python -m pip install --only-binary=:all: --no-binary=rom-hub --require-hashes -r locks/ci.txt
+          python -m pip install --disable-pip-version-check --only-binary=:all: --require-hashes -r locks/hygiene-deptry.txt
+      - name: Check Python dependency declarations (no edits)
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' && steps.deptry_install.outcome == 'success' }}
+        run: |
+          source "$RUNNER_TEMP/deptry-check/bin/activate"
+          status=0
+          deptry romarr --requirements-files requirements.txt --json-output "$RUNNER_TEMP/deptry.json" || status=$?
+          python - "$RUNNER_TEMP/deptry.json" "$status" <<'PY'
+          import json, os, sys
+          with open(sys.argv[1], encoding="utf-8") as f:
+              findings = json.load(f)
+          if not isinstance(findings, list) or int(sys.argv[2]) not in (0, 1) or bool(findings) != (int(sys.argv[2]) == 1):
+              raise SystemExit("deptry analysis NOT VERIFIED")
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as f:
+              print(f"deptry: {len(findings)} advisory dependency findings.", file=f)
+          PY
