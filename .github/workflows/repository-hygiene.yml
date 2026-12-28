@@ -122,7 +122,7 @@ jobs:
           persist-credentials: false
       - name: Report duplicate source and tests
         run: |
-          npx --yes --package=jscpd@5.5.0 -- jscpd --max-size 10mb --reporters console romarr desktop tests checks scripts
+          npm exec --yes --ignore-scripts --package=jscpd@5.5.0 -- jscpd --max-size 10mb --reporters console romarr desktop tests checks scripts
           echo 'jscpd reports duplication without a new threshold or automatic edits. See the check log.' >> "$GITHUB_STEP_SUMMARY"
 
   ruff:

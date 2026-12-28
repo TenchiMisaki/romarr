@@ -34,7 +34,7 @@ jobs:
           python-version: '3.13'
       - name: Install browser test dependencies
         run: |
-          python -m pip install --require-hashes -r locks/extra-checks.txt
+          python -m pip install --only-binary=:all: --require-hashes -r locks/extra-checks.txt
           python -m playwright install --with-deps chromium webkit
       - name: Test the downloader with real Chromium
         run: |
@@ -57,7 +57,7 @@ jobs:
         run: |
           captures="$RUNNER_TEMP/ui-comparison"
           mkdir -p "$captures"
-          curl --fail --silent --show-error --location --output "$captures/axe.tgz" \
+          curl --proto '=https' --proto-redir '=https' --fail --silent --show-error --location --output "$captures/axe.tgz" \
             https://registry.npmjs.org/axe-core/-/axe-core-4.11.1.tgz
           actual=$(openssl dgst -sha512 -binary "$captures/axe.tgz" | openssl base64 -A)
           test "$actual" = 'BASOg+YwO2C+346x3LZOeoovTIoTrRqEsqMa6fmfAV0P+U9mFr9NsyOEpiYvFjbc64NMrSswhV50WdXzdb/Z5A=='
