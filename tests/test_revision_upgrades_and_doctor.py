@@ -191,11 +191,11 @@ def test_configured_doctor_root_permission_error_keeps_other_root(tmp_path, monk
     (readable / "Game.nes").write_bytes(b"good")
     real_scandir = library_doctor._scoped_scandir
 
-    def refuse_one_root(base, path, identity):
+    def refuse_one_root(base, path, identity, **kwargs):
         """Simulate an OS-level permission error at the pinned root."""
         if path == denied.resolve():
             raise PermissionError("denied")
-        return real_scandir(base, path, identity)
+        return real_scandir(base, path, identity, **kwargs)
 
     monkeypatch.setattr(library_doctor, "_scoped_scandir", refuse_one_root)
     report = scan_configured_libraries([denied, readable])
@@ -230,8 +230,8 @@ def test_configured_doctor_excludes_alias_subtree_by_identity(tmp_path, monkeypa
             return alias.stat(follow_symlinks=follow_symlinks)
 
     @contextmanager
-    def scandir(base, path, identity):
-        with real_scandir(base, path, identity) as entries:
+    def scandir(base, path, identity, **kwargs):
+        with real_scandir(base, path, identity, **kwargs) as entries:
             yield (MountedEntry() if path == parent.resolve() and entry.name == subtree.name
                    else entry for entry in entries)
 
@@ -241,3 +241,31 @@ def test_configured_doctor_excludes_alias_subtree_by_identity(tmp_path, monkeypa
         assert report["ok"] and report["coverage_complete"]
         assert report["total_files"] == 2 and report["total_bytes"] == 11
         assert [row["files_checked"] for row in report["roots"]] == [1, 1]
+
+
+def test_configured_doctor_counts_shared_intermediate_directory_once(tmp_path, monkeypatch):
+    """Two distinct roots can share a nested pinned directory without either root being an alias."""
+    from romarr import library_doctor
+
+    first, second = tmp_path / "first", tmp_path / "second"
+    for root in (first, second):
+        (root / "shared").mkdir(parents=True)
+        (root / "shared" / "Game.nes").write_bytes(b"game")
+        (root / "independent.nes").write_bytes(b"independent")
+    first_path, first_identity = library_doctor._verified_root(first)
+    second_path = second.resolve()
+    real_scandir = library_doctor._scoped_scandir
+
+    def alias_scandir(base, path, identity, **kwargs):
+        # Both names enumerate the same pinned physical subtree, as with a bind mount.
+        if path == second_path / "shared":
+            return real_scandir(first_path, first_path / "shared", first_identity, **kwargs)
+        return real_scandir(base, path, identity, **kwargs)
+
+    monkeypatch.setattr(library_doctor, "_scoped_scandir", alias_scandir)
+    for roots in ([first, second], [second, first]):
+        report = scan_configured_libraries(roots, max_files=4)
+        assert report["ok"] and report["coverage_complete"]
+        assert report["total_files"] == 3
+        assert report["total_bytes"] == len(b"game") + 2 * len(b"independent")
+        assert [row["files_checked"] for row in report["roots"]] == [2, 1]

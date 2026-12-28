@@ -43,6 +43,7 @@ class _InventoryBudget:
     entries: int = _MAX_SCAN_ENTRIES
     descriptor_bytes: int = _MAX_DESCRIPTOR_TOTAL_BYTES
     references: int = _MAX_DESCRIPTOR_REFERENCES
+    scanned_directories: set[tuple[int, int]] | None = None
 
 _SAME_RELEASE_REGIONS = frozenset({
     "usa", "us", "u", "europe", "eu", "e", "japan", "jp", "j", "world", "w",
@@ -219,7 +220,8 @@ def _local_directory(path: Path) -> bool:
 
 
 @contextmanager
-def _scoped_scandir(base: Path, folder: Path, identity: tuple[int, int]):
+def _scoped_scandir(base: Path, folder: Path, identity: tuple[int, int],
+                    *, scanned_directories: set[tuple[int, int]] | None = None):
     """Enumerate through the existing pinned library directory guard."""
     with _PinnedLibrary(base, expected=identity) as pins:
         if folder == base:
@@ -227,11 +229,25 @@ def _scoped_scandir(base: Path, folder: Path, identity: tuple[int, int]):
         else:
             descriptor, path, _ = pins.parent((folder.relative_to(base) / ".listing").as_posix())
         pins.validate()
+        directory_id = None
+        if scanned_directories is not None:
+            # Read identity from the actual pinned directory, not its alias path.
+            info = os.stat(path, follow_symlinks=False) if pins.windows else os.fstat(descriptor)
+            if not stat.S_ISDIR(info.st_mode) or _linked(info):
+                raise ValueError("Library directory changed.")
+            if info.st_ino:
+                directory_id = (info.st_dev, info.st_ino)
+                if directory_id in scanned_directories:
+                    yield iter(())
+                    pins.validate()
+                    return
         # Windows uses the validated native directory binding; POSIX can
         # enumerate the descriptor directly.
         with os.scandir(path if pins.windows else descriptor) as entries:
             yield entries
         pins.validate()
+        if scanned_directories is not None and directory_id is not None:
+            scanned_directories.add(directory_id)
 
 
 def _scoped_stat(base: Path, path: Path, identity: tuple[int, int]) -> os.stat_result:
@@ -385,7 +401,11 @@ def scan_library_health(
         selected = []
         children = []
         try:
-            with _scoped_scandir(base, cur_dir, identity) as entries:
+            listing = (_scoped_scandir(base, cur_dir, identity)
+                       if budget.scanned_directories is None else
+                       _scoped_scandir(base, cur_dir, identity,
+                                       scanned_directories=budget.scanned_directories))
+            with listing as entries:
                 for entry in entries:
                     if not budget.entries:
                         truncated = True
@@ -589,7 +609,7 @@ def scan_configured_libraries(
 ) -> dict:
     """Scan distinct configured roots with one shared file and inventory budget."""
     limit = configured_max_files(max_files)
-    budget = _InventoryBudget()
+    budget = _InventoryBudget(scanned_directories=set())
     selected: dict[Path, tuple[int, int]] = {}
     identities: set[tuple[int, int]] = set()
     aliases: set[Path] = set()
