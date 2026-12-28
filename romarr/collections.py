@@ -810,7 +810,7 @@ def build_plan(dat: Dat, present: dict[str, str], policy: Policy) -> Plan:
             ))
         else:
             for game in sorted(members, key=lambda g: g.name):
-                wanted, why = policy.wants(game)
+                wanted, _ = policy.wants(game)
                 if not wanted:
                     plan.excluded += 1
                     continue
