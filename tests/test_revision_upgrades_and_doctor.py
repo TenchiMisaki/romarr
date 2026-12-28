@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from romarr.library_doctor import scan_library_health
+from romarr.library_doctor import scan_configured_libraries, scan_library_health
 from romarr.revision_upgrades import (
     TIER_BAD_DUMP,
     TIER_BETA,
@@ -136,3 +136,71 @@ def test_doctor_avoids_false_duplicates_for_folders_tracks_and_variant_tags(tmp_
     assert len(res2["duplicate_groups"]) == 1
     assert res2["duplicate_groups"][0]["platform"] == "snes"
     assert res2["duplicate_groups"][0]["count"] == 2
+
+
+def test_configured_doctor_scans_all_roots_without_double_counting(tmp_path):
+    """Distinct and nested libraries retain their own findings, not duplicate totals."""
+    first = tmp_path / "first"
+    nested = first / "nested"
+    second = tmp_path / "second"
+    nested.mkdir(parents=True)
+    second.mkdir()
+    (first / "Game.nes").write_bytes(b"a")
+    (nested / "Game.nes").write_bytes(b"b")
+    (second / "Game.nes").write_bytes(b"c")
+    (second / "empty.nes").touch()
+    report = scan_configured_libraries([first, nested, second, first], max_files=10)
+    assert report["ok"] and report["coverage_complete"]
+    assert report["total_files"] == 4 and report["total_bytes"] == 3
+    assert report["summary"]["duplicate_groups"] == 0
+    assert report["empty_files"] == [str(second.resolve() / "empty.nes")]
+    assert {row["files_checked"] for row in report["roots"]} == {1, 2}
+    assert len(report["roots"]) == 3
+
+
+def test_configured_doctor_retains_available_results_and_shared_limit(tmp_path):
+    """Missing and budget-skipped roots never masquerade as empty healthy folders."""
+    first, second, missing = (tmp_path / name for name in ("first", "second", "missing"))
+    first.mkdir()
+    second.mkdir()
+    (first / "empty.nes").touch()
+    (second / "Game.nes").write_bytes(b"two")
+    report = scan_configured_libraries([first, missing, second], max_files=5)
+    assert report["ok"] and not report["coverage_complete"]
+    assert report["total_files"] == 2 and report["summary"]["empty_files"] == 1
+    unavailable = next(row for row in report["roots"] if not row["ok"])
+    assert unavailable["path"] == str(missing.absolute())
+    assert unavailable["files_checked"] is None and unavailable["error"]
+    limited = scan_configured_libraries([first, second], max_files=1)
+    assert limited["total_files"] == 1 and limited["truncated"]
+    assert not limited["coverage_complete"]
+    assert limited["roots"][1]["files_checked"] is None
+    assert limited["roots"][1]["error"] == "Scan limit reached."
+    none = scan_configured_libraries([missing, tmp_path / "other"])
+    assert not none["ok"] and not none["coverage_complete"]
+    assert len(none["roots"]) == 2 and all(row["error"] for row in none["roots"])
+
+
+def test_configured_doctor_root_permission_error_keeps_other_root(tmp_path, monkeypatch):
+    """A directory-read refusal leaves other roots scannable and marks coverage partial."""
+    from romarr import library_doctor
+
+    denied, readable = tmp_path / "denied", tmp_path / "readable"
+    denied.mkdir()
+    readable.mkdir()
+    (readable / "Game.nes").write_bytes(b"good")
+    real_scandir = library_doctor._scoped_scandir
+
+    def refuse_one_root(base, path, identity):
+        """Simulate an OS-level permission error at the pinned root."""
+        if path == denied.resolve():
+            raise PermissionError("denied")
+        return real_scandir(base, path, identity)
+
+    monkeypatch.setattr(library_doctor, "_scoped_scandir", refuse_one_root)
+    report = scan_configured_libraries([denied, readable])
+    assert report["ok"] and not report["coverage_complete"]
+    assert report["total_files"] == 1
+    assert report["roots"][0]["ok"] is False
+    assert report["roots"][0]["error"]
+    assert report["roots"][1]["coverage_complete"]

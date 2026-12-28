@@ -1024,3 +1024,26 @@ def test_library_doctor_reports_partial_coverage_on_file_read_errors(tmp_path, m
     monkeypatch.undo()
     clean = library_doctor.scan_library_health(root)
     assert clean["coverage_complete"] is True
+
+
+def test_http_library_doctor_uses_enabled_configured_roots(served, tmp_path, caplog):
+    """Scan both enabled library paths, not disabled or unused default paths."""
+    svc, url = served
+    first, second, disabled = (tmp_path / name for name in ("first", "second", "disabled"))
+    for root in (first, second, disabled):
+        root.mkdir()
+    (first / "Game.nes").write_bytes(b"a")
+    (second / "second-empty.nes").touch()
+    (disabled / "not-checked.nes").touch()
+    # Replace the seeded settings for this isolated test.
+    svc.store.settings["libraries"] = []
+    for root, enabled in ((first, True), (second, True), (disabled, False)):
+        svc.store.put_item("libraries", {"type": "folder", "path": str(root), "enable": enabled})
+    with caplog.at_level("INFO", logger="romarr.app"):
+        status, body, _headers = _call(url + "/api/v1/doctor/scan", key=KEY)
+    report = json.loads(body)
+    assert status == 200 and report["coverage_complete"]
+    assert report["total_files"] == 2
+    assert report["empty_files"] == [str(second.resolve() / "second-empty.nes")]
+    assert {row["path"] for row in report["roots"]} == {str(first.resolve()), str(second.resolve())}
+    assert any("Health Library Doctor scan completed" in record.getMessage() for record in caplog.records)
