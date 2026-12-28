@@ -18,12 +18,11 @@ name: snyk
 on:
   push:
     branches: [main]
+  # Snyk Code analyzes source changes, not just dependency manifests.
   pull_request:
-    paths:
-      - "requirements*.txt"
-      - ".github/workflows/snyk.yml"
+  # Refresh advisory data even when main has not changed.
   schedule:
-    - cron: "23 5 * * 4"
+    - cron: "23 5 * * *"
   workflow_dispatch:
 
 permissions:
