@@ -23,49 +23,83 @@ jobs:
     permissions:
       contents: read
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         id: checkout
+        timeout-minutes: 2
         with:
           persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}
+        if: ${{ !cancelled() }}
+        timeout-minutes: 3
         id: python_setup
         with:
           python-version: '3.13'
       - name: Install locked check dependencies
         if: ${{ !cancelled() && steps.checkout.outcome == 'success' && steps.python_setup.outcome == 'success' }}
         id: api_deps
-        run: 'python -m pip install --only-binary=:all: --require-hashes -r locks/additional-checks.txt'
+        timeout-minutes: 5
+        run: |
+          python -m venv "$RUNNER_TEMP/schemathesis-venv"
+          source "$RUNNER_TEMP/schemathesis-venv/bin/activate"
+          python -m pip install --only-binary=:all: --require-hashes -r locks/additional-checks.txt
       - name: Exercise generated read-only API cases
         if: ${{ !cancelled() && steps.checkout.outcome == 'success' && steps.api_deps.outcome == 'success' }}
-        run: python -m pytest -q checks/quality/test_api_contract.py --junitxml=schemathesis.xml
+        timeout-minutes: 9
+        run: |
+          source "$RUNNER_TEMP/schemathesis-venv/bin/activate"
+          timeout --kill-after=30s 8m python -m pytest -q checks/quality/test_api_contract.py --junitxml=schemathesis.xml
       - name: Retain Schemathesis evidence
         if: always()
+        timeout-minutes: 2
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: schemathesis-report
           path: schemathesis.xml
           if-no-files-found: warn
           retention-days: 14
+      # Fresh candidate checkout and separate dependencies keep ordinary test side effects out of the comparison.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}
+        if: ${{ !cancelled() }}
+        id: candidate_checkout
+        timeout-minutes: 2
+        with:
+          path: api-candidate
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: ${{ !cancelled() }}
         id: base_checkout
+        timeout-minutes: 2
         with:
           ref: ${{ github.event.pull_request.base.sha }}
           path: api-base
           persist-credentials: false
-      - name: Generate base and candidate OpenAPI from source
-        if: ${{ !cancelled() && steps.checkout.outcome == 'success' && steps.base_checkout.outcome == 'success' && steps.api_deps.outcome == 'success' }}
-        id: openapi
+      - name: Install locked comparison dependencies
+        if: ${{ !cancelled() && steps.candidate_checkout.outcome == 'success' && steps.python_setup.outcome == 'success' }}
+        id: comparison_deps
+        timeout-minutes: 5
+        working-directory: api-candidate
         run: |
-          (cd api-base && python -c 'import json; from romarr.openapi import spec; print(json.dumps(spec()))') > base-openapi.json
+          python -m venv "$RUNNER_TEMP/oasdiff-venv"
+          source "$RUNNER_TEMP/oasdiff-venv/bin/activate"
+          python -m pip install --only-binary=:all: --require-hashes -r locks/additional-checks.txt
+      - name: Generate base and candidate OpenAPI from source
+        if: ${{ !cancelled() && steps.candidate_checkout.outcome == 'success' && steps.base_checkout.outcome == 'success' && steps.comparison_deps.outcome == 'success' }}
+        id: openapi
+        timeout-minutes: 3
+        working-directory: api-candidate
+        run: |
+          source "$RUNNER_TEMP/oasdiff-venv/bin/activate"
+          (cd ../api-base && python -c 'import json; from romarr.openapi import spec; print(json.dumps(spec()))') > base-openapi.json
           python -c 'import json; from romarr.openapi import spec; print(json.dumps(spec()))' > candidate-openapi.json
       - name: Compare API compatibility locally
-        if: ${{ !cancelled() && steps.checkout.outcome == 'success' && steps.openapi.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.openapi.outcome == 'success' }}
+        timeout-minutes: 3
+        working-directory: api-candidate
         shell: bash
         run: |
+          source "$RUNNER_TEMP/oasdiff-venv/bin/activate"
           curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --retry 2 --output "$RUNNER_TEMP/oasdiff.tar.gz" https://github.com/oasdiff/oasdiff/releases/download/v1.46.0/oasdiff_1.46.0_linux_amd64.tar.gz
           echo "f426537c8798109d096d2b72e63b02bfcc1de03f3b732c215032b872f76b39c9  $RUNNER_TEMP/oasdiff.tar.gz" | sha256sum --check
           tar -xzf "$RUNNER_TEMP/oasdiff.tar.gz" -C "$RUNNER_TEMP" oasdiff
@@ -74,9 +108,10 @@ jobs:
           echo "See oasdiff-report for compatibility changes (advisory)." >> "$GITHUB_STEP_SUMMARY"
       - name: Retain oasdiff evidence
         if: always()
+        timeout-minutes: 2
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: oasdiff-report
-          path: oasdiff-report.json
+          path: api-candidate/oasdiff-report.json
           if-no-files-found: warn
           retention-days: 14
