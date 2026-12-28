@@ -231,9 +231,15 @@ class Policy:
     def uses_translations(self) -> bool:
         return self.translation_policy in ("fill", "prefer", "keep_both")
 
-    def wants(self, name: str) -> tuple[bool, str]:
-        """Whether this title belongs in the set, and why not if it does not."""
-        got = flags_in(name) & self.exclude
+    def wants(self, name: str | Game) -> tuple[bool, str]:
+        """Whether this title belongs in the set, including ROM-only unlicensed tags."""
+        got = flags_in(name.name if isinstance(name, Game) else name) & self.exclude
+        # No-Intro aftermarket entries may carry their unlicensed tag only
+        # on a ROM filename, not on the display name of the game.
+        if ("unlicensed" in self.exclude and "unlicensed" not in got
+                and isinstance(name, Game)
+                and any("unlicensed" in flags_in(rom.name) for rom in name.roms)):
+            got.add("unlicensed")
         # A translation the policy actively uses is not "excluded" -- the
         # planner decides per group whether to take it, below.
         if self.uses_translations:
@@ -502,14 +508,14 @@ def _plan_language_group(
     """Resolve one 1G1R group when `policy.preferred_languages` is active."""
     strict = policy.region_mode == "strict"
     wanted_real = [g for g in members
-                   if policy.wants(g.name)[0] and not is_translation(g.name)]
+                   if policy.wants(g)[0] and not is_translation(g.name)]
     trans_members = (
         [g for g in members if _region_rank(g.name, order) < len(order)]
         if strict else members
     )
     translation = (
-        _best_translation(trans_members, order, policy.translation_langs,
-                          pref_langs=pref_langs)
+        _best_translation([g for g in trans_members if policy.wants(g)[0]],
+                          order, policy.translation_langs, pref_langs=pref_langs)
         if policy.uses_translations else None
     )
     if not wanted_real and translation is None:
@@ -671,7 +677,7 @@ def _use_owned_sibling(
     owned = [(ranks[present[g.name]], g.name) for g in members
              if g.name != row.name and present.get(g.name) in ranks
              and not is_translation(g.name)
-             and policy.wants(g.name)[0]
+             and policy.wants(g)[0]
              and _region_rank(g.name, order) <= best
              and language_ok(g)]
     if not owned:
@@ -718,12 +724,12 @@ def build_plan(dat: Dat, present: dict[str, str], policy: Policy) -> Plan:
             winner = next((g for g in members if g.name in chosen), None)
             if winner is None:
                 continue
-            wanted, _ = policy.wants(winner.name)
+            wanted, _ = policy.wants(winner)
             if not wanted:
                 # The chosen dump is excluded, but a sibling may not be -- a
                 # set that excludes prototypes should still contain the game
                 # when a real release exists.
-                alternatives = [g for g in members if policy.wants(g.name)[0]]
+                alternatives = [g for g in members if policy.wants(g)[0]]
                 if not alternatives:
                     plan.excluded += 1
                     continue
@@ -737,8 +743,8 @@ def build_plan(dat: Dat, present: dict[str, str], policy: Policy) -> Plan:
             # and whether to keep the original alongside is the operator's
             # call, not a guess.
             winner_outside = _region_rank(winner.name, order) >= len(order)
-            translation = _best_translation(members, order,
-                                            policy.translation_langs)
+            translation = _best_translation([g for g in members if policy.wants(g)[0]],
+                                            order, policy.translation_langs)
             strict = policy.region_mode == "strict"
             if policy.uses_translations and translation is not None:
                 take_it = (policy.translation_policy == "prefer"
@@ -804,7 +810,7 @@ def build_plan(dat: Dat, present: dict[str, str], policy: Policy) -> Plan:
             ))
         else:
             for game in sorted(members, key=lambda g: g.name):
-                wanted, why = policy.wants(game.name)
+                wanted, why = policy.wants(game)
                 if not wanted:
                     plan.excluded += 1
                     continue

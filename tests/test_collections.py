@@ -43,6 +43,65 @@ def test_flags_come_from_the_bracketed_groups_only():
     assert flags_in("Beta Blocker (USA)") == set()
 
 
+@pytest.mark.parametrize("options", [
+    {},
+    {"one_game_one_rom": False},
+    {"preferred_languages": ("en",)},
+])
+def test_unlicensed_rom_filename_is_excluded(options):
+    """No-Intro can mark an aftermarket game only on the ROM filename."""
+    dat = parse_dat("""<datafile><header><name>Nintendo - Game Boy</name></header>
+<game name="Adulting! (World) (v2.0)"><language>English</language>
+  <rom name="Adulting! (World) (v2.0) (Aftermarket) (Unl).gb" size="1" crc="00000001"/>
+</game>
+<game name="Licensed Game (World)"><language>English</language>
+  <rom name="Licensed Game (World).gb" size="1" crc="00000002"/>
+</game>
+<game name="Aftermarket Adventure (World)"><language>English</language>
+  <rom name="Aftermarket Adventure (World).gb" size="1" crc="00000003"/>
+</game>
+</datafile>""")
+    policy = Policy(regions=("world",), region_mode="strict", **options)
+    plan = build_plan(dat, {}, policy)
+    assert {t.name for t in plan.titles} == {
+        "Licensed Game (World)", "Aftermarket Adventure (World)"}
+    assert plan.excluded == 1
+
+    included = build_plan(dat, {}, Policy(regions=("world",), region_mode="strict",
+                                         exclude=frozenset(), **options))
+    assert {t.name for t in included.titles} == set(dat.games)
+    assert included.excluded == 0
+
+
+def test_unlicensed_rom_filename_falls_back_to_a_licensed_sibling():
+    """A filename-only exclusion still keeps a permitted sibling dump."""
+    dat = parse_dat("""<datafile><header><name>T</name></header>
+<game name="Thing (USA)"><rom name="Thing (USA) (Unl).gb" size="1" crc="00000001"/></game>
+<game name="Thing (Europe)" cloneof="Thing (USA)">
+  <rom name="Thing (Europe).gb" size="1" crc="00000002"/>
+</game>
+</datafile>""")
+    plan = build_plan(dat, {"Thing (USA)": PRESENT_VERIFIED}, Policy())
+    assert [t.name for t in plan.titles] == ["Thing (Europe)"]
+    assert plan.excluded == 0
+
+
+@pytest.mark.parametrize("preferred_languages", [(), ("en",)])
+def test_unlicensed_rom_filename_does_not_reenter_as_translation(preferred_languages):
+    """Prefer translations only among dumps permitted by the category policy."""
+    dat = parse_dat("""<datafile><header><name>T</name></header>
+<game name="Thing (USA)"><language>English</language>
+  <rom name="Thing (USA).gb" size="1" crc="00000001"/>
+</game>
+<game name="Thing (USA) [T-En]" cloneof="Thing (USA)">
+  <rom name="Thing (USA) [T-En] (Aftermarket).gb" size="1" crc="00000002"/>
+</game>
+</datafile>""")
+    plan = build_plan(dat, {}, Policy(translation_policy="prefer",
+                                     preferred_languages=preferred_languages))
+    assert [t.name for t in plan.titles] == ["Thing (USA)"]
+
+
 # --- the plan ---------------------------------------------------------------
 
 def test_a_1g1r_plan_keeps_one_dump_per_game(dat):
