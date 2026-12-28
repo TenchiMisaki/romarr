@@ -162,7 +162,7 @@ jobs:
       - name: Check Python dependency declarations (no edits)
         run: |
           status=0
-          deptry . --requirements-files requirements.txt --json-output "$RUNNER_TEMP/deptry.json" || status=$?
+          deptry romarr --requirements-files requirements.txt --json-output "$RUNNER_TEMP/deptry.json" || status=$?
           python - "$RUNNER_TEMP/deptry.json" "$status" <<'PY'
           import json, os, sys
           with open(sys.argv[1], encoding="utf-8") as f:
@@ -192,7 +192,13 @@ jobs:
           set -o pipefail
           "$RUNNER_TEMP/shfmt" -f . > "$RUNNER_TEMP/shell-files"
           test -s "$RUNNER_TEMP/shell-files"
-          "$RUNNER_TEMP/shfmt" -l . | tee "$RUNNER_TEMP/shell-format-findings"
+          status=0
+          "$RUNNER_TEMP/shfmt" -l . > "$RUNNER_TEMP/shell-format-findings" 2> "$RUNNER_TEMP/shfmt-errors" || status=$?
+          cat "$RUNNER_TEMP/shfmt-errors" >&2
+          cat "$RUNNER_TEMP/shell-format-findings"
+          if [ -s "$RUNNER_TEMP/shfmt-errors" ] || [ "$status" -gt 1 ] || { [ "$status" -eq 1 ] && [ ! -s "$RUNNER_TEMP/shell-format-findings" ]; }; then
+            echo "shfmt analysis NOT VERIFIED" >&2; exit 1
+          fi
           printf 'shfmt: %s candidate files, %s advisory formatting findings.\n' "$(wc -l < "$RUNNER_TEMP/shell-files")" "$(wc -l < "$RUNNER_TEMP/shell-format-findings")" >> "$GITHUB_STEP_SUMMARY"
 
   gitleaks:
@@ -215,9 +221,24 @@ jobs:
           mkdir "$RUNNER_TEMP/gitleaks-source"
           git archive HEAD | tar -x -C "$RUNNER_TEMP/gitleaks-source"
           status=0
-          "$RUNNER_TEMP/gitleaks" dir --redact=100 --no-banner --exit-code 10 "$RUNNER_TEMP/gitleaks-source" || status=$?
+          "$RUNNER_TEMP/gitleaks" dir --redact=100 --no-banner --exit-code 10 --report-format json --report-path "$RUNNER_TEMP/gitleaks.json" "$RUNNER_TEMP/gitleaks-source" || status=$?
           case "$status" in
             0) echo 'Gitleaks working-tree scan: clean.' >> "$GITHUB_STEP_SUMMARY" ;;
-            10) echo 'Gitleaks: advisory potential secrets; review redacted output. Native push protection remains active.' >> "$GITHUB_STEP_SUMMARY" ;;
+            10)
+              python3 - "$RUNNER_TEMP/gitleaks.json" "$RUNNER_TEMP/gitleaks-source" <<'PY'
+          import json, pathlib, sys
+          with open(sys.argv[1], encoding="utf-8") as f:
+              findings = json.load(f)
+          if not isinstance(findings, list) or not findings:
+              raise SystemExit("Gitleaks report NOT VERIFIED")
+          root = pathlib.Path(sys.argv[2])
+          for finding in findings:
+              path = pathlib.Path(finding["File"])
+              if path.is_absolute():
+                  path = path.relative_to(root)
+              print(f'{finding["RuleID"]}: {path}:{finding["StartLine"]}')
+          PY
+              echo 'Gitleaks: advisory potential secrets; redacted rule and file locations in log. Native push protection remains active.' >> "$GITHUB_STEP_SUMMARY"
+              ;;
             *) echo 'Gitleaks scan NOT VERIFIED.' >> "$GITHUB_STEP_SUMMARY"; exit "$status" ;;
           esac
