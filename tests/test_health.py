@@ -1039,12 +1039,12 @@ def test_health_report_bounds_independent_checks_and_unknown_backup(service, mon
 
     def blocked_backup(_service):
         calls.append("backup")
-        release.wait(1)
+        release.wait()
         return {"exists": True, "age_seconds": 0, "fresh": True}
 
     def blocked_check(_service, _probes):
         calls.append("plugins")
-        release.wait(1)
+        release.wait()
         return []
 
     monkeypatch.setattr(health, "_backup_state", blocked_backup)
@@ -1162,3 +1162,15 @@ def test_health_romm_version_timeout_becomes_warning(service, monkeypatch):
     finally:
         release.set()
         service._health_inflight["romm_versions"].join(2)
+
+
+def test_health_does_not_claim_root_only_mapping_works_when_importer_cannot_resolve_it(service, tmp_path):
+    """Do not probe a filesystem root mapping the actual importer cannot use."""
+    from romarr.library import map_remote_path
+    mapping = {"remote": "/__romarr_health_example__", "local": tmp_path.anchor}
+    raw = mapping["remote"] + "/child"
+    intended = Path(tmp_path.anchor) / "child"
+    assert map_remote_path(raw, [mapping]) != intended
+    service.store.settings["remote_path_mappings"] = [mapping]
+    with pytest.raises(ValueError):
+        health._download_probe_path(service, {"save_path": raw})

@@ -404,7 +404,8 @@ DESCRIPTIONS: dict[str, tuple[str, str]] = {
         "permissions, invalid settings, a broken update path), each with a "
         "plain-language explanation, a recommended fix and any safe one-click fixes. "
         "Checks share a time limit; checks_run counts completed check groups and checks_total "
-        "counts attempted groups. Unfinished checks produce warnings; unknown backup status is null."),
+        "counts attempted groups. Unfinished checks produce warnings; when backup status is unknown, "
+        "the backup object has null exists, age_seconds and fresh fields."),
     "/api/v1/health/fix": ("POST", "Run one Health fix by id. Safe fixes (re-test, "
         "retry a task, back up, clear a provably stale update lock) run at once; "
         "destructive ones need confirm=true and a settings backup under a day old."),

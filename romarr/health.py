@@ -699,7 +699,12 @@ def _write_probe(path: Path) -> OSError | None:
 
 
 def _valid_mapping(entry) -> bool:
-    """Match import-path precedence only for usable remote and local strings."""
+    """Validate using the importer's separator trimming, rejecting root-only destinations.
+
+    The importer currently drops POSIX root-only destinations and makes a
+    drive root drive-relative. Do not claim those mappings are usable or
+    perform a write probe at a destination the importer would not use.
+    """
     return (isinstance(entry, dict)
             and isinstance(entry.get("remote"), str)
             and bool(entry["remote"].strip().rstrip("/\\"))
