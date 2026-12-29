@@ -526,3 +526,66 @@ def test_service_cannot_replace_staging_destination_with_link(tmp_path):
     report, _, _ = run(root, "psx", ReplacedDirectory())
     assert report.items[0].status == "failed"
     assert original.read_bytes() == before and not (root / "Game.chd").exists()
+
+
+@pytest.mark.parametrize("raw", [False, True])
+def test_create_output_directory_cannot_change_during_restore(tmp_path, monkeypatch, raw):
+    """Recheck the original stage after the separate restore service call."""
+    from test_raw_cd_trial import raw_data_cd
+
+    root = tmp_path / "psx"
+    original = (write(root / "Game.bin", raw_data_cd()) if raw
+                else make_iso(root, "Game"))
+    contents = original.read_bytes()
+
+    class ChangedStage(FakeService):
+        def _create(self, source, mode, out_dir):
+            return write(out_dir / original.name, contents)
+
+        def _restore(self, container, out_dir):
+            payload = container.read_bytes()
+            container.unlink()
+            container.parent.rmdir()
+            _symlink_or_skip(container.parent, root, directory=True)
+            return write(out_dir / "restored.bin", payload)
+
+    monkeypatch.setattr(format_convert.library, "network_filesystem", lambda _path: True)
+    report, service, manifests = run(root, "psx", ChangedStage(), only=[str(original)])
+    item = report.items[0]
+    assert len(service.calls) == 2 and item.restored_sha256 == item.payload_sha256
+    assert item.status == "failed" and not item.verification["ok"]
+    assert "output changed" in item.error
+    assert original.read_bytes() == contents and not (root / "Game.chd").exists()
+    assert cleanup(manifests, report.run_id, authorize=True)["results"][0]["status"] == "kept"
+    assert original.exists() and not staging_left(root)
+
+
+@pytest.mark.parametrize("replace_file", [False, True])
+def test_create_output_cannot_change_after_restoration(tmp_path, replace_file):
+    """Refuse changed bytes or identity even if restored bytes already matched."""
+    root = tmp_path / "psx"
+    original = make_iso(root, "Game")
+    contents = original.read_bytes()
+
+    class ChangedOutput(FakeService):
+        def _restore(self, container, out_dir):
+            result = super()._restore(container, out_dir)
+            data = container.read_bytes()
+            before = container.stat()
+            if replace_file:
+                replacement = write(container.with_suffix(".replacement"), data)
+                replacement.replace(container)
+            else:
+                container.write_bytes(bytes([data[0] ^ 1]) + data[1:])
+                # Simulate a same-size modification with restored mtime. A
+                # path and stat check alone must not accept the changed bytes.
+                os.utime(container, ns=(before.st_atime_ns, before.st_mtime_ns))
+            return result
+
+    report, _, _ = run(root, "psx", ChangedOutput())
+    item = report.items[0]
+    assert item.restored_sha256 == item.payload_sha256
+    assert item.status == "failed" and not item.verification["ok"]
+    assert "output changed" in item.error
+    assert original.read_bytes() == contents and not (root / "Game.chd").exists()
+    assert not staging_left(root)

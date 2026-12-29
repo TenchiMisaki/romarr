@@ -121,6 +121,8 @@ A run does this, in order, and stops at the first failure:
 2. **Restores** the output with the inverse mode and compares **every byte**
    with the source (SHA-256 over the source's data files in reading order
    against the restored files). The output of a failed comparison is discarded.
+   The created output's location, file identity and digest are checked again
+   after restoration; a changed output is not published.
 3. Publishes the verified output under its final name without overwriting
    anything. If the name appeared meanwhile, the run fails and the other file
    is untouched.
@@ -128,7 +130,9 @@ A run does this, in order, and stops at the first failure:
 
 A run needs room for the output and for the restored copy, about twice the
 source (three times for a raw CD trial, which stages a separate source copy),
-and refuses to start without it.
+and refuses to start without it. The staging checks reject stale or redirected
+job outputs; the configured conversion service itself still needs to be
+trusted with its access to the shared library folders.
 
 Some outputs cannot be compared with their source, and ROMarr says so rather
 than guess: a Dreamcast CHD (extracting one drops the gaps between tracks), an
