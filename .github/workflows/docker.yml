@@ -8,6 +8,7 @@ on:
     branches: [main]
     tags: ["v*"]
   pull_request:
+    types: [opened, synchronize, reopened]
   workflow_dispatch:
 
 # A new push to a pull request cancels that pull request's older run, so a
@@ -25,6 +26,8 @@ permissions:
 
 jobs:
   test:
+    # GitHub-hosted validation runs for every PR; image publication remains separately guarded.
+    name: ${{ github.event_name == 'workflow_dispatch' && 'ROMarr test suite (manual)' || 'ROMarr test suite' }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -33,6 +36,8 @@ jobs:
       CI_EVIDENCE_PR: ${{ github.event.pull_request.number || '' }}
       CI_EVIDENCE_PUBLIC_PR: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.id != github.event.pull_request.base.repo.id }}
       CI_EVIDENCE_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+      CI_EVIDENCE_EVENT_BASE: ${{ github.event.pull_request.base.sha || '' }}
+      CI_EVIDENCE_EVENT_BASE_REPO_ID: ${{ github.event.pull_request.base.repo.id || '' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -83,9 +88,52 @@ jobs:
           command -v lsar
 
       - name: Prepare private test evidence
+        id: evidence_prepare
         run: |
           git clone --depth 1 --branch v0.4.1 https://git.romarr.app/romarr/rom-hub-archive-org "$RUNNER_TEMP/archive-org-proof"
-          cp scripts/ci_evidence.py "$RUNNER_TEMP/romarr-ci-evidence.py"
+          # An upstream-based PR may not contain the fork's evidence helper.
+          # Preserve the exact checkout and use the event-base helper unless the
+          # PR deliberately changes it relative to the common ancestor.
+          python -I - <<'PY'
+          import os
+          from pathlib import Path
+          import re
+          import subprocess
+
+          def git(*args):
+              return subprocess.check_output(["git", *args])
+
+          def commit(value):
+              if not re.fullmatch(r"[0-9a-f]{40}", value) or git("cat-file", "-t", value).strip() != b"commit":
+                  raise SystemExit("Invalid CI evidence commit")
+              return value
+
+          repository = (os.environ["GITHUB_REPOSITORY"], os.environ["GITHUB_REPOSITORY_ID"])
+          fork = ("TenchiMisaki/romarr", "1486459831")
+          if repository not in (fork, ("BlizzHacker/romarr", "1314859463")):
+              raise SystemExit("CI evidence repository identity does not match")
+          head = commit(os.environ["CI_EVIDENCE_HEAD"])
+          if git("rev-parse", "HEAD").decode().strip() != head:
+              raise SystemExit("CI evidence checkout does not match head")
+          base = ancestor = head
+          if repository == fork and os.environ["GITHUB_EVENT_NAME"] == "pull_request":
+              if os.environ["CI_EVIDENCE_EVENT_BASE_REPO_ID"] != fork[1]:
+                  raise SystemExit("CI evidence base repository identity does not match")
+              base = commit(os.environ["CI_EVIDENCE_EVENT_BASE"])
+              ancestors = git("merge-base", "--all", base, head).decode().splitlines()
+              if len(ancestors) != 1:
+                  raise SystemExit("CI evidence requires one merge base")
+              ancestor = commit(ancestors[0])
+
+          def selected(path):
+              return head if git("diff", "--no-ext-diff", "--no-textconv", "--name-only", ancestor, head, "--", path) else base
+
+          helper = "scripts/ci_evidence.py"
+          target = Path(os.environ["RUNNER_TEMP"]) / "romarr-ci-evidence.py"
+          target.write_bytes(git("cat-file", "blob", f"{selected(helper)}:{helper}"))
+          with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as output:
+              output.write(f"coverage_ref={selected('locks/coverage.txt')}\n")
+          PY
 
       - name: Pin source before tests
         id: source_pin
@@ -96,6 +144,22 @@ jobs:
           --root "$GITHUB_WORKSPACE" --private "$RUNNER_TEMP/romarr-evidence-private"
           --public "$RUNNER_TEMP/romarr-evidence-public"
 
+      - name: Prepare changed-line coverage
+        id: coverage
+        if: github.repository_id == '1486459831' && github.event_name == 'pull_request'
+        continue-on-error: true
+        env:
+          COVERAGE_REF: ${{ steps.evidence_prepare.outputs.coverage_ref }}
+        run: |
+          PR_BASE=$(python -c 'import json, sys; print(json.load(open(sys.argv[1]))["base"])' "$RUNNER_TEMP/romarr-evidence-private/pin.json")
+          git diff --no-ext-diff --no-textconv "$PR_BASE...HEAD" -- ':(glob)romarr/**/*.py' > "$RUNNER_TEMP/romarr-coverage.diff"
+          if [[ -s "$RUNNER_TEMP/romarr-coverage.diff" ]] ||
+             [[ -n "$(git diff --name-only "$PR_BASE...HEAD" -- .github/workflows/docker.yml scripts/ci_evidence.py locks/coverage.in locks/coverage.txt)" ]]; then
+            git cat-file blob "$COVERAGE_REF:locks/coverage.txt" > "$RUNNER_TEMP/romarr-coverage.lock"
+            pip install --only-binary=:all: --require-hashes -r "$RUNNER_TEMP/romarr-coverage.lock"
+            printf 'enabled=true\n' >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Test without credentials
         id: source_tests
         env:
@@ -104,6 +168,7 @@ jobs:
           python -I "$RUNNER_TEMP/romarr-ci-evidence.py" run
           --root "$GITHUB_WORKSPACE" --private "$RUNNER_TEMP/romarr-evidence-private"
           --public "$RUNNER_TEMP/romarr-evidence-public"
+          ${{ steps.coverage.outputs.enabled == 'true' && '--coverage' || '' }}
 
       - name: Verify source and reconcile test counts
         id: source_finalize
@@ -130,6 +195,7 @@ jobs:
             ${{ runner.temp }}/romarr-evidence-public/manifest.json
 
       - name: Require passing evidence and successful upload
+        id: evidence_gate
         if: ${{ always() && steps.source_pin.outcome == 'success' }}
         env:
           ARTIFACT_STATUS: ${{ steps.evidence_upload.outcome }}
@@ -137,6 +203,18 @@ jobs:
           python -I "$RUNNER_TEMP/romarr-ci-evidence.py" gate
           --root "$GITHUB_WORKSPACE" --private "$RUNNER_TEMP/romarr-evidence-private"
           --public "$RUNNER_TEMP/romarr-evidence-public"
+
+      - name: Report changed-line coverage
+        if: steps.coverage.outputs.enabled == 'true' && steps.evidence_gate.outcome == 'success'
+        continue-on-error: true
+        run: |
+          python -m coverage xml --data-file="$RUNNER_TEMP/romarr-evidence-private/.coverage" -o "$RUNNER_TEMP/romarr-coverage.xml"
+          diff-cover "$RUNNER_TEMP/romarr-coverage.xml" --diff-file="$RUNNER_TEMP/romarr-coverage.diff" \
+            > "$RUNNER_TEMP/romarr-coverage.txt"
+          {
+            printf '## Changed-line coverage\n\n'
+            sed '/^Diff: /d; s/^/    /' "$RUNNER_TEMP/romarr-coverage.txt"
+          } >> "$GITHUB_STEP_SUMMARY"
 
   image:
     needs: test
@@ -163,7 +241,7 @@ jobs:
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
       - name: Log in to GHCR
-        if: github.event_name != 'pull_request'
+        if: github.repository == 'BlizzHacker/romarr' && github.repository_id == '1314859463' && github.event_name != 'pull_request'
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
@@ -353,7 +431,7 @@ jobs:
         with:
           context: .
           platforms: linux/amd64,linux/arm64,linux/arm/v7
-          push: ${{ github.event_name != 'pull_request' }}
+          push: ${{ github.repository == 'BlizzHacker/romarr' && github.repository_id == '1314859463' && github.event_name != 'pull_request' }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           # The release tag, not the image tag: metadata-action gives the browser
@@ -382,12 +460,12 @@ jobs:
       # (docs/SUPPLY-CHAIN.md). A failure on a release tag fails the job; on a
       # branch build it is reported but does not stop the publish.
       - name: Install cosign
-        if: github.event_name != 'pull_request'
+        if: github.repository == 'BlizzHacker/romarr' && github.repository_id == '1314859463' && github.event_name != 'pull_request'
         continue-on-error: ${{ !startsWith(github.ref, 'refs/tags/') }}
         uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
 
       - name: Sign the image and check the signature
-        if: github.event_name != 'pull_request'
+        if: github.repository == 'BlizzHacker/romarr' && github.repository_id == '1314859463' && github.event_name != 'pull_request'
         continue-on-error: ${{ !startsWith(github.ref, 'refs/tags/') }}
         env:
           DIGEST: ${{ steps.push.outputs.digest }}
@@ -400,7 +478,7 @@ jobs:
             --certificate-oidc-issuer https://token.actions.githubusercontent.com > /dev/null
 
       - name: Attest build provenance
-        if: github.event_name != 'pull_request'
+        if: github.repository == 'BlizzHacker/romarr' && github.repository_id == '1314859463' && github.event_name != 'pull_request'
         continue-on-error: ${{ !startsWith(github.ref, 'refs/tags/') }}
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
@@ -416,7 +494,7 @@ jobs:
       # error on main, so these steps still run after them). always(): a run
       # cancelled or failed after the push still says what it published.
       - name: Record the published digest for the Trivy scan
-        if: always() && steps.push.outcome == 'success' && github.event_name == 'push' && github.ref == 'refs/heads/main'
+        if: always() && steps.push.outcome == 'success' && github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'BlizzHacker/romarr' && github.repository_id == '1314859463'
         env:
           DIGEST: ${{ steps.push.outputs.digest }}
         run: |
@@ -425,7 +503,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/published"
           printf '%s\n' "$DIGEST" > "$RUNNER_TEMP/published/digest.txt"
       - name: Upload the published digest
-        if: always() && steps.push.outcome == 'success' && github.event_name == 'push' && github.ref == 'refs/heads/main'
+        if: always() && steps.push.outcome == 'success' && github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'BlizzHacker/romarr' && github.repository_id == '1314859463'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: published-standard-${{ github.run_attempt }}
@@ -459,7 +537,7 @@ jobs:
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
       - name: Log in to GHCR
-        if: github.event_name != 'pull_request'
+        if: github.repository == 'BlizzHacker/romarr' && github.repository_id == '1314859463' && github.event_name != 'pull_request'
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
@@ -535,7 +613,7 @@ jobs:
           context: .
           file: Dockerfile.browser
           platforms: linux/amd64,linux/arm64
-          push: ${{ github.event_name != 'pull_request' }}
+          push: ${{ github.repository == 'BlizzHacker/romarr' && github.repository_id == '1314859463' && github.event_name != 'pull_request' }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           # The release tag, not the image tag: metadata-action gives the browser
@@ -561,12 +639,12 @@ jobs:
       # (docs/SUPPLY-CHAIN.md). A failure on a release tag fails the job; on a
       # branch build it is reported but does not stop the publish.
       - name: Install cosign
-        if: github.event_name != 'pull_request'
+        if: github.repository == 'BlizzHacker/romarr' && github.repository_id == '1314859463' && github.event_name != 'pull_request'
         continue-on-error: ${{ !startsWith(github.ref, 'refs/tags/') }}
         uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
 
       - name: Sign the image and check the signature
-        if: github.event_name != 'pull_request'
+        if: github.repository == 'BlizzHacker/romarr' && github.repository_id == '1314859463' && github.event_name != 'pull_request'
         continue-on-error: ${{ !startsWith(github.ref, 'refs/tags/') }}
         env:
           DIGEST: ${{ steps.push.outputs.digest }}
@@ -579,7 +657,7 @@ jobs:
             --certificate-oidc-issuer https://token.actions.githubusercontent.com > /dev/null
 
       - name: Attest build provenance
-        if: github.event_name != 'pull_request'
+        if: github.repository == 'BlizzHacker/romarr' && github.repository_id == '1314859463' && github.event_name != 'pull_request'
         continue-on-error: ${{ !startsWith(github.ref, 'refs/tags/') }}
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
@@ -595,7 +673,7 @@ jobs:
       # error on main, so these steps still run after them). always(): a run
       # cancelled or failed after the push still says what it published.
       - name: Record the published digest for the Trivy scan
-        if: always() && steps.push.outcome == 'success' && github.event_name == 'push' && github.ref == 'refs/heads/main'
+        if: always() && steps.push.outcome == 'success' && github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'BlizzHacker/romarr' && github.repository_id == '1314859463'
         env:
           DIGEST: ${{ steps.push.outputs.digest }}
         run: |
@@ -604,7 +682,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/published"
           printf '%s\n' "$DIGEST" > "$RUNNER_TEMP/published/digest.txt"
       - name: Upload the published digest
-        if: always() && steps.push.outcome == 'success' && github.event_name == 'push' && github.ref == 'refs/heads/main'
+        if: always() && steps.push.outcome == 'success' && github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'BlizzHacker/romarr' && github.repository_id == '1314859463'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: published-browser-${{ github.run_attempt }}
