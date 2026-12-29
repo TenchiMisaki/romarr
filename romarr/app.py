@@ -20493,6 +20493,10 @@ def make_handler(service: ROMarr):
             return service.auth.authorised(self.headers, query, cookies)
 
         def _gate(self, handler):
+            """Keep the authorization gate at the request boundary."""
+            return self._health_request(handler)
+
+        def _gate_inner(self, handler):
             """Refuse before doing anything, unless the path is open.
 
             Wrapped around every verb rather than checked inside each route:
@@ -20627,14 +20631,14 @@ def make_handler(service: ROMarr):
             """Record one outcome at the server boundary, without request data."""
             operation = self._HEALTH_OPERATIONS.get((self.command, urlparse(self.path).path))
             if operation is None:
-                return self._gate(handler)
+                return self._gate_inner(handler)
             self._health_operation = operation
             self._health_outcome = None
             self._health_status = None
             self._health_started = time.monotonic()
             self._health_delivery_failed = False
             try:
-                return self._gate(handler)
+                return self._gate_inner(handler)
             finally:
                 self._log_health_outcome()
                 self._health_operation = None
@@ -20676,7 +20680,7 @@ def make_handler(service: ROMarr):
             return super().send_response(code, message)
 
         def do_GET(self):
-            return self._health_request(self._get)
+            return self._gate(self._get)
 
         def do_POST(self):
             if urlparse(self.path).path == "/api/v1/mcp":
@@ -20687,7 +20691,7 @@ def make_handler(service: ROMarr):
                 if service.account_inbox is not None:
                     return self._gate(lambda: mcp.http(self, service))
                 return self._guard(lambda: mcp.http(self, service))
-            return self._health_request(self._post)
+            return self._gate(self._post)
 
         def do_PUT(self):
             return self._gate(self._put)
