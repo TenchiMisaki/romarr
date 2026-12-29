@@ -2,8 +2,18 @@
 
 import pytest
 
-from romarr.repairs import MAX_CANDIDATES, MAX_ITEMS, Candidate, Case, case_state, cases_from_handoff, \
-    cases_from_scan, merge_cases, patch_bases
+from romarr.repairs import (
+    MAX_CANDIDATES,
+    MAX_ITEMS,
+    Candidate,
+    Case,
+    case_state,
+    cases_from_handoff,
+    cases_from_scan,
+    merge_cases,
+    patch_bases,
+    patch_bases_for_hash,
+)
 
 OLD = "a" * 32        # Alien 3 (USA) (Rev 1), unsupported
 USA = "b" * 32        # Alien 3 (USA), supported
@@ -179,5 +189,9 @@ def test_patch_bases_are_the_named_base_or_every_unpatched_release():
     assert patch_bases(case, named_base) == (base,), "the handoff's named base only"
     assert patch_bases(case, unnamed) == (base, other), "otherwise every unpatched release, in order"
     assert patch_bases(case, base) == (), "an unpatched release needs no base"
+    assert patch_bases_for_hash(case, named_base.hash) == (base,)
+    assert patch_bases_for_hash(case, unnamed.hash) == (base, other)
+    assert patch_bases_for_hash(case, base.hash) == ()
+    assert patch_bases_for_hash(case, "0" * 32) == ()
     lone = Case("snes", 2374, "Clock Tower", CT_OLD, "/x.zip", "x.zip", (named_base,), ("handoff",))
     assert patch_bases(lone, named_base) == (Candidate("", CT_BASE),), "a named base not listed is kept by hash"

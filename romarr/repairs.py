@@ -9,8 +9,8 @@ library holds and which replacements are on Wanted; nothing here is stored.
 from __future__ import annotations
 
 import re
+from collections.abc import Container, Iterable, Mapping
 from dataclasses import dataclass
-from typing import Container, Iterable, Mapping
 
 #: How many handoff items and candidates per item are read; the rest is ignored.
 MAX_ITEMS = 5000
@@ -298,3 +298,11 @@ def patch_bases(case: Case, candidate: Candidate) -> tuple[Candidate, ...]:
         named = tuple(c for c in case.candidates if c.hash == candidate.patch_base_hash)
         return named or (Candidate("", candidate.patch_base_hash),)
     return tuple(c for c in case.candidates if not c.patch_url and c.hash != candidate.hash)
+
+
+def patch_bases_for_hash(case: Case, digest: str) -> tuple[Candidate, ...]:
+    """Find the clean patch bases for a candidate hash, or none if absent."""
+    for candidate in case.candidates:
+        if candidate.hash == digest:
+            return patch_bases(case, candidate)
+    return ()
