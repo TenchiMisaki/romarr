@@ -168,12 +168,16 @@ def run(script, *args, tmp_path, check=True, **env):
                           capture_output=True, text=True, check=check)
 
 
-def run_release_selection(tmp_path, **env):
-    """Execute the checked-in release selection block with isolated fixture inputs."""
-    block = next(block for block in run_blocks(jobs()["validate"]) if 'case "$EVENT_NAME"' in block)
+def run_validate_block(tmp_path, marker, **env):
+    """Execute a checked-in validation block with isolated fixture inputs."""
+    block = next(block for block in run_blocks(jobs()["validate"]) if marker in block)
     script = textwrap.dedent(block.split("\n", 1)[1])
-    return subprocess.run([BASH, "-c", script], capture_output=True, text=True,
+    return subprocess.run([BASH, "-c", script], capture_output=True, text=True, timeout=15,
                           env=env_for(tmp_path, **env))
+
+
+def run_release_selection(tmp_path, **env):
+    return run_validate_block(tmp_path, 'case "$EVENT_NAME"', **env)
 
 
 @pytest.mark.parametrize(
@@ -754,14 +758,74 @@ def test_docker_production_steps_are_official_only():
     """Both builds remain unconditional after the test job; every publish step is gated."""
     workflow = (ROOT / ".github/workflows/docker.yml").read_text(encoding="utf-8")
     guard = "github.repository == 'BlizzHacker/romarr' && github.repository_id == '1314859463'"
-    for name in ("Log in to GHCR", "Install cosign", "Sign the image and check the signature",
-                 "Attest build provenance", "Record the published digest for the Trivy scan",
-                 "Upload the published digest"):
+    publish_guard = guard + " && github.event_name != 'pull_request'"
+    digest_guard = ("always() && steps.push.outcome == 'success' && github.event_name == 'push' && "
+                    "github.ref == 'refs/heads/main' && " + guard)
+    for name, condition in (
+        ("Log in to GHCR", publish_guard),
+        ("Install cosign", publish_guard),
+        ("Sign the image and check the signature", publish_guard),
+        ("Attest build provenance", publish_guard),
+        ("Record the published digest for the Trivy scan", digest_guard),
+        ("Upload the published digest", digest_guard),
+    ):
         steps = workflow.split("- name: " + name)[1:]
         assert len(steps) == 2
-        assert all(guard in step.splitlines()[1] for step in steps)
+        assert all(step.splitlines()[1].strip() == "if: " + condition for step in steps)
     assert workflow.count("push: ${{ " + guard + " && github.event_name != 'pull_request' }}") == 2
     assert "pull_request_target" not in workflow
+
+
+@pytest.mark.parametrize(("response", "ok", "message"), [
+    ("denied", False, "Could not read docker.yml runs"),
+    ("empty", True, "No docker.yml run found"),
+    ("other_tag", True, "No docker.yml run found"),
+    ("passed", True, "docker.yml passed on v2.0.0"),
+    ("failed", False, "docker.yml ended 'failure'"),
+    ("malformed", False, "parse error"),
+    ("missing_array", False, "Expected one workflow_runs array"),
+    ("wrong_type", False, "Expected one workflow_runs array"),
+    ("multiple", False, "Expected one workflow_runs array"),
+    ("blank", False, "Expected one workflow_runs array"),
+    ("whitespace", False, "Expected one workflow_runs array"),
+])
+@needs_bash
+def test_docker_lookup_dry_run_only_skips_confirmed_absence(tmp_path, response, ok, message):
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    git = bin_dir / "git"
+    git.write_text("""#!/usr/bin/env bash
+[[ "$*" == "-C tagged rev-parse HEAD" ]] || exit 71
+echo test-sha
+""", encoding="utf-8")
+    git.chmod(0o755)
+    gh = bin_dir / "gh"
+    gh.write_text("""#!/usr/bin/env bash
+[[ "$1" == api && "$2" == 'repos/BlizzHacker/romarr/actions/workflows/docker.yml/runs?head_sha=test-sha&event=push&per_page=30' ]] || exit 71
+case "$RESPONSE" in
+  denied) echo 'gh: Forbidden (HTTP 403)' >&2; exit 1 ;;
+  empty) echo '{"workflow_runs":[]}' ;;
+  other_tag) echo '{"workflow_runs":[{"head_branch":"v1.0.0"}]}' ;;
+  passed) echo '{"workflow_runs":[{"head_branch":"v2.0.0","status":"completed","conclusion":"success"}]}' ;;
+  failed) echo '{"workflow_runs":[{"head_branch":"v2.0.0","status":"completed","conclusion":"failure"}]}' ;;
+  malformed) echo 'invalid JSON' ;;
+  missing_array) echo '{}' ;;
+  wrong_type) echo '{"workflow_runs":{}}' ;;
+  multiple) echo '{"workflow_runs":[]} {"workflow_runs":[]}' ;;
+  blank) exit 0 ;;
+  whitespace) echo '   ' ;;
+  *) exit 70 ;;
+esac
+""", encoding="utf-8")
+    gh.chmod(0o755)
+    done = run_validate_block(tmp_path, "actions/workflows/docker.yml/runs?",
+                              PATH=f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
+                              RELEASE_REPO="BlizzHacker/romarr", TAG="v2.0.0", DRY_RUN="true", RESPONSE=response)
+    assert (done.returncode == 0) == ok, done.stdout + done.stderr
+    if message:
+        assert message in done.stdout + done.stderr
+    if not ok:
+        assert "No docker.yml run found" not in done.stdout
 
 
 @pytest.mark.parametrize(("response", "listing", "ok", "no_release"), [

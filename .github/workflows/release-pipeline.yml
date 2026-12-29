@@ -197,9 +197,15 @@ jobs:
           sha=$(git -C tagged rev-parse HEAD)
           deadline=$(( $(date +%s) + 3600 ))
           while :; do
-            run=$(gh api "repos/$RELEASE_REPO/actions/workflows/docker.yml/runs?head_sha=$sha&event=push&per_page=30" |
-              jq -c --arg tag "$TAG" '[.workflow_runs[] | select(.head_branch == $tag)] | sort_by(.created_at) | last // empty')
-            if [ -z "$run" ]; then
+            runs=$(gh api "repos/$RELEASE_REPO/actions/workflows/docker.yml/runs?head_sha=$sha&event=push&per_page=30") ||
+              { echo "::error::Could not read docker.yml runs for $TAG."; exit 1; }
+            run=$(jq -ces --arg tag "$TAG" '
+              if length != 1 or (.[0].workflow_runs | type) != "array" then
+                error("Expected one workflow_runs array")
+              else
+                .[0].workflow_runs | map(select(.head_branch == $tag)) | sort_by(.created_at) | last // {}
+              end' <<<"$runs")
+            if [ "$run" = '{}' ]; then
               if [ "$DRY_RUN" = true ]; then echo "::notice::No docker.yml run found for $TAG; continuing because this is a dry run."; exit 0; fi
               state="has not started"
             else
