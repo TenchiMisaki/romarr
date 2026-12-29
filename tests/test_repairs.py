@@ -195,3 +195,16 @@ def test_patch_bases_are_the_named_base_or_every_unpatched_release():
     assert patch_bases_for_hash(case, "0" * 32) == ()
     lone = Case("snes", 2374, "Clock Tower", CT_OLD, "/x.zip", "x.zip", (named_base,), ("handoff",))
     assert patch_bases(lone, named_base) == (Candidate("", CT_BASE),), "a named base not listed is kept by hash"
+
+
+
+def test_patch_bases_for_hash_distinguishes_two_named_patch_candidates():
+    """Each patched candidate must keep its own named clean base."""
+    base = Candidate("Original", CT_BASE)
+    other = Candidate("Other revision", "9" * 32)
+    patched = Candidate("First patch", CT_EN, "explicit", "https://example.org/1.zip", base.hash)
+    patched_other = Candidate("Second patch", "8" * 32, "explicit", "https://example.org/2.zip", other.hash)
+    case = Case("snes", 2374, "Clock Tower", CT_OLD, "/x.zip", "x.zip",
+                (base, other, patched, patched_other), ("romarr",))
+    assert patch_bases_for_hash(case, patched.hash) == (base,)
+    assert patch_bases_for_hash(case, patched_other.hash) == (other,)

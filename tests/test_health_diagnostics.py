@@ -2,8 +2,9 @@
 
 import json
 import logging
+import socketserver
 import threading
-from http.client import HTTPConnection
+from http.client import HTTPConnection, IncompleteRead
 from http.server import ThreadingHTTPServer
 
 import pytest
@@ -17,7 +18,18 @@ def server(tmp_path):
     service = app.ROMarr({"ROMARR_DATA": str(tmp_path / "state.json"),
                           "LIBRARY_PATH": str(tmp_path / "library")})
     service.auth.api_key = f"health-diagnostic-{tmp_path.name}"
-    httpd = ThreadingHTTPServer(("127.0.0.1", 0), app.make_handler(service))
+    done = threading.Event()
+
+    class ObservedHandler(app.make_handler(service)):
+        def _health_request(self, handler):
+            """Wait for the request's final outcome rather than socket read timing."""
+            try:
+                return super()._health_request(handler)
+            finally:
+                done.set()
+
+    service._test_health_done = done
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), ObservedHandler)
     thread = threading.Thread(target=httpd.serve_forever, daemon=True)
     thread.start()
     yield service, httpd.server_address[1]
@@ -33,6 +45,7 @@ def request(server, path, *, data=None, auth=True):
     if data is not None:
         headers["Content-Type"] = "application/json"
     connection = HTTPConnection("127.0.0.1", port, timeout=10)
+    service._test_health_done.clear()
     try:
         connection.request("POST" if data is not None else "GET", path,
                            body=json.dumps(data).encode() if data is not None else None,
@@ -41,6 +54,7 @@ def request(server, path, *, data=None, auth=True):
         return response.status, response.read()
     finally:
         connection.close()
+        assert service._test_health_done.wait(5), "request outcome did not finish"
 
 
 def outcomes(caplog, operation):
@@ -139,3 +153,28 @@ def test_bundle_incomplete_report_is_partial(server, monkeypatch, caplog):
     records = outcomes(caplog, "support bundle")
     assert len(records) == 1 and "partial" in records[0].getMessage()
     assert records[0].levelname == "WARNING"
+
+
+@pytest.mark.parametrize(("failure", "outcome", "level"), [
+    (TimeoutError, "failed", "ERROR"),
+    (BrokenPipeError, "cancelled", "INFO"),
+])
+def test_bundle_write_failure_logs_actual_outcome(server, monkeypatch, caplog, failure, outcome, level):
+    """A ZIP write failure must not emit success or append another HTTP response."""
+    monkeypatch.setattr(app.support_bundle, "build_bundle", lambda *_a, **_k: b"PK" + b"z" * 1024)
+    original_write = socketserver._SocketWriter.write
+
+    def write(writer, data):
+        if data.startswith(b"PK"):
+            raise failure("private-transfer-credential")
+        return original_write(writer, data)
+
+    monkeypatch.setattr(socketserver._SocketWriter, "write", write)
+    with caplog.at_level(logging.INFO, logger="romarr.app"), pytest.raises(IncompleteRead) as exc:
+        request(server, "/api/v1/health/support-bundle")
+    assert exc.value.partial == b""
+    records = outcomes(caplog, "support bundle")
+    assert len(records) == 1
+    assert outcome in records[0].getMessage() and records[0].levelname == level
+    assert "private-transfer-credential" not in caplog.text
+    assert records[0].exc_info is None

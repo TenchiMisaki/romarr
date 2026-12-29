@@ -19593,6 +19593,8 @@ def make_handler(service: ROMarr):
             except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
                 # Navigation can cancel an in-flight fetch before its reply.
                 self.close_connection = True
+                if getattr(self, "_health_operation", None):
+                    self._health_outcome = "cancelled"
 
         def _send_peer_file(self, fpath: Path, plat_slug: str):
             """Stream one shared file to a peer, honouring `Range` and `If-Range`.
@@ -19995,6 +19997,12 @@ def make_handler(service: ROMarr):
                     # The operation summary is emitted once at the request boundary.
                     # Exception messages and tracebacks can contain raw credentials.
                     self._health_outcome = "failed"
+                    if self._health_status is not None:
+                        # Do not append a second HTTP response to an incomplete
+                        # response (especially a partially transferred ZIP).
+                        self._health_delivery_failed = True
+                        self.close_connection = True
+                        return None
                 else:
                     log.exception("%s %s failed", self.command,
                                   redact_query_credentials(self.path))
@@ -20624,12 +20632,11 @@ def make_handler(service: ROMarr):
             self._health_outcome = None
             self._health_status = None
             self._health_started = time.monotonic()
-            self._health_logged = False
+            self._health_delivery_failed = False
             try:
                 return self._gate(handler)
             finally:
-                if not self._health_logged:
-                    self._log_health_outcome()
+                self._log_health_outcome()
                 self._health_operation = None
 
         def _log_health_outcome(self):
@@ -20637,18 +20644,19 @@ def make_handler(service: ROMarr):
             operation = self._health_operation
             status = self._health_status
             outcome = self._health_outcome
-            if status in (401, 403, 429):
+            if self._health_delivery_failed:
+                outcome = "failed"
+            elif status in (401, 403, 429):
                 outcome = {401: "unauthorised", 403: "denied", 429: "rate limited"}[status]
             elif status is None or status >= 500:
                 outcome = "failed"
             elif status >= 400:
                 outcome = outcome or "refused"
             outcome = outcome or "completed"
-            level = logging.INFO if outcome == "completed" else logging.WARNING
-            if outcome == "error" or (status is not None and status >= 500 and not operation.endswith("scan")):
+            level = logging.INFO if outcome in ("completed", "cancelled") else logging.WARNING
+            if self._health_delivery_failed or outcome == "error" or (status is not None and status >= 500 and not operation.endswith("scan")):
                 level = logging.ERROR
             now = time.monotonic()
-            self._health_logged = True
             # Only fixed-cardinality, periodic results are deduplicated.
             if operation == "report" or status in (401, 403, 429):
                 with service._lock:
@@ -20662,10 +20670,9 @@ def make_handler(service: ROMarr):
                     int((now - self._health_started) * 1000))
 
         def send_response(self, code, message=None):
-            """Record the server result before returning the response to the caller."""
-            if getattr(self, "_health_operation", None) and not self._health_logged:
+            """Capture the status; log only when the response attempt finishes."""
+            if getattr(self, "_health_operation", None):
                 self._health_status = code
-                self._log_health_outcome()
             return super().send_response(code, message)
 
         def do_GET(self):
