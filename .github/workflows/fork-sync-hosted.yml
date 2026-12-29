@@ -68,7 +68,7 @@ jobs:
           git merge-base --is-ancestor "$upstream" "$candidate"
           # Do not silently replace the fork-owned sync or secret scanner.
           git diff --quiet "$before" "$candidate" -- \
-            .github/workflows/fork-sync.yml .github/workflows/repository-secret-patterns.yml
+            .github/workflows/fork-sync-hosted.yml .github/workflows/fork-sync.yml .github/workflows/repository-secret-patterns.yml
           workflows_changed=false
           if ! git diff --quiet "$before" "$candidate" -- \
             ':(glob).github/workflows/*.yml' ':(glob).github/workflows/*.yaml'; then
