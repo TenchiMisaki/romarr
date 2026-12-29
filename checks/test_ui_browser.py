@@ -76,6 +76,15 @@ def test_all_sidebar_pages_can_be_opened(page, origin):
     """Exercise the actual sidebar on both viewport sizes."""
     page.goto(origin + "/#library")
     expect(page.locator("#nav-library")).to_have_attribute("aria-current", "page")
+    repairs = page.locator("#nav-repairs")
+    expect(repairs).to_have_js_property("hidden", True)
+    page.goto(origin + "/#media")
+    switch = page.get_by_label("RetroAchievements compatibility", exact=True)
+    expect(switch).not_to_be_checked()
+    page.locator("details.ra-criteria > summary", has_text="Release Preferences").click()
+    switch.check()
+    page.locator("#s-save").click()
+    expect(repairs).to_have_js_property("hidden", False)
     for _, links in ui.NAV:
         for slug, _, _ in links:
             if page.locator("#sidebar-menu").is_visible():
