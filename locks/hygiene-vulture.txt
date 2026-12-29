@@ -1,0 +1,2 @@
+# GitHub Actions Ubuntu 24.04, CPython 3.13; wheel SHA-256 from PyPI.
+vulture==2.16 --hash=sha256:6e0f1c312cef1c87856957e5c2ca9608834a7c794c2180477f30bf0e4cc58eee
