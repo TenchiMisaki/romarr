@@ -27,7 +27,7 @@ concurrency:
 
 jobs:
   maintenance:
-    name: Skylos + jscpd + deptry + shfmt
+    name: Skylos + jscpd + deptry + shfmt + Vulture
     if: github.repository_id == '1486459831'
     permissions:
       contents: read
@@ -86,6 +86,24 @@ jobs:
             0) echo 'Skylos completed (exit 0); review findings and coverage in the log.' >> "$GITHUB_STEP_SUMMARY" ;;
             1) echo 'Skylos reported findings (exit 1); advisory only, not a clean scan.' >> "$GITHUB_STEP_SUMMARY" ;;
             *) echo "Skylos analysis NOT VERIFIED (exit $status)." >> "$GITHUB_STEP_SUMMARY"; exit "$status" ;;
+          esac
+      - name: Install pinned Vulture
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' && steps.python_setup.outcome == 'success' }}
+        id: vulture_install
+        run: |
+          python -m venv "$RUNNER_TEMP/vulture-check"
+          source "$RUNNER_TEMP/vulture-check/bin/activate"
+          python -m pip install --disable-pip-version-check --only-binary=:all: --require-hashes -r locks/hygiene-vulture.txt
+      - name: Report unused Python code candidates
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' && steps.vulture_install.outcome == 'success' }}
+        run: |
+          source "$RUNNER_TEMP/vulture-check/bin/activate"
+          status=0
+          vulture romarr tests checks scripts --min-confidence 80 --sort-by-size || status=$?
+          case "$status" in
+            0) echo 'Vulture completed (exit 0); no findings at the configured confidence.' >> "$GITHUB_STEP_SUMMARY" ;;
+            3) echo 'Vulture reported findings (exit 3); advisory only, not a clean scan.' >> "$GITHUB_STEP_SUMMARY" ;;
+            *) echo "Vulture analysis NOT VERIFIED (exit $status)." >> "$GITHUB_STEP_SUMMARY"; exit "$status" ;;
           esac
       - name: Install existing locked Python dependencies and deptry
         if: ${{ !cancelled() && steps.checkout.outcome == 'success' && steps.python_setup.outcome == 'success' }}
