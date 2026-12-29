@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       publish:
-        description: 'Publish the clean upstream merge (requires enable switch)'
+        description: 'Publish upstream-wins merge (requires enable switch)'
         type: boolean
         default: false
 
@@ -33,7 +33,7 @@ jobs:
       candidate: ${{ steps.plan.outputs.candidate }}
       workflows_changed: ${{ steps.plan.outputs.workflows_changed }}
     steps:
-      - name: Prepare exact clean merge (no checkout)
+      - name: Prepare exact upstream-wins merge (no checkout)
         id: plan
         shell: bash
         run: |
@@ -53,8 +53,9 @@ jobs:
             echo 'needed=false' >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          if ! tree=$(git merge-tree --write-tree "$before" "$upstream"); then
-            echo '::error::Upstream merge conflict; main unchanged. Resolve manually.'
+          # Owner policy: upstream wins overlapping edits; preserve clean fork changes.
+          if ! tree=$(git merge-tree --write-tree -X theirs "$before" "$upstream"); then
+            echo '::error::Merge could not produce a safe complete tree; main unchanged.'
             exit 1
           fi
           [[ "$tree" =~ ^[0-9a-f]{40}$ ]]
@@ -74,7 +75,37 @@ jobs:
             workflows_changed=true
           fi
           printf 'needed=true\ncandidate=%s\nworkflows_changed=%s\n' "$candidate" "$workflows_changed" >> "$GITHUB_OUTPUT"
-          printf 'Prepared clean merge %s (workflow changes: %s).\n' "$candidate" "$workflows_changed" >> "$GITHUB_STEP_SUMMARY"
+          printf 'Prepared upstream-wins merge %s (workflow changes: %s).\n' "$candidate" "$workflows_changed" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Verify exact candidate for secrets before publication
+        if: steps.plan.outputs.needed == 'true'
+        shell: bash
+        env:
+          CANDIDATE: ${{ steps.plan.outputs.candidate }}
+          BEFORE: ${{ steps.plan.outputs.before }}
+        run: |
+          set -euo pipefail
+          [[ "$CANDIDATE" =~ ^[0-9a-f]{40}$ ]]
+          cd "$RUNNER_TEMP/fork-sync.git"
+          test "$(git cat-file -t "$CANDIDATE")" = commit
+          scan_dir=$(mktemp -d "$RUNNER_TEMP/fork-sync-scan.XXXXXXXX")
+          trap 'rm -rf -- "$scan_dir"' EXIT
+          curl --proto '=https' --proto-redir '=https' --fail --silent --show-error --location --output "$scan_dir/gitleaks.tar.gz" https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz
+          printf '%s  %s\n' '551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb' "$scan_dir/gitleaks.tar.gz" | sha256sum --check
+          tar -xzf "$scan_dir/gitleaks.tar.gz" -C "$scan_dir" gitleaks
+          # Scan the complete newly published history, including merge resolutions.
+          # Already-published fork history is excluded, not silently rescanned as new.
+          [[ "$BEFORE" =~ ^[0-9a-f]{40}$ ]]
+          git merge-base --is-ancestor "$BEFORE" "$CANDIDATE"
+          printf '[extend]\nuseDefault = true\n' > "$scan_dir/gitleaks.toml"
+          : > "$scan_dir/empty.ignore"
+          rc=0
+          "$scan_dir/gitleaks" git --redact=100 --no-banner --log-level=error --exit-code 10 --config "$scan_dir/gitleaks.toml" --gitleaks-ignore-path "$scan_dir/empty.ignore" --ignore-gitleaks-allow --log-opts="--root --full-history --diff-merges=first-parent --no-ext-diff --no-textconv --no-renames --text $CANDIDATE ^$BEFORE --" . >"$scan_dir/stdout" 2>"$scan_dir/stderr" || rc=$?
+          if [[ "$rc" != 0 || -s "$scan_dir/stderr" ]]; then
+            echo '::error::Candidate secret scan reported a finding or did not complete; main unchanged.'
+            exit 1
+          fi
+          echo 'Exact candidate secret scan passed.' >> "$GITHUB_STEP_SUMMARY"
 
       - name: Verify fork-only deploy-key access
         if: github.event_name == 'workflow_dispatch' || steps.plan.outputs.needed == 'true'
