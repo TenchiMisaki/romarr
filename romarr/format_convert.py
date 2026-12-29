@@ -27,6 +27,7 @@ import logging
 import os
 import re
 import shutil
+import stat
 import time
 import uuid
 from dataclasses import dataclass, field
@@ -189,10 +190,30 @@ def _wait_one(client: Any, job_id: str, timeout: int, poll: int):
     return client.wait_for_jobs([job_id], timeout=timeout, poll_interval=poll).get(job_id)
 
 
+def _checked_job_path(path: Path, destination: Path, root: Path, *,
+                      allow_dir: bool = False) -> Path:
+    """Check a service-reported path against the requested, pinned directory."""
+    path = path.absolute()
+    relative = next((path.relative_to(base) for base in (destination, root)
+                     if path.is_relative_to(base)), None)
+    if (relative is None or ".." in relative.parts
+            or path.resolve(strict=True) != root / relative):
+        raise ValueError("service output escapes its staging directory or traverses a link")
+    mode = path.lstat().st_mode
+    if not stat.S_ISREG(mode) and not (allow_dir and stat.S_ISDIR(mode)):
+        raise ValueError("service output is not a regular file or directory")
+    return path
+
+
 def _job(client: Any, *, source: Path, mode: str, out_dir: Path, timeout: int,
          poll: int) -> tuple[str, list[Path], str]:
-    """Run one service job: (job id, output files, error)."""
+    """Run one service job: (job id, confined output files, error)."""
     out_dir.mkdir(parents=True, exist_ok=True)
+    destination = out_dir.absolute()
+    root = destination.resolve(strict=True)
+    if destination.is_symlink() or not root.is_dir():
+        return "", [], "the staging destination is not a regular directory"
+    identity = root.stat()
     submitted = client.submit_job(file_path=str(source), mode=mode,
                                   output_dir=str(out_dir), duplicate_action="skip")
     if not submitted.job_id:
@@ -202,7 +223,28 @@ def _job(client: Any, *, source: Path, mode: str, out_dir: Path, timeout: int,
         why = (done.error if done is not None else "") or \
             f"job ended as {getattr(done, 'status', 'vanished')!r}"
         return submitted.job_id, [], why
-    files = [Path(p) for p in _output_files(done.output_path)]
+    if not done.output_path:
+        return submitted.job_id, [], "the job wrote no files"
+    try:
+        if (destination.is_symlink() or destination.resolve(strict=True) != root
+                or not os.path.samestat(root.stat(), identity)):
+            raise ValueError("the staging destination changed")
+        reported = _checked_job_path(Path(done.output_path), destination, root,
+                                     allow_dir=True)
+        # Validate directory entries before _output_files can read a cue sheet.
+        # Its existing expansion also handles track files beside a reported cue.
+        entries: list[str] = []
+        if reported.is_dir():
+            for child in sorted(reported.rglob("*")):
+                child = _checked_job_path(child, destination, root, allow_dir=True)
+                if child.is_file():
+                    entries.append(str(child))
+            if not entries:
+                return submitted.job_id, [], "the job wrote no files"
+        files = [_checked_job_path(Path(p), destination, root)
+                 for p in _output_files(str(reported), tuple(entries))]
+    except (OSError, RuntimeError, ValueError):
+        return submitted.job_id, [], "the service reported an invalid or unreadable output path"
     return submitted.job_id, files, "" if files else "the job wrote no files"
 
 

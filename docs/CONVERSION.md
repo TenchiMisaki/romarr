@@ -115,7 +115,9 @@ gone. With `"create_playlists": true`, a set that had no playlist gets one.
 A run does this, in order, and stops at the first failure:
 
 1. Converts into a hidden staging folder beside the destination. Nothing is
-   written under a final name yet.
+   written under a final name yet. The service's reported output and each
+   file returned by conversion or restoration must stay inside that job's
+   staging directory; links and non-regular files are refused.
 2. **Restores** the output with the inverse mode and compares **every byte**
    with the source (SHA-256 over the source's data files in reading order
    against the restored files). The output of a failed comparison is discarded.
