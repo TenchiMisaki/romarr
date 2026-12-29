@@ -1251,7 +1251,7 @@ def build_report(service, *, deadline: float = PROBE_DEADLINE_SECONDS) -> dict:
 
 
 def _backup_state(service) -> dict:
-    age = fixes.backup_age_seconds(service)
+    age = fixes.backup_age_seconds(service, raise_on_error=True)
     return {"exists": age is not None,
             "age_seconds": None if age is None else int(age),
             "fresh": age is not None and age <= fixes.BACKUP_MAX_AGE_SECONDS}

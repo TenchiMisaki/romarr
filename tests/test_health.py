@@ -1060,12 +1060,48 @@ def test_health_report_bounds_independent_checks_and_unknown_backup(service, mon
             assert "slow:backup" in ids(report)
             assert report["status"] != "ok"
             assert report["checks_run"] < report["checks_total"]
-            assert report["backup"]["exists"] is None
+            assert report["backup"] == {"exists": None, "age_seconds": None, "fresh": None}
         assert calls.count("backup") == calls.count("plugins") == 1
     finally:
         release.set()
         for thread in service.__dict__.get("_health_inflight", {}).values():
             thread.join(2)
+
+
+@pytest.mark.parametrize("failure", ["listing", "stat"])
+def test_health_backup_read_failure_is_unknown_and_repair_refuses(service, monkeypatch, failure):
+    """An inaccessible existing backup is not evidence that no backup exists."""
+    folder = health_fixes.backup_dir(service)
+    folder.mkdir()
+    backup = folder / "romarr-test.json.bak"
+    backup.write_text("{}")
+    if failure == "listing":
+        scandir = os.scandir
+
+        def denied_listing(path):
+            if isinstance(path, (str, os.PathLike)) and Path(path) == folder:
+                raise PermissionError("backup directory unavailable")
+            return scandir(path)
+
+        monkeypatch.setattr(os, "scandir", denied_listing)
+    else:
+        stat = Path.stat
+
+        def denied_stat(path, *args, **kwargs):
+            if path == backup:
+                raise PermissionError("backup metadata unavailable")
+            return stat(path, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "stat", denied_stat)
+    report = health.build_report(service)
+    assert report["backup"] == {"exists": None, "age_seconds": None, "fresh": None}
+    assert "check-failed:backup" in ids(report)
+    assert health.apply_fix(service, "release-update-lock", confirm=True)["needs_backup"]
+
+
+def test_health_no_backup_directory_is_known_missing(service):
+    assert health.build_report(service)["backup"] == {
+        "exists": False, "age_seconds": None, "fresh": False}
 
 
 def test_health_report_distinguishes_timeout_and_configuration(service):
