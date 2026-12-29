@@ -2,8 +2,8 @@
 from pathlib import Path
 
 import pytest
-
 from format_support import FakeService, make_cue_set, write
+
 from romarr.format_convert import cleanup, run_plan
 from romarr.format_plan import plan
 from romarr.format_scan import KIND_RAW_CD, RAW_SECTOR_BYTES, raw_cd_track_mode
