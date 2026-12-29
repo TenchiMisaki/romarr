@@ -7,6 +7,8 @@ import json
 from io import BytesIO
 from pathlib import Path
 import subprocess
+import sys
+import textwrap
 from types import SimpleNamespace
 from urllib.error import HTTPError
 
@@ -19,8 +21,12 @@ HEAD, BASE = "a" * 40, "b" * 40
 
 
 @pytest.fixture
-def args(tmp_path):
-    """Give every test independent raw and public evidence destinations."""
+def args(tmp_path, monkeypatch):
+    """Give tests independent evidence destinations and explicit event context."""
+    # The hosted test process inherits the real job's event variables; fixture
+    # PRs use their own independent head/base and must not inherit that event.
+    monkeypatch.delenv("GITHUB_EVENT_NAME", raising=False)
+    monkeypatch.delenv("CI_EVIDENCE_EVENT_BASE", raising=False)
     private = tmp_path / "private"
     private.mkdir()
     return SimpleNamespace(private=private, public=tmp_path / "public", root=tmp_path / "source",
@@ -698,3 +704,131 @@ def test_metadata_opener_rejects_redirects():
     request.add_unredirected_header("Authorization", "Bearer test-token")
     for target in ("https://example.org/collect", "https://api.github.com/other"):
         assert ci.NoMetadataRedirect().redirect_request(request, None, 302, "", {}, target) is None
+
+
+
+@pytest.fixture
+def selection_history(tmp_path):
+    """Build genuinely diverged upstream, fork and maintenance histories."""
+    repo = tmp_path / "source"
+    repo.mkdir()
+    destination = tmp_path / "runner"
+    destination.mkdir()
+
+    def git(*args):
+        """Operate only in the isolated Git repository."""
+        return subprocess.check_output(["git", "-C", str(repo), *args], text=True).strip()
+
+    def commit(message):
+        """Record a fixture revision and return its full SHA."""
+        git("add", "-A")
+        git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", message)
+        return git("rev-parse", "HEAD")
+
+    git("init", "-q")
+    (repo / "scripts").mkdir()
+    helper = repo / "scripts" / "ci_evidence.py"
+    helper.write_text("# upstream evidence\n", encoding="utf-8")
+    upstream = commit("upstream")
+    git("switch", "-qc", "fork")
+    helper.write_text("# fork evidence\n", encoding="utf-8")
+    (repo / "locks").mkdir()
+    lock = repo / "locks" / "coverage.txt"
+    lock.write_text("# fork lock\n", encoding="utf-8")
+    base = commit("fork base")
+    git("switch", "-qc", "contribution", upstream)
+    (repo / "feature.txt").write_text("upstream-bound change\n", encoding="utf-8")
+    contribution = commit("contribution")
+    git("switch", "-qc", "maintenance", base)
+    helper.write_text("# candidate evidence\n", encoding="utf-8")
+    lock.write_text("# candidate lock\n", encoding="utf-8")
+    maintenance = commit("maintenance")
+    git("switch", "--detach", contribution)
+    root = Path(__file__).resolve().parents[1]
+    workflow = (root / ".github/workflows/docker.yml").read_text(encoding="utf-8")
+    selector = textwrap.dedent(workflow.split("          python -I - <<'PY'\n", 1)[1].split("\n          PY", 1)[0])
+    return SimpleNamespace(repo=repo, destination=destination, base=base, contribution=contribution,
+                           maintenance=maintenance, git=git, selector=selector)
+
+
+def select_evidence(history, head, **overrides):
+    """Execute the workflow's actual inline selector without any metadata credentials."""
+    history.git("switch", "--detach", head)
+    env = ci.test_env()
+    env.update(GITHUB_REPOSITORY=ci.FORK, GITHUB_REPOSITORY_ID="1486459831",
+               GITHUB_EVENT_NAME="pull_request", CI_EVIDENCE_HEAD=head,
+               CI_EVIDENCE_EVENT_BASE=history.base, CI_EVIDENCE_EVENT_BASE_REPO_ID="1486459831",
+               RUNNER_TEMP=str(history.destination), GITHUB_OUTPUT=str(history.destination / "output"))
+    env.update(overrides)
+    return subprocess.run([sys.executable, "-I", "-"], input=history.selector, text=True,
+                          cwd=history.repo, env=env, capture_output=True, check=False)
+
+
+@pytest.mark.parametrize("maintenance", [False, True])
+def test_fork_ci_selects_evidence_from_base_or_intentional_change(selection_history, maintenance):
+    """Clean contributions use fork policy; intentional maintenance changes still run."""
+    history = selection_history
+    head = history.maintenance if maintenance else history.contribution
+    expected = head if maintenance else history.base
+    result = select_evidence(history, head)
+    assert result.returncode == 0, result.stderr
+    helper = history.destination / "romarr-ci-evidence.py"
+    assert helper.read_text().strip() == ("# candidate evidence" if maintenance else "# fork evidence")
+    assert (history.destination / "output").read_text().strip() == f"coverage_ref={expected}"
+    assert history.git("rev-parse", "HEAD") == head
+    assert history.git("status", "--porcelain") == ""
+
+
+@pytest.mark.parametrize("overrides", [
+    {"GITHUB_REPOSITORY_ID": "1314859463"},
+    {"CI_EVIDENCE_EVENT_BASE_REPO_ID": "1314859463"},
+    {"CI_EVIDENCE_EVENT_BASE": ""},
+    {"CI_EVIDENCE_EVENT_BASE": "a" * 40},
+    {"CI_EVIDENCE_HEAD": "a" * 40},
+])
+def test_fork_ci_selector_fails_closed(selection_history, overrides):
+    """Bad or unavailable immutable source identities cannot select a helper."""
+    result = select_evidence(selection_history, selection_history.contribution, **overrides)
+    assert result.returncode != 0
+    assert not (selection_history.destination / "romarr-ci-evidence.py").exists()
+
+
+def test_fork_ci_selector_rejects_intentionally_deleted_helper(selection_history):
+    """An intentional deletion must not silently fall back to the old base."""
+    history = selection_history
+    history.git("switch", "--detach", history.maintenance)
+    history.git("rm", "scripts/ci_evidence.py")
+    history.git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                "commit", "-qm", "Remove helper")
+    head = history.git("rev-parse", "HEAD")
+    result = select_evidence(history, head)
+    assert result.returncode != 0
+    assert not (history.destination / "romarr-ci-evidence.py").exists()
+
+
+def test_fork_ci_main_uses_exact_checked_out_helper(selection_history):
+    """A standard push does not require an unrelated PR base."""
+    history = selection_history
+    result = select_evidence(history, history.base, GITHUB_EVENT_NAME="push",
+                             CI_EVIDENCE_EVENT_BASE="", CI_EVIDENCE_EVENT_BASE_REPO_ID="")
+    assert result.returncode == 0, result.stderr
+    assert (history.destination / "romarr-ci-evidence.py").read_text().strip() == "# fork evidence"
+
+
+@pytest.mark.parametrize("event_base", [None, "bad", "c" * 40, BASE])
+def test_fork_pin_requires_event_base_to_match_live_base(args, monkeypatch, event_base):
+    """Do not pass evidence when the PR base changed before pinning."""
+    prepared(args, monkeypatch)
+    monkeypatch.setenv("GITHUB_REPOSITORY", ci.FORK)
+    monkeypatch.setenv("GITHUB_REPOSITORY_ID", str(ci.REPOSITORY_IDS[ci.FORK]))
+    monkeypatch.setenv("GITHUB_EVENT_NAME", "pull_request")
+    if event_base is None:
+        monkeypatch.delenv("CI_EVIDENCE_EVENT_BASE", raising=False)
+    else:
+        monkeypatch.setenv("CI_EVIDENCE_EVENT_BASE", event_base)
+    if event_base == BASE:
+        ci.pin(args)
+        assert ci.read(args.private / "pin.json")["base"] == BASE
+    else:
+        with pytest.raises(ci.SourcePinError, match="live base does not match"):
+            ci.pin(args)
