@@ -45,6 +45,7 @@ from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager, suppress
 from copy import copy, deepcopy
 import logging
+import math
 from typing import Iterator, NamedTuple
 import os
 import platform as host_platform
@@ -829,6 +830,7 @@ class ROMarr:
     """The service. Holds config, clients, and the in-flight queue."""
 
     QUEUE_PROBE_TIMEOUT = 5.0
+    QUEUE_PREVIEW_PROBE_TIMEOUT = 25.0
 
 
     SOUNDTRACK_CATEGORY = "romarr-soundtracks"
@@ -6087,7 +6089,7 @@ class ROMarr:
         except (TypeError, ValueError):
             return False
 
-    def _call_with_timeout(self, client, fn, timeout: float):
+    def _call_with_timeout(self, client, fn, timeout: float, *, scope=None):
         """Run a completion probe within a wall-clock wait, capping to one in-flight probe per client."""
         lock = getattr(self, "_probe_lock", None)
         inflight = getattr(self, "_inflight_probes", None)
@@ -6097,36 +6099,65 @@ class ROMarr:
             self._probe_lock = lock
             self._inflight_probes = inflight
         key = id(client)
-        with lock:
-            existing = inflight.get(key)
-            if existing is not None and existing[0] is client:
-                entry = existing
-                spawn = False
-            else:
-                entry = (client, threading.Event(), {})
-                inflight[key] = entry
-                spawn = True
-        if spawn:
-            def _runner():
-                """Execute the client probe and publish its outcome to its single-flight entry."""
-                _, done_ev, box = entry
-                try:
-                    box["value"] = fn()
-                except BaseException as exc:
-                    box["exc"] = exc
-                finally:
-                    with lock:
-                        done_ev.set()
-                        if inflight.get(key) is entry:
-                            inflight.pop(key, None)
+        want = float(timeout)
+        if not math.isfinite(want) or want < 0.01:
+            want = float(self.QUEUE_PROBE_TIMEOUT)
+        want = min(want, 600.0)
+        want_scope = frozenset(scope) if scope is not None else None
+        deadline = time.monotonic() + want
+        while True:
+            remaining = max(0.01, deadline - time.monotonic())
+            with lock:
+                existing = inflight.get(key)
+                if existing is not None and existing[0] is client:
+                    entry = existing
+                    spawn = False
+                else:
+                    entry = (client, threading.Event(), {}, remaining, want_scope)
+                    inflight[key] = entry
+                    spawn = True
+            if spawn:
+                def _runner(e=entry):
+                    """Execute the client probe and publish its outcome to its single-flight entry."""
+                    _, done_ev, box, _, _ = e
+                    try:
+                        box["value"] = fn()
+                    except BaseException as exc:
+                        box["exc"] = exc
+                    finally:
+                        with lock:
+                            done_ev.set()
+                            if inflight.get(key) is e:
+                                inflight.pop(key, None)
 
-            threading.Thread(target=_runner, daemon=True).start()
-        _, done_ev, box = entry
-        if not done_ev.wait(timeout=max(0.01, float(timeout))):
-            raise TimeoutError("client completed() probe timed out")
-        if "exc" in box:
-            raise box["exc"]  # type: ignore[misc]
-        return box["value"]
+                threading.Thread(target=_runner, daemon=True).start()
+            _, done_ev, box, orig_timeout, orig_scope = entry
+            if not done_ev.wait(timeout=max(0.01, deadline - time.monotonic())):
+                raise TimeoutError("client completed() probe timed out")
+            # If we waited on an in-flight probe that did not cover our requested
+            # rows (e.g. a background poll excluding a failed row), run our own
+            # probe once the slot clears.
+            scope_missed = (
+                not spawn
+                and want_scope is not None
+                and (orig_scope is None or not (want_scope <= orig_scope))
+            )
+            if scope_missed and (deadline - time.monotonic()) > 0.05:
+                continue
+            if "exc" in box:
+                # If we joined an earlier, shorter probe (e.g. a 5s background
+                # poll) that failed/timed out, retry once with our remaining
+                # preview budget instead of inheriting the short probe's timeout.
+                if not spawn and orig_timeout < want and (deadline - time.monotonic()) > 0.05:
+                    continue
+                raise box["exc"]  # type: ignore[misc]
+            value = box["value"]
+            # Some clients (qBittorrent/SABnzbd) catch timeouts and return [];
+            # if a shorter shared probe returned empty, run a fresh probe with
+            # our remaining preview budget.
+            if not spawn and orig_timeout < want and not value and (deadline - time.monotonic()) > 0.05:
+                continue
+            return value
 
     def _completed_queue_downloads(self, items, *, ownership=None, timeout: float | None = None):
         """Yield `(client, completed_rows)` for queue preview checks without fetch or repair writes."""
@@ -6144,7 +6175,8 @@ class ROMarr:
                     if budget_exhausted:
                         continue
                     raw_timeout = getattr(getattr(client, "_config", None), "timeout", 5) or 5
-                    probe_timeout = min(float(raw_timeout), self.QUEUE_PROBE_TIMEOUT)
+                    cap = float(timeout) if timeout is not None else float(self.QUEUE_PROBE_TIMEOUT)
+                    probe_timeout = cap if cap > self.QUEUE_PROBE_TIMEOUT else min(float(raw_timeout), cap)
                     if remaining is not None:
                         probe_timeout = min(probe_timeout, remaining)
                     bounded = max(0.01, probe_timeout)
@@ -6174,7 +6206,10 @@ class ROMarr:
                             return selective
 
                     candidates = (
-                        self._call_with_timeout(client, _probe_selective, bounded)
+                        self._call_with_timeout(
+                            client, _probe_selective, bounded,
+                            scope=[id(it) for it in items],
+                        )
                         if deadline is not None else _probe_selective()
                     )
                 elif isinstance(client, DebridClient):
@@ -6182,7 +6217,8 @@ class ROMarr:
                         candidates = client.completed(fetch=False, timeout=0.0)
                     else:
                         raw_timeout = getattr(getattr(client, "_config", None), "timeout", 5) or 5
-                        probe_timeout = min(float(raw_timeout), self.QUEUE_PROBE_TIMEOUT)
+                        cap = float(timeout) if timeout is not None else float(self.QUEUE_PROBE_TIMEOUT)
+                        probe_timeout = cap if cap > self.QUEUE_PROBE_TIMEOUT else min(float(raw_timeout), cap)
                         if remaining is not None:
                             probe_timeout = min(probe_timeout, remaining)
                         bounded = max(0.01, probe_timeout)
@@ -6214,7 +6250,8 @@ class ROMarr:
                     if not callable(completed_fn):
                         continue
                     raw_timeout = getattr(getattr(client, "_config", None), "timeout", 5) or 5
-                    probe_timeout = min(float(raw_timeout), self.QUEUE_PROBE_TIMEOUT)
+                    cap = float(timeout) if timeout is not None else float(self.QUEUE_PROBE_TIMEOUT)
+                    probe_timeout = cap if cap > self.QUEUE_PROBE_TIMEOUT else min(float(raw_timeout), cap)
                     if remaining is not None:
                         probe_timeout = min(probe_timeout, remaining)
                     bounded = max(0.01, probe_timeout)
@@ -6261,6 +6298,18 @@ class ROMarr:
         from .queue_progress import annotate
         return annotate(self, rows)
 
+    def _queue_preview_probe_timeout(self) -> float:
+        """Timeout for interactive import-plan probes; large torrents need more than 5s."""
+        raw = str(self._env.get("ROMARR_QUEUE_PROBE_TIMEOUT", "") or "").strip()
+        if raw:
+            try:
+                val = float(raw)
+                if math.isfinite(val) and 1.0 <= val <= 600.0:
+                    return val
+            except ValueError:
+                pass
+        return float(self.QUEUE_PREVIEW_PROBE_TIMEOUT)
+
     def queue_import_plan(self, index: int, body: dict, row_id: str = "") -> dict:
         """Build or confirm an interactive import plan for one queued release.
 
@@ -6287,7 +6336,7 @@ class ROMarr:
         torrent = None
         source_client = None
         for client, candidates in self._completed_queue_downloads(
-                [item], ownership=ownership, timeout=self.QUEUE_PROBE_TIMEOUT):
+                [item], ownership=ownership, timeout=self._queue_preview_probe_timeout()):
             client_id = str(getattr(client, "romarr_id", "") or getattr(client, "config_id", "") or "")
             client_protocol = str(getattr(client, "protocol", "") or "")
             for candidate in candidates:
@@ -8382,6 +8431,10 @@ class ROMarr:
                 summary["skipped"] += 1
                 continue
             named = self._ra_catalogue.games_named(f["platform"], key, f["name"])
+            if named.get("status") not in ("available", "no_match"):
+                # Not known yet, not known to be fine: the answer is incomplete.
+                summary["skipped"] += 1
+                continue
             if named.get("status") != "available" or len(named["games"]) != 1:
                 continue
             game = named["games"][0]
@@ -19660,6 +19713,8 @@ def make_handler(service: ROMarr):
             except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
                 # Navigation can cancel an in-flight fetch before its reply.
                 self.close_connection = True
+                if getattr(self, "_health_operation", None):
+                    self._health_outcome = "cancelled"
 
         def _send_peer_file(self, fpath: Path, plat_slug: str):
             """Stream one shared file to a peer, honouring `Range` and `If-Range`.
@@ -19725,6 +19780,16 @@ def make_handler(service: ROMarr):
             return None
 
         def _json(self, code: int, payload):
+            if getattr(self, "_health_operation", None) and isinstance(payload, dict):
+                if payload.get("ok") is False:
+                    self._health_outcome = "unavailable" if self._health_operation.endswith("scan") else "failed"
+                elif payload.get("coverage_complete") is False or payload.get("truncated"):
+                    self._health_outcome = "partial"
+                elif self._health_operation == "report":
+                    if payload.get("status") in ("warning", "error"):
+                        self._health_outcome = payload["status"]
+                    elif support_bundle.report_incomplete(payload):
+                        self._health_outcome = "partial"
             self._send(code, json.dumps(payload).encode(), "application/json")
 
         def _host_companion(self):
@@ -20048,8 +20113,19 @@ def make_handler(service: ROMarr):
             try:
                 return handler()
             except Exception as exc:
-                log.exception("%s %s failed", self.command,
-                              redact_query_credentials(self.path))
+                if getattr(self, "_health_operation", None):
+                    # The operation summary is emitted once at the request boundary.
+                    # Exception messages and tracebacks can contain raw credentials.
+                    self._health_outcome = "failed"
+                    if self._health_status is not None:
+                        # Do not append a second HTTP response to an incomplete
+                        # response (especially a partially transferred ZIP).
+                        self._health_delivery_failed = True
+                        self.close_connection = True
+                        return None
+                else:
+                    log.exception("%s %s failed", self.command,
+                                  redact_query_credentials(self.path))
                 return self._json(500, {"error": f"{type(exc).__name__}: {exc}"})
 
         #: Paths that answer without a credential, and nothing else.
@@ -20537,6 +20613,10 @@ def make_handler(service: ROMarr):
             return service.auth.authorised(self.headers, query, cookies)
 
         def _gate(self, handler):
+            """Keep the authorization gate at the request boundary."""
+            return self._health_request(handler)
+
+        def _gate_inner(self, handler):
             """Refuse before doing anything, unless the path is open.
 
             Wrapped around every verb rather than checked inside each route:
@@ -20658,6 +20738,67 @@ def make_handler(service: ROMarr):
                           "Authorization: Bearer, or as ?apikey=. Find it "
                           "under Settings -> General, or set ROMARR_API_KEY.",
             })
+
+        _HEALTH_OPERATIONS = {
+            ("GET", "/api/v1/health/report"): "report",
+            ("GET", "/api/v1/health/support-bundle"): "support bundle",
+            ("POST", "/api/v1/health/fix"): "repair",
+            ("GET", "/api/v1/doctor/scan"): "Library Doctor scan",
+            ("GET", "/api/v1/upgrades/revisions"): "Revision Upgrades scan",
+        }
+
+        def _health_request(self, handler):
+            """Record one outcome at the server boundary, without request data."""
+            operation = self._HEALTH_OPERATIONS.get((self.command, urlparse(self.path).path))
+            if operation is None:
+                return self._gate_inner(handler)
+            self._health_operation = operation
+            self._health_outcome = None
+            self._health_status = None
+            self._health_started = time.monotonic()
+            self._health_delivery_failed = False
+            try:
+                return self._gate_inner(handler)
+            finally:
+                self._log_health_outcome()
+                self._health_operation = None
+
+        def _log_health_outcome(self):
+            """Use only fixed labels, status and elapsed time; never request content."""
+            operation = self._health_operation
+            status = self._health_status
+            outcome = self._health_outcome
+            if self._health_delivery_failed:
+                outcome = "failed"
+            elif status in (401, 403, 429):
+                outcome = {401: "unauthorised", 403: "denied", 429: "rate limited"}[status]
+            elif status is None or status >= 500:
+                outcome = "failed"
+            elif status >= 400:
+                outcome = outcome or "refused"
+            outcome = outcome or "completed"
+            level = logging.INFO if outcome in ("completed", "cancelled") else logging.WARNING
+            if self._health_delivery_failed or outcome == "error" or (status is not None and status >= 500 and not operation.endswith("scan")):
+                level = logging.ERROR
+            # Remember the last emitted outcome for each fixed operation,
+            # including manual results, so a returning denial is not hidden.
+            with service._lock:
+                now = time.monotonic()
+                recent = service.__dict__.setdefault("_health_log_recent", {})
+                previous = recent.get(operation)
+                if (operation == "report" or status in (401, 403, 429)) and (
+                    previous is not None and previous[0] == outcome and now - previous[1] < 300
+                ):
+                    return
+                recent[operation] = (outcome, now)
+                log.log(level, "Health %s %s (%d ms)", operation, outcome,
+                        int((now - self._health_started) * 1000))
+
+        def send_response(self, code, message=None):
+            """Capture the status; log only when the response attempt finishes."""
+            if getattr(self, "_health_operation", None):
+                self._health_status = code
+            return super().send_response(code, message)
 
         def do_GET(self):
             return self._gate(self._get)
@@ -21636,18 +21777,10 @@ def make_handler(service: ROMarr):
                     }
                     for g in library_rows
                 ]
-                started = time.monotonic()
-                try:
-                    report = scan_upgrade_candidates(
-                        shelf_rows, **({"retroachievements": ra_support} if ra_support is not None else {}))
-                    if ra_summary is not None:
-                        report["retroachievements"] = ra_summary
-                except Exception:
-                    log.warning("Health Revision Upgrades scan failed (%d ms)",
-                                int((time.monotonic() - started) * 1000))
-                    raise
-                log.info("Health Revision Upgrades scan completed (%d ms)",
-                         int((time.monotonic() - started) * 1000))
+                report = scan_upgrade_candidates(
+                    shelf_rows, **({"retroachievements": ra_support} if ra_support is not None else {}))
+                if ra_summary is not None:
+                    report["retroachievements"] = ra_summary
                 return self._json(200, report)
             if route.path == "/api/v1/repairs":
                 if not service.retroachievements_compatibility():
@@ -21705,7 +21838,6 @@ def make_handler(service: ROMarr):
                     nonlocal walk_incomplete
                     walk_incomplete = True
 
-                started = time.monotonic()
                 configs = service.store.list_items("libraries")
                 roots = []
                 selection_errors = []
@@ -21733,13 +21865,10 @@ def make_handler(service: ROMarr):
                         roots, max_files=max_files, on_walk_error=record_walk_error,
                         selection_errors=tuple(selection_errors)
                     )
-                elapsed_ms = int((time.monotonic() - started) * 1000)
                 if report.get("ok") is not True:
-                    log.warning("Health Library Doctor scan unavailable (%d ms)", elapsed_ms)
-                elif report.get("truncated") or walk_incomplete or report.get("coverage_complete") is False:
-                    log.warning("Health Library Doctor scan partial (%d ms)", elapsed_ms)
-                else:
-                    log.info("Health Library Doctor scan completed (%d ms)", elapsed_ms)
+                    self._health_outcome = "unavailable"
+                elif walk_incomplete:
+                    self._health_outcome = "partial"
                 return self._json(200, report)
             if route.path == "/api/v1/switch/updates":
                 return self._json(200, service.switch_updates((query.get("refresh") or [""])[0] == "1"))
@@ -21772,7 +21901,9 @@ def make_handler(service: ROMarr):
             if route.path == "/api/v1/health/support-bundle":
                 stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
                 return self._send(
-                    200, support_bundle.build_bundle(service), "application/zip",
+                    200, support_bundle.build_bundle(
+                        service, on_partial=lambda: setattr(self, "_health_outcome", "partial")),
+                    "application/zip",
                     (("Content-Disposition",
                       f'attachment; filename="romarr-support-{stamp}.zip"'),
                      ("Cache-Control", "no-store")))
@@ -25014,6 +25145,8 @@ def make_handler(service: ROMarr):
                 fix_id = str(body.get("id") or "").strip()
                 if not fix_id:
                     return self._json(400, {"error": "id is required"})
+                if fix_id == "create-backup":
+                    self._health_operation = "backup"
                 result = health.apply_fix(
                     service, fix_id, confirm=body.get("confirm") is True)
                 return self._json(200 if result.get("ok") else 409, result)
@@ -25298,6 +25431,9 @@ def make_handler(service: ROMarr):
             return self._json(404, {"error": "not found"})
 
         def log_message(self, fmt, *args):
+            if getattr(self, "_health_operation", None):
+                # The bounded outcome replaces this raw access line for Health.
+                return
             # BaseHTTPRequestHandler logs the complete request target. The
             # GG Requestz credential has to live in that target because the
             # sender cannot attach an authentication header, so redact it
