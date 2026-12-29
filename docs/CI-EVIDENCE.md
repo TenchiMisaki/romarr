@@ -17,16 +17,24 @@ step. The public directory must be new and separate from raw private output.
 
 | Step | Purpose | Credentials |
 | --- | --- | --- |
-| `pin` | Verify official `BlizzHacker/romarr` base, expected full head SHA and clean checkout; record head/base | Optional read-only `GH_TOKEN` |
+| `pin` | Verify approved repository and base, expected full head SHA and clean checkout; record head/base | Optional read-only `GH_TOKEN` |
 | `run` | Run offline pytest with a 20 minute limit; save raw JUnit/log privately | No token; inherited credentials are removed from child environment |
 | `finalize` | Reconcile JUnit case totals; independently read live head/base and local Git status; write anonymous evidence | Optional read-only `GH_TOKEN` |
 | `gate` | Recheck hashes, case accounting, four gates and successful artifact upload | None |
 
-On PR runs, set `CI_EVIDENCE_PR` to the official upstream PR number and
+On PR runs, set `CI_EVIDENCE_PR` to the PR number in the workflow repository and
 `CI_EVIDENCE_HEAD` to its full head SHA. Check out that exact SHA with
 `persist-credentials: false`. On main/tag runs leave the PR number empty and use
-`GITHUB_REF` plus the expected full commit SHA. The workflow repository must be
-`BlizzHacker/romarr`; unrelated repositories are rejected.
+`GITHUB_REF` plus the expected full commit SHA. Only the official repository and
+the approved fork, verified by both name and immutable ID, are accepted.
+
+The fork's Docker workflow selects its evidence helper and optional coverage
+lock from the exact PR event base when those files are unchanged from the
+PR's common ancestor. This allows a clean upstream-derived head to use the
+fork's existing CI policy without importing fork-only files into the
+contribution. An intentional change to either file uses the candidate version.
+The selected helper remains outside the unchanged source checkout, and its
+live base must still match the fork PR event base before testing begins.
 
 Install the ordinary test prerequisites, including pinned `rom-hub`, Archive.org
 fixture, Node.js and required archive tools, before running. Missing Python,

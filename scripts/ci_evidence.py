@@ -358,6 +358,9 @@ def pin(args):
     """Save the pre-test source snapshot after checking the exact checkout."""
     repository = workflow_repository()
     target = live(args.pr, args.ref, repository=repository)
+    if (repository == FORK and args.pr and os.environ.get("GITHUB_EVENT_NAME") == "pull_request"
+            and target["base"] != os.environ.get("CI_EVIDENCE_EVENT_BASE")):
+        raise SourcePinError("live base does not match the workflow event base")
     if target["head"] != sha(args.expected):
         raise SourcePinError("live revision does not match the expected revision")
     if not clean(args.root, target["head"]):

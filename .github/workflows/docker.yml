@@ -36,6 +36,8 @@ jobs:
       CI_EVIDENCE_PR: ${{ github.event.pull_request.number || '' }}
       CI_EVIDENCE_PUBLIC_PR: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.id != github.event.pull_request.base.repo.id }}
       CI_EVIDENCE_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+      CI_EVIDENCE_EVENT_BASE: ${{ github.event.pull_request.base.sha || '' }}
+      CI_EVIDENCE_EVENT_BASE_REPO_ID: ${{ github.event.pull_request.base.repo.id || '' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -86,9 +88,52 @@ jobs:
           command -v lsar
 
       - name: Prepare private test evidence
+        id: evidence_prepare
         run: |
           git clone --depth 1 --branch v0.4.1 https://git.romarr.app/romarr/rom-hub-archive-org "$RUNNER_TEMP/archive-org-proof"
-          cp scripts/ci_evidence.py "$RUNNER_TEMP/romarr-ci-evidence.py"
+          # An upstream-based PR may not contain the fork's evidence helper.
+          # Preserve the exact checkout and use the event-base helper unless the
+          # PR deliberately changes it relative to the common ancestor.
+          python -I - <<'PY'
+          import os
+          from pathlib import Path
+          import re
+          import subprocess
+
+          def git(*args):
+              return subprocess.check_output(["git", *args])
+
+          def commit(value):
+              if not re.fullmatch(r"[0-9a-f]{40}", value) or git("cat-file", "-t", value).strip() != b"commit":
+                  raise SystemExit("Invalid CI evidence commit")
+              return value
+
+          repository = (os.environ["GITHUB_REPOSITORY"], os.environ["GITHUB_REPOSITORY_ID"])
+          fork = ("TenchiMisaki/romarr", "1486459831")
+          if repository not in (fork, ("BlizzHacker/romarr", "1314859463")):
+              raise SystemExit("CI evidence repository identity does not match")
+          head = commit(os.environ["CI_EVIDENCE_HEAD"])
+          if git("rev-parse", "HEAD").decode().strip() != head:
+              raise SystemExit("CI evidence checkout does not match head")
+          base = ancestor = head
+          if repository == fork and os.environ["GITHUB_EVENT_NAME"] == "pull_request":
+              if os.environ["CI_EVIDENCE_EVENT_BASE_REPO_ID"] != fork[1]:
+                  raise SystemExit("CI evidence base repository identity does not match")
+              base = commit(os.environ["CI_EVIDENCE_EVENT_BASE"])
+              ancestors = git("merge-base", "--all", base, head).decode().splitlines()
+              if len(ancestors) != 1:
+                  raise SystemExit("CI evidence requires one merge base")
+              ancestor = commit(ancestors[0])
+
+          def selected(path):
+              return head if git("diff", "--no-ext-diff", "--no-textconv", "--name-only", ancestor, head, "--", path) else base
+
+          helper = "scripts/ci_evidence.py"
+          target = Path(os.environ["RUNNER_TEMP"]) / "romarr-ci-evidence.py"
+          target.write_bytes(git("cat-file", "blob", f"{selected(helper)}:{helper}"))
+          with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as output:
+              output.write(f"coverage_ref={selected('locks/coverage.txt')}\n")
+          PY
 
       - name: Pin source before tests
         id: source_pin
@@ -103,12 +148,15 @@ jobs:
         id: coverage
         if: github.repository_id == '1486459831' && github.event_name == 'pull_request'
         continue-on-error: true
+        env:
+          COVERAGE_REF: ${{ steps.evidence_prepare.outputs.coverage_ref }}
         run: |
           PR_BASE=$(python -c 'import json, sys; print(json.load(open(sys.argv[1]))["base"])' "$RUNNER_TEMP/romarr-evidence-private/pin.json")
           git diff --no-ext-diff --no-textconv "$PR_BASE...HEAD" -- ':(glob)romarr/**/*.py' > "$RUNNER_TEMP/romarr-coverage.diff"
           if [[ -s "$RUNNER_TEMP/romarr-coverage.diff" ]] ||
              [[ -n "$(git diff --name-only "$PR_BASE...HEAD" -- .github/workflows/docker.yml scripts/ci_evidence.py locks/coverage.in locks/coverage.txt)" ]]; then
-            pip install --only-binary=:all: --require-hashes -r locks/coverage.txt
+            git cat-file blob "$COVERAGE_REF:locks/coverage.txt" > "$RUNNER_TEMP/romarr-coverage.lock"
+            pip install --only-binary=:all: --require-hashes -r "$RUNNER_TEMP/romarr-coverage.lock"
             printf 'enabled=true\n' >> "$GITHUB_OUTPUT"
           fi
 
