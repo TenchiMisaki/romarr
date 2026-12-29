@@ -2564,10 +2564,15 @@ function watchI18n(){
   });
   I18N_OBSERVER.observe(document.body,{childList:true,subtree:true,characterData:true});
 }
+let I18N_REQUEST=0;
 async function loadI18n(lang=''){
+  const request=++I18N_REQUEST;
+  let translations;
   try{
-    I18N=await j('/api/v1/i18n'+(lang?'?lang='+encodeURIComponent(lang):''));
+    translations=await j('/api/v1/i18n'+(lang?'?lang='+encodeURIComponent(lang):''));
   }catch(_){return;}
+  if(request!==I18N_REQUEST)return;
+  I18N=translations;
   document.documentElement.lang=I18N.language||'en';
   applyI18n();
   watchI18n();
@@ -3029,7 +3034,12 @@ const pluginDashboard=async(slug,onBack)=>{
     updBtn.disabled=true; updBtn.textContent='Updating…';
     const r=await fetch('/api/v1/hub/plugin/update-all',{method:'POST',headers:{'Content-Type':'application/json'},
       body:JSON.stringify({slug})}).then(x=>x.json()).catch(()=>({}));
-    toast(r.ok?(d.name+' updated'):(r.error||'Update could not complete'));
+    if(r.ok){
+      const didUpdate=Array.isArray(r.updated)&&r.updated.includes(slug);
+      toast(didUpdate?(d.name+' updated'):(r.message||(d.name+' is already up to date.')));
+    }else{
+      toast(r.error||'Update could not complete');
+    }
     reopen();
   };
   const remBtn=$('#pd-remove');
@@ -3676,7 +3686,12 @@ RENDER.hub=async()=>{
       updAll.disabled=true; updAll.textContent='Updating…';
       const r=await fetch('/api/v1/hub/plugin/update-all',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'})
         .then(x=>x.json()).catch(()=>({ok:false,error:'Could not update plugins'}));
-      toast(r.ok?'Updated installed plugins':(r.error||'Some plugins could not be updated'));
+      if(r.ok){
+        const n=Array.isArray(r.updated)?r.updated.length:0;
+        toast(r.message||(n?'Updated installed plugins':'No plugin updates found.'));
+      }else{
+        toast(r.error||'Some plugins could not be updated');
+      }
       hs=await j('/api/v1/hub/status').catch(()=>hs);
       render(await load());
     };
@@ -4117,13 +4132,13 @@ RENDER.hub=async()=>{
       const slug=b.dataset.slug, action=b.dataset.act;
       if(action==='uninstall'&&!confirm('Uninstall plugin "'+slug+'"?')) return;
       b.disabled=true; b.textContent='Working…'; actionError='';
+      let result={};
       try{
         const endpoint=(action==='update-all'||action==='update-one')?'/api/v1/hub/plugin/update-all':'/api/v1/hub/plugin';
         const reqBody=action==='update-all'?{}:(action==='update-one'?{slug}:{slug,action});
         const r=await fetch(endpoint,{method:'POST',
           headers:{'Content-Type':'application/json'},
           body:JSON.stringify(reqBody)});
-        let result={};
         try{result=await r.json();}catch(_){result={};}
         if(!isCurrentHub(version))return;
         if(!r.ok||result.ok!==true){
@@ -4139,8 +4154,14 @@ RENDER.hub=async()=>{
       if(!isCurrentHub(version))return;
       if(!actionError) refreshDownloadPolicy();
       if(action==='repair'&&!actionError) toast('Plugin repaired.');
-      if(action==='update-one'&&!actionError) toast('Updated '+slug+'.');
-      if(action==='update-all'&&!actionError) toast('Plugins updated.');
+      if(action==='update-one'&&!actionError){
+        const didUpdate=Array.isArray(result.updated)&&result.updated.includes(slug);
+        toast(didUpdate?('Updated '+slug+'.'):(result.message||(slug+' is already up to date.')));
+      }
+      if(action==='update-all'&&!actionError){
+        const n=Array.isArray(result.updated)?result.updated.length:0;
+        toast(result.message||(n?'Plugins updated.':'No plugin updates found.'));
+      }
       if(action==='uninstall'&&!actionError) toast('Uninstalled '+slug+'.');
       if(action==='install'&&!actionError){
         toast('Installed. Here is what it does and how to set it up.');
@@ -12058,14 +12079,27 @@ function settingsPage(title, help, body, after){
         : el.value;
       });
     }catch(err){toast(err.message||'Invalid DAT mapping');return;}
-    const saved=await j('/api/v1/config',{method:'PUT',
-      headers:{'content-type':'application/json'},body:JSON.stringify(patch)});
-    if(saved.error){toast(saved.error);return;}
-    const relang=(SETTINGS.ui_language||'')!==(saved.ui_language||'');
-    SETTINGS=saved;
-    syncRetroNav();
-    if(relang) await loadI18n();
-    toast(t('Saved'));
+    save.disabled=true;
+    try{
+      const response=await fetch('/api/v1/config',{method:'PUT',
+        headers:{'content-type':'application/json'},body:JSON.stringify(patch)});
+      const saved=await response.json();
+      if(!response.ok||saved.error){
+        if(current())toast(saved.error||'Could not save settings.');
+        return;
+      }
+      const relang=(SETTINGS.ui_language||'')!==(saved.ui_language||'');
+      // Other settings pages reuse this cache even after the saving form closes.
+      SETTINGS=saved;
+      syncRetroNav();
+      if(current())toast(t('Saved'));
+      // The saved settings are already committed; locale refresh must not block another save.
+      if(relang) loadI18n().catch(()=>{});
+    }catch(_){
+      if(current())toast('Could not save settings.');
+    }finally{
+      if(current())save.disabled=false;
+    }
   };
 }
 const fld=(k,label,val,type='text',extra='')=>`<div class="field"><label>${label}</label>
