@@ -76,27 +76,33 @@ jobs:
           printf 'needed=true\ncandidate=%s\nworkflows_changed=%s\n' "$candidate" "$workflows_changed" >> "$GITHUB_OUTPUT"
           printf 'Prepared clean merge %s (workflow changes: %s).\n' "$candidate" "$workflows_changed" >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Obtain fork-scoped, short-lived app token
-        id: token
+      - name: Verify fork-only deploy-key access
+        if: github.event_name == 'workflow_dispatch' || steps.plan.outputs.needed == 'true'
+        shell: bash
+        env:
+          SYNC_SSH_KEY: ${{ secrets.FORK_SYNC_DEPLOY_KEY }}
+        run: |
+          set -euo pipefail
+          test -n "$SYNC_SSH_KEY"
+          ssh_dir=$(mktemp -d "$RUNNER_TEMP/fork-sync-auth.XXXXXXXX")
+          chmod 700 "$ssh_dir"
+          trap 'rm -rf -- "$ssh_dir"' EXIT
+          printf '%s\n' "$SYNC_SSH_KEY" > "$ssh_dir/key"
+          chmod 600 "$ssh_dir/key"
+          printf '%s\n' 'github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl' > "$ssh_dir/known_hosts"
+          export GIT_SSH_COMMAND="ssh -i $ssh_dir/key -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$ssh_dir/known_hosts"
+          git ls-remote --exit-code git@github.com:TenchiMisaki/romarr.git refs/heads/main >/dev/null
+          echo 'Fork deploy-key authentication verified.' >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Publish exact merge without rewriting history
+        id: publish
         if: >-
           steps.plan.outputs.needed == 'true' &&
           vars.FORK_SYNC_ENABLED == 'true' &&
           (github.event_name == 'schedule' || inputs.publish == true)
-        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
-        with:
-          client-id: ${{ vars.FORK_SYNC_APP_CLIENT_ID }}
-          private-key: ${{ secrets.FORK_SYNC_APP_PRIVATE_KEY }}
-          owner: TenchiMisaki
-          repositories: romarr
-          permission-contents: write
-          permission-workflows: write
-
-      - name: Publish exact merge without rewriting history
-        id: publish
-        if: steps.token.outcome == 'success'
         shell: bash
         env:
-          SYNC_TOKEN: ${{ steps.token.outputs.token }}
+          SYNC_SSH_KEY: ${{ secrets.FORK_SYNC_DEPLOY_KEY }}
           BEFORE: ${{ steps.plan.outputs.before }}
           UPSTREAM: ${{ steps.plan.outputs.upstream }}
           CANDIDATE: ${{ steps.plan.outputs.candidate }}
@@ -112,20 +118,18 @@ jobs:
           test "$(git ls-remote fork refs/heads/main | cut -f1)" = "$BEFORE"
           test "$(git ls-remote upstream refs/heads/main | cut -f1)" = "$UPSTREAM"
           # The lease requires the exact base; ancestry guarantees a fast-forward push.
-          # The app token allows the existing main-push Gitleaks workflow to start.
-          askpass="$RUNNER_TEMP/fork-sync-askpass"
-          cat > "$askpass" <<'SH'
-          #!/bin/sh
-          case "$1" in
-            *Username*) printf '%s\n' x-access-token ;;
-            *Password*) printf '%s\n' "$SYNC_TOKEN" ;;
-            *) exit 1 ;;
-          esac
-          SH
-          chmod 700 "$askpass"
-          trap 'rm -f "$askpass"' EXIT
-          GIT_ASKPASS="$askpass" GIT_TERMINAL_PROMPT=0 git -c credential.helper= \
-            push --force-with-lease="refs/heads/main:$BEFORE" fork "$CANDIDATE:refs/heads/main"
+          # Only the fork-only SSH deploy key is stored in GitHub Actions.
+          # It permits workflow-file updates and normal main-push events.
+          test -n "$SYNC_SSH_KEY"
+          ssh_dir=$(mktemp -d "$RUNNER_TEMP/fork-sync-ssh.XXXXXXXX")
+          chmod 700 "$ssh_dir"
+          trap 'rm -rf -- "$ssh_dir"' EXIT
+          printf '%s\n' "$SYNC_SSH_KEY" > "$ssh_dir/key"
+          chmod 600 "$ssh_dir/key"
+          printf '%s\n' 'github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl' > "$ssh_dir/known_hosts"
+          export GIT_SSH_COMMAND="ssh -i $ssh_dir/key -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$ssh_dir/known_hosts"
+          git push --force-with-lease="refs/heads/main:$BEFORE" \
+            git@github.com:TenchiMisaki/romarr.git "$CANDIDATE:refs/heads/main"
           test "$(git ls-remote fork refs/heads/main | cut -f1)" = "$CANDIDATE"
           echo 'published=true' >> "$GITHUB_OUTPUT"
           printf 'Synced %s. Existing Secrets/Gitleaks main-push workflow runs independently.\n' "$CANDIDATE" >> "$GITHUB_STEP_SUMMARY"
