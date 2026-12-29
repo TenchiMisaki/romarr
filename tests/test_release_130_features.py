@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import io
 import json
-import secrets
 import struct
 import threading
 import xml.etree.ElementTree as ET
@@ -26,11 +25,10 @@ from romarr.time_to_beat import TimeToBeat
 # -- #579 state database ------------------------------------------------------
 
 def test_parse_urls_and_hide_passwords(tmp_path):
-    password = secrets.token_hex(16)
-    url = state_db.parse_url(f"postgresql://romarr:{password}@db:5432/romarr")
+    url = state_db.parse_url("postgresql://romarr:s3cret@db:5432/romarr")
     assert (url.kind, url.host, url.port, url.name) == ("postgresql", "db", 5432, "romarr")
-    assert password not in repr(url)
-    assert password not in state_db.describe(url)
+    assert "s3cret" not in repr(url)
+    assert "s3cret" not in state_db.describe(url)
     assert state_db.parse_url("mariadb://u:p@db/romarr").kind == "mysql"
     lite = state_db.parse_url(f"sqlite:///{tmp_path}/state.db")
     assert state_db.describe(lite) == "SQLite (state.db)"
@@ -327,8 +325,6 @@ def test_new_routes_answer_and_stay_behind_auth(tmp_path, monkeypatch):
     monkeypatch.setattr(dbi, "server", lambda: Recorder())
     real = ROMarr({"ROMARR_DATA": str(tmp_path / "state.json"), "ROMARR_API_KEY": "k130",
                    "LIBRARY_PATH": str(library)})
-    # This route test checks authorization and response shape independently of library scanning.
-    monkeypatch.setattr(real, "stats", lambda: {})
     server = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(real))
     worker = threading.Thread(target=server.serve_forever, daemon=True)
     worker.start()

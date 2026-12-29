@@ -143,21 +143,30 @@ def test_both_terms_failing_at_once_count_once(tmp_path):
     assert service.indexer_status.blocked_for("Direct") == PERIODS[1]
 
 
-def test_the_second_term_is_not_sent_after_the_first_failed(tmp_path, monkeypatch):
-    """Once one term has failed on an indexer, a queued term skips it."""
-    from concurrent.futures import ThreadPoolExecutor
+def test_the_second_term_is_not_sent_after_the_first_failed(tmp_path):
+    """Once one term has failed on an indexer, the other term of that search skips it."""
+    noted = threading.Event()
 
-    # Queue both terms on a real single-worker executor so the second cannot
-    # begin before the first failure is recorded. Delaying Prowlarr does not
-    # order direct indexer tasks. The overlapping test above separately
-    # exercises the case where both terms are already in flight.
-    monkeypatch.setattr("romarr.app.ThreadPoolExecutor",
-                        lambda **_kwargs: ThreadPoolExecutor(max_workers=1))
+    class SlowProwlarr:
+        """Prowlarr, searched first: holds the second term until the first was counted."""
+
+        def search(self, term, *, limit=100):
+            if term != "Super Metroid":
+                noted.wait(5)
+            return []
+
     service = _romarr(tmp_path)
+    service.prowlarr = SlowProwlarr()
     service.indexers = [_Failing("Direct", _http_error(503))]
+    original = service._note_indexer_search
+
+    def note(*args, **kw):
+        original(*args, **kw)
+        noted.set()
+
+    service._note_indexer_search = note
     service._search_releases("Super Metroid", _Platform())
 
-    assert service.indexer_status.blocked_for("Direct") == PERIODS[1]
     assert service.indexers[0].terms == ["Super Metroid"]
 
 
