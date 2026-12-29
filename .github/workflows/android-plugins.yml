@@ -210,7 +210,7 @@ jobs:
   starter-plugins-arm64:
     needs: device
     permissions: {}
-    runs-on: ubuntu-24.04-arm
+    runs-on: ubuntu-22.04-arm
     timeout-minutes: 30
     steps:
       - &arm_download
@@ -244,6 +244,7 @@ jobs:
       - name: Start Android 16 on ARM64
         shell: bash
         run: |
+          uname -r
           sudo modprobe loop
           sudo modprobe dm_mod
           sudo udevadm settle --timeout=15
@@ -330,7 +331,7 @@ jobs:
     name: starter-plugins-arm64-api35
     needs: device
     permissions: {}
-    runs-on: ubuntu-24.04-arm
+    runs-on: ubuntu-22.04-arm
     timeout-minutes: 30
     steps:
       - *arm_download
@@ -339,6 +340,7 @@ jobs:
         shell: bash
         timeout-minutes: 12
         run: |
+          uname -r
           sudo modprobe loop
           sudo modprobe dm_mod
           sudo udevadm settle --timeout=15

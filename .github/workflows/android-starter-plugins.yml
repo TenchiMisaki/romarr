@@ -83,7 +83,7 @@ jobs:
   starter-plugins-arm64:
     needs: starter-plugins
     permissions: {}
-    runs-on: ubuntu-24.04-arm
+    runs-on: ubuntu-22.04-arm
     timeout-minutes: 30
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -115,6 +115,7 @@ jobs:
       - name: Start Android 15 on ARM64
         shell: bash
         run: |
+          uname -r
           sudo modprobe loop
           sudo modprobe dm_mod
           sudo udevadm settle --timeout=15
@@ -123,6 +124,7 @@ jobs:
           sudo dmsetup version
           docker run --detach --name romarr-android-arm64 --privileged \
             --device /dev/loop-control --device /dev/mapper/control \
+            --device /dev/mapper/control:/dev/device-mapper \
             --publish 127.0.0.1:5555:5555 \
             redroid/redroid@sha256:b21c57533662275928832602f7c09b83cb198aa9b271135ae49d978857d6795f \
             androidboot.use_memfd=true
@@ -131,7 +133,7 @@ jobs:
             docker exec romarr-android-arm64 /system/bin/getprop sys.boot_completed || true
             docker exec romarr-android-arm64 /system/bin/getprop init.svc.adbd || true
             docker exec romarr-android-arm64 /system/bin/logcat -d -t 80 || true
-            sudo dmesg | grep -Ei 'binder|android|redroid|cgroup|audit.*denied|oom' | tail -45 || true
+            sudo dmesg | grep -Ei 'binder|android|redroid|ashmem|memfd|device-mapper|apexd|cgroup|audit.*denied|oom| init:|fatal|abort|segfault' | tail -120 || true
           }
           for attempt in {1..90}; do
             if [[ "$(docker inspect --format '{{.State.Running}}' romarr-android-arm64)" != true ]]; then
