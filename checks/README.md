@@ -6,7 +6,7 @@ The browser job checks the sidebar boundary at 700 and 701 CSS pixels, and 125% 
 
 For a layout change outside the existing captures, add a representative fixture and an entry in `CAPTURE_VIEWS` in `ui_layout_fixtures.py`. The browser job captures the base and candidate on the same runner. Review the job summary and the paired images in the `ui-comparison` artifact.
 
-The cross-page checks sweep sidebar routes at 320 CSS pixels, increase line, word, letter and paragraph spacing on representative layouts, and exercise touch where supported. Short-screen checks cover the sidebar drawer, command palette and a scrollable editor. Direct game links also exercise browser Back and Forward between a detail route and settings.
+The full sidebar navigation check starts with Repairs enabled; the upstream Repairs browser test covers switching that setting on. The cross-page checks sweep sidebar routes at 320 CSS pixels, increase line, word, letter and paragraph spacing on representative layouts, and exercise touch where supported. Short-screen checks cover the sidebar drawer, command palette and a scrollable editor. Direct game links also exercise browser Back and Forward between a detail route and settings.
 
 Theme checks cover the dark, light and sepia settings and keyboard focus. The advisory comparison captures those themes on a form, a populated table, the plugin catalogue and the command palette. Inspect new axe findings alongside the screenshots.
 

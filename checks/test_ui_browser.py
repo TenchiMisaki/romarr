@@ -16,7 +16,7 @@ from romarr.app import ROMarr, make_handler
 
 
 @pytest.fixture
-def origin(tmp_path, monkeypatch):
+def origin(request, tmp_path, monkeypatch):
     """Use real empty-state API responses from a disposable loopback server."""
     connect = socket.socket.connect
 
@@ -29,6 +29,7 @@ def origin(tmp_path, monkeypatch):
     monkeypatch.setattr(socket.socket, "connect", loopback_only)
     monkeypatch.setattr("romarr.scheduler.Scheduler.start", lambda self: None)
     app = ROMarr({"ROMARR_DATA": str(tmp_path / "state.json"), "ROMARR_AUTH": "disabled"})
+    app.store.settings.update(getattr(request, "param", {}))
     with ThreadingHTTPServer(("127.0.0.1", 0), make_handler(app)) as server:
         thread = Thread(target=server.serve_forever, daemon=True)
         thread.start()
@@ -72,8 +73,9 @@ def assert_shell_fits(page, slug):
     expect(page.locator("#cmd-trigger")).to_be_visible()
 
 
+@pytest.mark.parametrize("origin", [{"retroachievements_compatibility": True}], indirect=True, ids=["repairs-enabled"])
 def test_all_sidebar_pages_can_be_opened(page, origin):
-    """Exercise the actual sidebar on both viewport sizes."""
+    """Exercise every available sidebar route, including Repairs, on both viewports."""
     page.goto(origin + "/#library")
     expect(page.locator("#nav-library")).to_have_attribute("aria-current", "page")
     for _, links in ui.NAV:
