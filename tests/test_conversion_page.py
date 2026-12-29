@@ -7,10 +7,11 @@ from http.server import ThreadingHTTPServer
 
 import pytest
 
-from format_support import FakeService, make_cue_set
+from format_support import FakeService, make_cue_set, write
 from romarr import conversion_api
 from romarr.app import ROMarr, make_handler
 from test_auth_http import get
+from test_raw_cd_trial import raw_data_cd
 
 
 @pytest.fixture
@@ -68,6 +69,7 @@ def test_ps1_conversion_preview_run_history_and_confirmed_cleanup(conversion_ser
     base, source, ready, release = conversion_server
     first = make_cue_set(source, "Alpha")
     second = make_cue_set(source, "Beta")
+    raw = write(source / "Raw.bin", raw_data_cd())
     with playwright.sync_playwright() as pw:
         try:
             browser = pw.chromium.launch()
@@ -98,6 +100,7 @@ def test_ps1_conversion_preview_run_history_and_confirmed_cleanup(conversion_ser
             playwright.expect(run).to_be_disabled()
             assert first.exists() and second.exists() and not list(source.glob("*.chd"))
             page.get_by_role("button", name="Select all ready").click()
+            playwright.expect(page.get_by_role("checkbox", name=f"Select {raw}")).not_to_be_checked()
             run.click()
             assert ready.wait(5)
             playwright.expect(page.get_by_text("Conversion request in progress.", exact=False)).to_be_visible()
@@ -129,8 +132,55 @@ def test_ps1_conversion_preview_run_history_and_confirmed_cleanup(conversion_ser
             assert actions[-1][1]["only"] == [str(first)]
             assert actions[-1][1]["authorize"] is True
             assert actions[1][1]["dry_run"] is False
+            assert str(raw) not in actions[1][1]["only"] and raw.exists()
             page.reload()
             page.get_by_label("Recorded run").select_option(actions[-1][1]["run_id"])
             playwright.expect(page.get_by_text("Originals already cleaned up")).to_be_visible()
+        finally:
+            browser.close()
+
+
+
+def test_raw_cd_trial_needs_confirmation_and_cannot_clean_up(conversion_server):
+    """The real page requires an individual raw trial decision and retains it."""
+    playwright = pytest.importorskip("playwright.sync_api")
+    base, source, _, release = conversion_server
+    raw = write(source / "Game.img", raw_data_cd())
+    release.set()
+    with playwright.sync_playwright() as pw:
+        try:
+            browser = pw.chromium.launch()
+        except playwright.Error as exc:
+            if "Executable doesn't exist" not in str(exc):
+                raise
+            pytest.skip("Chromium is not installed for the Playwright browser test")
+        try:
+            ctx = browser.new_context()
+            ctx.route("**/*", lambda route: route.continue_()
+                      if route.request.url.startswith(base + "/") else route.abort())
+            assert ctx.request.post(base + "/api/v1/login", data={"apikey": "fixture-key"}).ok
+            page = ctx.new_page()
+            page.set_default_timeout(7000)
+            actions = []
+            page.on("request", lambda req: actions.append(req.url.rsplit("/", 1)[1])
+                    if req.method == "POST" and "/api/v1/conversion/" in req.url else None)
+            page.goto(base + "/#conversion")
+            playwright.expect(page.get_by_role("heading", name="Plan a conversion")).to_be_visible()
+            page.get_by_label("Source folder").fill(str(source))
+            page.get_by_label("Platform", exact=True).select_option("psx")
+            page.get_by_label("Player", exact=True).select_option("duckstation")
+            page.get_by_role("button", name="Preview conversion").click()
+            run = page.get_by_role("button", name="Run selected conversions")
+            page.get_by_role("checkbox", name=f"Select {raw}").check()
+            page.once("dialog", lambda dialog: dialog.dismiss())
+            run.click()
+            assert actions == ["preview"] and raw.exists()
+            page.once("dialog", lambda dialog: dialog.accept())
+            run.click()
+            playwright.expect(page.get_by_text("Run finished: 1 unverified.", exact=False)).to_be_visible()
+            playwright.expect(page.get_by_text("cleanup must retain the image", exact=False)).to_be_visible()
+            assert actions == ["preview", "run"]
+            assert raw.exists() and (source / "Game.chd").exists()
+            playwright.expect(page.get_by_role("button", name="Remove selected originals")).to_have_count(0)
         finally:
             browser.close()

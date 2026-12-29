@@ -40,7 +40,10 @@ from .decompress_local import STAGING_PREFIX
 from .format_catalog import FORMATS, upstream
 from .format_plan import ALREADY, READY, Plan, PlanItem
 from .path_guard import confined
-from .format_scan import KIND_CUE, KIND_GDI, SourceUnit, _cue_unit
+from .format_scan import (
+    KIND_CUE, KIND_GDI, KIND_RAW_CD, RAW_SECTOR_BYTES, SourceUnit, _cue_unit,
+    open_raw_cd, raw_cd_sidecar, raw_cd_track_mode, raw_sector_matches,
+)
 
 log = logging.getLogger(__name__)
 
@@ -224,6 +227,53 @@ def _explain(message: str) -> str:
     return message
 
 
+def _stage_raw_cd(unit: SourceUnit, staging: Path) -> tuple[Path, list[dict], str]:
+    """Copy a coherent raw data track and make a temporary one-track cue.
+
+    Nothing is written beside the original. The generated cue is an assumption
+    for a trial, not the missing original TOC. Check the entire copied track
+    before submitting it, and preserve the source identity and exact digest.
+    """
+    path = unit.primary
+    identity = _identity(path)
+    if identity is None or identity[2] != unit.bytes or raw_cd_sidecar(path):
+        raise OSError("raw CD image or its associated files changed; preview again")
+    folder = staging / "source"
+    folder.mkdir(mode=0o700)
+    data = folder / "track.bin"
+    cue = folder / "track.cue"
+    digest = hashlib.sha256()
+    with open_raw_cd(path) as original:
+        st = os.fstat(original.fileno())
+        actual = [st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns]
+        if actual != identity:
+            raise OSError("raw CD image changed; preview again")
+
+        def read_at(offset, length):
+            original.seek(offset)
+            return original.read(length)
+
+        mode = raw_cd_track_mode(path.suffix, st.st_size, read_at)
+        if not mode or (mode,) != unit.track_modes:
+            raise OSError("raw CD data layout changed or is no longer supported")
+        original.seek(0)
+        with data.open("xb") as copy:
+            for index in range(st.st_size // RAW_SECTOR_BYTES):
+                sector = original.read(RAW_SECTOR_BYTES)
+                if not raw_sector_matches(sector, index, mode):
+                    raise OSError("raw CD has mixed, missing or noncontiguous data sectors; "
+                                  "the original cue sheet is required")
+                digest.update(sector)
+                copy.write(sector)
+        if original.read(1) or _identity(path) != identity or raw_cd_sidecar(path):
+            raise OSError("raw CD image or its associated files changed; preview again")
+    cue.write_text(f'FILE "track.bin" BINARY\n  TRACK 01 {mode}\n'
+                   "    INDEX 01 00:00:00\n", encoding="ascii")
+    checksum = digest.hexdigest()
+    return cue, [{"path": str(path), "size": identity[2], "identity": identity,
+                  "sha256": checksum}], checksum
+
+
 def _convert_item(item: PlanItem, unit: SourceUnit, client: Any, timeout: int,
                   poll: int) -> RunItem:
     fmt = FORMATS[item.format]
@@ -235,14 +285,21 @@ def _convert_item(item: PlanItem, unit: SourceUnit, client: Any, timeout: int,
     except OSError as exc:
         run.status, run.error = "failed", str(exc)
         return run
-    problem = _space_error(out_dir, 2 * item.input_bytes)
+    problem = _space_error(out_dir, (3 if unit.kind == KIND_RAW_CD else 2) * item.input_bytes)
     if problem:
         run.status, run.error = "blocked", problem
         return run
     staging = out_dir / f"{STAGING_PREFIX}convert-{uuid.uuid4().hex[:8]}"
+    staging_created = unit.kind != KIND_RAW_CD
     try:
-        run.payload, run.payload_sha256 = _payload_record(unit)
-        run.job_id, files, error = _job(client, source=unit.primary, mode=item.mode,
+        if unit.kind == KIND_RAW_CD:
+            staging.mkdir(mode=0o700)
+            staging_created = True
+            source, run.payload, run.payload_sha256 = _stage_raw_cd(unit, staging)
+        else:
+            source = unit.primary
+            run.payload, run.payload_sha256 = _payload_record(unit)
+        run.job_id, files, error = _job(client, source=source, mode=item.mode,
                                         out_dir=staging / "out", timeout=timeout,
                                         poll=poll)
         if error or len(files) != 1:
@@ -252,11 +309,19 @@ def _convert_item(item: PlanItem, unit: SourceUnit, client: Any, timeout: int,
         _verify(run, fmt, files[0], staging / "check", client, timeout, poll)
         if run.status == "failed":
             return run
+        if unit.kind == KIND_RAW_CD:
+            # Byte-for-byte restoration cannot prove the assumed missing TOC.
+            run.status = "unverified"
+            run.verification["data_bytes_match"] = run.verification["ok"]
+            run.verification["ok"] = False
+            run.verification["detail"] = ("restored data bytes match; original disc layout "
+                                          "is unknown, so cleanup must retain the image")
         _publish(run, files[0], final)
     except OSError as exc:
         run.status, run.error = "failed", str(exc)
     finally:
-        shutil.rmtree(staging, ignore_errors=True)
+        if staging_created:
+            shutil.rmtree(staging, ignore_errors=True)
     return run
 
 
@@ -322,6 +387,9 @@ def run_plan(plan: Plan, client: CompressatoriumClient, manifest_dir: str | Path
         elif item.status != READY:
             report.items.append(RunItem(item.source, status="skipped",
                                         error=f"{item.status}: {item.reason}"))
+        elif item.kind == KIND_RAW_CD and wanted is None:
+            report.items.append(RunItem(item.source, status="skipped",
+                                        error="raw CD trial requires explicit source selection"))
         else:
             report.items.append(_convert_item(item, plan.units[item.source], client,
                                               job_timeout, poll_interval))

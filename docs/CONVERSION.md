@@ -63,9 +63,22 @@ Nothing is silent. Every file ends in one of these:
 | `blocked` | it could be converted but something is in the way: an output already exists, or the tool is unavailable (an NSZ job without `prod.keys`, say) |
 | `unsupported` | ROMarr or its tools cannot do it. A `code` and a plain-words `reason` say why |
 
+A bare raw BIN, IMG or MDF may be recognised as a possible single data track
+when its 2352-byte sectors and ISO9660 volume describe one contiguous data
+image. The preview checks the geometry and descriptor, but does not infer a
+missing table of contents. Explicitly select the item only if you know the
+original disc was one data track; **Select all ready** excludes these trials.
+During a run ROMarr checks every sector and creates a temporary BIN/CUE copy
+for Compressatorium, then restores and compares the CHD bytes. Even a byte
+match does not prove the disc layout: the result remains `unverified` and
+cleanup and playlist replacement are not allowed. No space saving is
+claimed. Real CloneCD, Alcohol and Nero containers, subchannel data and
+ambiguous raw layouts still need their proper descriptors or conversion
+to BIN/CUE first.
+
 Unsupported codes include `no-tool` (the format has no Compressatorium mode:
 PS1 EBOOT.PBP, WUA and WBFS today), `unsupported-image` (CloneCD, Alcohol,
-DiscJuggler and Nero images that chdman cannot read), `incomplete-set` (a cue
+DiscJuggler and Nero images not accepted by the current conversion path), `incomplete-set` (a cue
 or gdi naming a file that is not there, or one outside its folder),
 `compressed-source` (already CHD, CSO or similar: restore it first),
 `platform-unknown`, `no-recommendation`, `unknown-player` and
@@ -112,7 +125,8 @@ A run does this, in order, and stops at the first failure:
 4. Writes a manifest (see below).
 
 A run needs room for the output and for the restored copy, about twice the
-source, and refuses to start without it.
+source (three times for a raw CD trial, which stages a separate source copy),
+and refuses to start without it.
 
 Some outputs cannot be compared with their source, and ROMarr says so rather
 than guess: a Dreamcast CHD (extracting one drops the gaps between tracks), an
