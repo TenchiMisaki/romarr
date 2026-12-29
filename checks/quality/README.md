@@ -2,8 +2,9 @@
 
 These are GitHub-hosted checks only, with read-only workflow permissions and no service accounts or custom runners. Existing required checks and branch protection are unchanged.
 
-The fork groups validation into six independent checks: Code / Ruff + Pyright + ESLint + PMD; Maintenance / Skylos + jscpd + deptry + shfmt; Docs / Links + Markdown; Secrets / Gitleaks; API / Schemathesis + oasdiff; Performance / pytest-benchmark + Mutmut. The Code group runs all four tools when any of their original path filters matches. Android Lint remains in the existing Android workflow.
+The fork groups validation into six independent checks: Code / Ruff + Pyright + ESLint + PMD; Maintenance / Skylos + jscpd + deptry + shfmt + Vulture; Docs / Links + Markdown; Secrets / Gitleaks; API / Schemathesis + oasdiff; Performance / pytest-benchmark + Mutmut. The Code group runs all four tools when any of their original path filters matches. Android Lint remains in the existing Android workflow.
 
+- Vulture reports unused Python code candidates at 80% minimum confidence; findings are advisory.
 - Pyright checks ROMarr Python in basic mode; JSON findings are advisory.
 - ESLint checks standalone browser extension and OpenRabbit JavaScript for correctness; JSON findings are advisory. Embedded UI JavaScript still uses the existing browser and UI tests.
 - Schemathesis generates bounded cases against the real app on a temporary loopback server for the allowlisted GET game and queue routes only. The schema currently documents many responses without body schemas; this does not claim full API coverage.

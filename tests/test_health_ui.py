@@ -216,3 +216,47 @@ def test_partial_health_report_shows_completed_and_total_checks():
                          "findings": [finding(title="Check timed out", severity="warning")]})
     assert "10/12" in result["summary"]
     assert "Unknown" in result["summary"]
+
+
+def test_doctor_displays_partial_and_unavailable_root_coverage():
+    """Available results remain visible without claiming missing coverage is healthy."""
+    roots = [
+        {"path": "/first", "ok": True, "coverage_complete": True, "files_checked": 2},
+        {"path": "/second", "ok": False, "coverage_complete": False, "files_checked": None,
+         "error": "Access denied"},
+    ]
+    result = run_health(REPORT, "doctor", doctor={
+        "ok": True, "roots": roots, "total_files": 2, "health_score": 100,
+        "coverage_complete": False, "truncated": False,
+        "summary": {"broken_cues": 0, "empty_files": 0, "duplicate_groups": 0},
+        "broken_cues": [], "empty_files": [], "duplicate_groups": [], "compressible_discs": [],
+    })["doctor"]
+    assert "Partial Health Score" in result and "/first" in result and "/second" in result
+    assert "Access denied" in result and "Unavailable" in result
+    for label in ("Broken Cue Sheets", "Empty Files", "Duplicate Groups"):
+        assert f"<b>0</b><span>{label}</span>" in result
+    failed = run_health(REPORT, "doctor", doctor={
+        "ok": False, "error": "No available libraries", "roots": roots[1:],
+        "coverage_complete": False,
+    })["doctor"]
+    assert "Library Scan Failed" in failed and "/second" in failed
+    assert "100/100" not in failed
+
+
+def test_doctor_preserves_valid_root_details_with_malformed_entries():
+    """An invalid coverage entry must not obscure the available server error."""
+    result = run_health(REPORT, "doctor", doctor={
+        "ok": False, "error": "No available libraries", "coverage_complete": False,
+        "roots": [{"path": "/denied", "ok": False, "coverage_complete": False,
+                   "files_checked": None, "error": "Access denied"}, None, {}],
+    })["doctor"]
+    assert "No available libraries" in result and "/denied" in result
+    assert "Access denied" in result and "Library Scan Failed" in result
+
+
+def test_doctor_malformed_folder_error_preserves_server_message():
+    """An object that cannot be converted to text must not hide server errors."""
+    payload = {"ok": False, "error": "No available libraries", "coverage_complete": False,
+               "roots": [{"path": "/denied", "ok": False, "error": {"toString": None}}]}
+    result = run_health(REPORT, "doctor", doctor=payload)["doctor"]
+    assert "No available libraries" in result and "/denied" in result and "Unavailable" in result
