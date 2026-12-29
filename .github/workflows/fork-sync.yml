@@ -1,0 +1,180 @@
+# Fork-only hosted synchronization. Do not use a local/self-hosted runner.
+name: Fork sync
+
+on:
+  schedule:
+    - cron: '7,22,37,52 * * * *'
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: 'Publish the clean upstream merge (requires enable switch)'
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tenchimisaki-romarr-fork-sync
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    if: >-
+      github.repository_id == '1486459831' &&
+      github.repository == 'TenchiMisaki/romarr' &&
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'workflow_dispatch' || vars.FORK_SYNC_ENABLED == 'true')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    outputs:
+      published: ${{ steps.publish.outputs.published }}
+      before: ${{ steps.plan.outputs.before }}
+      candidate: ${{ steps.plan.outputs.candidate }}
+      workflows_changed: ${{ steps.plan.outputs.workflows_changed }}
+    steps:
+      - name: Prepare exact clean merge (no checkout)
+        id: plan
+        shell: bash
+        run: |
+          set -euo pipefail
+          repo="$RUNNER_TEMP/fork-sync.git"
+          git init --bare "$repo"
+          cd "$repo"
+          git remote add fork https://github.com/TenchiMisaki/romarr.git
+          git remote add upstream https://github.com/BlizzHacker/romarr.git
+          git fetch --no-tags fork refs/heads/main:refs/heads/fork-main
+          git fetch --no-tags upstream refs/heads/main:refs/heads/upstream-main
+          before=$(git rev-parse refs/heads/fork-main)
+          upstream=$(git rev-parse refs/heads/upstream-main)
+          printf 'before=%s\nupstream=%s\n' "$before" "$upstream" >> "$GITHUB_OUTPUT"
+          if git merge-base --is-ancestor "$upstream" "$before"; then
+            echo 'Upstream already included; no sync or scanner run needed.' >> "$GITHUB_STEP_SUMMARY"
+            echo 'needed=false' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if ! tree=$(git merge-tree --write-tree "$before" "$upstream"); then
+            echo '::error::Upstream merge conflict; main unchanged. Resolve manually.'
+            exit 1
+          fi
+          [[ "$tree" =~ ^[0-9a-f]{40}$ ]]
+          candidate=$(printf 'Merge upstream ROMarr main\n' | git \
+            -c user.name='github-actions[bot]' \
+            -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+            commit-tree "$tree" -p "$before" -p "$upstream")
+          test "$(git show -s --format=%P "$candidate")" = "$before $upstream"
+          git merge-base --is-ancestor "$before" "$candidate"
+          git merge-base --is-ancestor "$upstream" "$candidate"
+          # Do not silently replace the fork-owned sync or secret scanner.
+          git diff --quiet "$before" "$candidate" -- \
+            .github/workflows/fork-sync.yml .github/workflows/repository-secret-patterns.yml
+          workflows_changed=false
+          if ! git diff --quiet "$before" "$candidate" -- \
+            ':(glob).github/workflows/*.yml' ':(glob).github/workflows/*.yaml'; then
+            workflows_changed=true
+          fi
+          printf 'needed=true\ncandidate=%s\nworkflows_changed=%s\n' "$candidate" "$workflows_changed" >> "$GITHUB_OUTPUT"
+          printf 'Prepared clean merge %s (workflow changes: %s).\n' "$candidate" "$workflows_changed" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Obtain fork-scoped, short-lived app token
+        id: token
+        if: >-
+          steps.plan.outputs.needed == 'true' &&
+          vars.FORK_SYNC_ENABLED == 'true' &&
+          (github.event_name == 'schedule' || inputs.publish == true)
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          client-id: ${{ vars.FORK_SYNC_APP_CLIENT_ID }}
+          private-key: ${{ secrets.FORK_SYNC_APP_PRIVATE_KEY }}
+          owner: TenchiMisaki
+          repositories: romarr
+          permission-contents: write
+          permission-workflows: write
+
+      - name: Publish exact merge without rewriting history
+        id: publish
+        if: steps.token.outcome == 'success'
+        shell: bash
+        env:
+          SYNC_TOKEN: ${{ steps.token.outputs.token }}
+          BEFORE: ${{ steps.plan.outputs.before }}
+          UPSTREAM: ${{ steps.plan.outputs.upstream }}
+          CANDIDATE: ${{ steps.plan.outputs.candidate }}
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/fork-sync.git"
+          test "$(git remote get-url fork)" = https://github.com/TenchiMisaki/romarr.git
+          test "$(git remote get-url upstream)" = https://github.com/BlizzHacker/romarr.git
+          [[ "$BEFORE" =~ ^[0-9a-f]{40}$ && "$UPSTREAM" =~ ^[0-9a-f]{40}$ && "$CANDIDATE" =~ ^[0-9a-f]{40}$ ]]
+          test "$(git show -s --format=%P "$CANDIDATE")" = "$BEFORE $UPSTREAM"
+          git merge-base --is-ancestor "$BEFORE" "$CANDIDATE"
+          git merge-base --is-ancestor "$UPSTREAM" "$CANDIDATE"
+          test "$(git ls-remote fork refs/heads/main | cut -f1)" = "$BEFORE"
+          test "$(git ls-remote upstream refs/heads/main | cut -f1)" = "$UPSTREAM"
+          # The lease requires the exact base; ancestry guarantees a fast-forward push.
+          # The app token allows the existing main-push Gitleaks workflow to start.
+          askpass="$RUNNER_TEMP/fork-sync-askpass"
+          cat > "$askpass" <<'SH'
+          #!/bin/sh
+          case "$1" in
+            *Username*) printf '%s\n' x-access-token ;;
+            *Password*) printf '%s\n' "$SYNC_TOKEN" ;;
+            *) exit 1 ;;
+          esac
+          SH
+          chmod 700 "$askpass"
+          trap 'rm -f "$askpass"' EXIT
+          GIT_ASKPASS="$askpass" GIT_TERMINAL_PROMPT=0 git -c credential.helper= \
+            push --force-with-lease="refs/heads/main:$BEFORE" fork "$CANDIDATE:refs/heads/main"
+          test "$(git ls-remote fork refs/heads/main | cut -f1)" = "$CANDIDATE"
+          echo 'published=true' >> "$GITHUB_OUTPUT"
+          printf 'Synced %s. Existing Secrets/Gitleaks main-push workflow runs independently.\n' "$CANDIDATE" >> "$GITHUB_STEP_SUMMARY"
+
+  zizmor:
+    needs: sync
+    if: needs.sync.outputs.published == 'true' && needs.sync.outputs.workflows_changed == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    permissions:
+      contents: read
+    steps:
+      - name: Audit changed workflow files with pinned Zizmor
+        shell: bash
+        env:
+          BEFORE: ${{ needs.sync.outputs.before }}
+          CANDIDATE: ${{ needs.sync.outputs.candidate }}
+        run: |
+          set -euo pipefail
+          [[ "$BEFORE" =~ ^[0-9a-f]{40}$ && "$CANDIDATE" =~ ^[0-9a-f]{40}$ ]]
+          git init --bare "$RUNNER_TEMP/audit.git"
+          cd "$RUNNER_TEMP/audit.git"
+          git fetch --no-tags https://github.com/TenchiMisaki/romarr.git "$CANDIDATE" "$BEFORE"
+          git merge-base --is-ancestor "$BEFORE" "$CANDIDATE"
+          mkdir "$RUNNER_TEMP/zizmor-source"
+          git diff --name-only --diff-filter=ACMRT -z "$BEFORE" "$CANDIDATE" -- \
+            ':(glob).github/workflows/*.yml' ':(glob).github/workflows/*.yaml' > "$RUNNER_TEMP/changed-workflows"
+          # A deletion-only change still audits surviving workflow definitions.
+          if [[ ! -s "$RUNNER_TEMP/changed-workflows" ]]; then
+            git ls-tree -r --name-only -z "$CANDIDATE" -- .github/workflows > "$RUNNER_TEMP/changed-workflows"
+          fi
+          python3 - "$CANDIDATE" "$RUNNER_TEMP/changed-workflows" "$RUNNER_TEMP/zizmor-source" <<'PY'
+          import pathlib, subprocess, sys
+          candidate, manifest, output = sys.argv[1:]
+          for raw in pathlib.Path(manifest).read_bytes().split(b"\0"):
+              if not raw:
+                  continue
+              path = pathlib.PurePosixPath(raw.decode("utf-8"))
+              if path.parent != pathlib.PurePosixPath(".github/workflows") or path.suffix not in {".yml", ".yaml"}:
+                  continue
+              entry = subprocess.check_output(["git", "ls-tree", candidate, "--", str(path)])
+              if not entry.startswith((b"100644 blob ", b"100755 blob ")):
+                  raise SystemExit("Workflow is not a regular Git blob")
+              (pathlib.Path(output) / path.name).write_bytes(subprocess.check_output(["git", "show", f"{candidate}:{path}"]))
+          PY
+          curl --proto '=https' --proto-redir '=https' --fail --silent --show-error --location --output "$RUNNER_TEMP/zizmor.tar.gz" \
+            https://github.com/zizmorcore/zizmor/releases/download/v1.33.1/zizmor-x86_64-unknown-linux-gnu.tar.gz
+          printf '%s  %s\n' '3e6a301c7a820a2501915f5a9de8c0486da82bdec7965f068477538a98743d43' "$RUNNER_TEMP/zizmor.tar.gz" | sha256sum --check
+          tar -xzf "$RUNNER_TEMP/zizmor.tar.gz" -C "$RUNNER_TEMP" zizmor
+          # Preserve the existing advisory finding policy; actual tool failures fail the job.
+          find "$RUNNER_TEMP/zizmor-source" -maxdepth 1 -type f -print0 | \
+            xargs -0 -r "$RUNNER_TEMP/zizmor" --offline --format=github --min-severity=medium --no-exit-codes --
