@@ -3,7 +3,7 @@ name: Fork sync
 
 on:
   schedule:
-    - cron: "41 */6 * * *"
+    - cron: "41 */2 * * *"
   workflow_dispatch:
     inputs:
       publish:
