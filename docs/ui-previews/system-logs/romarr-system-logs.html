@@ -301,13 +301,13 @@ RENDER.logs=async()=>{
     return node;
   };
   $('#page').innerHTML=`<div class="card logs-card">
-    <div class="logs-heading"><div><h2>Live Log</h2>
+    <div class="logs-heading"><div><h2>Live log</h2>
       <p class="help">View live application events, warnings, and errors. Download and import history is available under Activity → History.</p></div>
       <div class="logs-state" role="status"><span id="lg-status" data-state="loading">Loading</span><span id="lg-status-note" hidden></span></div>
     </div>
     <div class="logs-filters">
       <label><span class="logs-search-label"><span data-i18n>Search</span><span id="lg-count" hidden></span></span><input id="lg-search" aria-label="Search" type="search" placeholder="Search messages or sources…" autocomplete="off"></label>
-      <label>Log Level<select id="lg-level"><option value="">Everything</option><option value="INFO" selected>Info and Up</option><option value="WARNING">Warnings and Up</option><option value="ERROR">Errors Only</option></select></label>
+      <label>Log Level<select id="lg-level"><option value="">Everything</option><option value="INFO" selected>Info and up</option><option value="WARNING">Warnings and up</option><option value="ERROR">Errors only</option></select></label>
       <label>Source<select id="lg-source"><option value="">All Sources</option></select></label>
     </div>
     <div class="logs-toolbar">
