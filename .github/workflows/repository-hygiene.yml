@@ -3,20 +3,6 @@ name: Maintenance
 
 on:
   pull_request:
-    paths:
-      - '*.md'
-      - '**/*.md'
-      - '**/*.py'
-      - '**/*.sh'
-      - 'requirements*.txt'
-      - 'locks/**'
-      - '.coderabbit.yaml'
-      - 'romarr/**'
-      - 'desktop/**'
-      - 'tests/**'
-      - 'checks/**'
-      - 'scripts/**'
-      - '.github/workflows/repository-hygiene.yml'
   workflow_dispatch:
 
 permissions: {}
@@ -43,11 +29,18 @@ jobs:
         id: python_setup
         with:
           python-version: '3.13'
+      - name: Inventory committed scanner inputs
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' && steps.python_setup.outcome == 'success' }}
+        id: scope
+        run: python checks/quality/scanner_scope.py "$RUNNER_TEMP/quality-scope"
       - name: Report duplicate source and tests
-        if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.scope.outcome == 'success' }}
         run: |
-          npm exec --yes --ignore-scripts --package=jscpd@5.5.0 -- jscpd --max-size 10mb --reporters console romarr desktop tests checks scripts
-          echo 'jscpd reports duplication without a new threshold or automatic edits. See the check log.' >> "$GITHUB_STEP_SUMMARY"
+          out="$RUNNER_TEMP/quality-scope"
+          mapfile -d '' -t duplicate_files < "$out/jscpd.nul"
+          status=0
+          npm exec --yes --ignore-scripts --package=jscpd@5.5.0 -- jscpd --no-gitignore --max-size 10mb --max-lines 100000 --fail-on-empty --reporters console,json --output "$out" "${duplicate_files[@]}" || status=$?
+          python checks/quality/scanner_scope.py "$out" --tool jscpd --status "$status"
       - name: Install and verify pinned shfmt
         if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}
         id: shfmt_install
@@ -56,19 +49,30 @@ jobs:
           printf '%s  %s\n' 'f2492d84c0608cccadabf7b1f94f0b669352f17c5d19ecac5f1418b6835f5e41' "$RUNNER_TEMP/shfmt" | sha256sum --check
           chmod +x "$RUNNER_TEMP/shfmt"
       - name: Check shell formatting (no edits)
-        if: ${{ !cancelled() && steps.checkout.outcome == 'success' && steps.shfmt_install.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' && steps.shfmt_install.outcome == 'success' && steps.scope.outcome == 'success' }}
         run: |
           set -o pipefail
-          "$RUNNER_TEMP/shfmt" -f . > "$RUNNER_TEMP/shell-files"
-          test -s "$RUNNER_TEMP/shell-files"
+          out="$RUNNER_TEMP/quality-scope"
+          # Retain and verify the previous shfmt discovery scope as a subset.
+          "$RUNNER_TEMP/shfmt" -f . > "$out/shfmt-discovered.txt"
+          python - "$out" <<'PY_SCOPE'
+          import json, pathlib, subprocess, sys
+          out = pathlib.Path(sys.argv[1])
+          scope = json.loads((out / "scope.json").read_text())
+          tracked = set(subprocess.check_output(["/usr/bin/git", "ls-files", "-z"]).decode().split("\0"))
+          discovered = {p.removeprefix("./") for p in (out / "shfmt-discovered.txt").read_text().splitlines()}
+          if (discovered & tracked) - set(scope["inputs"]["shfmt"]):
+              raise SystemExit("shfmt previously discovered tracked inputs not in scope")
+          PY_SCOPE
+          mapfile -d '' -t shell_files < "$out/shfmt.nul"
           status=0
-          "$RUNNER_TEMP/shfmt" -l . > "$RUNNER_TEMP/shell-format-findings" 2> "$RUNNER_TEMP/shfmt-errors" || status=$?
-          cat "$RUNNER_TEMP/shfmt-errors" >&2
-          cat "$RUNNER_TEMP/shell-format-findings"
-          if [ -s "$RUNNER_TEMP/shfmt-errors" ] || [ "$status" -gt 1 ] || { [ "$status" -eq 1 ] && [ ! -s "$RUNNER_TEMP/shell-format-findings" ]; }; then
+          "$RUNNER_TEMP/shfmt" -l "${shell_files[@]}" > "$out/shfmt-findings.txt" 2> "$out/shfmt-errors.txt" || status=$?
+          cat "$out/shfmt-errors.txt" >&2
+          cat "$out/shfmt-findings.txt"
+          if [ -s "$out/shfmt-errors.txt" ] || [ "$status" -gt 1 ] || { [ "$status" -eq 1 ] && [ ! -s "$out/shfmt-findings.txt" ]; }; then
             echo "shfmt analysis NOT VERIFIED" >&2; exit 1
           fi
-          printf 'shfmt: %s candidate files, %s advisory formatting findings.\n' "$(wc -l < "$RUNNER_TEMP/shell-files")" "$(wc -l < "$RUNNER_TEMP/shell-format-findings")" >> "$GITHUB_STEP_SUMMARY"
+          printf 'shfmt: %s tracked candidate files, %s advisory formatting findings.\n' "${#shell_files[@]}" "$(wc -l < "$out/shfmt-findings.txt")" >> "$GITHUB_STEP_SUMMARY"
       - name: Install pinned Skylos
         if: ${{ !cancelled() && steps.checkout.outcome == 'success' && steps.python_setup.outcome == 'success' }}
         id: skylos_install
@@ -77,16 +81,16 @@ jobs:
           source "$RUNNER_TEMP/skylos-check/bin/activate"
           python -m pip install --disable-pip-version-check --only-binary=:all: --require-hashes -r locks/hygiene-skylos.txt
       - name: Report unused code candidates
-        if: ${{ !cancelled() && steps.checkout.outcome == 'success' && steps.skylos_install.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' && steps.skylos_install.outcome == 'success' && steps.scope.outcome == 'success' }}
         run: |
           source "$RUNNER_TEMP/skylos-check/bin/activate"
+          out="$RUNNER_TEMP/quality-scope"
+          mapfile -d '' -t python_files < "$out/python.nul"
+          printf '[tool.skylos]\n' > "$out/skylos.toml"
           status=0
-          skylos romarr --format concise || status=$?
-          case "$status" in
-            0) echo 'Skylos completed (exit 0); review findings and coverage in the log.' >> "$GITHUB_STEP_SUMMARY" ;;
-            1) echo 'Skylos reported findings (exit 1); advisory only, not a clean scan.' >> "$GITHUB_STEP_SUMMARY" ;;
-            *) echo "Skylos analysis NOT VERIFIED (exit $status)." >> "$GITHUB_STEP_SUMMARY"; exit "$status" ;;
-          esac
+          skylos "${python_files[@]}" --no-default-excludes --include-generated --config-file "$out/skylos.toml" \
+            --no-upload --no-cache --format json-ci --progress off --no-clipboard --output "$out/skylos.json" || status=$?
+          python checks/quality/scanner_scope.py "$out" --tool skylos --status "$status"
       - name: Install pinned Vulture
         if: ${{ !cancelled() && steps.checkout.outcome == 'success' && steps.python_setup.outcome == 'success' }}
         id: vulture_install
@@ -95,11 +99,15 @@ jobs:
           source "$RUNNER_TEMP/vulture-check/bin/activate"
           python -m pip install --disable-pip-version-check --only-binary=:all: --require-hashes -r locks/hygiene-vulture.txt
       - name: Report unused Python code candidates
-        if: ${{ !cancelled() && steps.checkout.outcome == 'success' && steps.vulture_install.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' && steps.vulture_install.outcome == 'success' && steps.scope.outcome == 'success' }}
         run: |
           source "$RUNNER_TEMP/vulture-check/bin/activate"
           status=0
-          vulture romarr tests checks scripts --min-confidence 80 --sort-by-size || status=$?
+          out="$RUNNER_TEMP/quality-scope"
+          mapfile -d '' -t python_files < "$out/python.nul"
+          vulture "${python_files[@]}" --min-confidence 80 --sort-by-size > "$out/vulture.txt" || status=$?
+          cat "$out/vulture.txt"
+          printf 'Vulture: %s tracked Python inputs.\n' "${#python_files[@]}" >> "$GITHUB_STEP_SUMMARY"
           case "$status" in
             0) echo 'Vulture completed (exit 0); no findings at the configured confidence.' >> "$GITHUB_STEP_SUMMARY" ;;
             3) echo 'Vulture reported findings (exit 3); advisory only, not a clean scan.' >> "$GITHUB_STEP_SUMMARY" ;;
@@ -114,17 +122,21 @@ jobs:
           python -m pip install --only-binary=:all: --no-binary=rom-hub --require-hashes -r locks/ci.txt
           python -m pip install --disable-pip-version-check --only-binary=:all: --require-hashes -r locks/hygiene-deptry.txt
       - name: Check Python dependency declarations (no edits)
-        if: ${{ !cancelled() && steps.checkout.outcome == 'success' && steps.deptry_install.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' && steps.deptry_install.outcome == 'success' && steps.scope.outcome == 'success' }}
         run: |
           source "$RUNNER_TEMP/deptry-check/bin/activate"
+          out="$RUNNER_TEMP/quality-scope"
+          requirements=$(cat "$out/requirements.csv")
           status=0
-          deptry romarr --requirements-files requirements.txt --json-output "$RUNNER_TEMP/deptry.json" || status=$?
-          python - "$RUNNER_TEMP/deptry.json" "$status" <<'PY'
-          import json, os, sys
-          with open(sys.argv[1], encoding="utf-8") as f:
-              findings = json.load(f)
-          if not isinstance(findings, list) or int(sys.argv[2]) not in (0, 1) or bool(findings) != (int(sys.argv[2]) == 1):
-              raise SystemExit("deptry analysis NOT VERIFIED")
-          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as f:
-              print(f"deptry: {len(findings)} advisory dependency findings.", file=f)
-          PY
+          deptry romarr --requirements-files "$requirements" --package-module-name-map discord.py=discord \
+            --json-output "$out/deptry.json" 2> "$out/deptry.stderr" || status=$?
+          cat "$out/deptry.stderr" >&2
+          python checks/quality/scanner_scope.py "$out" --tool deptry --status "$status"
+      - name: Retain scanner scope and evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: maintenance-scanner-scope
+          path: ${{ runner.temp }}/quality-scope/
+          if-no-files-found: warn
+          retention-days: 14
