@@ -1,5 +1,6 @@
 """PS4 base game, update and DLC: release classification, scoring and game folders."""
 import json
+import sys
 import threading
 import urllib.error
 import urllib.request
@@ -23,6 +24,7 @@ from romarr.store import QueueItem, Store
 PS4 = resolve("ps4")
 GB = 1024 ** 3
 CONTENT_ID = "UP9000-CUSA00552_00-THELASTOFUS00000"
+needs_symlinks = pytest.mark.skipif(sys.platform == "win32", reason="symlinks need privileges on Windows")
 
 
 def plan_ps4(packages, platform_dir, title):
@@ -196,7 +198,7 @@ def test_plan_does_not_guess_between_two_matching_folders(tmp_path):
     assert routes == {"u.pkg": "The Last of Us/update"}
 
 
-@pytest.mark.usefixtures("symlink_capability")
+@needs_symlinks
 def test_plan_never_matches_a_linked_game_folder(tmp_path):
     make(tmp_path / "elsewhere", "base.pkg", BASE_PKG)
     (tmp_path / "ps4").mkdir()
@@ -507,7 +509,7 @@ def test_conflicting_title_ids_go_to_review(tmp_path):
     assert preview["requires_review"] is True
 
 
-@pytest.mark.usefixtures("symlink_capability")
+@needs_symlinks
 def test_import_never_writes_through_a_linked_game_folder(tmp_path):
     library = tmp_path / "library"
     (tmp_path / "elsewhere").mkdir()

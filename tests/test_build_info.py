@@ -107,12 +107,6 @@ def test_known_release_version_does_not_imply_release_build(monkeypatch):
     assert info["type"] == "development" and info["version_known"]
 
 
-DOCKER_RELEASE_PUSH = (
-    "${{ github.repository == 'BlizzHacker/romarr' && "
-    "github.repository_id == '1314859463' && github.event_name != 'pull_request' }}"
-)
-
-
 def _check_docker_build_steps(workflow):
     """Check exact provenance in each Docker build, including future steps."""
     expected = {
