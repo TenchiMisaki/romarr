@@ -175,3 +175,151 @@ def test_a_job_whose_damaged_copy_cannot_be_removed_is_not_counted_as_fetched_ag
     assert hub.fetch_again(str(folder), "x") is False
     assert json.loads(ledger.read_text())[0]["state"] == "done", "left as it was"
     assert folder.is_dir()
+
+
+# -- after #905: damage read from the failure, not its text ------------------------
+
+def _bad_header_zip(path):
+    """A zip whose directory is whole but whose member's own header is broken."""
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_STORED) as bundle:
+        bundle.writestr("Star Ocean (Japan).sfc", ROM)
+    data = bytearray(buffer.getvalue())
+    data[0:4] = b"XXXX"  # the local file header's signature
+    path.write_bytes(bytes(data))
+    return path
+
+
+def test_a_broken_member_header_is_damage_by_its_type():
+    import subprocess
+    from romarr.library import ShortMember, archive_damaged
+    assert archive_damaged(zipfile.BadZipFile("Bad magic number for file header"))
+    assert archive_damaged(ShortMember("Game.rar: Game.sfc came out as 10 bytes, but the archive lists 20"))
+    assert not archive_damaged(RuntimeError("File Game.sfc is encrypted, password required for extraction"))
+    locked = subprocess.CalledProcessError(1, ["bsdtar"], stderr=b"Passphrase required for this entry; truncated")
+    assert not archive_damaged(locked), "a password is never damage, whatever else the tool says"
+
+
+def test_a_broken_member_header_found_while_copying_is_fetched_again(sweep, tmp_path):
+    damaged = _bad_header_zip(tmp_path / "Star Ocean (Japan) (header).zip")
+    item, client = sweep("hub", path=damaged)
+    assert client.again == [str(damaged)], (item.state, item.detail)
+    assert item.state == "grabbed" and item.damaged_fetches == 1, item
+
+
+def test_the_importer_marks_the_outcome_damaged_from_the_failure(tmp_path):
+    from romarr.library import import_rom as import_download
+    from romarr.platforms import resolve
+    lib = tmp_path / "roms"
+    lib.mkdir()
+    out = import_download(_bad_header_zip(tmp_path / "Star Ocean (Japan).zip"), resolve("snes"), lib)
+    assert out and not any(o.ok for o in out) and all(o.damaged for o in out), out
+    named = tmp_path / "Corrupt Archive Adventure (USA).zip"
+    with zipfile.ZipFile(named, "w") as bundle:
+        bundle.writestr("Corrupt Archive Adventure (USA).sfc", ROM)
+    (lib / "snes").mkdir(exist_ok=True)
+    fine = import_download(named, resolve("snes"), lib)
+    assert all(not o.damaged for o in fine), "a file name never makes an outcome damaged"
+
+
+@pytest.mark.skipif(__import__("os").name == "nt", reason="the stand-in tool is a shell script")
+@pytest.mark.parametrize("limit", [None, 1 << 20])
+def test_a_tools_complaint_while_copying_is_kept_for_the_damage_check(tmp_path, limit):
+    from romarr.library import _BsdtarSource, archive_damaged
+    tool = tmp_path / "bsdtar"
+    tool.write_text("#!/bin/sh\nprintf 'partial' \necho 'Truncated 7-Zip file body' >&2\nexit 1\n")
+    tool.chmod(0o755)
+    source = _BsdtarSource(tmp_path / "Game.7z", str(tool))
+    destination = tmp_path / "out.bin"
+    with pytest.raises(__import__("subprocess").CalledProcessError) as caught:
+        source.copy("Game.sfc", destination, max_bytes=limit)
+    assert b"Truncated 7-Zip file body" in caught.value.stderr
+    assert archive_damaged(caught.value) and not destination.exists()
+
+
+def test_a_fresh_copy_that_imports_no_longer_says_it_is_fetching_again(sweep, tmp_path):
+    item, _ = sweep("hub")
+    assert "fetching it again" in item.detail
+    good = tmp_path / "dl" / "Star Ocean (Japan) (whole).zip"
+    with zipfile.ZipFile(good, "w") as bundle:
+        bundle.writestr("Star Ocean (Japan).sfc", ROM)
+    item, _ = sweep("hub", item, path=good)
+    assert item.state == "imported", (item.state, item.detail)
+    assert "fetching it again" not in item.detail and item.damaged_fetches == 1
+
+
+def test_a_vanished_file_check_never_overwrites_a_retry(tmp_path):
+    hub = _hub(tmp_path)
+    gone = tmp_path / "hub" / "Star Ocean (Japan).zip"
+    ledger = tmp_path / "hub" / hub.LEDGER
+    row = {"id": "a", "url": "hub://x", "name": "Star Ocean (Japan)", "state": "done", "file": str(gone)}
+    # fetch_again put the row back to pending between the read and the write.
+    ledger.write_text(json.dumps([{**row, "state": "pending", "file": "", "detail": "arrived damaged"}]))
+    hub._mark_vanished({__import__("romarr.downloaders", fromlist=["_ledger_key"])._ledger_key(row): str(gone)})
+    [now] = json.loads(ledger.read_text())
+    assert now["state"] == "pending" and now["detail"] == "arrived damaged", now
+    ledger.write_text(json.dumps([row]))
+    assert hub.completed() == []
+    [now] = json.loads(ledger.read_text())
+    assert now["state"] == "failed", "a file that vanished without a retry still fails the row"
+
+
+@pytest.mark.skipif(__import__("os").name == "nt", reason="the stand-in tool is a shell script")
+def test_a_member_named_like_a_password_problem_is_still_damage(tmp_path):
+    from romarr.library import _BsdtarSource, archive_damaged
+    tool = tmp_path / "7z"
+    tool.write_text("#!/bin/sh\necho 'Encrypted Adventure (USA).sfc : Error : CRC Failed' >&2\nexit 2\n")
+    tool.chmod(0o755)
+    source = _BsdtarSource(tmp_path / "Password Quest.7z", str(tool))
+    with pytest.raises(__import__("subprocess").CalledProcessError) as caught:
+        source.copy("Encrypted Adventure (USA).sfc", tmp_path / "out.bin", max_bytes=1 << 20)
+    assert b"Encrypted" not in caught.value.stderr and archive_damaged(caught.value)
+    wrong = tmp_path / "7z-wrong"
+    wrong.write_text("#!/bin/sh\necho 'ERROR: Wrong password : Game.sfc' >&2\nexit 2\n")
+    wrong.chmod(0o755)
+    with pytest.raises(__import__("subprocess").CalledProcessError) as caught:
+        _BsdtarSource(tmp_path / "Game.7z", str(wrong)).copy("Game.sfc", tmp_path / "out.bin")
+    assert not archive_damaged(caught.value), "a real password message is still not damage"
+
+
+def _crc_corrupt_zip(path):
+    """A zip whose listing is whole but whose member's bytes no longer match its CRC."""
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_STORED) as bundle:
+        bundle.writestr("Star Ocean (Japan).sfc", ROM)
+    data = bytearray(buffer.getvalue())
+    data[data.index(ROM[:64]) + 100] ^= 0xFF
+    path.write_bytes(bytes(data))
+    return path
+
+
+def test_damage_found_by_the_duplicate_check_is_still_damage(tmp_path):
+    """Scheduled imports pass the hash index, which reads the member before the copy does."""
+    from romarr.hashes import HashIndex
+    from romarr.library import import_rom as import_download
+    from romarr.platforms import resolve
+    lib = tmp_path / "roms"
+    (lib / "snes").mkdir(parents=True)
+    index = HashIndex(tmp_path / "hashes.json")
+    index.add("0" * 40, "Something Else (USA).sfc", "snes")
+    assert len(index)
+    for hash_index in (None, index):
+        out = import_download(_crc_corrupt_zip(tmp_path / "Star Ocean (Japan).zip"), resolve("snes"), lib,
+                              hash_index=hash_index, duplicate_roots=(lib,))
+        assert out and not any(o.ok for o in out) and all(o.damaged for o in out), (hash_index, out)
+    assert "duplicate check failed" in out[0].reason
+
+
+def test_damage_found_while_verifying_is_still_damage(tmp_path, monkeypatch):
+    from romarr import library
+    from romarr.platforms import resolve
+    lib = tmp_path / "roms"
+    (lib / "snes").mkdir(parents=True)
+
+    def broken(*args, **kwargs):
+        raise EOFError("Compressed file ended before the end-of-stream marker was reached")
+
+    monkeypatch.setattr(library, "verify_set", broken)
+    out = library.import_rom(_crc_corrupt_zip(tmp_path / "Star Ocean (Japan).zip"), resolve("snes"), lib)
+    assert out and not any(o.ok for o in out) and all(o.damaged for o in out), out
+    assert "verification failed" in out[0].reason
