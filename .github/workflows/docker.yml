@@ -111,8 +111,13 @@ jobs:
 
           repository = (os.environ["GITHUB_REPOSITORY"], os.environ["GITHUB_REPOSITORY_ID"])
           fork = ("TenchiMisaki/romarr", "1486459831")
-          if repository not in (fork, ("BlizzHacker/romarr", "1314859463")):
+          official = ("BlizzHacker/romarr", "1314859463")
+          if ((repository[0] == fork[0] and repository != fork)
+                  or (repository[0].casefold() == official[0].casefold() or repository[1] == official[1])
+                  and repository != official):
               raise SystemExit("CI evidence repository identity does not match")
+          # Only this contributor fork uses the event-base helper fallback.
+          # The selected helper's pin step verifies every repository's live identity.
           head = commit(os.environ["CI_EVIDENCE_HEAD"])
           if git("rev-parse", "HEAD").decode().strip() != head:
               raise SystemExit("CI evidence checkout does not match head")

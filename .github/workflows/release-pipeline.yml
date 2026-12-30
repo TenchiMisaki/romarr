@@ -57,8 +57,7 @@ env:
 
 jobs:
   validate:
-    # The contributor fork publishes to GitHub Releases only.
-    if: github.repository_id != '1486459831'
+    # Fork PRs may rehearse; non-PR releases and dispatches remain official-only.
     name: validate tag, source and release
     if: github.event_name == 'pull_request' || (github.repository == 'BlizzHacker/romarr' && github.repository_id == '1314859463')
     runs-on: ubuntu-latest
@@ -95,8 +94,11 @@ jobs:
           CI_EVIDENCE_HEAD: ${{ github.event.pull_request.head.sha }}
           CI_EVIDENCE_BASE: ${{ github.event.pull_request.base.sha }}
         run: |
-          set -eu
-          python3 -I pipeline/scripts/ci_evidence.py pin --root "$GITHUB_WORKSPACE/pipeline" \
+          set -euo pipefail
+          # Pin with the verifier from the exact event base, before candidate code runs.
+          [[ "$CI_EVIDENCE_BASE" =~ ^[0-9a-f]{40}$ ]]
+          git -C pipeline show "$CI_EVIDENCE_BASE:scripts/ci_evidence.py" > "$RUNNER_TEMP/release-source-check.py"
+          python3 -I "$RUNNER_TEMP/release-source-check.py" pin --root "$GITHUB_WORKSPACE/pipeline" \
             --private "$RUNNER_TEMP/source-pin" --public "$RUNNER_TEMP/source-public"
           env -u GH_TOKEN python3 pipeline/scripts/release/release_cli.py source-tag --root pipeline
       - name: Work out which release this run is for
@@ -642,7 +644,7 @@ jobs:
   summary:
     name: summary
     needs: [validate, packaging-pr, render-packaging, android-build, play, msstore, winget, homebrew]
-    if: ${{ always() && github.repository_id != '1486459831' }}
+    if: always() && (github.event_name == 'pull_request' || (github.repository == 'BlizzHacker/romarr' && github.repository_id == '1314859463'))
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
