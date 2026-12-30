@@ -172,8 +172,8 @@ export async function run({ mode, env, fetch, review }) {
   await loadBudget();
   const remainingRequests = freeReviewBudget - budget.used;
   console.log(`OpenRabbit free-request budget: ${remainingRequests} tracked requests left; review estimates ${plan.estimatedRequests}.`);
-  if (remainingRequests < plan.estimatedRequests) {
-    return `OpenRabbit deferred for the UTC daily budget: needs about ${plan.estimatedRequests} requests, ${remainingRequests} tracked requests left.`;
+  if (remainingRequests === 0) {
+    return 'OpenRabbit deferred: no requests remain in the tracked UTC daily budget.';
   }
   if (mode === 'check') return null;
   if (mode !== 'review' || !env.OPENROUTER_API_KEY) throw new Error('Missing OpenRouter API key.');
