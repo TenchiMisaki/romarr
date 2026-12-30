@@ -4,11 +4,8 @@ from __future__ import annotations
 import os
 
 import pytest
+import test_file_report_paths as shared_tests
 from test_file_report_paths import fixture as fixture
-from test_file_report_paths import (
-    link,
-    review,
-)
 
 from romarr import file_reports as reports
 
@@ -16,26 +13,18 @@ from romarr import file_reports as reports
 @pytest.mark.parametrize("replace_root", [False, True])
 @pytest.mark.usefixtures("secure_report_move")
 def test_interrupted_recovery_never_hashes_a_replaced_path(fixture, monkeypatch, replace_root):
-    service, root, outside, seen, pending = fixture
-    row = review(fixture)
-    assert row.get("sha256"), row
-    service.quarantine(row["id"])
-    row = service._read(row["id"])
-    row["quarantine_state"] = "moving"
-    service._save(row)
-    if replace_root:
-        root.rename(root.with_name("original-library"))
-        link(root, outside, True)
-    else:
-        held = root / ".romarr-file-quarantine" / row["id"]
-        held.rename(held.with_name("saved"))
-        link(held, outside / "game.rom")
-    def forbidden(source):
-        """An unsafe recovery path must fail before reading any bytes."""
-        raise AssertionError("Recovery attempted to hash a replaced path")
-    monkeypatch.setattr(reports, "_digest", forbidden)
-    assert service._read(row["id"])["quarantine_state"] == "moving"
-    assert (outside / "game.rom").read_bytes() == b"outside private fixture"
+    review = shared_tests.review
+
+    def require_reviewed_hash(value):
+        row = review(value)
+        assert row.get("sha256"), row
+        return row
+
+    monkeypatch.setattr(shared_tests, "review", require_reviewed_hash)
+    shared_tests.test_interrupted_recovery_never_hashes_a_replaced_path(
+        fixture, monkeypatch, replace_root)
+
+
 
 @pytest.mark.skipif(os.name == "nt", reason="Android dirfd simulation requires POSIX filesystem APIs")
 def test_android_private_anchor_never_opens_filesystem_root(tmp_path, monkeypatch):

@@ -13,6 +13,7 @@ import argparse
 import ast
 import hashlib
 import importlib.util
+import io
 import os
 import re
 import signal
@@ -20,6 +21,7 @@ import subprocess
 import sys
 import xml.etree.ElementTree as ET
 from pathlib import Path
+from types import SimpleNamespace
 from urllib.error import HTTPError, URLError
 
 # Fork-specific evidence extension. Shared definitions are taken from the
@@ -36,7 +38,7 @@ repository_name = _shared.repository_name
 SourcePinError = _shared.SourcePinError
 clean = _shared.clean
 gate = _shared.gate
-public_test_name = _shared.public_test_name
+pin = _shared.pin
 rate_limited = _shared.rate_limited
 read = _shared.read
 sha = _shared.sha
@@ -44,15 +46,13 @@ test_env = _shared.test_env
 test_environment = _shared.test_environment
 write = _shared.write
 
-REPOSITORY = "BlizzHacker/romarr"
-REPOSITORY_ID = 1314859463
+REPOSITORY = _shared.REPOSITORY
+REPOSITORY_ID = _shared.REPOSITORY_ID
 # Named head-source diagnostics are specific to the contributor fork.
 FORK = "TenchiMisaki/romarr"
 FORK_ID = 1486459831
-STATES = ("passed", "failed", "error", "skipped")
-FILES = {"summary.json", "cases.json"}
-STRUCTURAL = [f"tests/test_{name}.py" for name in (
-    "wired", "ui_pages", "openapi", "security_claims", "brand", "docker_install", "repo_hygiene")]
+FILES = _shared.FILES
+STRUCTURAL = _shared.STRUCTURAL
 
 
 class PullRequestClosedError(ValueError):
@@ -69,37 +69,21 @@ def repository_identity(fetch=None):
 
 
 def live(pr, ref, fetch=None, remote=None, *, repository=REPOSITORY, repo_id=REPOSITORY_ID):
-    """Resolve verified base identity and immutable PR head/base, or one ref."""
-    if fetch is None:
-        fetch = lambda path: api(path, repository=repository)
-    if remote is None:
-        remote = lambda branch: ls_remote(branch, repository=repository)
-    if pr:
-        if not re.fullmatch(r"[1-9][0-9]{0,6}", pr):
-            raise ValueError("invalid PR")
-        data = fetch("pulls/" + pr)
-        if (data["base"]["repo"]["full_name"] != repository
-                or data["base"]["repo"]["id"] != repo_id
-                or data["number"] != int(pr)):
-            raise ValueError("unexpected source identity")
-        source = {"head": sha(data["head"]["sha"]), "base": sha(data["base"]["sha"])}
-        if data["state"] == "closed":
-            raise PullRequestClosedError(source)
-        if data["state"] != "open":
-            raise ValueError("unexpected source identity")
-        return source
-    if not re.fullmatch(r"refs/(heads|tags)/[A-Za-z0-9._/-]+", ref) or ".." in ref:
-        raise ValueError("invalid source ref")
-    try:
-        commit = sha(fetch("commits/" + ref)["sha"])
-    except HTTPError as error:
-        # Only a spent quota falls back, and only for a branch or tag: a pull
-        # request's open state and base identity still need the API.
-        if not rate_limited(error):
-            raise
-        print("CI metadata API quota spent; reading the ref over Git", file=sys.stderr)
-        commit = remote(ref)
-    return {"head": commit, "base": commit}
+    """Reuse exact upstream verification, reporting only verified PR closure."""
+    lookup = fetch or (lambda path: api(path, repository=repository))
+
+    def observe(path):
+        data = lookup(path)
+        if pr and data["state"] == "closed":
+            base_repository = data["base"]["repo"]
+            if (base_repository["full_name"], base_repository["id"], data["number"]) == (
+                    repository, repo_id, int(pr)):
+                raise PullRequestClosedError(
+                    {"head": sha(data["head"]["sha"]), "base": sha(data["base"]["sha"])})
+        return data
+
+    return _shared.live(pr, ref, fetch=observe, remote=remote,
+                        repository=repository, repo_id=repo_id)
 
 
 def source_test_name(root, case, cache):
@@ -153,86 +137,76 @@ def write_diagnostics(diagnostics, head):
             output.write("\nSee verified-source-evidence for the full list.\n")
 
 
+class _JUnitSnapshot(io.BytesIO):
+    """Provide the shared collector with the size of a single bounded snapshot."""
+
+    def stat(self):
+        return SimpleNamespace(st_size=len(self.getbuffer()))
+
+
 def collect(path, source_root=None, *, public_root=None, public_base=None):
-    """Reconcile declared JUnit totals with every serialized anonymous case."""
-    if path.stat().st_size > 32 * 1024 * 1024:
+    """Use upstream JUnit validation and add names only for private fork evidence."""
+    if source_root is None:
+        return _shared.collect(path, public_root, public_base)
+    if public_root is not None:
+        raise ValueError("conflicting diagnostic sources")
+
+    limit = 32 * 1024 * 1024
+    with path.open("rb") as raw:
+        snapshot = raw.read(limit + 1)
+    if len(snapshot) > limit:
         raise ValueError("oversized JUnit")
-    root = ET.parse(path).getroot()
-    suites = [root] if root.tag == "testsuite" else list(root)
-    if root.tag not in ("testsuite", "testsuites") or not suites:
-        raise ValueError("invalid JUnit structure")
-    counts = dict.fromkeys(STATES, 0)
-    cases = []
+    counts, cases, _ = _shared.collect(_JUnitSnapshot(snapshot))
+    root = ET.parse(io.BytesIO(snapshot)).getroot()
+    suites = (root,) if root.tag == "testsuite" else root
+    case_nodes = (case for suite in suites for case in suite.findall("testcase"))
     diagnostics = []
     declarations = {}
-    for suite in suites:
-        if suite.tag != "testsuite" or suite.find("testsuite") is not None:
-            raise ValueError("invalid nested suite")
-        actual = dict.fromkeys(STATES, 0)
-        for case in suite.findall("testcase"):
-            outcomes = [state for tag, state in (("failure", "failed"), ("error", "error"),
-                        ("skipped", "skipped")) if case.find(tag) is not None]
-            if len(outcomes) > 1:
-                raise ValueError("conflicting outcomes")
-            state = outcomes[0] if outcomes else "passed"
-            actual[state] += 1
-            record = {"id": len(cases) + 1, "outcome": state}
-            cases.append(record)
-            if source_root is not None and state != "passed":
-                test, line = source_test_name(source_root, case.attrib, declarations) or (None, None)
-                diagnostics.append({**record, "test": test, "line": line})
-            if public_root is not None and state in ("failed", "error") and len(diagnostics) < 25:
-                name = public_test_name(case.attrib, public_root, public_base)
-                diagnostics.append({"id": record["id"], "test": name})
-        expected = {key: int(suite.attrib[key]) for key in ("tests", "failures", "errors", "skipped")}
-        if (min(expected.values()) < 0 or expected["tests"] != sum(actual.values())
-                or expected["failures"] != actual["failed"] or expected["errors"] != actual["error"]
-                or expected["skipped"] != actual["skipped"]):
-            raise ValueError("JUnit count mismatch")
-        for state in STATES:
-            counts[state] += actual[state]
-    if not cases:
-        raise ValueError("no test cases")
+    for record, case in zip(cases, case_nodes, strict=True):
+        if record["outcome"] != "passed":
+            test, line = source_test_name(source_root, case.attrib, declarations) or (None, None)
+            diagnostics.append({**record, "test": test, "line": line})
     return counts, cases, diagnostics
 
 
-def pin(args):
-    """Save the pre-test source snapshot after checking exact checkout and event."""
-    repository, repo_id = repository_identity()
-    target = live(args.pr, args.ref, repository=repository, repo_id=repo_id)
-    if args.pr and target["base"] != sha(os.environ.get("CI_EVIDENCE_BASE")):
-        raise SourcePinError("live base does not match the event base")
-    if target["head"] != sha(args.expected):
-        raise SourcePinError("live revision does not match the expected revision")
-    if not clean(args.root, target["head"]):
-        raise SourcePinError("checkout is unclean, inaccessible, or at the wrong revision")
-    write(args.private / "pin.json", {**target, "pr": args.pr, "ref": args.ref,
-                                     "repository": repository, "repo_id": repo_id})
-
-
 def run(args):
-    """Run pytest with bounded time and private output, without metadata tokens."""
+    """Use upstream execution unless the fork requests coverage measurement."""
+    if not args.coverage:
+        _shared.run(args)
+        return
     target = read(args.private / "pin.json")
-    result = {"environment": "FAIL", "test": "NOT_RUN", "exit": None}
-    if test_environment() and clean(args.root, sha(target["head"])):
-        result["environment"] = "PASS"
-        command = [sys.executable, "-m"]
-        if args.coverage:
-            command.extend(("coverage", "run", "--source=romarr",
-                            "--data-file=" + str(args.private / ".coverage"), "-m"))
-        command.extend(("pytest", *(["tests/"] if args.scope == "full" else STRUCTURAL),
-                        "-q", "--junitxml=" + str(args.private / "junit.xml")))
-        with (args.private / "pytest.log").open("wb") as output:
-            worker = subprocess.Popen(command, cwd=args.root, env=test_env(), stdout=output,
-                                      stderr=subprocess.STDOUT, start_new_session=True)
-            try:
-                result["exit"] = worker.wait(timeout=2400)
-                result["test"] = "PASS" if result["exit"] == 0 else "FAIL"
-            except subprocess.TimeoutExpired:
-                os.killpg(worker.pid, signal.SIGKILL)
-                worker.wait()
-                result["test"] = "TIMEOUT"
-    write(args.private / "run.json", result)
+    receipt = args.private / "run.json"
+    if not test_environment() or not clean(args.root, sha(target["head"])):
+        write(receipt, {"environment": "FAIL", "test": "NOT_RUN", "exit": None})
+        return
+
+    command = [sys.executable, "-m", "coverage", "run", "--source=romarr",
+               "--data-file=" + str(args.private / ".coverage"), "-m", "pytest",
+               *(["tests/"] if args.scope == "full" else STRUCTURAL),
+               "-q", "--junitxml=" + str(args.private / "junit.xml")]
+    with (args.private / "pytest.log").open("wb") as output, subprocess.Popen(
+            command, cwd=args.root, env=test_env(), stdout=output,
+            stderr=subprocess.STDOUT, start_new_session=True) as worker:
+        try:
+            exit_code = worker.wait(timeout=2400)
+            outcome = "PASS" if exit_code == 0 else "FAIL"
+        except subprocess.TimeoutExpired:
+            os.killpg(worker.pid, signal.SIGKILL)
+            worker.wait()
+            exit_code, outcome = None, "TIMEOUT"
+    write(receipt, {"environment": "PASS", "test": outcome, "exit": exit_code})
+
+
+def read_run_status(path):
+    """Validate the private runner receipt before exposing its status fields."""
+    result = read(path)
+    if result["environment"] not in ("PASS", "FAIL"):
+        raise ValueError("invalid environment status")
+    if result["test"] not in ("PASS", "FAIL", "NOT_RUN", "TIMEOUT"):
+        raise ValueError("invalid test status")
+    if result["exit"] is not None and type(result["exit"]) is not int:
+        raise ValueError("invalid exit status")
+    return {key: result[key] for key in ("environment", "test", "exit")}
 
 
 def finalize(args):
@@ -246,12 +220,7 @@ def finalize(args):
     diagnostics = []
     source_root = None
     try:
-        result = read(args.private / "run.json")
-        if (result["environment"] not in ("PASS", "FAIL")
-                or result["test"] not in ("PASS", "FAIL", "NOT_RUN", "TIMEOUT")
-                or (result["exit"] is not None and type(result["exit"]) is not int)):
-            raise ValueError("invalid run status")
-        summary.update({key: result[key] for key in ("environment", "test", "exit")})
+        summary.update(read_run_status(args.private / "run.json"))
         own_fork = (target["repository"], target["repo_id"]) == (FORK, FORK_ID)
         own_source = own_fork and (not target["pr"] or os.environ.get("CI_EVIDENCE_PUBLIC_PR") == "false")
         source_root = (args.root.resolve() if own_source
@@ -308,16 +277,15 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mode", choices=("pin", "run", "finalize", "gate"))
     parser.add_argument("--root", type=Path, default=Path.cwd())
-    parser.add_argument("--private", type=Path, required=True)
-    parser.add_argument("--public", type=Path, required=True)
+    for destination in ("private", "public"):
+        parser.add_argument("--" + destination, type=Path, required=True)
     parser.add_argument("--coverage", action="store_true")
     parser.add_argument("--scope", choices=("full", "structural"), default="full")
-    parser.add_argument("--pr", default=os.environ.get("CI_EVIDENCE_PR", ""))
-    parser.add_argument("--ref", default=os.environ.get("GITHUB_REF", ""))
-    parser.add_argument("--expected", default=os.environ.get("CI_EVIDENCE_HEAD", ""))
+    for option, variable in (("pr", "CI_EVIDENCE_PR"), ("ref", "GITHUB_REF"),
+                             ("expected", "CI_EVIDENCE_HEAD")):
+        parser.add_argument("--" + option, default=os.environ.get(variable, ""))
     args = parser.parse_args()
-    args.private = args.private.resolve()
-    args.public = args.public.resolve()
+    args.private, args.public = (directory.resolve() for directory in (args.private, args.public))
     if args.private == args.public or args.private.is_relative_to(args.public):
         raise ValueError("raw output must remain outside public artifacts")
     if args.mode == "gate":

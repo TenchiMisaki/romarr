@@ -53,3 +53,27 @@ def secure_report_move():
 
         if not hasattr(ctypes.CDLL(None), "renameatx_np"):
             pytest.skip("Native macOS renameatx_np is unavailable")
+
+
+@pytest.fixture(autouse=True)
+def order_shared_indexer_regression(request, monkeypatch):
+    """Only the queued-term regression requires serialized search workers."""
+    if (request.node.path.name == "test_indexer_backoff_search_failures.py"
+            and request.node.name == "test_the_second_term_is_not_sent_after_the_first_failed"):
+        from concurrent.futures import ThreadPoolExecutor
+
+        monkeypatch.setattr("romarr.app.ThreadPoolExecutor",
+                            lambda **_kwargs: ThreadPoolExecutor(max_workers=1))
+
+
+@pytest.fixture(scope="module", autouse=True)
+def cache_shared_import_graph(request):
+    """Keep each upstream reachability assertion while scanning once per module."""
+    if request.node.path.name == "test_wired.py":
+        from functools import cache
+
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(request.module, "reachable", cache(request.module.reachable))
+            yield
+    else:
+        yield
