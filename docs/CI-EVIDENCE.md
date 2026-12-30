@@ -65,6 +65,10 @@ credentials into the pytest step. Tokens belong only to separate read-only
 metadata steps. A failed or unavailable metadata lookup also blocks current
 source verification.
 
-The public artifact is useful for accounting and handoff. It deliberately
-contains no test names, so diagnosing individual failures requires reviewing
-private raw evidence in an appropriately restricted environment.
+Case accounting remains anonymous. For unchanged, independently verified
+source, the summary may include failed test names verified against the public
+base. The contributor fork additionally reports failed, errored and skipped
+test declarations from its exact clean checkout on same-repository PRs and
+pushes. Cross-repository PRs and other forks use public-base diagnostics only.
+Parameters, raw output and unverified names remain private. A stale or closed
+PR cannot pass the evidence gate.

@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import argparse
 import ast
-from functools import partial
 import hashlib
 import importlib.util
 import json
@@ -29,6 +28,9 @@ import xml.etree.ElementTree as ET
 
 REPOSITORY = "BlizzHacker/romarr"
 REPOSITORY_ID = 1314859463
+# Named head-source diagnostics are specific to the contributor fork.
+FORK = "TenchiMisaki/romarr"
+FORK_ID = 1486459831
 STATES = ("passed", "failed", "error", "skipped")
 FILES = {"summary.json", "cases.json"}
 STRUCTURAL = [f"tests/test_{name}.py" for name in (
@@ -67,15 +69,6 @@ def read(path):
     if path.stat().st_size > 32 * 1024 * 1024:
         raise ValueError("oversized evidence")
     return json.loads(path.read_text(encoding="utf-8"))
-
-
-def workflow_repository():
-    """Match the runner's repository name and immutable ID."""
-    repository = os.environ.get("GITHUB_REPOSITORY", "")
-    if (repository not in REPOSITORY_IDS
-            or os.environ.get("GITHUB_REPOSITORY_ID") != str(REPOSITORY_IDS[repository])):
-        raise SourcePinError("workflow repository does not match")
-    return repository
 
 
 class NoMetadataRedirect(HTTPRedirectHandler):
@@ -209,7 +202,7 @@ def live(pr, ref, fetch=None, remote=None, *, repository=REPOSITORY, repo_id=REP
         data = fetch("pulls/" + pr)
         if (data["base"]["repo"]["full_name"] != repository
                 or data["base"]["repo"]["id"] != repo_id
-                or data["number"] != int(pr) or data["state"] != "open"):
+                or data["number"] != int(pr)):
             raise ValueError("unexpected source identity")
         source = {"head": sha(data["head"]["sha"]), "base": sha(data["base"]["sha"])}
         if data["state"] == "closed":
@@ -442,9 +435,11 @@ def finalize(args):
                 or (result["exit"] is not None and type(result["exit"]) is not int)):
             raise ValueError("invalid run status")
         summary.update({key: result[key] for key in ("environment", "test", "exit")})
-        source_root = (args.root.resolve() if target["repository"] == FORK
+        own_fork = (target["repository"], target["repo_id"]) == (FORK, FORK_ID)
+        own_source = own_fork and (not target["pr"] or os.environ.get("CI_EVIDENCE_PUBLIC_PR") == "false")
+        source_root = (args.root.resolve() if own_source
                        and clean(args.root, target["head"]) else None)
-        public_root = args.root if target["repository"] == REPOSITORY else None
+        public_root = None if source_root is not None else args.root
         counts, cases, diagnostics = collect(args.private / "junit.xml", source_root,
                                              public_root=public_root, public_base=target["base"])
         summary.update(counts=counts, collection="PASS")
@@ -459,10 +454,15 @@ def finalize(args):
         if (repository, repo_id) != (target["repository"], target["repo_id"]):
             raise SourcePinError("workflow repository changed")
         observed = live(target["pr"], target["ref"], repository=repository, repo_id=repo_id)
-        if observed == {key: target[key] for key in ("head", "base")} and clean(args.root, target["head"]):
+        if observed == pinned and clean(args.root, target["head"]):
             summary["source"] = "UNCHANGED"
-            if failures:
-                summary["failed_cases"] = failures
+            if source_root is not None:
+                summary["diagnostics"] = diagnostics
+            elif diagnostics:
+                summary["failed_cases"] = diagnostics
+    except PullRequestClosedError as error:
+        if error.source == pinned:
+            summary["source"] = "PR_CLOSED_DURING_RUN"
     except HTTPError as error:
         if rate_limited(error):
             print(

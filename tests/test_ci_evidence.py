@@ -18,6 +18,7 @@ SPEC = importlib.util.spec_from_file_location("ci_evidence", Path(__file__).reso
 ci = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(ci)
 HEAD, BASE = "a" * 40, "b" * 40
+REPOSITORY_IDS = {ci.REPOSITORY: ci.REPOSITORY_ID, ci.FORK: ci.FORK_ID}
 
 
 @pytest.fixture
@@ -48,6 +49,19 @@ def workflow_identity(monkeypatch):
     monkeypatch.setenv("GITHUB_REPOSITORY", ci.REPOSITORY)
     monkeypatch.setenv("GITHUB_REPOSITORY_ID", str(ci.REPOSITORY_ID))
     monkeypatch.setenv("CI_EVIDENCE_BASE", BASE)
+    monkeypatch.setenv("CI_EVIDENCE_PUBLIC_PR", "false")
+
+
+def use_repository(monkeypatch, repository):
+    """Mock only the live network verification; the production ID checks still run."""
+    repo_id = REPOSITORY_IDS[repository]
+    monkeypatch.setenv("GITHUB_REPOSITORY", repository)
+    monkeypatch.setenv("GITHUB_REPOSITORY_ID", str(repo_id))
+    if repository != ci.REPOSITORY:
+        def fetch(path, *, repository):
+            assert path == "" and repository == ci.FORK
+            return fork_metadata(repository, repo_id)
+        monkeypatch.setattr(ci, "api", fetch)
 
 
 def prepared(args, monkeypatch):
@@ -65,9 +79,8 @@ def test_sanitized_success_contains_no_case_names_or_raw_output(args, monkeypatc
     """Allow all-passing evidence for both repositories without exposing raw names."""
     prepared(args, monkeypatch)
     pin = args.private / "pin.json"
-    ci.write(pin, ci.read(pin) | {"repository": repository})
-    monkeypatch.setenv("GITHUB_REPOSITORY", repository)
-    monkeypatch.setenv("GITHUB_REPOSITORY_ID", str(ci.REPOSITORY_IDS[repository]))
+    ci.write(pin, ci.read(pin) | {"repository": repository, "repo_id": REPOSITORY_IDS[repository]})
+    use_repository(monkeypatch, repository)
     ci.finalize(args)
     assert ci.gate(args)
     public = "".join(path.read_text() for path in args.public.iterdir())
@@ -76,8 +89,25 @@ def test_sanitized_success_contains_no_case_names_or_raw_output(args, monkeypatc
     assert ci.read(args.public / "summary.json")["tested_base"] == BASE
 
 
-def test_failure_diagnostics_only_publish_public_test_definitions(args, monkeypatch):
+@pytest.mark.parametrize(("repository", "repo_id", "public_pr"), [
+    (ci.REPOSITORY, ci.REPOSITORY_ID, "false"),
+    (ci.FORK, ci.FORK_ID, "true"),
+    (ci.FORK, ci.FORK_ID, None),
+    ("other/renamed-romarr", 123456789, "false"),
+])
+def test_failure_diagnostics_only_publish_public_test_definitions(args, monkeypatch, repository, repo_id, public_pr):
     prepared(args, monkeypatch)
+    monkeypatch.setenv("GITHUB_REPOSITORY", repository)
+    monkeypatch.setenv("GITHUB_REPOSITORY_ID", str(repo_id))
+    if public_pr is None:
+        monkeypatch.delenv("CI_EVIDENCE_PUBLIC_PR", raising=False)
+    else:
+        monkeypatch.setenv("CI_EVIDENCE_PUBLIC_PR", public_pr)
+    if repository != ci.REPOSITORY:
+        def fetch(path, *, repository):
+            assert path == ""
+            return fork_metadata(repository, repo_id)
+        monkeypatch.setattr(ci, "api", fetch)
     args.root.mkdir()
     tests = args.root / "tests"
     tests.mkdir()
@@ -88,7 +118,9 @@ def test_failure_diagnostics_only_publish_public_test_definitions(args, monkeypa
                     "-c", "user.email=test@example.invalid", "commit", "-qm", "Public base"], check=True)
     base = subprocess.check_output(["git", "-C", args.root, "rev-parse", "HEAD"], text=True).strip()
     target = dict(head=HEAD, base=base)
-    ci.write(args.private / "pin.json", dict(**target, pr="188", ref=args.ref, repository=ci.REPOSITORY, repo_id=ci.REPOSITORY_ID))
+    # Even a real head-only test name must not leak through base-only diagnostics.
+    (tests / "test_sample.py").write_text("class TestSuite:\n    def test_visible(self): pass\ndef test_private(): pass\n")
+    ci.write(args.private / "pin.json", dict(**target, pr="188", ref=args.ref, repository=repository, repo_id=repo_id))
     monkeypatch.setattr(ci, "live", lambda *a, **kw: target)
     junit(args, '<testcase classname="tests.test_sample.TestSuite" name="test_visible[private-value]">'
                 '<failure>private traceback</failure></testcase>'
@@ -123,10 +155,9 @@ def test_pr_closed_after_pin_does_not_pass_docker_gate(args, monkeypatch, change
     live = ci.live
     prepared(args, monkeypatch)
     data = dict(number=188, state="open", head=dict(sha=HEAD),
-                base=dict(sha=BASE, repo=dict(full_name=repository, id=ci.REPOSITORY_IDS[repository])))
+                base=dict(sha=BASE, repo=dict(full_name=repository, id=REPOSITORY_IDS[repository])))
     monkeypatch.setattr(ci, "live", lambda pr, ref, **kw: live(pr, ref, fetch=lambda _: data, **kw))
-    monkeypatch.setenv("GITHUB_REPOSITORY", repository)
-    monkeypatch.setenv("GITHUB_REPOSITORY_ID", str(ci.REPOSITORY_IDS[repository]))
+    use_repository(monkeypatch, repository)
     ci.pin(args)
 
     data["state"] = "closed"
@@ -305,7 +336,7 @@ def test_source_pin_reports_why_it_rejected_a_checkout(args, monkeypatch, reposi
     ("BlizzHacker/romarr", 1314859463),
     ("TenchiMisaki/romarr", 1486459831),
 ])
-@pytest.mark.parametrize("ref", ["refs/heads/ci/contributor-docker-source-pin", "refs/pull/188/merge"])
+@pytest.mark.parametrize("ref", ["refs/heads/main", "refs/heads/ci/contributor-docker-source-pin", "refs/pull/188/merge"])
 def test_pin_and_finalize_use_the_same_approved_repository(args, monkeypatch, repository, repository_id, ref):
     """Resolve push refs and PR metadata from the workflow's exact repository."""
     monkeypatch.setenv("GITHUB_REPOSITORY", repository)
@@ -322,7 +353,9 @@ def test_pin_and_finalize_use_the_same_approved_repository(args, monkeypatch, re
 
     def fetch(request, *, timeout):
         calls.append(request.full_url)
-        return BytesIO(json.dumps(response).encode())
+        data = (fork_metadata(repository, repository_id)
+                if request.full_url == f"https://api.github.com/repos/{repository}" else response)
+        return BytesIO(json.dumps(data).encode())
 
     monkeypatch.setattr(ci, "urlopen", fetch)
     ci.pin(args)
@@ -330,7 +363,10 @@ def test_pin_and_finalize_use_the_same_approved_repository(args, monkeypatch, re
     junit(args)
     ci.finalize(args)
     assert ci.gate(args)
-    assert calls == [f"https://api.github.com/repos/{repository}/{endpoint}"] * 2
+    expected = [f"https://api.github.com/repos/{repository}/{endpoint}"]
+    if repository != ci.REPOSITORY:
+        expected.insert(0, f"https://api.github.com/repos/{repository}")
+    assert calls == expected * 2
     assert ci.read(args.public / "summary.json")["repository"] == repository
 
 
@@ -349,6 +385,10 @@ def test_pin_rejects_wrong_workflow_identity_before_looking_up_source(
         pytest.fail("repository identity must be checked before any source lookup")
 
     monkeypatch.setattr(ci, "live", unexpected_lookup)
+    def unrelated(path, *, repository):
+        assert path == ""
+        return fork_metadata(repository, int(repository_id)) | {"fork": False}
+    monkeypatch.setattr(ci, "api", unrelated)
     with pytest.raises(ci.SourcePinError, match="workflow repository"):
         ci.pin(args)
     assert not (args.private / "pin.json").exists()
@@ -356,8 +396,7 @@ def test_pin_rejects_wrong_workflow_identity_before_looking_up_source(
 
 def test_finalize_rejects_receipt_bound_to_another_approved_repository(args, monkeypatch):
     prepared(args, monkeypatch)
-    monkeypatch.setenv("GITHUB_REPOSITORY", "TenchiMisaki/romarr")
-    monkeypatch.setenv("GITHUB_REPOSITORY_ID", "1486459831")
+    use_repository(monkeypatch, ci.FORK)
     ci.finalize(args)
     assert ci.read(args.public / "summary.json")["source"] == "STALE_OR_UNVERIFIED"
     assert not ci.gate(args)
@@ -438,9 +477,8 @@ def test_fork_diagnostics_publish_only_declared_source_names(args, monkeypatch):
     """Report failed and skipped declarations without names from runtime data."""
     prepared(args, monkeypatch)
     pin = args.private / "pin.json"
-    ci.write(pin, ci.read(pin) | {"repository": ci.FORK})
-    monkeypatch.setenv("GITHUB_REPOSITORY", ci.FORK)
-    monkeypatch.setenv("GITHUB_REPOSITORY_ID", str(ci.REPOSITORY_IDS[ci.FORK]))
+    ci.write(pin, ci.read(pin) | {"repository": ci.FORK, "repo_id": ci.FORK_ID})
+    use_repository(monkeypatch, ci.FORK)
     summary_path = args.private / "job-summary.md"
     monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary_path))
     source = args.root / "tests/test_proof.py"
@@ -784,3 +822,142 @@ def test_fork_metadata_request_uses_exact_api_host_and_route(monkeypatch):
         return _Response(fork_metadata(name, 12345))
     monkeypatch.setattr(ci, "urlopen", fetch)
     assert ci.api("", repository=name) == fork_metadata(name, 12345)
+
+
+@pytest.fixture
+def selection_history(tmp_path):
+    """Build genuinely diverged upstream, fork and maintenance histories."""
+    repo = tmp_path / "source"
+    repo.mkdir()
+    destination = tmp_path / "runner"
+    destination.mkdir()
+
+    def git(*args):
+        """Operate only in the isolated Git repository."""
+        return subprocess.check_output(["git", "-C", str(repo), *args], text=True).strip()
+
+    def commit(message):
+        """Record a fixture revision and return its full SHA."""
+        git("add", "-A")
+        git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", message)
+        return git("rev-parse", "HEAD")
+
+    git("init", "-q")
+    (repo / "scripts").mkdir()
+    helper = repo / "scripts" / "ci_evidence.py"
+    helper.write_text("# upstream evidence\n", encoding="utf-8")
+    upstream = commit("upstream")
+    git("switch", "-qc", "fork")
+    helper.write_text("# fork evidence\n", encoding="utf-8")
+    (repo / "locks").mkdir()
+    lock = repo / "locks" / "coverage.txt"
+    lock.write_text("# fork lock\n", encoding="utf-8")
+    base = commit("fork base")
+    git("switch", "-qc", "contribution", upstream)
+    (repo / "feature.txt").write_text("upstream-bound change\n", encoding="utf-8")
+    contribution = commit("contribution")
+    git("switch", "-qc", "maintenance", base)
+    helper.write_text("# candidate evidence\n", encoding="utf-8")
+    lock.write_text("# candidate lock\n", encoding="utf-8")
+    maintenance = commit("maintenance")
+    git("switch", "--detach", contribution)
+    root = Path(__file__).resolve().parents[1]
+    workflow = (root / ".github/workflows/docker.yml").read_text(encoding="utf-8")
+    selector = textwrap.dedent(workflow.split("          python -I - <<'PY'\n", 1)[1].split("\n          PY", 1)[0])
+    return SimpleNamespace(repo=repo, destination=destination, base=base, contribution=contribution,
+                           maintenance=maintenance, git=git, selector=selector)
+
+
+def select_evidence(history, head, **overrides):
+    """Execute the workflow's actual inline selector without any metadata credentials."""
+    history.git("switch", "--detach", head)
+    env = ci.test_env()
+    env.update(GITHUB_REPOSITORY=ci.FORK, GITHUB_REPOSITORY_ID="1486459831",
+               GITHUB_EVENT_NAME="pull_request", CI_EVIDENCE_HEAD=head,
+               CI_EVIDENCE_EVENT_BASE=history.base, CI_EVIDENCE_EVENT_BASE_REPO_ID="1486459831",
+               RUNNER_TEMP=str(history.destination), GITHUB_OUTPUT=str(history.destination / "output"))
+    env.update(overrides)
+    return subprocess.run([sys.executable, "-I", "-"], input=history.selector, text=True,
+                          cwd=history.repo, env=env, capture_output=True, check=False)
+
+
+@pytest.mark.parametrize("maintenance", [False, True])
+def test_fork_ci_selects_evidence_from_base_or_intentional_change(selection_history, maintenance):
+    """Clean contributions use fork policy; intentional maintenance changes still run."""
+    history = selection_history
+    head = history.maintenance if maintenance else history.contribution
+    expected = head if maintenance else history.base
+    result = select_evidence(history, head)
+    assert result.returncode == 0, result.stderr
+    helper = history.destination / "romarr-ci-evidence.py"
+    assert helper.read_text().strip() == ("# candidate evidence" if maintenance else "# fork evidence")
+    assert (history.destination / "output").read_text().strip() == f"coverage_ref={expected}"
+    assert history.git("rev-parse", "HEAD") == head
+    assert history.git("status", "--porcelain") == ""
+
+
+@pytest.mark.parametrize("overrides", [
+    {"GITHUB_REPOSITORY_ID": "1314859463"},
+    {"CI_EVIDENCE_EVENT_BASE_REPO_ID": "1314859463"},
+    {"CI_EVIDENCE_EVENT_BASE": ""},
+    {"CI_EVIDENCE_EVENT_BASE": "a" * 40},
+    {"CI_EVIDENCE_HEAD": "a" * 40},
+])
+def test_fork_ci_selector_fails_closed(selection_history, overrides):
+    """Bad or unavailable immutable source identities cannot select a helper."""
+    result = select_evidence(selection_history, selection_history.contribution, **overrides)
+    assert result.returncode != 0
+    assert not (selection_history.destination / "romarr-ci-evidence.py").exists()
+
+
+def test_fork_ci_selector_rejects_intentionally_deleted_helper(selection_history):
+    """An intentional deletion must not silently fall back to the old base."""
+    history = selection_history
+    history.git("switch", "--detach", history.maintenance)
+    history.git("rm", "scripts/ci_evidence.py")
+    history.git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                "commit", "-qm", "Remove helper")
+    head = history.git("rev-parse", "HEAD")
+    result = select_evidence(history, head)
+    assert result.returncode != 0
+    assert not (history.destination / "romarr-ci-evidence.py").exists()
+
+
+def test_fork_ci_main_uses_exact_checked_out_helper(selection_history):
+    """A standard push does not require an unrelated PR base."""
+    history = selection_history
+    result = select_evidence(history, history.base, GITHUB_EVENT_NAME="push",
+                             CI_EVIDENCE_EVENT_BASE="", CI_EVIDENCE_EVENT_BASE_REPO_ID="")
+    assert result.returncode == 0, result.stderr
+    assert (history.destination / "romarr-ci-evidence.py").read_text().strip() == "# fork evidence"
+
+def test_other_fork_ci_selects_exact_checked_out_helper(selection_history):
+    """Other forks use the candidate helper; it performs the live identity check."""
+    history = selection_history
+    result = select_evidence(history, history.contribution,
+                             GITHUB_REPOSITORY="other/renamed-romarr",
+                             GITHUB_REPOSITORY_ID="123456789",
+                             CI_EVIDENCE_EVENT_BASE_REPO_ID="123456789")
+    assert result.returncode == 0, result.stderr
+    assert (history.destination / "romarr-ci-evidence.py").read_text().strip() == "# upstream evidence"
+    assert history.git("rev-parse", "HEAD") == history.contribution
+    assert history.git("status", "--porcelain") == ""
+
+
+@pytest.mark.parametrize("event_base", [None, "bad", "c" * 40, BASE])
+def test_fork_pin_requires_event_base_to_match_live_base(args, monkeypatch, event_base):
+    """A missing, invalid or changed event base must not create a new receipt."""
+    use_repository(monkeypatch, ci.FORK)
+    monkeypatch.setattr(ci, "live", lambda *a, **kw: {"head": HEAD, "base": BASE})
+    monkeypatch.setattr(ci, "clean", lambda *a: True)
+    if event_base is None:
+        monkeypatch.delenv("CI_EVIDENCE_BASE", raising=False)
+    else:
+        monkeypatch.setenv("CI_EVIDENCE_BASE", event_base)
+    if event_base == BASE:
+        ci.pin(args)
+        assert ci.read(args.private / "pin.json")["base"] == BASE
+    else:
+        with pytest.raises(ValueError):
+            ci.pin(args)
+        assert not (args.private / "pin.json").exists()
