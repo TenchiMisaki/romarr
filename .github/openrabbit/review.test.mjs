@@ -176,21 +176,24 @@ test('loopback relay denies missing and incorrect tokens before spending quota',
   assert.equal(state.budget[0].description, 'used:1');
 });
 
-test('the same remaining allowance admits a small review and defers a large one', async () => {
-  const small = fixture(smallChange);
-  small.state.budget = [budgetStatus(36)];
-  assert.equal(await small.invoke('check'), null);
-  assert.equal(small.state.providerCalls, 0);
-  assert.match(await small.invoke(), /OpenRabbit reviewed/);
-  assert.equal(small.state.budget[0].description, 'used:37');
+test('the estimate does not block a large review with requests remaining', async () => {
+  const { state, invoke } = fixture(largeChange);
+  state.budget = [budgetStatus(38)];
+  assert.equal(await invoke('check'), null);
+  assert.equal(state.providerCalls, 0);
+  assert.match(await invoke(), /OpenRabbit reviewed/);
+  assert.equal(state.providerCalls, 1);
+  assert.equal(state.budget[0].description, 'used:39');
+  assert.equal(state.published.length, 1);
+});
 
-  const large = fixture(largeChange);
-  large.state.budget = [budgetStatus(36)];
-  assert.match(await large.invoke('check'), /needs about 22 requests, 9 tracked requests left/);
-  assert.match(await large.invoke(), /deferred for the UTC daily budget/);
-  assert.equal(large.state.providerCalls, 0);
-  assert.equal(large.state.budget.length, 1);
-  assert.deepEqual(large.state.published, []);
+test('an exhausted daily budget prevents starting a review', async () => {
+  const { state, invoke } = fixture(largeChange);
+  state.budget = [budgetStatus(45)];
+  assert.match(await invoke('check'), /no requests remain/);
+  assert.match(await invoke(), /no requests remain/);
+  assert.equal(state.providerCalls, 0);
+  assert.deepEqual(state.published, []);
 });
 
 test('the request ceiling blocks over-budget calls and partial review publication', async () => {
