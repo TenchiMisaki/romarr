@@ -1,5 +1,4 @@
 """Pinned channel selection, admission, and LXC recovery regressions."""
-import os
 from pathlib import Path
 import subprocess
 
@@ -8,7 +7,6 @@ import pytest
 from romarr import lxc_update, release_controls
 
 
-@pytest.mark.skipif(not hasattr(os, "O_NOFOLLOW"), reason="LXC result requires native no-follow reads")
 @pytest.mark.parametrize("state,expected", [
     ("applied", ""),
     ("pending", "An LXC update was requested. Check worker status before retrying."),

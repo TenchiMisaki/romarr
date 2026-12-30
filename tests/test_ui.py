@@ -109,8 +109,6 @@ def test_no_invalid_js_line_continuations_in_the_inline_scripts():
     that is NOT valid JavaScript: continuations only exist inside a string
     literal. JS allows a bare line break before `+`, so the backslash was
     never needed -- and it made the browser refuse the whole script."""
-    scripts = _inline_scripts(page())
-    assert scripts, "the page must contain inline scripts"
     offenders = []
     scripts = _inline_scripts(page())
     assert scripts, "the page has no inline scripts"

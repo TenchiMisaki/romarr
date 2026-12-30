@@ -134,9 +134,29 @@ jobs:
           def selected(path):
               return head if git("diff", "--no-ext-diff", "--no-textconv", "--name-only", ancestor, head, "--", path) else base
 
-          helper = "scripts/ci_evidence.py"
+          shared = "scripts/ci_evidence.py"
+          companion = "scripts/fork_ci_evidence.py"
           target = Path(os.environ["RUNNER_TEMP"]) / "romarr-ci-evidence.py"
-          target.write_bytes(git("cat-file", "blob", f"{selected(helper)}:{helper}"))
+
+          def entry(ref, path):
+              return git("ls-tree", ref, "--", path).strip()
+
+          def blob(ref, path):
+              if not re.fullmatch(rb"100(?:644|755) blob [0-9a-f]{40}\t" + re.escape(path.encode()),
+                                  entry(ref, path)):
+                  raise SystemExit("Missing exact CI evidence helper")
+              return git("cat-file", "blob", f"{ref}:{path}")
+
+          # Legacy fork bases used one helper. Once the companion exists on
+          # either side or their ancestor, its exact selected blob is required.
+          # Other legitimate forks retain the shared verifier and live identity checks.
+          common = blob(selected(shared), shared)
+          if repository == fork and any(entry(ref, companion) for ref in (base, head, ancestor)):
+              source = blob(selected(companion), companion)
+              (target.parent / "ci_evidence.py").write_bytes(common)
+          else:
+              source = common
+          target.write_bytes(source)
           with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as output:
               output.write(f"coverage_ref={selected('locks/coverage.txt')}\n")
           PY
@@ -160,7 +180,7 @@ jobs:
           PR_BASE=$(python -c 'import json, sys; print(json.load(open(sys.argv[1]))["base"])' "$RUNNER_TEMP/romarr-evidence-private/pin.json")
           git diff --no-ext-diff --no-textconv "$PR_BASE...HEAD" -- ':(glob)romarr/**/*.py' > "$RUNNER_TEMP/romarr-coverage.diff"
           if [[ -s "$RUNNER_TEMP/romarr-coverage.diff" ]] ||
-             [[ -n "$(git diff --name-only "$PR_BASE...HEAD" -- .github/workflows/docker.yml scripts/ci_evidence.py locks/coverage.in locks/coverage.txt)" ]]; then
+             [[ -n "$(git diff --name-only "$PR_BASE...HEAD" -- .github/workflows/docker.yml scripts/ci_evidence.py scripts/fork_ci_evidence.py locks/coverage.in locks/coverage.txt)" ]]; then
             git cat-file blob "$COVERAGE_REF:locks/coverage.txt" > "$RUNNER_TEMP/romarr-coverage.lock"
             pip install --only-binary=:all: --require-hashes -r "$RUNNER_TEMP/romarr-coverage.lock"
             printf 'enabled=true\n' >> "$GITHUB_OUTPUT"

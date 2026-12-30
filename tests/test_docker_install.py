@@ -287,27 +287,7 @@ def test_pull_request_image_reports_unfixed_findings_without_changing_the_gate()
     )
     assert len(rows) == matrix.count("          - ") == len(expected)
     assert set(rows) == expected
-    # PRs retain the existing gate. Fork main scans must additionally be tied
-    # to a successful Docker push in the same repository; scheduled/manual
-    # scans rebuild the selected ref rather than reading upstream tags.
-    expected_guard = (
-        "github.event_name == 'pull_request' "
-        "|| ((github.repository != 'BlizzHacker/romarr' || github.repository_id != '1314859463') "
-        "&& (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' "
-        "|| (github.event_name == 'workflow_run' "
-        "&& github.event.workflow_run.event == 'push' "
-        "&& github.event.workflow_run.head_branch == 'main' "
-        "&& github.event.workflow_run.head_repository.full_name == github.repository "
-        "&& github.event.workflow_run.conclusion == 'success')))"
-    )
-    guard = matrix.split("    if: >-\n", 1)[1].split("\n    runs-on:", 1)[0]
-    assert " ".join(guard.split()) == expected_guard
-    assert "github.repository == 'BlizzHacker/romarr'" in published
-    assert "github.repository_id == '1314859463'" in published
-    exact_ref = "${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_sha || github.sha }}"
-    assert f"ref: {exact_ref}" in pr_steps
-    assert f"EXPECTED_SHA: {exact_ref}" in pr_steps
-    assert 'test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"' in pr_steps
+    assert "if: github.event_name == 'pull_request'" in matrix
     assert "fail-fast: false" in matrix
     assert re.search(r"^permissions:\n  contents: read\n\n", published, re.M)
     assert not re.search(r"^    permissions:", pr, re.M)

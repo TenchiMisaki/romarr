@@ -7,7 +7,18 @@ on:
       - '*.md'
       - '**/*.md'
       - '**/*.py'
+      - '**/*.pyi'
+      - '**/*.ipynb'
       - '**/*.sh'
+      - '**/*.java'
+      - '**/*.js'
+      - '**/*.mjs'
+      - '**/*.ts'
+      - '**/*.tsx'
+      - 'sonar-project.properties'
+      - '**/pyproject.toml'
+      - '**/ruff.toml'
+      - '**/.ruff.toml'
       - 'requirements*.txt'
       - 'locks/**'
       - '.coderabbit.yaml'
@@ -48,11 +59,23 @@ jobs:
         id: checkout
         with:
           persist-credentials: false
+          fetch-depth: 2
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}
         id: python_setup
         with:
           python-version: '3.13'
+      - name: Inventory committed scanner inputs
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' && steps.python_setup.outcome == 'success' }}
+        id: scope
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          args=()
+          if [[ "$EVENT_NAME" == pull_request ]]; then
+            args+=(--base HEAD^1)
+          fi
+          python checks/quality/scanner_scope.py "$RUNNER_TEMP/quality-scope" "${args[@]}"
       - name: Install pinned Ruff
         if: ${{ !cancelled() && steps.checkout.outcome == 'success' && steps.python_setup.outcome == 'success' }}
         id: ruff_install
@@ -61,16 +84,18 @@ jobs:
           source "$RUNNER_TEMP/ruff-check/bin/activate"
           python -m pip install --disable-pip-version-check --only-binary=:all: --require-hashes -r locks/hygiene-ruff.txt
       - name: Check Python source (no edits)
-        if: ${{ !cancelled() && steps.checkout.outcome == 'success' && steps.ruff_install.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' && steps.ruff_install.outcome == 'success' && steps.scope.outcome == 'success' }}
         run: |
           source "$RUNNER_TEMP/ruff-check/bin/activate"
+          out="$RUNNER_TEMP/quality-scope"
+          ruff check --show-files . > "$out/ruff-discovered.txt"
+          python checks/quality/scanner_scope.py "$out" --include-ruff-discovery
+          mapfile -d '' -t ruff_files < "$out/ruff.nul"
+          target=$(cat "$out/python-target")
           status=0
-          ruff check --output-format=github . || status=$?
-          case "$status" in
-            0) echo 'Ruff: clean.' >> "$GITHUB_STEP_SUMMARY" ;;
-            1) echo 'Ruff: advisory lint findings. See the log.' >> "$GITHUB_STEP_SUMMARY" ;;
-            *) echo 'Ruff: NOT VERIFIED.' >> "$GITHUB_STEP_SUMMARY"; exit "$status" ;;
-          esac
+          ruff check --target-version "$target" --select E4,E7,E9,F,B,UP,I,S,SIM,RET,PIE,PLR1714,RUF005,RUF010,RUF015,W292,W291,W293 \
+            --per-file-ignores 'tests/**/*.py:S101' --output-format=json -- "${ruff_files[@]}" > "$out/ruff.json" || status=$?
+          python checks/quality/scanner_scope.py "$out" --tool ruff --status "$status"
       - name: Install locked check dependencies
         if: ${{ !cancelled() && steps.checkout.outcome == 'success' && steps.python_setup.outcome == 'success' }}
         id: pyright_deps
@@ -144,16 +169,20 @@ jobs:
           curl --proto '=https' --proto-redir '=https' --fail --silent --show-error --location --output "$RUNNER_TEMP/pmd.zip" https://github.com/pmd/pmd/releases/download/pmd_releases/7.31.0/pmd-dist-7.31.0-bin.zip
           printf '%s  %s\n' 'bbffa3d79e76af8079b2c879ef47d1dff083f42b15384d08b54b15263c077925' "$RUNNER_TEMP/pmd.zip" | sha256sum --check
           unzip -q "$RUNNER_TEMP/pmd.zip" -d "$RUNNER_TEMP"
-      - name: Check production Android Java sources
-        if: ${{ !cancelled() && steps.checkout.outcome == 'success' && steps.pmd_install.outcome == 'success' }}
+      - name: Check tracked Java sources
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' && steps.pmd_install.outcome == 'success' && steps.scope.outcome == 'success' }}
         run: |
-          # Java quality analysis is limited to production Android sources.
-          # Use Java quality rules only, not PMD CPD (jscpd handles duplication).
-          test -n "$(find desktop/android/app/src/main/java -type f -name '*.java' -print -quit)"
+          # Java quality and security analysis; jscpd handles duplication.
+          out="$RUNNER_TEMP/quality-scope"
+          java_files=$(cat "$out/java.csv")
           status=0
-          "$RUNNER_TEMP/pmd-bin-7.31.0/bin/pmd" check -d desktop/android/app/src/main/java -f text -R rulesets/java/quickstart.xml --no-cache || status=$?
-          case "$status" in
-            0) echo 'PMD Android Java quality: clean.' >> "$GITHUB_STEP_SUMMARY" ;;
-            4) echo 'PMD: advisory Java quality findings; see log.' >> "$GITHUB_STEP_SUMMARY" ;;
-            *) echo 'PMD analysis NOT VERIFIED.' >> "$GITHUB_STEP_SUMMARY"; exit "$status" ;;
-          esac
+          "$RUNNER_TEMP/pmd-bin-7.31.0/bin/pmd" check -d "$java_files" -f json -R rulesets/java/quickstart.xml,category/java/security.xml --no-cache -r "$out/pmd.json" || status=$?
+          python checks/quality/scanner_scope.py "$out" --tool pmd --status "$status"
+      - name: Retain scanner scope and evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: code-scanner-scope
+          path: ${{ runner.temp }}/quality-scope/
+          if-no-files-found: warn
+          retention-days: 14
