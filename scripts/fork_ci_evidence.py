@@ -293,18 +293,22 @@ def main():
     globals()[args.mode](args)
 
 
-if __name__ == "__main__":
+def cli():
+    """Keep the exit code and allowed diagnostics consistent for every failure."""
     try:
         main()
-    except SourcePinError as error:
-        print(f"CI source pin rejected: {error}", file=sys.stderr)
-        raise SystemExit(2)
-    except HTTPError as error:
-        print(f"CI metadata lookup failed: HTTP {error.code}", file=sys.stderr)
-        raise SystemExit(2)
-    except (URLError, TimeoutError):
-        print("CI metadata lookup failed: connection or timeout error", file=sys.stderr)
-        raise SystemExit(2)
-    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError, ET.ParseError):
-        print("CI evidence could not be verified", file=sys.stderr)
-        raise SystemExit(2)
+    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError, ET.ParseError) as error:
+        if isinstance(error, SourcePinError):
+            message = f"CI source pin rejected: {error}"
+        elif isinstance(error, HTTPError):
+            message = f"CI metadata lookup failed: HTTP {error.code}"
+        elif isinstance(error, (URLError, TimeoutError)):
+            message = "CI metadata lookup failed: connection or timeout error"
+        else:
+            message = "CI evidence could not be verified"
+        print(message, file=sys.stderr)
+        raise SystemExit(2) from None
+
+
+if __name__ == "__main__":
+    cli()

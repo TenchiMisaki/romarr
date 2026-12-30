@@ -370,35 +370,20 @@ def test_summary_write_failure_preserves_artifact(args, monkeypatch):
     assert ci.gate(args)
 
 
-_quota_spent = shared_tests._quota_spent
-
-
-def assert_unverified_test_evidence(args):
-    ci.finalize(args)
-    summary = ci.read(args.public / "summary.json")
-    assert summary["source"] == "STALE_OR_UNVERIFIED"
-    assert summary["test"] == "PASS"
-    assert summary["counts"]["passed"] == 1
-    assert set(ci.read(args.public / "manifest.json")) == ci.FILES
-    assert not ci.gate(args)
+def use_shared_metadata_checks(monkeypatch):
+    """Apply shared network-failure scenarios to the fork's actual API implementation."""
+    monkeypatch.setattr(shared_tests, "ci", ci)
+    monkeypatch.setattr(ci, "urlopen", ci._shared.urlopen, raising=False)
+    monkeypatch.setattr(ci._shared, "urlopen", lambda *a, **kw: ci.urlopen(*a, **kw))
 
 
 def test_rate_limited_finalization_reports_passed_tests_but_rejects_source(args, monkeypatch, capsys):
-    live = ci.live
-    prepared(args, monkeypatch)
-    monkeypatch.setattr(ci, "live", live)
-    monkeypatch.setenv("CI_EVIDENCE_PUBLIC_PR", "true")
-
-    def rate_limit(request, *, timeout):
-        error = _quota_spent(request.full_url)
-        error.headers["X-RateLimit-Reset"] = "1797106454"
-        raise error
-
-    monkeypatch.setattr(ci._shared, "urlopen", rate_limit)
-    assert_unverified_test_evidence(args)
-    diagnostic = capsys.readouterr().err
-    assert "Test outcome: PASS. GitHub rate-limited source verification." in diagnostic
-    assert "CI metadata rate limit resets at Unix time 1797106454" in diagnostic
+    use_shared_metadata_checks(monkeypatch)
+    shared_tests.test_rate_limited_finalization_reports_passed_tests_but_rejects_source(
+        args, monkeypatch, capsys)
+    summary = ci.read(args.public / "summary.json")
+    assert summary["counts"]["passed"] == 1
+    assert set(ci.read(args.public / "manifest.json")) == ci.FILES
 
 
 def test_a_spent_quota_reads_a_branch_over_git(monkeypatch):
@@ -411,23 +396,8 @@ def test_a_spent_quota_reads_a_branch_over_git(monkeypatch):
     subprocess.TimeoutExpired(["git", "ls-remote"], 5),
 ])
 def test_failed_git_fallback_preserves_test_evidence(args, monkeypatch, capsys, error):
-    live = ci.live
-    prepared(args, monkeypatch)
-    pin = args.private / "pin.json"
-    ci.write(pin, ci.read(pin) | {"pr": "", "ref": "refs/heads/main", "base": HEAD})
-    monkeypatch.setattr(ci, "live", live)
-    monkeypatch.setenv("CI_EVIDENCE_PUBLIC_PR", "false")
-
-    def rate_limit(*args, **kwargs):
-        raise _quota_spent()
-
-    def failed_git(*args, **kwargs):
-        raise error
-
-    monkeypatch.setattr(ci._shared, "urlopen", rate_limit)
-    monkeypatch.setattr(ci.subprocess, "check_output", failed_git)
-    assert_unverified_test_evidence(args)
-    assert "Git source verification failed" in capsys.readouterr().err
+    use_shared_metadata_checks(monkeypatch)
+    shared_tests.test_failed_git_fallback_preserves_test_evidence(args, monkeypatch, capsys, error)
 
 
 def test_a_spent_quota_never_falls_back_for_a_pull_request(monkeypatch):
@@ -639,3 +609,22 @@ def test_fork_companion_selects_exact_shared_and_companion(selection_history, sc
         assert common.read_text().strip() == expected
         assert history.git("rev-parse", "HEAD") == head
         assert history.git("status", "--porcelain") == ""
+
+
+@pytest.mark.parametrize(("error", "message"), [
+    (ci.SourcePinError("checkout is unclean"), "CI source pin rejected: checkout is unclean"),
+    (ci.HTTPError("https://api.github.com/", 403, "private detail", {}, None),
+     "CI metadata lookup failed: HTTP 403"),
+    (ci.URLError("private detail"), "CI metadata lookup failed: connection or timeout error"),
+    (TimeoutError("private detail"), "CI metadata lookup failed: connection or timeout error"),
+    (ValueError("private detail"), "CI evidence could not be verified"),
+])
+def test_fork_cli_reports_only_allowed_failure_diagnostics(monkeypatch, capsys, error, message):
+    def fail():
+        raise error
+
+    monkeypatch.setattr(ci, "main", fail)
+    with pytest.raises(SystemExit) as exc:
+        ci.cli()
+    assert exc.value.code == 2
+    assert capsys.readouterr().err == message + "\n"
