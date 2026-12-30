@@ -219,15 +219,7 @@ jobs:
   pull-request:
     # Keep the original amd64 check names for existing branch rules.
     name: scan built image (${{ matrix.label }})
-    if: >-
-      github.event_name == 'pull_request'
-      || ((github.repository != 'BlizzHacker/romarr' || github.repository_id != '1314859463')
-          && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
-              || (github.event_name == 'workflow_run'
-                  && github.event.workflow_run.event == 'push'
-                  && github.event.workflow_run.head_branch == 'main'
-                  && github.event.workflow_run.head_repository.full_name == github.repository
-                  && github.event.workflow_run.conclusion == 'success')))
+    if: github.event_name == 'pull_request' || ((github.repository != 'BlizzHacker/romarr' || github.repository_id != '1314859463') && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || (github.event_name == 'workflow_run' && github.event.workflow_run.event == 'push' && github.event.workflow_run.head_branch == 'main' && github.event.workflow_run.head_repository.full_name == github.repository && github.event.workflow_run.conclusion == 'success')))
     runs-on: ubuntu-latest
     timeout-minutes: 30
     strategy:
