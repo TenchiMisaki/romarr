@@ -82,7 +82,7 @@ jobs:
         run: |
           python -m venv "$RUNNER_TEMP/ruff-check"
           source "$RUNNER_TEMP/ruff-check/bin/activate"
-          python -m pip install --disable-pip-version-check --only-binary=:all: --require-hashes -r locks/hygiene-ruff.txt
+          python -m pip install --disable-pip-version-check --only-binary=:all: --require-hashes -r locks/fork-scanners/hygiene-ruff.txt
       - name: Check Python source (no edits)
         if: ${{ !cancelled() && steps.checkout.outcome == 'success' && steps.ruff_install.outcome == 'success' && steps.scope.outcome == 'success' }}
         run: |
