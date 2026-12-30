@@ -1,0 +1,72 @@
+name: CodeQL advanced
+
+on:
+  push:
+    branches: ['**']
+  pull_request:
+  schedule:
+    - cron: '27 11 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+  security-events: write
+
+jobs:
+  analyze:
+    name: Analyze (${{ matrix.language }})
+    # Match default setup on default/protected branch pushes; do not duplicate
+    # PR analysis on ordinary development branch pushes.
+    if: github.event_name != 'push' || github.ref_protected || github.ref_name == github.event.repository.default_branch
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - language: actions
+            runner: ubuntu-latest
+            build-mode: none
+          - language: c-cpp
+            runner: ubuntu-latest
+            build-mode: none
+          - language: csharp
+            runner: ubuntu-latest
+            build-mode: none
+          - language: java-kotlin
+            runner: ubuntu-latest
+            build-mode: none
+          - language: javascript-typescript
+            runner: ubuntu-latest
+            build-mode: none
+          - language: python
+            runner: ubuntu-latest
+            build-mode: none
+          - language: ruby
+            runner: ubuntu-latest
+            build-mode: none
+          - language: swift
+            runner: macos-26
+            build-mode: manual
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Generate the Apple Xcode project
+        if: matrix.language == 'swift'
+        run: scripts/apple/generate.sh
+      - name: Initialize CodeQL
+        uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          languages: ${{ matrix.language }}
+          build-mode: ${{ matrix.build-mode }}
+      - name: Build unsigned Apple app targets for Swift analysis
+        if: matrix.language == 'swift'
+        run: scripts/apple/build.sh unsigned
+      - name: Perform CodeQL analysis
+        uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          # Preserve the default setup's analysis categories across the migration.
+          category: /language:${{ matrix.language }}
