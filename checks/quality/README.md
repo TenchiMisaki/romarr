@@ -2,6 +2,8 @@
 
 These are GitHub-hosted checks only, with read-only workflow permissions and no service accounts or custom runners. Existing required checks and branch protection are unchanged.
 
+Dependabot version updates are restricted to the fork-owned Python scanner locks in `locks/fork-scanners/` and Node quality tools in `checks/quality/`, including jscpd from the committed npm lockfile. The weekly schedule retains a seven-day release cooldown. Keep the scanner pins and hashes intact until an update passes the existing GitHub checks; no automatic merge applies on this fork. Shared workflows, application dependencies, release images and platform dependencies follow upstream. Review pinned binary downloads and shared GitHub Action references separately; Dependabot's repository-wide workflow discovery cannot safely provide a permanent fork-only file allowlist. Vulnerability alerts remain repository-wide; automatic security-update PRs are a separate repository setting.
+
 The fork groups validation into six independent checks: Code / Ruff + Pyright + ESLint + PMD; Maintenance / Skylos + jscpd + deptry + shfmt + Vulture; Docs / Links + Markdown; Secrets / Gitleaks; API / Schemathesis + oasdiff; Performance / pytest-benchmark + Mutmut. The Code group runs all four tools when any of their original path filters matches. Android Lint remains in the existing Android workflow.
 
 - Vulture reports unused Python code candidates at 80% minimum confidence; findings are advisory.
