@@ -795,7 +795,7 @@ def test_fork_release_rehearsal_uses_exact_base_verifier(tmp_path, monkeypatch, 
     supplied = {"valid": base, "short": base[:7], "unknown": "a" * 40}[base_kind]
     done = run_validate_block(tmp_path, "release_cli.py source-tag --root pipeline",
                               CI_EVIDENCE_BASE=supplied, GITHUB_WORKSPACE=str(tmp_path),
-                              GH_TOKEN="1")
+                              GH_TOKEN=os.urandom(8).hex())
     assert (done.returncode == 0) is (base_kind == "valid"), done.stderr
     assert ("verified base helper" in done.stdout) is (base_kind == "valid")
     assert ("candidate source tag" in done.stdout) is (base_kind == "valid")
