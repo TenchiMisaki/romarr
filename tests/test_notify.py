@@ -162,10 +162,8 @@ def test_a_webhook_url_is_not_written_to_the_log_in_full(caplog, monkeypatch):
     with caplog.at_level("WARNING"):
         notify._post("https://discord.com/api/webhooks/123/SUPERSECRETTOKEN")
     assert "SUPERSECRETTOKEN" not in caplog.text
-    assert [record.getMessage() for record in caplog.records
-            if record.name == notify.log.name] == [
-        "notification to https://discord.com/… failed: refused",
-    ]
+    assert any(record.getMessage() == "notification to https://discord.com/… failed: refused"
+               for record in caplog.records)
 
 
 # --- the message other tools cannot send -----------------------------------

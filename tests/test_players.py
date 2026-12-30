@@ -183,8 +183,7 @@ def test_configuring_js_dos_turns_the_alternative_into_a_route():
     assert JSDOS in got.players
     assert detail(got, JSDOS) == (
         "plays in the browser on js-dos at https://dos.test "
-        "(DOSBox / DOSBox-X, with 3Dfx and IPX)"
-    )
+        "(DOSBox / DOSBox-X, with 3Dfx and IPX)")
 
 
 def test_the_operators_order_wins_over_the_tables():

@@ -28,8 +28,7 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 import xml.etree.ElementTree as ET
 
 REPOSITORY = "BlizzHacker/romarr"
-FORK = "TenchiMisaki/romarr"
-REPOSITORY_IDS = {REPOSITORY: 1314859463, FORK: 1486459831}
+REPOSITORY_ID = 1314859463
 STATES = ("passed", "failed", "error", "skipped")
 FILES = {"summary.json", "cases.json"}
 STRUCTURAL = [f"tests/test_{name}.py" for name in (
@@ -89,17 +88,49 @@ class NoMetadataRedirect(HTTPRedirectHandler):
 urlopen = build_opener(NoMetadataRedirect()).open
 
 
+def repository_name(value):
+    """Accept a GitHub owner/name, never a URL or an arbitrary API path."""
+    if (not isinstance(value, str)
+            or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9._-]{1,100}", value)
+            or value.split("/")[1] in (".", "..")):
+        raise SourcePinError("invalid workflow repository")
+    return value
+
+
+def repository_identity(fetch=None):
+    """Check the Actions repository ID and, for forks, the live network root."""
+    name = repository_name(os.environ.get("GITHUB_REPOSITORY"))
+    raw_id = os.environ.get("GITHUB_REPOSITORY_ID", "")
+    if not re.fullmatch(r"[1-9][0-9]{0,19}", raw_id):
+        raise SourcePinError("invalid workflow repository ID")
+    repo_id = int(raw_id)
+    if name == REPOSITORY and repo_id == REPOSITORY_ID:
+        return name, repo_id
+    if name.casefold() == REPOSITORY.casefold() or repo_id == REPOSITORY_ID:
+        raise SourcePinError("workflow repository identity does not match")
+    data = (fetch or api)("", repository=name)
+    if not isinstance(data, dict) or not isinstance(data.get("source"), dict):
+        raise SourcePinError("workflow repository is not a verified public ROMarr fork")
+    source = data["source"]
+    if (data.get("full_name") != name or data.get("id") != repo_id
+            or data.get("fork") is not True or data.get("private") is not False
+            or source.get("full_name") != REPOSITORY or source.get("id") != REPOSITORY_ID):
+        raise SourcePinError("workflow repository is not a verified public ROMarr fork")
+    return name, repo_id
+
+
 def api(path, *, repository=REPOSITORY):
-    """Read live official repository metadata, with one quota-only fallback."""
+    """Read exact GitHub repository metadata, with one quota-only fallback."""
+    repository = repository_name(repository)
     pr_route = re.fullmatch(r"pulls/[1-9][0-9]{0,6}", path)
     ref_route = re.fullmatch(r"commits/refs/(heads|tags)/[A-Za-z0-9._/-]+", path)
-    if repository not in REPOSITORY_IDS or not (pr_route or ref_route) or ".." in path:
+    if not (path == "" or pr_route or ref_route) or ".." in path:
         raise ValueError("invalid source metadata route")
     headers = {"Accept": "application/vnd.github+json", "User-Agent": "ROMarr-CI-evidence"}
     token = os.environ.get("GH_TOKEN")
     public_pr = pr_route and os.environ.get("CI_EVIDENCE_PUBLIC_PR") == "true"
     authorized = bool(token and not public_pr)
-    url = "https://api.github.com/repos/" + repository + "/" + path
+    url = "https://api.github.com/repos/" + repository + ("/" + path if path else "")
     delays = (2, 4, 0)
     attempt = 0
     alternate = False
@@ -117,7 +148,7 @@ def api(path, *, repository=REPOSITORY):
                 if reset.isascii() and reset.isdecimal() and len(reset) <= 12:
                     print(f"CI metadata rate limit resets at Unix time {reset}", file=sys.stderr)
                 if token and not alternate:
-                    # Retain the same official route and an independent live
+                    # Retain the same verified route and an independent live
                     # lookup; switch quota pools only on explicit exhaustion.
                     error.close()
                     authorized = not authorized
@@ -148,7 +179,7 @@ def rate_limited(error):
 
 
 def ls_remote(ref, *, repository=REPOSITORY):
-    """Resolve one branch or tag of the official repository over Git.
+    """Resolve one branch or tag of the verified repository over Git.
 
     `git ls-remote` reads the same refs as the REST API but is not counted
     against the workflow token's hourly API quota. When busy CI spends that
@@ -156,7 +187,7 @@ def ls_remote(ref, *, repository=REPOSITORY):
     """
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
     output = subprocess.check_output(
-        ["git", "ls-remote", "--", "https://github.com/" + repository, ref, ref + "^{}"],
+        ["git", "-c", "http.followRedirects=false", "ls-remote", "--", "https://github.com/" + repository_name(repository), ref, ref + "^{}"],
         env=env, stderr=subprocess.DEVNULL, text=True, timeout=30)
     found = {}
     for line in output.splitlines():
@@ -166,18 +197,19 @@ def ls_remote(ref, *, repository=REPOSITORY):
     return sha(found.get(ref + "^{}") or found[ref])
 
 
-def live(pr, ref, fetch=None, remote=None, *, repository=REPOSITORY):
-    """Resolve the approved PR base identity and exact source, or one ref."""
-    fetch = fetch if fetch is not None else partial(api, repository=repository)
-    remote = remote if remote is not None else partial(ls_remote, repository=repository)
+def live(pr, ref, fetch=None, remote=None, *, repository=REPOSITORY, repo_id=REPOSITORY_ID):
+    """Resolve verified base identity and immutable PR head/base, or one ref."""
+    if fetch is None:
+        fetch = lambda path: api(path, repository=repository)
+    if remote is None:
+        remote = lambda branch: ls_remote(branch, repository=repository)
     if pr:
         if not re.fullmatch(r"[1-9][0-9]{0,6}", pr):
             raise ValueError("invalid PR")
         data = fetch("pulls/" + pr)
-        base_repository = data["base"]["repo"]
-        if (base_repository["full_name"] != repository
-                or base_repository.get("id") != REPOSITORY_IDS[repository]
-                or data["number"] != int(pr)):
+        if (data["base"]["repo"]["full_name"] != repository
+                or data["base"]["repo"]["id"] != repo_id
+                or data["number"] != int(pr) or data["state"] != "open"):
             raise ValueError("unexpected source identity")
         source = {"head": sha(data["head"]["sha"]), "base": sha(data["base"]["sha"])}
         if data["state"] == "closed":
@@ -355,18 +387,17 @@ def collect(path, source_root=None, *, public_root=None, public_base=None):
 
 
 def pin(args):
-    """Save the pre-test source snapshot after checking the exact checkout."""
-    repository = workflow_repository()
-    target = live(args.pr, args.ref, repository=repository)
-    if (repository == FORK and args.pr and os.environ.get("GITHUB_EVENT_NAME") == "pull_request"
-            and target["base"] != os.environ.get("CI_EVIDENCE_EVENT_BASE")):
-        raise SourcePinError("live base does not match the workflow event base")
+    """Save the pre-test source snapshot after checking exact checkout and event."""
+    repository, repo_id = repository_identity()
+    target = live(args.pr, args.ref, repository=repository, repo_id=repo_id)
+    if args.pr and target["base"] != sha(os.environ.get("CI_EVIDENCE_BASE")):
+        raise SourcePinError("live base does not match the event base")
     if target["head"] != sha(args.expected):
         raise SourcePinError("live revision does not match the expected revision")
     if not clean(args.root, target["head"]):
         raise SourcePinError("checkout is unclean, inaccessible, or at the wrong revision")
-    write(args.private / "pin.json", {
-        **target, "repository": repository, "pr": args.pr, "ref": args.ref})
+    write(args.private / "pin.json", {**target, "pr": args.pr, "ref": args.ref,
+                                     "repository": repository, "repo_id": repo_id})
 
 
 def run(args):
@@ -398,7 +429,7 @@ def finalize(args):
     """Publish sanitized accounting and independently verify the live source."""
     target = read(args.private / "pin.json")
     args.public.mkdir(parents=True, exist_ok=False)
-    summary = {"schema": 1, "repository": target["repository"], "tested_head": sha(target["head"]),
+    summary = {"schema": 1, "repository": repository_name(target["repository"]), "tested_head": sha(target["head"]),
                "tested_base": sha(target["base"]), "scope": args.scope,
                "environment": "FAIL", "test": "NOT_RUN", "collection": "FAIL",
                "source": "STALE_OR_UNVERIFIED", "exit": None, "counts": None}
@@ -424,18 +455,14 @@ def finalize(args):
         pass
     pinned = {key: target[key] for key in ("head", "base")}
     try:
-        repository = workflow_repository()
-        if repository == target["repository"]:
-            observed = live(target["pr"], target["ref"], repository=repository)
-            if observed == pinned and clean(args.root, target["head"]):
-                summary["source"] = "UNCHANGED"
-                if repository == FORK and source_root is not None:
-                    summary["diagnostics"] = diagnostics
-                if repository == REPOSITORY and diagnostics:
-                    summary["failed_cases"] = diagnostics
-    except PullRequestClosedError as error:
-        if error.source == pinned:
-            summary["source"] = "PR_CLOSED_DURING_RUN"
+        repository, repo_id = repository_identity()
+        if (repository, repo_id) != (target["repository"], target["repo_id"]):
+            raise SourcePinError("workflow repository changed")
+        observed = live(target["pr"], target["ref"], repository=repository, repo_id=repo_id)
+        if observed == {key: target[key] for key in ("head", "base")} and clean(args.root, target["head"]):
+            summary["source"] = "UNCHANGED"
+            if failures:
+                summary["failed_cases"] = failures
     except HTTPError as error:
         if rate_limited(error):
             print(
@@ -447,7 +474,7 @@ def finalize(args):
             f"Test outcome: {summary['test']}. Git source verification failed.",
             file=sys.stderr,
         )
-    except (OSError, ValueError, KeyError):
+    except (OSError, ValueError, KeyError, TypeError):
         pass
     write(args.public / "summary.json", summary)
     try:

@@ -29,6 +29,7 @@ def test_parse_urls_and_hide_passwords(tmp_path):
     password = secrets.token_hex(16)
     url = state_db.parse_url(f"postgresql://romarr:{password}@db:5432/romarr")
     assert (url.kind, url.host, url.port, url.name) == ("postgresql", "db", 5432, "romarr")
+    assert url.password == password
     assert password not in repr(url)
     assert password not in state_db.describe(url)
     assert state_db.parse_url("mariadb://u:p@db/romarr").kind == "mysql"

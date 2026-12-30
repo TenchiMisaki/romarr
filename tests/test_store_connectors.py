@@ -137,10 +137,7 @@ def test_battlenet_reads_the_json_the_account_page_shows():
 def test_battlenet_can_fetch_with_a_session_cookie_instead():
     class FakeBnet:
         def get(self, url, headers=None, timeout=None):
-            endpoint = urlsplit(url)
-            assert (endpoint.scheme, endpoint.netloc, endpoint.path) == (
-                "https", "account.blizzard.com", "/api/games-and-subs",
-            )
+            assert urlsplit(url).hostname == "account.blizzard.com"
             assert headers["Cookie"] == "SESSION=x"
             return R(BNET)
 

@@ -35,6 +35,7 @@ jobs:
     env:
       CI_EVIDENCE_PR: ${{ github.event.pull_request.number || '' }}
       CI_EVIDENCE_PUBLIC_PR: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.id != github.event.pull_request.base.repo.id }}
+      CI_EVIDENCE_BASE: ${{ github.event.pull_request.base.sha || '' }}
       CI_EVIDENCE_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
       CI_EVIDENCE_EVENT_BASE: ${{ github.event.pull_request.base.sha || '' }}
       CI_EVIDENCE_EVENT_BASE_REPO_ID: ${{ github.event.pull_request.base.repo.id || '' }}
@@ -63,7 +64,7 @@ jobs:
       - name: Release versions only move forward
         # Google Play refuses a reused versionCode, so a version bump without a
         # versionCode bump must not reach main.
-        run: python3 scripts/release/release_cli.py check-bump
+        run: python3 scripts/release/release_cli.py check-bump --official-tags
       - name: Install archive test tools
         shell: bash
         run: |
@@ -226,6 +227,8 @@ jobs:
       attestations: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Read the source commit date
         id: source
         uses: ./.github/actions/source-commit-date
@@ -390,7 +393,7 @@ jobs:
         if: >-
           ${{ success() && steps.smoke.outcome == 'success' &&
           github.event_name == 'pull_request' && github.event.number == 618 &&
-          github.repository == 'BlizzHacker/romarr' &&
+          github.repository == 'BlizzHacker/romarr' && github.repository_id == '1314859463' &&
           github.event.pull_request.head.repo.full_name == github.repository &&
           github.event.pull_request.head.ref == 'integration/1.30.0' &&
           github.event.pull_request.base.ref == 'main' }}
@@ -525,6 +528,8 @@ jobs:
       attestations: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Read the source commit date
         id: source
         uses: ./.github/actions/source-commit-date

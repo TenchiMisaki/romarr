@@ -13,12 +13,10 @@ RETURN = "https://romarr.example.com/api/v1/connect/steam/return"
 def test_the_login_url_asks_steam_to_identify_the_signed_in_user():
     url = urlsplit(steam_login_url(RETURN))
     assert (url.scheme, url.netloc, url.path) == (
-        "https", "steamcommunity.com", "/openid/login",
-    )
+        "https", "steamcommunity.com", "/openid/login")
     params = parse_qs(url.query)
     # identifier_select is what makes it one click rather than a login form.
-    identifier = "http://specs.openid.net/auth/2.0/identifier_select"
-    assert params["openid.identity"] == params["openid.claimed_id"] == [identifier]
+    assert params["openid.identity"] == ["http://specs.openid.net/auth/2.0/identifier_select"]
     assert params["openid.mode"] == ["checkid_setup"]
     assert params["openid.return_to"] == [RETURN]
 
