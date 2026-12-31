@@ -34,4 +34,5 @@ case "$SNYK_ECOSYSTEM" in
     ;;
 esac
 
-bash "$scan" "$label" "$report" test "${args[@]}"
+# The setup action’s wrapper re-parses regular expressions with eval.
+SNYK_CLI=/usr/local/bin/snyk-linux bash "$scan" "$label" "$report" test "${args[@]}"
