@@ -627,7 +627,7 @@ code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
 .logs-filters .rp-selector{font-weight:400}
 .logs-filters .rp-selector input.rp-input{padding-inline-start:12px}
 .logs-search-input{position:relative}
-.logs-search-input input{padding-inline-start:36px}
+.logs-filters .logs-search-input input{padding-inline-start:36px}
 .logs-filters .rp-opt{display:block;overflow-wrap:anywhere}
 .logs-toolbar,.logs-reset,.logs-controls,.logs-actions{display:flex;align-items:center;gap:10px}
 .logs-toolbar{justify-content:space-between;flex-wrap:wrap;margin-top:12px}
@@ -20330,7 +20330,7 @@ RENDER.logs=async()=>{
     if(typeof prefs.newestFirst==='boolean')newestFirst=prefs.newestFirst;
   }catch{}
   applyI18n(card);
-  const syncLevelPicker=enhancePlatformSelect(level,undefined,{noMatchText:'No log levels match.',showSearchIcon:false});
+  const syncLevelPicker=enhancePlatformSelect(level,undefined,{noMatchText:'Nothing matches. Try fewer words or clear a filter.',showSearchIcon:false});
   const syncSourcePicker=enhancePlatformSelect(source,undefined,{noMatchText:'No sources match.',showSearchIcon:false});
   const save=()=>{try{localStorage.setItem(LOG_PREFS,JSON.stringify({level:level.value,
     source:source.value,follow:follow.checked,utc:utc.checked,newestFirst}));}catch{}};
