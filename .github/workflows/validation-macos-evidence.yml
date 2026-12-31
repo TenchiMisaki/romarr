@@ -1,0 +1,119 @@
+# Isolated qualification only: no PR, no upstream writes, no maintainer test modifications.
+name: Isolated fork macOS result policy qualification
+on:
+  push:
+    branches: [ci/validate-fork-quality-gates-20261231]
+permissions:
+  contents: read
+  actions: read
+  checks: read
+jobs:
+  evidence:
+    if: github.repository_id == '1486459831' && github.repository == 'TenchiMisaki/romarr'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: bd9feb93a1303280c30026bb595329beac057c6f
+          persist-credentials: false
+      - name: Verify actual prior macOS job evidence and fail-closed contracts
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CANDIDATE: bd9feb93a1303280c30026bb595329beac057c6f
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$CANDIDATE"
+          python3 - <<'PY'
+          import ast
+          import copy
+          import json
+          import os
+          import subprocess
+          import sys
+          from pathlib import Path
+
+          path = Path(".github/workflows/cross-platform.yml")
+          raw = path.read_text().split("  fork-macos-evidence:", 1)[1]
+          raw = raw.split("          python3 - <<'PY'\n", 1)[1].split("          PY\n", 1)[0]
+          gate = "\n".join(line[10:] for line in raw.splitlines())
+          tree = ast.parse(gate)
+          assignment = next(node for node in tree.body if isinstance(node, ast.Assign)
+                            and any(isinstance(t, ast.Name) and t.id == "expected" for t in node.targets))
+          expected = ast.literal_eval(assignment.value)
+          temp = Path(os.environ["RUNNER_TEMP"]) / "fork-macos-policy"
+          temp.mkdir()
+          gate_path = temp / "gate.py"
+          gate_path.write_text(gate)
+          base_env = dict(os.environ, GITHUB_RUN_ID="52992631385", GITHUB_RUN_ATTEMPT="1",
+                          EXPECTED_HEAD="15ebdadec894e793e376f1425e58b0f0f7e026ea",
+                          GITHUB_STEP_SUMMARY=str(temp / "actual-summary.md"))
+          live = subprocess.run([sys.executable, str(gate_path)], env=base_env, capture_output=True, text=True)
+          print(live.stdout)
+          if live.returncode or "PASS: actual test steps succeeded" not in live.stdout or "NOT RUN: verified hosted-runner acquisition failure" not in live.stdout:
+              raise SystemExit("The actual GitHub macOS evidence did not qualify")
+
+          stub = temp / "gh"
+          stub.write_text("""#!/usr/bin/env python3
+          import json, os, sys
+          from pathlib import Path
+          data = json.loads(Path(os.environ["FIXTURE"]).read_text())
+          if data.get("api_failure"):
+              sys.exit(1)
+          endpoint = sys.argv[-1]
+          if "/attempts/1/jobs?" in endpoint:
+              print(json.dumps([{"total_count": len(data["jobs"]), "jobs": data["jobs"]}]))
+          elif "/check-runs/" in endpoint and "/annotations?" in endpoint:
+              print(json.dumps([data["annotations"]]))
+          else:
+              sys.exit(1)
+          """)
+          stub.chmod(0o700)
+          jobs = []
+          for job_id, (name, required) in enumerate(expected.items(), start=100):
+              jobs.append({"name": name, "id": job_id, "run_id": 52992631385, "run_attempt": 1,
+                           "head_sha": base_env["EXPECTED_HEAD"], "status": "completed", "conclusion": "success",
+                           "runner_id": 42, "steps": [{"name": step, "status": "completed", "conclusion": "success"} for step in required],
+                           "check_run_url": f"https://api.github.com/repos/TenchiMisaki/romarr/check-runs/{job_id}"})
+          unavailable = {"annotation_level": "failure", "message": "The job was not acquired by Runner of type hosted even after multiple attempts"}
+          cases = [
+              ("clean", {}, True),
+              ("green-job-failed-step", {"step": "failure"}, False),
+              ("green-job-skipped-required", {"step": "skipped"}, False),
+              ("job-failure", {"conclusion": "failure"}, False),
+              ("verified-unavailable", {"unavailable": True, "annotations": [unavailable]}, True),
+              ("unverified-unavailable", {"unavailable": True}, False),
+              ("runner-started-then-cancelled", {"conclusion": "cancelled"}, False),
+              ("wrong-head", {"head": "0" * 40}, False),
+              ("missing-job", {"missing": True}, False),
+              ("duplicate-job", {"duplicate": True}, False),
+              ("api-failed", {"api_failure": True}, False),
+              ("unavailable-extra-failure", {"unavailable": True, "annotations": [unavailable, {"annotation_level": "failure", "message": "test failed"}]}, False),
+          ]
+          for label, change, should_pass in cases:
+              fixture = {"jobs": copy.deepcopy(jobs), "annotations": change.get("annotations", [])}
+              job = fixture["jobs"][0]
+              if "step" in change:
+                  job["steps"][0]["conclusion"] = change["step"]
+              if "conclusion" in change:
+                  job["conclusion"] = change["conclusion"]
+              if change.get("unavailable"):
+                  job.update(conclusion="cancelled", runner_id=0, steps=[])
+              if "head" in change:
+                  job["head_sha"] = change["head"]
+              if change.get("missing"):
+                  fixture["jobs"].pop()
+              if change.get("duplicate"):
+                  fixture["jobs"].append(copy.deepcopy(job))
+              if change.get("api_failure"):
+                  fixture["api_failure"] = True
+              fixture_file = temp / (label + ".json")
+              fixture_file.write_text(json.dumps(fixture))
+              env = dict(base_env, PATH=str(temp) + os.pathsep + base_env["PATH"],
+                         FIXTURE=str(fixture_file), GITHUB_STEP_SUMMARY=str(temp / (label + ".md")))
+              env.pop("GH_TOKEN", None)
+              result = subprocess.run([sys.executable, str(gate_path)], env=env, capture_output=True, text=True)
+              assert (result.returncode == 0) is should_pass, (label, result.stdout, result.stderr)
+              print(f"PASS contract: {label}")
+          print(f"All {len(cases)} fork policy contracts passed.")
+          PY
