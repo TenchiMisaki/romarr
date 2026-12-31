@@ -221,7 +221,7 @@ jobs:
   pull-request:
     # Keep the original amd64 check names for existing branch rules.
     name: scan built image (${{ matrix.label }})
-    if: github.event_name == 'pull_request' || ((github.repository != 'BlizzHacker/romarr' || github.repository_id != '1314859463') && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || (github.event_name == 'workflow_run' && github.event.workflow_run.event == 'push' && github.event.workflow_run.path == '.github/workflows/docker.yml' && github.event.workflow_run.head_branch == 'main' && github.event.workflow_run.head_repository.full_name == github.repository && github.event.workflow_run.head_repository.id == github.repository_id && github.event.workflow_run.conclusion == 'success')))
+    if: github.event_name == 'pull_request' || ((github.repository != 'BlizzHacker/romarr' || github.repository_id != '1314859463') && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || (github.event_name == 'workflow_run' && github.event.workflow_run.event == 'push' && github.event.workflow_run.head_branch == 'main' && github.event.workflow_run.head_repository.full_name == github.repository && github.event.workflow_run.conclusion == 'success')))
     runs-on: ubuntu-latest
     timeout-minutes: 30
     strategy:
@@ -254,6 +254,17 @@ jobs:
             platform: linux/arm64
             machine: aarch64
     steps:
+      # The existing fork event guard is preserved. Fail closed before checking
+      # out any triggering source if its actual workflow or repository differs.
+      - name: Verify triggering Docker workflow identity
+        if: github.event_name == 'workflow_run'
+        env:
+          SOURCE_WORKFLOW: ${{ github.event.workflow_run.path }}
+          SOURCE_REPOSITORY_ID: ${{ github.event.workflow_run.head_repository.id }}
+        run: |
+          test "$SOURCE_WORKFLOW" = .github/workflows/docker.yml
+          test "$SOURCE_REPOSITORY_ID" = "$GITHUB_REPOSITORY_ID"
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -355,6 +366,6 @@ jobs:
             echo "--- fork gate: all vulnerabilities, including unfixed ---"
             run_trivy --format table --exit-code 1
           else
-            echo "--- upstream gate: CRITICAL with a fix available ---"
+            echo "--- gate: CRITICAL with a fix available ---"
             run_trivy --severity CRITICAL --ignore-unfixed --format table --exit-code 1
           fi
