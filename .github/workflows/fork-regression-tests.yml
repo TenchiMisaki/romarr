@@ -55,7 +55,12 @@ jobs:
           cases = tree.findall(".//testcase")
           expected = {Path(path).stem for path in files}
           observed = set()
+          identities = set()
           for case in cases:
+              key = (case.get("classname"), case.get("name"))
+              if not all(key) or key in identities:
+                  raise SystemExit("Missing or duplicate fork test identity")
+              identities.add(key)
               matches = expected.intersection(case.get("classname", "").split("."))
               if len(matches) != 1:
                   raise SystemExit("Unexpected case outside fork-owned inventory")

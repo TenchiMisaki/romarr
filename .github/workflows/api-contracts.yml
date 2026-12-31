@@ -52,7 +52,16 @@ jobs:
           timeout --kill-after=30s 8m python -m pytest -q checks/quality/test_api_contract.py --junitxml=schemathesis.xml
           python - <<'PY'
           from xml.etree import ElementTree
-          cases = ElementTree.parse("schemathesis.xml").findall(".//testcase")
+          tree = ElementTree.parse("schemathesis.xml")
+          cases = tree.findall(".//testcase")
+          suites = tree.findall(".//testsuite")
+          identities = [(case.get("classname"), case.get("name")) for case in cases]
+          if (not suites or any(not all(key) for key in identities)
+                  or len(set(identities)) != len(cases)
+                  or sum(int(suite.attrib["tests"]) for suite in suites) != len(cases)
+                  or any(int(suite.attrib[key]) for suite in suites
+                         for key in ("failures", "errors", "skipped"))):
+              raise SystemExit("Incomplete or unsuccessful JUnit report")
           if len(cases) != 2 or any(case.find(tag) is not None for case in cases for tag in ("failure", "error", "skipped")):
               raise SystemExit("Expected both generated API cases to complete without skips")
           PY

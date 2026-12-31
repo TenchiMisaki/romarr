@@ -81,8 +81,19 @@ jobs:
           from xml.etree import ElementTree as ET
 
           root = Path("desktop/android/app/build/outputs/androidTest-results")
-          cases = [case for report in root.rglob("TEST-*.xml")
-                   for case in ET.parse(report).iter("testcase")]
+          reports = [ET.parse(report).getroot() for report in root.rglob("TEST-*.xml")]
+          cases = []
+          for report in reports:
+              suites = [report] if report.tag == "testsuite" else report.findall("testsuite")
+              current = list(report.iter("testcase"))
+              if (not suites or not current
+                      or sum(len(suite.findall("testcase")) for suite in suites) != len(current)):
+                  raise SystemExit("Incomplete starter-plugin report")
+              for item in [report, *[suite for suite in suites if suite is not report]]:
+                  if (int(item.attrib["tests"]) != len(list(item.iter("testcase")))
+                          or any(int(item.attrib[tag]) for tag in ("failures", "errors", "skipped"))):
+                      raise SystemExit("Unsuccessful or incomplete starter-plugin report")
+              cases.extend(current)
           if len(cases) != 1:
               raise SystemExit(f"Expected one starter-plugin test, got {len(cases)}")
           case = cases[0]
@@ -186,8 +197,21 @@ jobs:
             -e class org.romarr.android.StarterPluginProofTest \
             org.romarr.android.test/androidx.test.runner.AndroidJUnitRunner |
             tee instrumentation.txt
-          grep -F 'OK (1 test)' instrumentation.txt
-          grep -F 'INSTRUMENTATION_CODE: -1' instrumentation.txt
+          python3 - <<'PY'
+          from pathlib import Path
+          lines = Path("instrumentation.txt").read_text(encoding="utf-8").splitlines()
+          codes = [line for line in lines if line.startswith("INSTRUMENTATION_STATUS_CODE:")]
+          classes = [line for line in lines if line.startswith("INSTRUMENTATION_STATUS: class=")]
+          tests = [line for line in lines if line.startswith("INSTRUMENTATION_STATUS: test=")]
+          results = [line for line in lines if line.startswith("INSTRUMENTATION_CODE:")]
+          if (codes != ["INSTRUMENTATION_STATUS_CODE: 1", "INSTRUMENTATION_STATUS_CODE: 0"]
+                  or classes != ["INSTRUMENTATION_STATUS: class=org.romarr.android.StarterPluginProofTest"] * 2
+                  or tests != ["INSTRUMENTATION_STATUS: test=starterPluginsInstallAndStartInsideTheApp"] * 2
+                  or results != ["INSTRUMENTATION_CODE: -1"]
+                  or lines.count("OK (1 test)") != 1):
+              raise SystemExit("ARM64 starter-plugin test missing, skipped or unsuccessful")
+          print("Verified exactly one started and passing ARM64 starter-plugin test")
+          PY
       - name: Retain the instrumentation report
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

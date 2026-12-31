@@ -69,13 +69,65 @@ jobs:
           python - <<'PY'
           from pathlib import Path
           from xml.etree import ElementTree
+          import os
+
           reports = Path("desktop/android/app/build/outputs/androidTest-results")
-          cases = [case for report in reports.rglob("TEST-*.xml")
-                   for case in ElementTree.parse(report).iter("testcase")]
-          if not cases or any(child.tag in ("failure", "error", "skipped")
-                              for case in cases for child in case):
-              raise SystemExit("Instrumentation did not report passing cases without skips")
-          print(f"Android instrumentation: {len(cases)} passing cases")
+          # Both cases are maintainer-owned, explicitly opt-in live proofs.
+          # This emulator invocation supplies neither liveSso nor lanAddress.
+          exceptions = {
+              ("org.romarr.android.LiveSsoTest", "activeServerShowsIdentityLoginWithoutCredentials"):
+                  ("org.junit.AssumptionViolatedException: Live check is opt-in", "live SSO not requested"),
+              ("org.romarr.android.PairingInvitationTest", "discoversAndReviewsRealLanServer"):
+                  ("org.junit.AssumptionViolatedException: got: <[null]>, expected: every item is not null", "no real LAN server configured"),
+          }
+          counts = ("tests", "failures", "errors", "skipped")
+
+          def verify_counts(node, cases):
+              actual = (len(cases), *(sum(case.find(tag) is not None for case in cases)
+                                       for tag in ("failure", "error", "skipped")))
+              if tuple(int(node.attrib[key]) for key in counts) != actual:
+                  raise SystemExit("Inconsistent Android instrumentation report totals")
+
+          paths = sorted(reports.rglob("TEST-*.xml"))
+          if not paths:
+              raise SystemExit("Missing Android instrumentation reports")
+          seen, not_run = set(), {}
+          for report in paths:
+              root = ElementTree.parse(report).getroot()
+              suites = [root] if root.tag == "testsuite" else root.findall("testsuite")
+              cases = list(root.iter("testcase"))
+              if root.tag not in ("testsuites", "testsuite") or not suites or not cases:
+                  raise SystemExit("Incomplete Android instrumentation report")
+              verify_counts(root, cases)
+              if sum(len(suite.findall("testcase")) for suite in suites) != len(cases):
+                  raise SystemExit("Missing Android test suite accounting")
+              for suite in suites:
+                  verify_counts(suite, suite.findall("testcase"))
+              for case in cases:
+                  key = (case.get("classname"), case.get("name"))
+                  if not all(key) or key in seen:
+                      raise SystemExit("Missing or duplicate Android test identity")
+                  seen.add(key)
+                  if any(case.find(tag) is not None for tag in ("failure", "error")):
+                      raise SystemExit(f"Failed Android instrumentation: {'.'.join(key)}")
+                  skips = case.findall("skipped")
+                  if skips:
+                      lines = (skips[0].text or "").splitlines()
+                      frame = f"at {key[0]}.{key[1]}("
+                      if (len(skips) != 1 or key not in exceptions or not lines
+                              or lines[0] != exceptions[key][0]
+                              or not any(line.strip().startswith(frame) for line in lines[1:])):
+                          raise SystemExit(f"Unexpected Android skip: {'.'.join(key)}")
+                      not_run[key] = exceptions[key][1]
+          if not exceptions.keys() <= seen or len(seen) == len(not_run):
+              raise SystemExit("Incomplete Android instrumentation case inventory")
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
+              print(f"Android instrumentation: {len(seen) - len(not_run)} passed; "
+                    f"{len(not_run)} documented opt-in cases NOT RUN.", file=summary)
+              for key, reason in not_run.items():
+                  print(f"- NOT RUN: {'.'.join(key)} — {reason}", file=summary)
+          print(f"Android instrumentation: {len(seen) - len(not_run)} passed, "
+                f"{len(not_run)} verified opt-in skips, zero unexpected skips")
           PY
       - name: Report failed instrumentation cases
         if: failure()
@@ -90,11 +142,11 @@ jobs:
           for report in sorted(reports.rglob("TEST-*.xml")):
               for case in ElementTree.parse(report).iter("testcase"):
                   for result in case:
-                      if result.tag in ("failure", "error"):
+                      if result.tag in ("failure", "error", "skipped"):
                           print(f"{case.get('classname')}.{case.get('name')}: {result.get('type', result.tag)}")
                           found = True
           if not found:
-              print("No failing instrumentation case was recorded in the XML reports.")
+              print("No failed, errored or skipped instrumentation case was recorded in the XML reports.")
           PY
       - name: Retain instrumentation reports
         if: ${{ !cancelled() }}

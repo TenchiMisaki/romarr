@@ -48,7 +48,16 @@ jobs:
           import sys
           from xml.etree import ElementTree as ET
 
-          cases = ET.parse(sys.argv[1]).findall(".//testcase")
+          tree = ET.parse(sys.argv[1])
+          cases = tree.findall(".//testcase")
+          suites = tree.findall(".//testsuite")
+          identities = [(case.get("classname"), case.get("name")) for case in cases]
+          if (not suites or any(not all(key) for key in identities)
+                  or len(set(identities)) != len(cases)
+                  or sum(int(suite.attrib["tests"]) for suite in suites) != len(cases)
+                  or any(int(suite.attrib[key]) for suite in suites
+                         for key in ("failures", "errors", "skipped"))):
+              raise SystemExit("Incomplete or unsuccessful JUnit report")
           if len(cases) != 1 or any(case.find(tag) is not None for case in cases
                                    for tag in ("failure", "error", "skipped")):
               raise SystemExit("The version benchmark test must pass without skips")
