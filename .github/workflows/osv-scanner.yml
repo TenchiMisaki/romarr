@@ -38,23 +38,28 @@ permissions:
   contents: read
 
 jobs:
-  inventory:
-    name: inventory every tracked Python lockfile
+  scan:
+    name: ${{ github.event_name == 'pull_request' && 'all vulnerabilities in the candidate' || 'full scan (manual)' }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    outputs:
-      scan-args: ${{ steps.locks.outputs.scan-args }}
+    timeout-minutes: 20
+    permissions:
+      actions: read
+      contents: read
+      security-events: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-      - name: Build complete explicit OSV lockfile input
-        id: locks
+
+      - name: Inventory every tracked Python lockfile and exact pin
+        id: inventory
         shell: bash
         run: |
           set -euo pipefail
+          mkdir .osv-ci-evidence
           python3 - <<'PYTHON'
+          import json
           import os
           import pathlib
           import re
@@ -65,47 +70,184 @@ jobs:
                          if path and path.endswith(b".txt"))
           if not locks:
               raise SystemExit("No tracked Python lockfiles found; refusing incomplete scan")
+          def normalize(name):
+              return re.sub(r"[-_.]+", "-", name).lower()
+          expected = {}
+          commits = {}
           for path in locks:
               if not re.fullmatch(r"locks/[A-Za-z0-9_./-]+\.txt", path):
                   raise SystemExit(f"Unexpected lockfile path: {path!r}")
               file = pathlib.Path(path)
               if file.is_symlink() or not file.is_file() or not file.stat().st_size:
                   raise SystemExit(f"Lockfile missing, empty, or not a regular file: {path}")
+              pins = set()
+              for line in file.read_text(encoding="utf-8").splitlines():
+                  line = line.strip()
+                  if not line or line.startswith(("#", "--hash=")):
+                      continue
+                  pin = re.match(r"^([A-Za-z0-9_.-]+)==([^\s;\\]+)(?:\s|;|\\|$)", line)
+                  if pin:
+                      pins.add((normalize(pin[1]), pin[2]))
+                      continue
+                  archive = re.fullmatch(r"([A-Za-z0-9_.-]+)\s+@\s+https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/archive/([0-9a-f]{40})\.tar\.gz\s*\\?", line)
+                  if not archive:
+                      raise SystemExit(f"Unsupported dependency pin syntax in {path}")
+                  commits.setdefault(archive[2], []).append(f"{path}: {archive[1]}")
+              if not pins:
+                  raise SystemExit(f"No version pins found in {path}")
+              expected[path] = sorted(pins)
+          pathlib.Path(".osv-ci-evidence/inventory.json").write_text(
+              json.dumps({"pins": expected, "commits": commits}, indent=2) + "\n", encoding="utf-8")
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
               print("scan-args<<OSV_SCAN_ARGS", "-r", "./", sep="\n", file=output)
               for path in locks:
                   print(f"--lockfile=requirements.txt:./{path}", file=output)
               print("OSV_SCAN_ARGS", file=output)
-          print(f"Explicitly scanning {len(locks)} tracked Python lockfiles:")
-          print(*locks, sep="\n")
+          print(f"Explicitly scanning {len(locks)} tracked lockfiles, with {sum(map(len, expected.values()))} version pins and {len(commits)} distinct commit archives.")
           PYTHON
 
-  pull-request:
-    name: all vulnerabilities in the candidate
-    if: github.event_name == 'pull_request'
-    needs: inventory
-    permissions:
-      actions: read
-      contents: read
-      security-events: write
-    uses: google/osv-scanner-action/.github/workflows/osv-scanner-reusable.yml@b063649de1d90608953d3544d68935524358a428 # v2.8.1
-    with:
-      scan-args: ${{ needs.inventory.outputs.scan-args }}
-      # A fork's token cannot write code-scanning results; the scan still runs.
-      fail-on-vuln: true
-      ref: ${{ github.sha }}
-      upload-sarif: ${{ github.event.pull_request.head.repo.full_name == github.repository }}
+      # Use the exact scan/reporter actions already pinned inside the v2.8.1
+      # reusable workflow. Unlike the reusable workflow, do not mask scanner
+      # failure even if it wrote a partial or apparently clean JSON report.
+      - name: Run pinned OSV scanner, including non-vulnerable package evidence
+        id: scanner
+        uses: google/osv-scanner-action/osv-scanner-action@b7e784d42d6abb3382061ad6219ec31318d506ec # v2.8.1
+        env:
+          GOTOOLCHAIN: auto
+        with:
+          scan-args: |-
+            --output=.osv-ci-evidence/results.json
+            --format=json
+            --all-packages
+            ${{ steps.inventory.outputs.scan-args }}
 
-  full-scan:
-    name: full scan (manual)
-    if: github.event_name == 'workflow_dispatch'
-    needs: inventory
-    permissions:
-      actions: read
-      contents: read
-      security-events: write
-    uses: google/osv-scanner-action/.github/workflows/osv-scanner-reusable.yml@b063649de1d90608953d3544d68935524358a428 # v2.8.1
-    with:
-      scan-args: ${{ needs.inventory.outputs.scan-args }}
-      fail-on-vuln: true
-      ref: ${{ github.sha }}
+      - name: Verify every locked version was actually reported
+        id: coverage
+        if: ${{ !cancelled() && steps.inventory.outcome == 'success' }}
+        env:
+          SCAN_OUTCOME: ${{ steps.scanner.outcome }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PYTHON'
+          import json
+          import os
+          import pathlib
+          import re
+
+          folder = pathlib.Path(".osv-ci-evidence")
+          expected = json.loads((folder / "inventory.json").read_text(encoding="utf-8"))["pins"]
+          report = json.loads((folder / "results.json").read_text(encoding="utf-8"))
+          rows = report["results"]
+          if not isinstance(rows, list) or not rows:
+              raise SystemExit("OSV result collection not verified")
+          present = {path: set() for path in expected}
+          findings = 0
+          for row in rows:
+              source = row["source"]["path"]
+              path = source.removeprefix("/github/workspace/").removeprefix("./")
+              packages = row["packages"]
+              if not isinstance(packages, list):
+                  raise SystemExit("Invalid OSV package collection")
+              for item in packages:
+                  package = item["package"]
+                  vulnerabilities = item.get("vulnerabilities", [])
+                  if not isinstance(vulnerabilities, list):
+                      raise SystemExit("Invalid OSV vulnerability collection")
+                  findings += len(vulnerabilities)
+                  if path in present:
+                      if package["ecosystem"] != "PyPI":
+                          raise SystemExit(f"Unexpected lockfile ecosystem: {path}")
+                      name = re.sub(r"[-_.]+", "-", package["name"]).lower()
+                      present[path].add((name, package["version"]))
+          missing = {
+              path: sorted(set(map(tuple, pins)) - present[path])
+              for path, pins in expected.items()
+              if set(map(tuple, pins)) - present[path]
+          }
+          if missing:
+              for path, pins in missing.items():
+                  print(f"::error::{path}: {len(pins)} version pins not verified")
+              raise SystemExit("OSV package coverage is incomplete")
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+              print("report_valid=true", file=output)
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
+              print(f"OSV: verified all {sum(map(len,expected.values()))} version pins in {len(expected)} lockfiles; {findings} reported vulnerability occurrences.", file=summary)
+          print(f"Verified {len(expected)} lockfiles, {sum(map(len,expected.values()))} version pins, {findings} vulnerability occurrences.")
+          if os.environ["SCAN_OUTCOME"] != "success" or findings:
+              raise SystemExit("OSV scan was unsuccessful or reported vulnerabilities")
+          PYTHON
+
+      - name: Query OSV for exact direct Git archive commits
+        if: ${{ !cancelled() && steps.inventory.outcome == 'success' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PYTHON'
+          import json
+          import os
+          import pathlib
+          import urllib.request
+
+          folder = pathlib.Path(".osv-ci-evidence")
+          commits = json.loads((folder / "inventory.json").read_text(encoding="utf-8"))["commits"]
+          evidence = {}
+          for commit, locations in commits.items():
+              query = {"commit": commit}
+              ids = set()
+              for _ in range(100):
+                  request = urllib.request.Request("https://api.osv.dev/v1/query",
+                      data=json.dumps(query).encode(), headers={"Content-Type": "application/json"})
+                  with urllib.request.urlopen(request, timeout=30) as response:
+                      report = json.load(response)
+                  if not isinstance(report, dict) or set(report) - {"vulns", "next_page_token"}:
+                      raise SystemExit("Unexpected OSV commit query response")
+                  vulns = report.get("vulns", [])
+                  if not isinstance(vulns, list):
+                      raise SystemExit("Invalid OSV vulnerability collection")
+                  for vuln in vulns:
+                      if not isinstance(vuln.get("id"), str) or not vuln["id"]:
+                          raise SystemExit("Invalid OSV advisory ID")
+                      ids.add(vuln["id"])
+                  token = report.get("next_page_token")
+                  if not token:
+                      break
+                  if not isinstance(token, str) or token == query.get("page_token"):
+                      raise SystemExit("Invalid OSV commit query pagination")
+                  query["page_token"] = token
+              else:
+                  raise SystemExit("OSV commit query pagination did not finish")
+              evidence[commit] = {"locations": locations, "advisory_ids": sorted(ids)}
+              print(f"OSV commit query: {commit} - {len(ids)} reported advisories")
+          (folder / "commit-results.json").write_text(json.dumps(evidence, indent=2) + "\n", encoding="utf-8")
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
+              print(f"OSV queried {len(commits)} distinct direct Git archive commits; no advisory in OSV is not proof of absence of vulnerabilities.", file=summary)
+          if any(row["advisory_ids"] for row in evidence.values()):
+              raise SystemExit("OSV reported direct Git archive commit findings")
+          PYTHON
+
+      - name: Generate OSV SARIF report, fail reported vulnerabilities
+        if: ${{ !cancelled() && steps.coverage.outputs.report_valid == 'true' }}
+        uses: google/osv-scanner-action/osv-reporter-action@b7e784d42d6abb3382061ad6219ec31318d506ec # v2.8.1
+        with:
+          scan-args: |-
+            --output=.osv-ci-evidence/results.sarif
+            --new=.osv-ci-evidence/results.json
+            --gh-annotations=false
+            --fail-on-vuln=true
+
+      - name: Retain raw OSV evidence and commit query
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: OSV Scanner evidence
+          path: .osv-ci-evidence/
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 5
+
+      - name: Upload verified SARIF to code scanning
+        if: ${{ !cancelled() && steps.coverage.outputs.report_valid == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
+        uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          sarif_file: .osv-ci-evidence/results.sarif
