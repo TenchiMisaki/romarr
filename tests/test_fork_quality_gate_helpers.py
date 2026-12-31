@@ -400,7 +400,8 @@ def workflow_function(path, marker, name, globals_):
                 if isinstance(node, ast.FunctionDef) and node.name == name)
     compiled = compile(ast.Module(body=[node], type_ignores=[]), "<workflow-helper>", "exec")
     code = next(item for item in compiled.co_consts if isinstance(item, CodeType))
-    return FunctionType(code, globals_)
+    defaults = tuple(ast.literal_eval(value) for value in node.args.defaults)
+    return FunctionType(code, globals_, name, defaults)
 
 
 def test_zizmor_uses_primary_source_occurrence(tmp_path):
