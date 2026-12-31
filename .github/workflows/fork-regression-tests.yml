@@ -44,9 +44,10 @@ jobs:
                   or any(not re.fullmatch(r"tests/test_[A-Za-z0-9_]+\.py", path) for path in files)):
               raise SystemExit("Invalid fork-owned regression test inventory")
           tracked = set(subprocess.check_output(["git", "ls-files", "-z", "--", "tests/"]).decode().split("\0"))
-          if (not set(files) <= tracked
-                  or any(not Path(path).is_file() or Path(path).is_symlink() for path in files)
-                  or not {p for p in tracked if re.fullmatch(r"tests/test_fork_[A-Za-z0-9_]+\.py", p)} <= set(files)):
+          expected_files = {p for p in tracked if re.fullmatch(r"tests/test_fork_[A-Za-z0-9_]+\.py", p)}
+          expected_files.update(("tests/test_coderabbit_retry.py", "tests/test_prove_platform.py"))
+          if (set(files) != expected_files or not set(files) <= tracked
+                  or any(not Path(path).is_file() or Path(path).is_symlink() for path in files)):
               raise SystemExit("Incomplete or missing tracked fork-owned tests")
           report = Path(os.environ["RUNNER_TEMP"]) / "fork-regression-results.xml"
           subprocess.run([sys.executable, "-m", "pytest", "-q", "--junitxml=" + str(report), *files], check=True)
@@ -64,6 +65,8 @@ jobs:
           suites = tree.findall(".//testsuite")
           if (not cases or observed != expected or not suites
                   or sum(int(suite.attrib["tests"]) for suite in suites) != len(cases)
+                  or any(sum(int(suite.attrib[key]) for suite in suites) != counts[tag]
+                         for key, tag in (("failures", "failure"), ("errors", "error"), ("skipped", "skipped")))
                   or any(counts.values())):
               raise SystemExit(f"Fork-owned regression suite incomplete: {counts}; {len(observed)}/{len(expected)} files")
           with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
