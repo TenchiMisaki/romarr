@@ -102,8 +102,10 @@ jobs:
           python3 - <<'PY'
           import collections, json, os
           from pathlib import Path
+          from checks.quality.finding_policy import fingerprint
           temp = Path(os.environ["RUNNER_TEMP"])
-          def read(role):
+          def read(role, root, baseline_root=None):
+              line_maps = {}
               results = json.loads((temp / role / "zizmor.json").read_text())
               keys = []
               high = 0
@@ -113,14 +115,33 @@ jobs:
                       raise SystemExit("Unclassified Zizmor finding")
                   high += int(severity == "High")
                   locations = []
+                  primary = False
                   for location in row["locations"]:
                       symbolic = location["symbolic"]
+                      kind = symbolic["kind"]
+                      if kind == "Hidden":
+                          continue
+                      if kind not in {"Primary", "Related"}:
+                          raise SystemExit("Unrecognized Zizmor location kind")
+                      primary |= kind == "Primary"
                       path = symbolic["key"]["Local"]["verbatim_path"]
-                      locations.append([path, symbolic["annotation"], location["concrete"]["feature"]])
+                      # Retain the symbolic job/key route without a whole job's
+                      # mutable text or a shift-sensitive step index.
+                      route = [part if "Key" in part else {"Index": "sequence"}
+                               for part in symbolic["route"]["route"]]
+                      point = location["concrete"]["location"]["start_point"]
+                      locations.append(fingerprint(root, path, point["row"] + 1,
+                                                   kind, route, symbolic["annotation"],
+                                                   symbolic["feature_kind"], point["column"],
+                                                   baseline_root=baseline_root, line_maps=line_maps))
+                  if not primary:
+                      raise SystemExit("Zizmor finding has no primary location")
                   keys.append(json.dumps([row["ident"], severity, sorted(locations)], sort_keys=True))
               return collections.Counter(keys), high
-          current, high = read("quality-scope")
-          base, _ = read("quality-baseline")
+          candidate_root = Path(os.environ["GITHUB_WORKSPACE"])
+          base_root = temp / "quality-base"
+          current, high = read("quality-scope", candidate_root, base_root)
+          base, _ = read("quality-baseline", base_root)
           new = current - base
           summary = f"Zizmor: {current.total()} findings, {(current & base).total()} inherited, {new.total()} new, {high} high."
           print(summary)

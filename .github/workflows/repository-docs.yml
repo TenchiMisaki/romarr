@@ -100,8 +100,10 @@ jobs:
           python3 - <<'PY'
           import collections, json, os, re
           from pathlib import Path
+          from checks.quality.finding_policy import fingerprint
           temp = Path(os.environ["RUNNER_TEMP"])
-          def findings(role, root):
+          def findings(role, root, baseline_root=None):
+              line_maps = {}
               out = temp / role
               report = json.loads((out / "links.json").read_text())
               if report["total"] <= 0 or report["timeouts"] or report["unknown"]:
@@ -117,17 +119,17 @@ jobs:
               linting = re.search(r"Linting: ([1-9]\d*) files?", text)
               if not count or not linting:
                   raise SystemExit("Markdownlint execution not verified")
-              markdown = re.findall(r"^(.+?):(\d+)(?::\d+)? error (MD\d+/.+)$", text, re.M)
+              markdown = re.findall(r"^(.+?):(\d+)(?::(\d+))? error (MD\d+/.+)$", text, re.M)
               if len(markdown) != int(count[1]):
                   raise SystemExit("Markdownlint result inventory mismatch")
-              for file, line, detail in markdown:
-                  path = Path(file)
-                  relative = (root / path).resolve().relative_to(root.resolve()).as_posix()
-                  source = (root / relative).read_text(encoding="utf-8").splitlines()
-                  rows.append(("Markdown", relative, source[int(line)-1].strip(), detail))
+              for file, line, column, detail in markdown:
+                  rows.append(("Markdown", fingerprint(root, file, int(line), detail,
+                                                       int(column) if column else None,
+                                                       baseline_root=baseline_root, line_maps=line_maps)))
               return collections.Counter(rows)
-          candidate = findings("quality-scope", Path(os.environ["GITHUB_WORKSPACE"]))
-          base = findings("quality-baseline", temp / "quality-base") if os.environ["GITHUB_EVENT_NAME"] == "pull_request" else collections.Counter()
+          base_root = temp / "quality-base" if os.environ["GITHUB_EVENT_NAME"] == "pull_request" else None
+          candidate = findings("quality-scope", Path(os.environ["GITHUB_WORKSPACE"]), base_root)
+          base = findings("quality-baseline", base_root) if base_root else collections.Counter()
           new = candidate - base
           summary = f"Docs: {candidate.total()} findings; {(candidate & base).total()} inherited; {new.total()} new."
           print(summary)

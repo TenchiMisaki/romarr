@@ -152,11 +152,6 @@ jobs:
           test -c /dev/loop-control
           test -c /dev/mapper/control
           sudo dmsetup version
-          docker run --detach --name romarr-android-arm64 --privileged \
-            --device /dev/loop-control --device /dev/mapper/control \
-            --publish 127.0.0.1:5555:5555 \
-            redroid/redroid@sha256:b21c57533662275928832602f7c09b83cb198aa9b271135ae49d978857d6795f \
-            androidboot.use_memfd=true
           diagnose() {
             docker inspect --format '{{json .State}}' romarr-android-arm64
             docker exec romarr-android-arm64 /system/bin/getprop sys.boot_completed || true
@@ -164,23 +159,45 @@ jobs:
             docker exec romarr-android-arm64 /system/bin/logcat -d -t 80 || true
             sudo dmesg | grep -Ei 'binder|android|redroid|cgroup|audit.*denied|oom' | tail -45 || true
           }
-          for attempt in {1..90}; do
-            if [[ "$(docker inspect --format '{{.State.Running}}' romarr-android-arm64)" != true ]]; then
-              diagnose
+          for startup in 1 2; do
+            started=$(date '+%Y-%m-%d %H:%M:%S')
+            docker run --detach --name romarr-android-arm64 --privileged \
+              --device /dev/loop-control --device /dev/mapper/control \
+              --publish 127.0.0.1:5555:5555 \
+              redroid/redroid@sha256:b21c57533662275928832602f7c09b83cb198aa9b271135ae49d978857d6795f \
+              androidboot.use_memfd=true
+            stopped=false
+            for attempt in {1..90}; do
+              if [[ "$(docker inspect --format '{{.State.Running}}' romarr-android-arm64)" != true ]]; then
+                stopped=true
+                break
+              fi
+              timeout 5s adb connect 127.0.0.1:5555 || true
+              boot=$(timeout 5s adb -s 127.0.0.1:5555 shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)
+              printf 'Startup %s/2, boot check %s/90: %s\n' "$startup" "$attempt" "${boot:-waiting}"
+              if [[ "$boot" == 1 ]]; then
+                abi=$(adb -s 127.0.0.1:5555 shell getprop ro.product.cpu.abi | tr -d '\r')
+                printf 'Android runtime ABI: %s\n' "$abi"
+                test "$abi" = arm64-v8a
+                exit 0
+              fi
+              sleep 2
+            done
+            diagnose
+            # Retry only the observed intermittent device-mapper bootstrap
+            # failure, once, before installing either APK. Do not retry tests.
+            if [[ "$startup" != 1 || "$stopped" != true ]]; then
               exit 1
             fi
-            timeout 5s adb connect 127.0.0.1:5555 || true
-            boot=$(timeout 5s adb -s 127.0.0.1:5555 shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)
-            printf 'Boot check %s/90: %s\n' "$attempt" "${boot:-waiting}"
-            if [[ "$boot" == 1 ]]; then
-              abi=$(adb -s 127.0.0.1:5555 shell getprop ro.product.cpu.abi | tr -d '\r')
-              printf 'Android runtime ABI: %s\n' "$abi"
-              test "$abi" = arm64-v8a
-              exit 0
+            kernel_log=$(sudo dmesg --since "$started")
+            if ! grep -Eq 'apexd-bootstrap: DM_DEV_CREATE failed.*Bad file descriptor' <<< "$kernel_log"; then
+              exit 1
             fi
-            sleep 2
+            echo 'Known ARM64 device-mapper bootstrap failure; retrying once after 10 seconds.'
+            adb disconnect 127.0.0.1:5555 || true
+            docker rm romarr-android-arm64
+            sleep 10
           done
-          diagnose
           exit 1
       - name: Run the starter-plugin instrumentation on ARM64
         shell: bash

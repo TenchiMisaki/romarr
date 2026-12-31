@@ -194,6 +194,7 @@ jobs:
           import collections, os, sys
           from pathlib import Path
           from xml.etree import ElementTree
+          from checks.quality.finding_policy import fingerprint
           def read_report(path, status):
               root = ElementTree.parse(path).getroot()
               if root.tag != "issues":
@@ -204,14 +205,17 @@ jobs:
                   raise SystemExit("Lint execution failed")
               return issues, errors
 
-          def identities(items, checkout):
+          def identities(items, checkout, baseline_root=None):
               checkout = Path(checkout)
-              def location(value):
-                  path = Path(value)
-                  return path.relative_to(checkout).as_posix() if path.is_absolute() else path.as_posix()
+              line_maps = {}
+              def location(item):
+                  line = int(item.attrib["line"]) if "line" in item.attrib else None
+                  column = int(item.attrib["column"]) if "column" in item.attrib else None
+                  return fingerprint(checkout, item.attrib["file"], line, column,
+                                     baseline_root=baseline_root, line_maps=line_maps)
               return collections.Counter((i.attrib["id"], i.attrib["severity"],
                                           i.attrib["message"].replace(str(checkout) + "/", ""),
-                                          tuple(location(l.attrib["file"]) for l in i.findall("location"))) for i in items)
+                                          tuple(location(l) for l in i.findall("location"))) for i in items)
 
           issues, errors = read_report(sys.argv[1], sys.argv[2])
           summary = f"Android Lint: {len(issues)} findings, {errors} errors"
@@ -221,10 +225,12 @@ jobs:
           if os.environ["GITHUB_REPOSITORY_ID"] == "1486459831":
               previous = Path(os.environ["RUNNER_TEMP"]) / "android-lint-base.xml"
               base = collections.Counter()
+              baseline_root = None
               if os.environ["GITHUB_EVENT_NAME"] == "pull_request":
                   base_issues, _ = read_report(previous, sys.argv[3])
-                  base = identities(base_issues, sys.argv[4])
-              new = identities(issues, os.environ["GITHUB_WORKSPACE"]) - base
+                  baseline_root = Path(sys.argv[4])
+                  base = identities(base_issues, baseline_root)
+              new = identities(issues, os.environ["GITHUB_WORKSPACE"], baseline_root) - base
               print(f"Android Lint: {new.total()} new findings.")
               if new:
                   raise SystemExit("Android Lint new findings block")

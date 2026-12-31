@@ -36,8 +36,9 @@ jobs:
           from pathlib import Path
           import re
           import subprocess
-          import sys
           from xml.etree import ElementTree as ET
+          import pytest
+          from checks.quality.junit_evidence import ExecutionAudit
 
           files = Path("checks/fork-regression-tests.txt").read_text(encoding="utf-8").splitlines()
           if (not files or len(files) != len(set(files))
@@ -50,7 +51,12 @@ jobs:
                   or any(not Path(path).is_file() or Path(path).is_symlink() for path in files)):
               raise SystemExit("Incomplete or missing tracked fork-owned tests")
           report = Path(os.environ["RUNNER_TEMP"]) / "fork-regression-results.xml"
-          subprocess.run([sys.executable, "-m", "pytest", "-q", "--junitxml=" + str(report), *files], check=True)
+          audit = ExecutionAudit()
+          status = pytest.main(["-q", "--junitxml=" + str(report), *files], plugins=[audit])
+          if status != pytest.ExitCode.OK:
+              raise SystemExit(int(status))
+          if not audit.verified():
+              raise SystemExit("Fork-owned collected and passing test identities do not match")
           tree = ET.parse(report)
           cases = tree.findall(".//testcase")
           expected = {Path(path).stem for path in files}
@@ -68,13 +74,13 @@ jobs:
           counts = {tag: sum(case.find(tag) is not None for case in cases)
                     for tag in ("failure", "error", "skipped")}
           suites = tree.findall(".//testsuite")
-          if (not cases or observed != expected or not suites
+          if (not cases or len(cases) != len(audit.collected) or observed != expected or not suites
                   or sum(int(suite.attrib["tests"]) for suite in suites) != len(cases)
                   or any(sum(int(suite.attrib[key]) for suite in suites) != counts[tag]
                          for key, tag in (("failures", "failure"), ("errors", "error"), ("skipped", "skipped")))
                   or any(counts.values())):
               raise SystemExit(f"Fork-owned regression suite incomplete: {counts}; {len(observed)}/{len(expected)} files")
           with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
-              print(f"{len(cases)} passed across {len(files)} fork-owned test files, zero skipped, failed or errored.", file=summary)
-          print(f"Verified {len(cases)} passing fork-owned cases with zero skips.")
+              print(f"{len(cases)} passed across {len(files)} fork-owned test files, zero deselected, skipped, failed or errored.", file=summary)
+          print(f"Verified {len(cases)} passing fork-owned cases with zero deselections or skips.")
           PY

@@ -93,8 +93,10 @@ jobs:
           attempt = 0
           interval = 30
           options = {"pullRequest": pr} if pr else {}
+          previous = None
           while True:
               attempt += 1
+              observed = None
               try:
                   identity = analysis_identity()
                   if identity is not None and identity[0] == head:
@@ -106,8 +108,12 @@ jobs:
                               raise SystemExit("SonarCloud issue count not verified")
                           if gate not in ("OK", "ERROR", "WARN", "NONE"):
                               raise SystemExit("Unknown SonarCloud quality gate status")
-                          break
-                  print(f"Attempt {attempt}: exact stable automatic analysis not yet available")
+                          observed = (identity, count, gate)
+                          if observed == previous:
+                              break
+                          print(f"Attempt {attempt}: exact analysis observed; waiting for confirmation")
+                  if observed is None:
+                      print(f"Attempt {attempt}: exact stable automatic analysis not yet available")
               except urllib.error.HTTPError as error:
                   if error.code not in (429, 500, 502, 503, 504):
                       raise
@@ -125,6 +131,9 @@ jobs:
                   if not transient:
                       raise
                   print(f"Attempt {attempt}: transient SonarCloud connection error")
+              # Missing, changed or transient responses reset the consecutive
+              # observation requirement, including the issue count and gate.
+              previous = observed
               remaining = deadline - time.monotonic()
               if remaining <= 0:
                   raise SystemExit("Required exact SonarCloud analysis not verified within 20 minutes")

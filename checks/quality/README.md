@@ -65,7 +65,10 @@ Dependabot SNYK_TOKEN secret; this change does not modify credentials.
   oasdiff breaking findings block. This is not full API coverage.
 - Android Lint: new errors, fatal issues and warnings block on the fork. Both
   targeted starter-plugin
-  jobs require their one applicable case to pass. The general emulator allows
+  jobs require their one applicable case to pass. The ARM64 job retries the
+  verified transient device-mapper bootstrap failure once, before installing
+  either APK. A wrong ABI or unsuccessful instrumentation still fails. The
+  general emulator allows
   only the
   two verified maintainer live SSO and real LAN opt-in skips (NOT RUN).
 - Performance: pytest-benchmark measures version sorting without an invented
@@ -98,14 +101,18 @@ Dependabot SNYK_TOKEN secret; this change does not modify credentials.
   Lower-severity findings remain visible for triage. Maintainer-owned
   Trivy image and OSV dependency workflow behavior is preserved at the fork
   base: OSV already compares PR vulnerabilities with the base. CodeQL and
-  dependency review retain their existing gates.
+  dependency review retain their existing gates. Raw CodeQL SARIF finding
+  totals are not an independent PR gate; the native code-scanning check
+  evaluates PR alerts. Full fork audits still block reported findings.
 - UI/browser tests must execute passing cases without skips; new candidate axe
   targets
   block, while inherited targets remain in the comparison evidence.
 - Fork-owned regression tests: the independent Linux `Fork-owned tests (no
   skips)` check runs every file in `checks/fork-regression-tests.txt` and
-  rejects missing files, missing cases, reported skips, failures, errors and
-  inconsistent result accounting. New fork-only test files must be inventoried.
+  rejects missing files, missing cases, deselections, reported skips,
+  failures, errors and inconsistent result accounting. Collected pytest case
+  identities must exactly match passing call identities and the JUnit count.
+  New fork-only test files must be inventoried.
   The fork-owned targeted API, state, packaging, benchmark, browser and Android
   starter-plugin checks require successful applicable cases with zero skips,
   consistent JUnit totals and unique case identities; all six selected UI test

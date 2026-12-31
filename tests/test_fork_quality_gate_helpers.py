@@ -361,7 +361,8 @@ def test_android_lint_baseline_identity(tmp_path):
     block = workflow.split("      - name: Android Lint (new findings block)", 1)[1]
     script = textwrap.dedent(block.split("<<'PY'\n", 1)[1].split("\n          PY", 1)[0])
     functions = [node for node in ast.parse(script).body if isinstance(node, ast.FunctionDef)]
-    namespace = {"collections": collections, "Path": Path, "ElementTree": SimpleNamespace(parse=parse)}
+    namespace = {"collections": collections, "Path": Path, "ElementTree": SimpleNamespace(parse=parse),
+                 "fingerprint": policy.fingerprint}
     compiled = compile(ast.Module(body=functions, type_ignores=[]), "<android-lint-workflow>", "exec")
     for code in compiled.co_consts:
         if isinstance(code, CodeType):
@@ -370,17 +371,131 @@ def test_android_lint_baseline_identity(tmp_path):
     for role in ("base", "head"):
         checkout = tmp_path / role
         checkout.mkdir()
+        source = checkout / "src/example.java"
+        source.parent.mkdir()
+        original = "class Example {\n  warn();\n  keep();\n  warn();\n}\n"
+        source.write_text(original if role == "base" else "// added\n" + original, encoding="utf-8")
         report = checkout / "lint.xml"
         root = Element("issues")
         issue = SubElement(root, "issue", id="Example", severity="Error", message="Issue")
-        SubElement(issue, "location", file=str(checkout / "src/example.java"))
+        location = SubElement(issue, "location", file=str(source), line="2" if role == "base" else "3", column="3")
         ElementTree(root).write(report)
         issues, errors = namespace["read_report"](report, 1)
         assert errors == 1
-        candidates.append(namespace["identities"](issues, checkout))
+        baseline_root = tmp_path / "base" if role == "head" else None
+        candidates.append(namespace["identities"](issues, checkout, baseline_root))
         with pytest.raises(SystemExit, match="Lint execution failed"):
             namespace["read_report"](report, 2)
+        if role == "head":
+            location.set("line", "5")
+            assert namespace["identities"]([issue], checkout, baseline_root) != candidates[0]
     assert candidates[0] == candidates[1]
+
+
+def workflow_function(path, marker, name, globals_):
+    """Load one production inline workflow function without executing the job."""
+    block = (ROOT / path).read_text(encoding="utf-8").split(marker, 1)[1]
+    script = textwrap.dedent(block.split("<<'PY'\n", 1)[1].split("\n          PY", 1)[0])
+    node = next(node for node in ast.parse(script).body
+                if isinstance(node, ast.FunctionDef) and node.name == name)
+    compiled = compile(ast.Module(body=[node], type_ignores=[]), "<workflow-helper>", "exec")
+    code = next(item for item in compiled.co_consts if isinstance(item, CodeType))
+    return FunctionType(code, globals_)
+
+
+def test_zizmor_uses_primary_source_occurrence(tmp_path):
+    """An unrelated step insertion is inherited, but a moved finding is new."""
+    import collections
+    workflow = ".github/workflows/test.yml"
+    old = tmp_path / "base"
+    new = tmp_path / "candidate"
+    for root, contents in ((old, "name: Test\n  - run: bad\n  - run: good\n  - run: bad\n"),
+                           (new, "name: Test\n  - run: added\n  - run: bad\n  - run: good\n  - run: bad\n")):
+        path = root / workflow
+        path.parent.mkdir(parents=True)
+        path.write_text(contents, encoding="utf-8")
+    def report(role, row, index, feature):
+        out = tmp_path / role
+        out.mkdir(exist_ok=True)
+        primary = {"symbolic": {"kind": "Primary", "key": {"Local": {"verbatim_path": workflow}},
+                               "route": {"route": [{"Key": "jobs"}, {"Key": "job"}, {"Key": "steps"},
+                                                   {"Index": index}, {"Key": "run"}]},
+                               "feature_kind": "Normal", "annotation": "finding"},
+                   "concrete": {"location": {"start_point": {"row": row, "column": 2}}, "feature": feature}}
+        payload = [{"ident": "rule", "determinations": {"severity": "High"}, "locations": [primary]}]
+        (out / "zizmor.json").write_text(json.dumps(payload), encoding="utf-8")
+    reader = workflow_function(".github/workflows/actionlint.yml", "          scan_revisions scan\n          python3 -", "read",
+                               {"Path": Path, "temp": tmp_path, "collections": collections,
+                                "json": json, "fingerprint": policy.fingerprint})
+    report("quality-baseline", 1, 0, "original entire feature")
+    baseline, high = reader("quality-baseline", old)
+    assert high == 1
+    report("quality-scope", 2, 1, "unrelated changed feature")
+    assert reader("quality-scope", new, old)[0] == baseline
+    report("quality-scope", 4, 3, "same rule, another occurrence")
+    assert (reader("quality-scope", new, old)[0] - baseline).total() == 1
+
+
+def test_markdown_finding_keeps_occurrences(tmp_path):
+    """A fixed occurrence cannot hide a new finding on a repeated line."""
+    import collections
+    old, new = tmp_path / "base", tmp_path / "candidate"
+    for root, content in ((old, "same\ncontext\nsame\n"), (new, "intro\nsame\ncontext\nsame\n")):
+        root.mkdir()
+        (root / "README.md").write_text(content, encoding="utf-8")
+    def report(role, line):
+        out = tmp_path / role
+        out.mkdir(exist_ok=True)
+        (out / "links.json").write_text(json.dumps({"total": 1, "timeouts": 0, "unknown": 0,
+                                                   "error_map": {}, "errors": 0}), encoding="utf-8")
+        (out / "markdownlint.txt").write_text(
+            f"Linting: 1 file\nSummary: 1 issue in 1 file\nREADME.md:{line}:1 error MD001/rule detail\n",
+            encoding="utf-8")
+    reader = workflow_function(".github/workflows/repository-docs.yml", "          scan_revisions scan\n          python3 -", "findings",
+                               {"Path": Path, "temp": tmp_path, "collections": collections, "json": json,
+                                "re": re, "fingerprint": policy.fingerprint})
+    report("quality-baseline", 1)
+    report("quality-scope", 2)
+    baseline = reader("quality-baseline", old)
+    assert reader("quality-scope", new, old) == baseline
+    report("quality-scope", 4)
+    assert (reader("quality-scope", new, old) - baseline).total() == 1
+
+
+def test_fork_regression_execution_audit():
+    """Reject deselected, duplicate and never-executed collected cases."""
+    from checks.quality.junit_evidence import ExecutionAudit
+
+    audit = ExecutionAudit()
+    cases = [SimpleNamespace(nodeid="tests/test_fork_example.py::test_one"),
+             SimpleNamespace(nodeid="tests/test_fork_example.py::test_two")]
+    audit.pytest_collection_finish(SimpleNamespace(items=cases))
+    assert not audit.verified()
+    for case in cases:
+        audit.pytest_runtest_logreport(SimpleNamespace(when="setup", passed=True, nodeid=case.nodeid))
+        audit.pytest_runtest_logreport(SimpleNamespace(when="call", passed=True, nodeid=case.nodeid))
+    assert audit.verified()
+    audit.pytest_deselected([cases[0]])
+    assert not audit.verified()
+    audit.deselected.clear()
+    audit.passed.append(cases[0].nodeid)
+    assert not audit.verified()
+
+
+def test_report_directory_rejects_unverified_roots(tmp_path):
+    """Reject missing, non-directory and external scanner roots."""
+    tmp_path = tmp_path.resolve()
+    (tmp_path / "valid").mkdir()
+    assert policy.report_directory(tmp_path, "valid") == tmp_path / "valid"
+    with pytest.raises(ValueError, match="directory not verified"):
+        policy.report_directory(tmp_path, "missing")
+    # A regular file also fails the directory requirement, without relying on
+    # elevated Windows symlink permission.
+    (tmp_path / "file").write_text("not a directory", encoding="utf-8")
+    with pytest.raises(ValueError, match="directory not verified"):
+        policy.report_directory(tmp_path, "file")
+    with pytest.raises(ValueError, match="directory not verified"):
+        policy.report_directory(tmp_path / "valid", str(tmp_path))
 
 
 def test_coverage_rename_and_changed_line(selection_history, monkeypatch):

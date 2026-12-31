@@ -154,15 +154,23 @@ def compare(tool, out, root, baseline_out=None, baseline_root=None):
     return bool(new) or parse_incomplete
 
 
+def report_directory(temp, name):
+    """Require a real, direct child of the runner's private temporary directory."""
+    path = temp / name
+    if path.parent != temp or path.is_symlink() or path.resolve() != path or not path.is_dir():
+        raise ValueError("Scanner report directory not verified")
+    return path
+
+
 def main():
     """Evaluate candidate and baseline reports in their own worktrees."""
     tool = sys.argv[1]
-    root = Path(os.environ["GITHUB_WORKSPACE"])
-    temp = Path(os.environ["RUNNER_TEMP"])
+    root = Path(os.environ["GITHUB_WORKSPACE"]).resolve(strict=True)
+    temp = Path(os.environ["RUNNER_TEMP"]).resolve(strict=True)
     pr = os.environ["GITHUB_EVENT_NAME"] == "pull_request"
-    return compare(tool, temp / "quality-scope", root,
-                   temp / "quality-baseline" if pr else None,
-                   temp / "quality-base" if pr else None)
+    return compare(tool, report_directory(temp, "quality-scope"), root,
+                   report_directory(temp, "quality-baseline") if pr else None,
+                   report_directory(temp, "quality-base") if pr else None)
 
 
 if __name__ == "__main__":

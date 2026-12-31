@@ -48,6 +48,8 @@ jobs:
           else
             echo "enabled=false" >> "$GITHUB_OUTPUT"
             if [[ "$PR_HEAD_REPO_ID" == "$GITHUB_REPOSITORY_ID" && "$DEPENDABOT_PR" != true ]]; then
+              echo "### Snyk: NOT RUN (required credential missing)" >> "$GITHUB_STEP_SUMMARY"
+              echo "The required Snyk credential was unavailable. Analysis did not run; the required gate fails." >> "$GITHUB_STEP_SUMMARY"
               echo "::error::Required Snyk credential is missing for a same-repository PR."
               exit 1
             fi

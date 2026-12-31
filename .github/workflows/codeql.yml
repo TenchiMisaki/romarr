@@ -81,13 +81,14 @@ jobs:
           # Preserve the default setup's analysis categories across the migration.
           category: /language:${{ matrix.language }}
 
-      - name: Require complete CodeQL SARIF without findings
+      - name: Verify CodeQL SARIF and retain the native PR finding gate
+        if: github.repository_id == '1486459831' && github.repository == 'TenchiMisaki/romarr'
         env:
           SARIF_DIR: ${{ steps.codeql_analysis.outputs.sarif-output }}
         shell: bash
         run: |
           python3 - "$SARIF_DIR" <<'PY'
-          import json, sys
+          import json, os, sys
           from pathlib import Path
           if not sys.argv[1]:
               raise SystemExit("CodeQL SARIF output directory missing")
@@ -109,6 +110,10 @@ jobs:
                       raise SystemExit("CodeQL execution not verified")
                   count += len(results)
           print(f"CodeQL: {count} reported findings from {len(reports)} SARIF reports")
-          if count:
-              raise SystemExit("CodeQL findings block this check")
+          if os.environ["GITHUB_EVENT_NAME"] == "pull_request":
+              # Raw SARIF includes inherited results. GitHub's native code-scanning
+              # PR gate remains responsible for new alerts and its severity policy.
+              print("PR findings are evaluated by the native CodeQL check; raw totals include inherited findings.")
+          elif count:
+              raise SystemExit("CodeQL findings block this full audit")
           PY
