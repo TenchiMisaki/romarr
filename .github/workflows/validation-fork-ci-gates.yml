@@ -1,6 +1,5 @@
-# VALIDATION BRANCH ONLY. Never put this workflow in the production draft.
-# Candidate and baseline checkouts are exact commits, not simulated PR events.
-name: Isolated fork CI qualification (not a PR)
+# VALIDATION BRANCH ONLY. Never include this file in the fork draft.
+name: Isolated fork CI gate contracts (not a PR)
 'on':
   push:
     branches:
@@ -8,659 +7,158 @@ name: Isolated fork CI qualification (not a PR)
 permissions:
   contents: read
 jobs:
-  actionlint:
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    steps:
-    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-      with:
-        fetch-depth: 0
-        persist-credentials: false
-        ref: ef4b7077b2618a7b6d3752252e4560bc6ad83330
-    - name: Install actionlint
-      shell: bash
-      working-directory: ${{ runner.temp }}
-      run: |
-        curl --proto '=https' --proto-redir '=https' --fail --silent --show-error --location --output actionlint.tar.gz \
-          https://github.com/rhysd/actionlint/releases/download/v1.7.11/actionlint_1.7.11_linux_amd64.tar.gz
-        printf '%s\n' '900919a84f2229bac68ca9cd4103ea297abc35e9689ebb842c6e34a3d1b01b0a  actionlint.tar.gz' \
-          | sha256sum --check
-        tar -xzf actionlint.tar.gz actionlint
-    - name: Install existing pinned ShellCheck for workflow scripts
-      shell: bash
-      working-directory: ${{ runner.temp }}
-      run: |
-        curl --proto '=https' --proto-redir '=https' --fail --silent --show-error --location --output shellcheck.tar.xz \
-          https://github.com/koalaman/shellcheck/releases/download/v0.11.0/shellcheck-v0.11.0.linux.x86_64.tar.xz
-        printf '%s  %s\n' '8c3be12b05d5c177a04c29e3c78ce89ac86f1595681cab149b65b97c4e227198' shellcheck.tar.xz | sha256sum --check
-        tar -xJf shellcheck.tar.xz shellcheck-v0.11.0/shellcheck
-    - name: Inventory changed and all tracked workflows
-      id: scope
-      shell: bash
-      run: |
-        python3 checks/quality/scanner_scope.py "$RUNNER_TEMP/quality-scope" --base 2b2e52e5b5d787c7080c81ed9b2fb9fc6e595cdb
-        cp "$RUNNER_TEMP/quality-scope/changed-workflows.nul" "$RUNNER_TEMP/changed-workflows"
-    - name: Lint workflows with embedded ShellCheck
-      shell: bash
-      run: |
-        out="$RUNNER_TEMP/quality-scope"
-        mapfile -d '' -t workflows < "$out/workflows.nul"
-        status=0
-        "$RUNNER_TEMP/actionlint" -shellcheck="$RUNNER_TEMP/shellcheck-v0.11.0/shellcheck" -pyflakes= \
-          -format '{{json .}}' -- "${workflows[@]}" > "$out/actionlint.json" || status=$?
-        if [[ "$status" == 0 && ! -s "$out/actionlint.json" ]]; then
-          printf '[]\n' > "$out/actionlint.json"
-        fi
-        python3 checks/quality/scanner_scope.py "$out" --tool actionlint --status "$status"
-    - name: Retain scanner scope and evidence
-      if: always()
-      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-      with:
-        name: workflow-scanner-scope
-        path: ${{ runner.temp }}/quality-scope/
-        if-no-files-found: error
-        retention-days: 14
-    if: github.repository_id == '1486459831' && github.repository == 'TenchiMisaki/romarr' && github.ref == 'refs/heads/ci/validate-fork-quality-gates-20261231'
-    name: actionlint / actionlint
-  shell-and-docker-lint:
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    steps:
-    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-      with:
-        fetch-depth: 0
-        persist-credentials: false
-        ref: ef4b7077b2618a7b6d3752252e4560bc6ad83330
-    - name: Inventory tracked shell scripts and Dockerfiles
-      run: python3 checks/quality/scanner_scope.py "$RUNNER_TEMP/quality-scope" --base 2b2e52e5b5d787c7080c81ed9b2fb9fc6e595cdb
-    - name: ShellCheck all tracked shell scripts
-      shell: bash
-      run: |
-        out="$RUNNER_TEMP/quality-scope"
-        scripts="$out/shell.nul"
-        if [[ ! -s "$scripts" ]]; then
-          echo 'No tracked shell scripts; coverage not verified.' >> "$GITHUB_STEP_SUMMARY"
-          exit 1
-        fi
-        curl --proto '=https' --proto-redir '=https' --fail --silent --show-error --location --output "$RUNNER_TEMP/shellcheck.tar.xz" \
-          https://github.com/koalaman/shellcheck/releases/download/v0.11.0/shellcheck-v0.11.0.linux.x86_64.tar.xz
-        printf '%s  %s\n' '8c3be12b05d5c177a04c29e3c78ce89ac86f1595681cab149b65b97c4e227198' "$RUNNER_TEMP/shellcheck.tar.xz" \
-          | sha256sum --check
-        tar -C "$RUNNER_TEMP" -xJf "$RUNNER_TEMP/shellcheck.tar.xz" shellcheck-v0.11.0/shellcheck
-        mapfile -d '' -t shell_files < "$scripts"
-        status=0
-        "$RUNNER_TEMP/shellcheck-v0.11.0/shellcheck" --format=json -- "${shell_files[@]}" > "$out/shellcheck.json" || status=$?
-        cat "$out/shellcheck.json"
-        python3 checks/quality/scanner_scope.py "$out" --tool shellcheck --status "$status"
-    - name: Hadolint all tracked Dockerfiles
-      if: ${{ !cancelled() }}
-      shell: bash
-      run: |
-        out="$RUNNER_TEMP/quality-scope"
-        dockerfiles="$out/docker.nul"
-        if [[ ! -s "$dockerfiles" ]]; then
-          echo 'No tracked Dockerfiles; coverage not verified.' >> "$GITHUB_STEP_SUMMARY"
-          exit 1
-        fi
-        curl --proto '=https' --proto-redir '=https' --fail --silent --show-error --location --output "$RUNNER_TEMP/hadolint" \
-          https://github.com/hadolint/hadolint/releases/download/v2.15.1/hadolint-linux-x86_64
-        printf '%s  %s\n' 'c7187db94eeeeca956519a6af171adc31453941a1e777961f6e680f697c8c507' "$RUNNER_TEMP/hadolint" \
-          | sha256sum --check
-        chmod +x "$RUNNER_TEMP/hadolint"
-        mapfile -d '' -t docker_files < "$dockerfiles"
-        status=0
-        "$RUNNER_TEMP/hadolint" --format json -- "${docker_files[@]}" > "$out/hadolint.json" || status=$?
-        cat "$out/hadolint.json"
-        python3 checks/quality/scanner_scope.py "$out" --tool hadolint --status "$status"
-    - name: Retain scanner scope and evidence
-      if: always()
-      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-      with:
-        name: shell-docker-scanner-scope
-        path: ${{ runner.temp }}/quality-scope/
-        if-no-files-found: error
-        retention-days: 14
-    if: github.repository_id == '1486459831' && github.repository == 'TenchiMisaki/romarr' && github.ref == 'refs/heads/ci/validate-fork-quality-gates-20261231'
-    name: shell-and-docker-lint / lint
-  api-contracts:
-    name: api-contracts / Schemathesis + oasdiff
-    if: github.repository_id == '1486459831' && github.repository == 'TenchiMisaki/romarr' && github.ref == 'refs/heads/ci/validate-fork-quality-gates-20261231'
-    permissions:
-      contents: read
-    runs-on: ubuntu-24.04
-    timeout-minutes: 40
-    steps:
-    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-      id: checkout
-      timeout-minutes: 2
-      with:
-        persist-credentials: false
-        ref: ef4b7077b2618a7b6d3752252e4560bc6ad83330
-    - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
-      if: ${{ !cancelled() }}
-      timeout-minutes: 3
-      id: python_setup
-      with:
-        python-version: '3.13'
-    - name: Install locked check dependencies
-      if: ${{ !cancelled() && steps.checkout.outcome == 'success' && steps.python_setup.outcome == 'success' }}
-      id: api_deps
-      timeout-minutes: 5
-      run: |
-        python -m venv "$RUNNER_TEMP/schemathesis-venv"
-        source "$RUNNER_TEMP/schemathesis-venv/bin/activate"
-        python -m pip install --only-binary=:all: --require-hashes -r locks/additional-checks.txt
-    - name: Exercise generated read-only API cases
-      if: ${{ !cancelled() && steps.checkout.outcome == 'success' && steps.api_deps.outcome == 'success' }}
-      timeout-minutes: 9
-      run: |
-        source "$RUNNER_TEMP/schemathesis-venv/bin/activate"
-        timeout --kill-after=30s 8m python -m pytest -q checks/quality/test_api_contract.py --junitxml=schemathesis.xml
-        python - <<'PY'
-        from xml.etree import ElementTree
-        cases = ElementTree.parse("schemathesis.xml").findall(".//testcase")
-        if len(cases) != 2 or any(case.find(tag) is not None for case in cases for tag in ("failure", "error", "skipped")):
-            raise SystemExit("Expected both generated API cases to complete without skips")
-        PY
-    - name: Retain Schemathesis evidence
-      if: always()
-      timeout-minutes: 2
-      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-      with:
-        name: schemathesis-report
-        path: schemathesis.xml
-        if-no-files-found: error
-        retention-days: 14
-    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-      if: ${{ !cancelled() }}
-      id: candidate_checkout
-      timeout-minutes: 2
-      with:
-        path: api-candidate
-        persist-credentials: false
-        ref: ef4b7077b2618a7b6d3752252e4560bc6ad83330
-    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-      if: ${{ !cancelled() }}
-      id: base_checkout
-      timeout-minutes: 2
-      with:
-        ref: 2b2e52e5b5d787c7080c81ed9b2fb9fc6e595cdb
-        path: api-base
-        persist-credentials: false
-    - name: Install locked comparison dependencies
-      if: ${{ !cancelled() && steps.candidate_checkout.outcome == 'success' && steps.python_setup.outcome == 'success' }}
-      id: comparison_deps
-      timeout-minutes: 5
-      working-directory: api-candidate
-      run: |
-        python -m venv "$RUNNER_TEMP/oasdiff-venv"
-        source "$RUNNER_TEMP/oasdiff-venv/bin/activate"
-        python -m pip install --only-binary=:all: --require-hashes -r locks/additional-checks.txt
-    - name: Generate base and candidate OpenAPI from source
-      if: ${{ !cancelled() && steps.candidate_checkout.outcome == 'success' && steps.base_checkout.outcome == 'success' &&
-        steps.comparison_deps.outcome == 'success' }}
-      id: openapi
-      timeout-minutes: 3
-      working-directory: api-candidate
-      run: |
-        source "$RUNNER_TEMP/oasdiff-venv/bin/activate"
-        (cd ../api-base && python -c 'import json; from romarr.openapi import spec; print(json.dumps(spec()))') > base-openapi.json
-        python -c 'import json; from romarr.openapi import spec; print(json.dumps(spec()))' > candidate-openapi.json
-    - name: Compare API compatibility locally
-      if: ${{ !cancelled() && steps.openapi.outcome == 'success' }}
-      timeout-minutes: 3
-      working-directory: api-candidate
-      shell: bash
-      run: |
-        source "$RUNNER_TEMP/oasdiff-venv/bin/activate"
-        curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --retry 2 --output "$RUNNER_TEMP/oasdiff.tar.gz" https://github.com/oasdiff/oasdiff/releases/download/v1.46.0/oasdiff_1.46.0_linux_amd64.tar.gz
-        echo "f426537c8798109d096d2b72e63b02bfcc1de03f3b732c215032b872f76b39c9  $RUNNER_TEMP/oasdiff.tar.gz" | sha256sum --check
-        tar -xzf "$RUNNER_TEMP/oasdiff.tar.gz" -C "$RUNNER_TEMP" oasdiff
-        "$RUNNER_TEMP/oasdiff" breaking base-openapi.json candidate-openapi.json --format json > oasdiff-report.json
-        python - <<'PY'
-        import json
-        from pathlib import Path
-        report = json.loads(Path("oasdiff-report.json").read_text(encoding="utf-8"))
-        if not isinstance(report, list):
-            raise SystemExit("Invalid API compatibility report")
-        print(f"oasdiff: {len(report)} compatibility findings")
-        if report:
-            raise SystemExit("API compatibility findings block this check")
-        PY
-    - name: Retain oasdiff evidence
-      if: always()
-      timeout-minutes: 2
-      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-      with:
-        name: oasdiff-report
-        path: api-candidate/oasdiff-report.json
-        if-no-files-found: error
-        retention-days: 14
-  ui-browser-smoke:
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-      with:
-        persist-credentials: false
-        ref: ef4b7077b2618a7b6d3752252e4560bc6ad83330
-    - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
-      with:
-        python-version: '3.13'
-    - name: Install browser test dependencies
-      run: |
-        python -m pip install --only-binary=:all: --require-hashes -r locks/extra-checks.txt
-        python -m playwright install --with-deps chromium webkit
-    - name: Run upstream downloader and Repairs browser tests
-      shell: bash
-      run: |
-        python -c 'from romarr import browser; available, reason = browser.availability(); assert available, reason'
-        python -m pytest -q -rA --junitxml="$RUNNER_TEMP/upstream-browser-results.xml" \
-          tests/test_site_downloader.py::test_the_referer_the_browser_sends_is_one_it_actually_earned \
-          tests/test_ui_repairs_browser.py::test_turning_the_switch_on_shows_repairs_in_the_sidebar
-        python - "$RUNNER_TEMP/upstream-browser-results.xml" <<'PYTEST_RESULT'
-        import sys
-        import xml.etree.ElementTree as ET
-
-        cases = ET.parse(sys.argv[1]).findall(".//testcase")
-        if len(cases) != 2 or any(len(case) for case in cases):
-            raise SystemExit("Both upstream browser tests must pass")
-        PYTEST_RESULT
-    - name: Test navigation, shared layouts, and interactions
-      run: |
-        python -m pytest -q --junitxml="$RUNNER_TEMP/ui-browser-results.xml" checks/test_ui_browser.py checks/test_general_and_plugins_browser.py checks/test_ui_layout_families.py checks/test_ui_breakpoints.py checks/test_ui_cross_page.py checks/test_ui_populated_workflows.py
-        python - <<'PY'
-        import os
-        from pathlib import Path
-        from xml.etree import ElementTree
-        cases = ElementTree.parse(Path(os.environ["RUNNER_TEMP"]) / "ui-browser-results.xml").findall(".//testcase")
-        if not cases or any(child.tag in ("failure", "error", "skipped")
-                            for case in cases for child in case):
-            raise SystemExit("UI browser tests did not report passing cases without skips")
-        print(f"UI browser: {len(cases)} passing cases")
-        PY
-    - name: Retain browser test evidence
-      if: ${{ !cancelled() }}
-      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-      with:
-        name: ui-browser-results
-        path: |
-          ${{ runner.temp }}/upstream-browser-results.xml
-          ${{ runner.temp }}/ui-browser-results.xml
-        if-no-files-found: error
-        retention-days: 7
-    - name: Check out the PR base for comparisons
-      id: baseline
-      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-      with:
-        ref: 2b2e52e5b5d787c7080c81ed9b2fb9fc6e595cdb
-        path: ui-comparison-base
-        persist-credentials: false
-    - name: Compare layout screenshots and accessibility
-      if: steps.baseline.outcome == 'success'
-      shell: bash
-      run: |
-        captures="$RUNNER_TEMP/ui-comparison"
-        mkdir -p "$captures"
-        curl --proto '=https' --proto-redir '=https' --fail --silent --show-error --location --output "$captures/axe.tgz" \
-          https://registry.npmjs.org/axe-core/-/axe-core-4.11.1.tgz
-        actual=$(openssl dgst -sha512 -binary "$captures/axe.tgz" | openssl base64 -A)
-        test "$actual" = 'BASOg+YwO2C+346x3LZOeoovTIoTrRqEsqMa6fmfAV0P+U9mFr9NsyOEpiYvFjbc64NMrSswhV50WdXzdb/Z5A=='
-        tar -xOzf "$captures/axe.tgz" package/axe.min.js > "$captures/axe.min.js"
-        rm "$captures/axe.tgz"
-        export ROMARR_AXE_JS="$captures/axe.min.js"
-        capture_tests="$GITHUB_WORKSPACE/checks/test_ui_page_baselines.py"
-        (cd ui-comparison-base && ROMARR_UI_CAPTURE_DIR="$captures/base" python -m pytest -q "$capture_tests")
-        ROMARR_UI_CAPTURE_DIR="$captures/head" python -m pytest -q "$capture_tests"
-        python checks/compare_ui_baselines.py "$captures" >> "$GITHUB_STEP_SUMMARY"
-    - name: Upload UI comparison images and findings
-      if: always()
-      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-      with:
-        name: ui-comparison
-        path: |
-          ${{ runner.temp }}/ui-comparison/base/
-          ${{ runner.temp }}/ui-comparison/head/
-        if-no-files-found: error
-        retention-days: 7
-    if: github.repository_id == '1486459831' && github.repository == 'TenchiMisaki/romarr' && github.ref == 'refs/heads/ci/validate-fork-quality-gates-20261231'
-    name: ui-browser-smoke / browser
-  dependency-review:
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    steps:
-    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-      with:
-        persist-credentials: false
-        ref: ef4b7077b2618a7b6d3752252e4560bc6ad83330
-    - uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec
-      with:
-        warn-only: false
-        fail-on-severity: low
-        base-ref: 2b2e52e5b5d787c7080c81ed9b2fb9fc6e595cdb
-        head-ref: ef4b7077b2618a7b6d3752252e4560bc6ad83330
-    if: github.repository_id == '1486459831' && github.repository == 'TenchiMisaki/romarr' && github.ref == 'refs/heads/ci/validate-fork-quality-gates-20261231'
-    name: dependency-review / dependency-review
-  mdns-provider:
-    runs-on: ubuntu-latest
-    steps:
-    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-      with:
-        ref: ef4b7077b2618a7b6d3752252e4560bc6ad83330
-        persist-credentials: false
-    - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
-      with:
-        python-version: '3.13'
-    - name: Check whether this revision includes mDNS
-      id: mdns
-      run: |
-        if [[ -f requirements-mdns.txt && -f tests/test_lan_discovery.py ]]; then
-          echo "present=true" >> "$GITHUB_OUTPUT"
-        elif [[ -e requirements-mdns.txt || -e tests/test_lan_discovery.py ]]; then
-          echo "::error::The mDNS dependency pin and test must be added together."
-          exit 1
-        else
-          echo "This revision does not include mDNS."
-        fi
-    - name: Install test dependencies and the optional mDNS provider
-      if: steps.mdns.outputs.present == 'true'
-      run: |
-        python -m pip install --only-binary :all: --require-hashes -r locks/ci.txt
-        python -m pip install --only-binary :all: --require-hashes -r locks/mdns.txt
-        python -I - <<'PYCODE'
-        from importlib.metadata import version
-        from pathlib import Path
-
-        pins = [line.split("#", 1)[0].strip()
-                for line in Path("requirements-mdns.txt").read_text().splitlines()]
-        if [pin for pin in pins if pin] != [f"zeroconf=={version('zeroconf')}"]:
-            raise SystemExit("The mDNS provider lock does not match requirements-mdns.txt.")
-        PYCODE
-    - name: Require the real-provider serialization test to pass
-      if: steps.mdns.outputs.present == 'true'
-      run: |
-        report="$RUNNER_TEMP/mdns-provider.xml"
-        test_case=tests/test_lan_discovery.py::test_real_optional_provider_serializes_the_record_without_sockets
-        status=0
-        python -m pytest -q --junitxml="$report" "$test_case" \
-          >"$RUNNER_TEMP/mdns-provider.log" 2>&1 || status=$?
-        if (( status != 0 )); then
-          echo "::error::pytest exit code $status for $test_case. See pytest exit codes for the failure category."
-          exit "$status"
-        fi
-        python -I - "$report" <<'PY'
-        import sys
-        from xml.etree import ElementTree
-
-        cases = ElementTree.parse(sys.argv[1]).findall(".//testcase")
-        if (len(cases) != 1
-            or cases[0].get("name") != "test_real_optional_provider_serializes_the_record_without_sockets"
-            or any(cases[0].find(result) is not None for result in ("failure", "error", "skipped"))):
-            raise SystemExit("Expected one passing mDNS provider case. The result was missing, skipped, or unsuccessful.")
-        print("mDNS provider serialization test passed.")
-        PY
-    if: github.repository_id == '1486459831' && github.repository == 'TenchiMisaki/romarr' && github.ref == 'refs/heads/ci/validate-fork-quality-gates-20261231'
-    name: mdns-provider / mdns-provider
-  rcheevos-reference:
-    runs-on: ubuntu-latest
-    steps:
-    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-      with:
-        ref: ef4b7077b2618a7b6d3752252e4560bc6ad83330
-        persist-credentials: false
-    - name: Check whether this revision includes RetroAchievements tests
-      id: retroachievements
-      run: |
-        if [[ -f tests/test_retroachievements.py ]]; then
-          echo "present=true" >> "$GITHUB_OUTPUT"
-        else
-          echo "This revision does not include the RetroAchievements test."
-        fi
-    - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
-      if: steps.retroachievements.outputs.present == 'true'
-      with:
-        python-version: '3.13'
-    - name: Install locked Python dependencies
-      if: steps.retroachievements.outputs.present == 'true'
-      run: |
-        python -m pip install --only-binary :all: --require-hashes -r locks/ci.txt
-    - name: Build the pinned rcheevos reference
-      if: steps.retroachievements.outputs.present == 'true'
-      run: |
-        reference="$RUNNER_TEMP/rcheevos"
-        revision=1376722fa59c223a7e7e79edc978e1c5fb6f74aa
-        git init -q "$reference"
-        git -C "$reference" fetch --quiet --depth=1 https://github.com/RetroAchievements/rcheevos.git "$revision"
-        test "$(git -C "$reference" rev-parse FETCH_HEAD)" = "$revision"
-        git -C "$reference" checkout --quiet --detach FETCH_HEAD
-        cd "$reference"
-        cc -shared -fPIC -O2 -D_FILE_OFFSET_BITS=64 -Iinclude -Wl,-z,defs \
-          -o "$RUNNER_TEMP/librcheevos.so" src/hash/*.c src/util/*.c -lm
-    - name: Require all three reference comparisons to pass
-      if: steps.retroachievements.outputs.present == 'true'
-      run: |
-        report="$RUNNER_TEMP/rcheevos.xml"
-        test_case=tests/test_retroachievements.py::test_optional_official_reference
-        status=0
-        ROMARR_TEST_RCHEEVOS="$RUNNER_TEMP/librcheevos.so" \
-          python -m pytest -q --junitxml="$report" "$test_case" \
-          >"$RUNNER_TEMP/rcheevos.log" 2>&1 || status=$?
-        if (( status != 0 )); then
-          echo "::error::pytest exit code $status for $test_case."
-          exit "$status"
-        fi
-        python -I - "$report" <<'PY'
-        import sys
-        from xml.etree import ElementTree
-
-        cases = ElementTree.parse(sys.argv[1]).findall(".//testcase")
-        expected = {f"test_optional_official_reference[{kind}]" for kind in ("snes", "iso", "cue")}
-        if (len(cases) != len(expected) or {case.get("name") for case in cases} != expected
-            or any(case.find(result) is not None
-                   for case in cases for result in ("failure", "error", "skipped"))):
-            raise SystemExit("Expected passing SNES, ISO, and CUE reference comparisons.")
-        print("SNES, ISO, and CUE reference comparisons passed.")
-        PY
-    if: github.repository_id == '1486459831' && github.repository == 'TenchiMisaki/romarr' && github.ref == 'refs/heads/ci/validate-fork-quality-gates-20261231'
-    name: rcheevos-reference / rcheevos-reference
-  state-properties:
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    steps:
-    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-      with:
-        persist-credentials: false
-        ref: ef4b7077b2618a7b6d3752252e4560bc6ad83330
-    - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
-      with:
-        python-version: '3.13'
-    - name: Install property test dependencies
-      run: 'python -m pip install --only-binary=:all: --require-hashes -r locks/extra-checks.txt'
-    - name: Exercise persisted updater and queue state
-      run: python -m pytest -q checks/test_update_and_queue_properties.py
-    if: github.repository_id == '1486459831' && github.repository == 'TenchiMisaki/romarr' && github.ref == 'refs/heads/ci/validate-fork-quality-gates-20261231'
-    name: state-properties / properties
-  themes:
-    name: themes / validate themes
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    steps:
-    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-      with:
-        persist-credentials: false
-        ref: ef4b7077b2618a7b6d3752252e4560bc6ad83330
-    - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
-      with:
-        python-version: '3.13'
-    - name: Validate every theme file
-      run: python3 scripts/validate_theme.py --preview theme-previews romarr/themes/*.json
-    - name: Keep the theme previews
-      if: always()
-      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-      with:
-        name: theme-previews
-        path: theme-previews/
-        if-no-files-found: ignore
-        retention-days: 14
-    if: github.repository_id == '1486459831' && github.repository == 'TenchiMisaki/romarr' && github.ref == 'refs/heads/ci/validate-fork-quality-gates-20261231'
-  packaging-dry-run:
-    name: packaging-dry-run / Winget and Homebrew dry run
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    steps:
-    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-      with:
-        persist-credentials: false
-        ref: ef4b7077b2618a7b6d3752252e4560bc6ad83330
-    - name: Set up test environment
-      run: |
-        python3 -m venv "$RUNNER_TEMP/packaging-test"
-        "$RUNNER_TEMP/packaging-test/bin/python" -m pip install -r requirements.txt pytest
-    - name: Render packages and verify release metadata
-      run: |
-        "$RUNNER_TEMP/packaging-test/bin/python" -m pytest -q \
-          tests/test_release_scripts.py::test_the_checked_in_packaging_is_consistent \
-          tests/test_release_scripts.py::test_bump_moves_every_package_and_verifies_clean \
-          tests/test_release_scripts.py::test_bump_repeats_the_digest_and_archive_checksums \
-          tests/test_release_scripts.py::test_verify_catches_each_kind_of_drift
-    if: github.repository_id == '1486459831' && github.repository == 'TenchiMisaki/romarr' && github.ref == 'refs/heads/ci/validate-fork-quality-gates-20261231'
-  fork-workflow-security:
-    name: fork-workflow-security / Zizmor (workflow changes on main)
+  gate-contracts:
+    name: 'Gate contracts: clean, findings, missing evidence and quota'
     if: github.repository_id == '1486459831' && github.repository == 'TenchiMisaki/romarr' && github.ref == 'refs/heads/ci/validate-fork-quality-gates-20261231'
     runs-on: ubuntu-24.04
     timeout-minutes: 8
     steps:
-    - name: Verify exact main-push workflow scope
-      id: scope
-      env:
-        BEFORE: ${{ github.event.before }}
-        AFTER: ${{ github.event.after }}
-      shell: bash
-      run: |
-        set -euo pipefail
-        [[ "$BEFORE" =~ ^[0-9a-f]{40}$ && "$AFTER" =~ ^[0-9a-f]{40}$ && "$AFTER" == "$GITHUB_SHA" ]]
-        test "$BEFORE" != 0000000000000000000000000000000000000000
-        git init --bare "$RUNNER_TEMP/audit.git"
-        cd "$RUNNER_TEMP/audit.git"
-        git fetch --no-tags https://github.com/TenchiMisaki/romarr.git "$AFTER" "$BEFORE"
-        test "$(git cat-file -t "$BEFORE")" = commit
-        test "$(git cat-file -t "$AFTER")" = commit
-        git merge-base --is-ancestor "$BEFORE" "$AFTER"
-        status=0
-        git diff --quiet "$BEFORE" "$AFTER" -- ':(glob).github/workflows/*.yml' ':(glob).github/workflows/*.yaml' || status=$?
-        if [[ "$status" == 0 ]]; then
-          echo 'changed=false' >> "$GITHUB_OUTPUT"
-          echo 'NOT RUN: no GitHub workflow files changed in this exact main push.' >> "$GITHUB_STEP_SUMMARY"
-          exit 0
-        fi
-        test "$status" == 1
-        echo 'changed=true' >> "$GITHUB_OUTPUT"
-        printf 'Workflow changes detected in exact push %s -> %s. Audit every surviving tracked workflow.\n' "$BEFORE" "$AFTER" >> "$GITHUB_STEP_SUMMARY"
-    - name: Audit all tracked workflows and fail findings
-      if: steps.scope.outputs.changed == 'true'
-      env:
-        CANDIDATE: ${{ github.event.after }}
-      shell: bash
-      run: |
-        set -euo pipefail
-        cd "$RUNNER_TEMP/audit.git"
-        mkdir "$RUNNER_TEMP/zizmor-source"
-        git ls-tree -r --name-only -z "$CANDIDATE" -- .github/workflows > "$RUNNER_TEMP/workflow-manifest"
-        python3 - "$CANDIDATE" "$RUNNER_TEMP/workflow-manifest" "$RUNNER_TEMP/zizmor-source" <<'PY'
-        import pathlib, subprocess, sys
-        candidate, manifest, output = sys.argv[1:]
-        expected = []
-        for raw in pathlib.Path(manifest).read_bytes().split(b"\0"):
-            if not raw:
-                continue
-            path = pathlib.PurePosixPath(raw.decode("utf-8"))
-            if path.parent != pathlib.PurePosixPath(".github/workflows") or path.suffix not in {".yml", ".yaml"}:
-                continue
-            entry = subprocess.check_output(["git", "ls-tree", candidate, "--", str(path)])
-            if not entry.startswith((b"100644 blob ", b"100755 blob ")):
-                raise SystemExit(f"Workflow is not a regular Git blob: {path}")
-            (pathlib.Path(output) / path.name).write_bytes(subprocess.check_output(["git", "show", f"{candidate}:{path}"]))
-            expected.append(path.name)
-        if not expected or sorted(expected) != sorted(p.name for p in pathlib.Path(output).iterdir()):
-            raise SystemExit("Workflow source collection is empty or incomplete")
-        print(f"Collected {len(expected)} tracked workflows from {candidate}")
-        PY
-        curl --proto '=https' --proto-redir '=https' --fail --silent --show-error --location --output "$RUNNER_TEMP/zizmor.tar.gz" \
-          https://github.com/zizmorcore/zizmor/releases/download/v1.33.1/zizmor-x86_64-unknown-linux-gnu.tar.gz
-        printf '%s  %s\n' '3e6a301c7a820a2501915f5a9de8c0486da82bdec7965f068477538a98743d43' "$RUNNER_TEMP/zizmor.tar.gz" | sha256sum --check
-        tar -xzf "$RUNNER_TEMP/zizmor.tar.gz" -C "$RUNNER_TEMP" zizmor
-        find "$RUNNER_TEMP/zizmor-source" -maxdepth 1 -type f -print0 | \
-          xargs -0 "$RUNNER_TEMP/zizmor" --offline --format=github -- 2>&1 | tee "$RUNNER_TEMP/zizmor-report.txt"
-        echo 'Zizmor completed without blocking findings.' >> "$GITHUB_STEP_SUMMARY"
-    - name: Retain Zizmor evidence
-      if: ${{ !cancelled() && steps.scope.outputs.changed == 'true' }}
-      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+    - &id001
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       with:
-        name: fork-workflow-security
-        path: |
-          ${{ runner.temp }}/workflow-manifest
-          ${{ runner.temp }}/zizmor-report.txt
-        if-no-files-found: error
-        retention-days: 14
-  sonar-entitlement:
-    name: SonarCloud entitlement (read only)
-    if: github.repository_id == '1486459831' && github.repository == 'TenchiMisaki/romarr' && github.ref == 'refs/heads/ci/validate-fork-quality-gates-20261231'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    permissions: {}
-    steps:
-    - name: Read exact organization entitlement without changing configuration
-      env:
-        SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
-        SONAR_ORGANIZATION: ${{ vars.SONAR_ORGANIZATION }}
-        SONAR_PROJECT_KEY: ${{ vars.SONAR_PROJECT_KEY }}
+        ref: 124c55f57aa8146ea21e2b306a9bff7da42b3f0b
+        fetch-depth: 0
+        persist-credentials: false
+    - name: Exercise candidate gate code using synthetic fixtures
       run: |-
-        python3 - <<'PYSONAR'
+        python3 - <<'PYCONTRACT'
         import json
         import os
-        import urllib.request
-        import urllib.error
+        from pathlib import Path
+        import re
+        import subprocess
+        import tempfile
+        import textwrap
 
-        org = os.environ["SONAR_ORGANIZATION"]
-        assert org == "tenchimisaki" and os.environ["SONAR_PROJECT_KEY"] == "TenchiMisaki_romarr"
-        token = os.environ["SONAR_TOKEN"]
-        if not token:
-            raise SystemExit("SonarCloud entitlement NOT VERIFIED: no token")
-        class NoRedirect(urllib.request.HTTPRedirectHandler):
-            def redirect_request(self, *args, **kwargs):
-                return None
-        opener = urllib.request.build_opener(NoRedirect())
-        def fetch(url):
-            request = urllib.request.Request(url, headers={"Authorization": "Bearer " + token, "Accept":"application/json"})
-            try:
-                with opener.open(request, timeout=30) as response:
-                    return json.load(response)
-            except urllib.error.HTTPError as error:
-                print(f"Entitlement endpoint returned HTTP {error.code}")
-                return {}
-        keys = {"plan","subscription","subscriptionPlan","subscriptionType","tier","planName","planType","edition","isFree","isOpenSource"}
-        found = []
-        def inspect(obj):
-            if isinstance(obj, list):
-                for row in obj:
-                    inspect(row)
-            elif isinstance(obj, dict):
-                identity = obj.get("key", obj.get("organizationKey"))
-                if identity == org:
-                    print("Verified organization key:", org)
-                    print("Available organization field names:", sorted(obj))
-                    for key in keys.intersection(obj):
-                        val = obj[key]
-                        if isinstance(val, dict):
-                            val = {k:v for k,v in val.items() if k in {"key","name","type","plan","tier","edition"} and isinstance(v,(str,bool,int))}
-                        if isinstance(val,(str,bool,int)) or val:
-                            print("Entitlement metadata:", key, json.dumps(val))
-                            found.append((key,val))
-                for value in obj.values():
-                    if isinstance(value,(dict,list)):
-                        inspect(value)
-        for url in ("https://api.sonarcloud.io/organizations/organizations", "https://sonarcloud.io/api/organizations/search?organizations=tenchimisaki"):
-            inspect(fetch(url))
-        if not found:
-            raise SystemExit("SonarCloud entitlement NOT VERIFIED: authenticated metadata did not disclose a plan")
-        PYSONAR
+        root = Path.cwd()
+        base = "2b2e52e5b5d787c7080c81ed9b2fb9fc6e595cdb"
+
+        def gate(workflow, step, marker):
+            src = (root / ".github/workflows" / (workflow + ".yml")).read_text()
+            section = src.split("- name: " + step, 1)[1]
+            match = re.search(marker + r"\n(.*?)\n          PY\n", section, re.S)
+            if not match:
+                raise AssertionError("Could not extract exact gate: " + workflow)
+            return textwrap.dedent(match[1])
+
+        def check(label, args, success, env, cwd=None):
+            run = subprocess.run(args, env=env, cwd=cwd, text=True, capture_output=True)
+            print(label + ": " + ("PASS" if (run.returncode == 0) == success else "FAIL") +
+                  f" (actual gate exit {run.returncode}; expected {'zero' if success else 'nonzero'})")
+            if (run.returncode == 0) != success:
+                print(run.stdout, run.stderr)
+                raise SystemExit("Incorrect gate result: " + label)
+
+        def sarif(tool, rows, execution=True):
+            return {"version":"2.1.0","runs":[{"tool":{"driver":{"name":tool}},
+                  "invocations":[{"executionSuccessful":execution}],"results":rows}]}
+
+        codeql = gate("codeql", "Require complete CodeQL SARIF without findings", r'python3 - "\$SARIF_DIR" <<\'PY\'')
+        scorecard = gate("scorecard", "Fail on every reported Scorecard finding", r"python3 - <<'PY'")
+        coverage = gate("docker", "Enforce 100% changed Python line coverage", r"python - <<'PY' \|\| status=1")
+        snyk_src = (root / ".github/workflows/snyk.yml").read_text()
+        snyk_final = textwrap.dedent(snyk_src.split("- name: Enforce dependency project finding policy after report upload",1)[1].split("run: |\n",1)[1])
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            env = os.environ.copy()
+            env["GITHUB_STEP_SUMMARY"] = str(tmp / "summary")
+            env["GITHUB_OUTPUT"] = str(tmp / "output")
+            env["RUNNER_TEMP"] = str(tmp)
+            for tool, code, gatepath, args in (
+                ("CodeQL",codeql,tmp / "codeql" / "results.sarif",[str(tmp / "codeql")]),
+                ("Scorecard",scorecard,tmp / "scorecard-evidence" / "results.sarif",[]),
+            ):
+                gatepath.parent.mkdir()
+                for label, report, success in [
+                    ("clean", sarif(tool, []), True),
+                    ("finding", sarif(tool, [{"ruleId":"test-rule"}]), False),
+                    ("failed invocation", sarif(tool, [], False), False),
+                    ("missing results", {"version":"2.1.0","runs":[{"tool":{"driver":{"name":tool}}}]}, False),
+                    ("missing report", None, False),
+                ]:
+                    gatepath.unlink(missing_ok=True)
+                    if report is not None:
+                        gatepath.write_text(json.dumps(report))
+                    check(tool + " / " + label, ["python3","-c",code,*args], success, env, tmp)
+
+            # Exercise the real helper and final gate with a fake scanner. No external
+            # Snyk requests or credentials are used.
+            mock = tmp / "snyk-mock"
+            mock.write_text("""#!/usr/bin/env python3
+        import os, sys
+        from pathlib import Path
+        out = next(x.split('=',1)[1] for x in sys.argv if x.startswith('--sarif-file-output='))
+        if os.environ.get('MOCK_REPORT'):
+            Path(out).write_text(os.environ['MOCK_REPORT'])
+        print(os.environ.get('MOCK_MESSAGE',''))
+        raise SystemExit(int(os.environ['MOCK_EXIT']))
+        """)
+            mock.chmod(0o700)
+            env["SNYK_CLI"] = str(mock)
+            for label, status, report, message, helper_ok, final_ok in (
+                ("clean",0,sarif("Snyk",[]),"",True,True),
+                ("finding",1,sarif("Snyk",[{"ruleId":"sample"}]),"",True,False),
+                ("documented quota",2,None,"SNYK-0006",True,True),
+                ("other scan error",2,None,"network error",False,False),
+                ("quota with report",2,sarif("Snyk",[]),"SNYK-0006",False,False),
+                ("missing report",0,None,"",False,False),
+                ("failed invocation",0,sarif("Snyk",[],False),"",False,False),
+            ):
+                Path(env["GITHUB_OUTPUT"]).write_text("")
+                env["MOCK_EXIT"] = str(status)
+                env["MOCK_REPORT"] = json.dumps(report) if report is not None else ""
+                env["MOCK_MESSAGE"] = message
+                check("Snyk helper / " + label, ["bash",str(root / ".github/scripts/snyk-scan.sh"),"fixture",str(tmp / "snyk.sarif"),"test"], helper_ok, env, root)
+                env["SCAN_RESULT"] = ""
+                for line in Path(env["GITHUB_OUTPUT"]).read_text().splitlines():
+                    if line.startswith("scan_status="):
+                        env["SCAN_RESULT"] = line.split("=",1)[1]
+                check("Snyk final gate / " + label, ["bash","-e","-c",snyk_final], final_ok, env, root)
+
+            # Synthetic coverage reports, using actual changed paths and diff ranges
+            # from the exact base/candidate. This is a gate contract, not measured coverage.
+            private = tmp / "romarr-evidence-private"
+            private.mkdir()
+            (private / "pin.json").write_text(json.dumps({"base":base}))
+            paths = subprocess.check_output(["git","diff","--name-only","--no-renames","--diff-filter=AMT","-z",base+"...HEAD","--","*.py"]).split(b"\0")
+            mapped = {}
+            example = None
+            for path in filter(None,paths):
+                path = os.fsdecode(path)
+                diff = subprocess.check_output(["git","diff","--no-renames","--unified=0",base+"...HEAD","--",path],text=True)
+                for start, count in re.findall(r"^@@ .*? \+(\d+)(?:,(\d+))? @@",diff,re.M):
+                    if int(count or "1"):
+                        example = (path,int(start))
+                        mapped[path] = {"missing_lines":[],"excluded_lines":[]}
+            if not example:
+                raise AssertionError("No changed Python lines for contract")
+            path,line = example
+            for label, mode, success in [("clean","clean",True),("uncovered","missing_lines",False),
+                                         ("excluded","excluded_lines",False),("missing file","absent",False),
+                                         ("empty report","empty",False)]:
+                files = json.loads(json.dumps(mapped))
+                if mode == "absent":
+                    del files[path]
+                elif mode == "empty":
+                    files = {}
+                elif mode != "clean":
+                    files[path][mode] = [line]
+                (tmp / "romarr-coverage.json").write_text(json.dumps({"files":files}))
+                check("Changed-line coverage / " + label, ["python3","-c",coverage],success,env,root)
+        print("All synthetic gate contracts passed; no PR event or coverage measurement was simulated.")
+        PYCONTRACT
+  trivy-regression:
+    name: Existing Trivy compatibility regression tests
+    if: github.repository_id == '1486459831' && github.repository == 'TenchiMisaki/romarr' && github.ref == 'refs/heads/ci/validate-fork-quality-gates-20261231'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+    - *id001
+    - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+      with:
+        python-version: '3.13'
+    - name: Install exact existing CI locks
+      run: 'python -m pip install --require-hashes --only-binary=:all: --no-binary=rom-hub -r locks/ci.txt'
+    - name: Run the existing failing tests unchanged
+      run: python -m pytest -q tests/test_docker_install.py::test_pull_request_image_reports_unfixed_findings_without_changing_the_gate
+        tests/test_fork_docker_install.py::test_fork_scan_uses_exact_source_and_preserves_publishing_guard
