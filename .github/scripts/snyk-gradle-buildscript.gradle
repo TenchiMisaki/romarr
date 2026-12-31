@@ -1,0 +1,21 @@
+import org.gradle.api.attributes.java.TargetJvmEnvironment
+
+// The Android root declares build plugins and no application dependencies.
+// Expose its plugin classpath to Snyk's Gradle configuration resolver.
+gradle.afterProject { project ->
+    if (project == project.rootProject) {
+        project.pluginManager.apply('java-base')
+        def buildscriptClasspath = project.buildscript.configurations.getByName('classpath')
+        project.configurations.create('snykBuildscriptClasspath') {
+            canBeConsumed = false
+            canBeResolved = true
+            buildscriptClasspath.allDependencies.each { dependencies.add(it.copy()) }
+            dependencyConstraints.addAll(buildscriptClasspath.allDependencyConstraints)
+            buildscriptClasspath.attributes.keySet().each { key ->
+                attributes.attribute(key, buildscriptClasspath.attributes.getAttribute(key))
+            }
+            attributes.attribute(TargetJvmEnvironment.TARGET_JVM_ENVIRONMENT_ATTRIBUTE,
+                project.objects.named(TargetJvmEnvironment, TargetJvmEnvironment.STANDARD_JVM))
+        }
+    }
+}

@@ -1,6 +1,6 @@
 name: snyk
 
-# Snyk Open Source (dependency) analysis of the Python requirements. It
+# Snyk Open Source analyzes root Python requirements and changed dependency projects. It
 # activates the moment the repository has a SNYK_TOKEN secret, and until then
 # every step is skipped and the run says so. No Snyk badge is shown in the
 # README, because none would be true yet.
@@ -28,6 +28,8 @@ jobs:
     name: Snyk
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    outputs:
+      projects: ${{ steps.projects.outputs.projects }}
     permissions:
       contents: read
       security-events: write # upload SARIF to code scanning
@@ -51,7 +53,14 @@ jobs:
       - if: steps.gate.outputs.enabled == 'true'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ github.sha }}
+          fetch-depth: 2
           persist-credentials: false
+
+      - if: steps.gate.outputs.enabled == 'true'
+        name: Select dependency projects changed by this PR
+        id: projects
+        run: python3 .github/scripts/snyk-projects.py
 
       - if: steps.gate.outputs.enabled == 'true'
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
@@ -92,3 +101,74 @@ jobs:
         with:
           sarif_file: snyk-code.sarif
           category: snyk-code
+
+  extra-dependencies:
+    name: Snyk Open Source (${{ matrix.project }})
+    needs: snyk
+    if: >-
+      !cancelled() &&
+      needs.snyk.outputs.projects != '' &&
+      needs.snyk.outputs.projects != '[]'
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.snyk.outputs.projects) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      contents: read
+      security-events: write
+    env:
+      SNYK_PROJECT: ${{ matrix.project }}
+      SNYK_ECOSYSTEM: ${{ matrix.ecosystem }}
+      SNYK_MANIFEST: ${{ matrix.manifest }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - if: matrix.ecosystem == 'pip'
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+
+      - if: matrix.ecosystem == 'pip'
+        name: Install the selected Python requirements
+        run: |
+          python -m venv "$RUNNER_TEMP/snyk-python"
+          "$RUNNER_TEMP/snyk-python/bin/python" -m pip install --only-binary=:all: -r "$SNYK_MANIFEST"
+
+      - if: matrix.ecosystem == 'gradle'
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - if: matrix.ecosystem == 'gradle'
+        uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4
+        with:
+          cmdline-tools-version: '12266719'
+          packages: 'platform-tools platforms;android-36 build-tools;36.0.0'
+
+      - if: matrix.ecosystem == 'nuget'
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: '10.0.x'
+
+      - if: matrix.ecosystem == 'nuget'
+        name: Restore NuGet dependencies
+        run: dotnet restore "$SNYK_MANIFEST" -p:EnableWindowsTargeting=true
+
+      - uses: snyk/actions/setup@9adf32b1121593767fc3c057af55b55db032dc04 # v1.0.0
+
+      - name: Scan the selected dependency project
+        env:
+          SNYK_TOKEN: ${{ secrets.SNYK_TOKEN }}
+        run: bash .github/scripts/snyk-extra-project.sh
+
+      - if: hashFiles('snyk-extra.sarif') != ''
+        uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          sarif_file: snyk-extra.sarif
+          category: snyk-open-source-${{ matrix.project }}
