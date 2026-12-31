@@ -9,7 +9,7 @@ scan_log=$(mktemp)
 trap 'rm -f -- "$scan_log"' EXIT
 
 status=0
-snyk "$@" --sarif-file-output="$sarif_file" >"$scan_log" 2>&1 || status=$?
+"${SNYK_CLI:-snyk}" "$@" --sarif-file-output="$sarif_file" >"$scan_log" 2>&1 || status=$?
 cat "$scan_log"
 
 case "$status" in
