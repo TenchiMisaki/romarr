@@ -3,6 +3,7 @@ name: Packaging dry run
 on:
   pull_request:
     paths:
+      - 'checks/quality/junit_evidence.py'
       - 'packaging/**'
       - 'homeassistant/**'
       - 'scripts/release/**'
@@ -42,17 +43,8 @@ jobs:
           import sys
           from xml.etree import ElementTree as ET
 
+          from checks.quality.junit_evidence import require_passing_cases
+
           tree = ET.parse(sys.argv[1])
-          cases = tree.findall(".//testcase")
-          suites = tree.findall(".//testsuite")
-          identities = [(case.get("classname"), case.get("name")) for case in cases]
-          if (not suites or any(not all(key) for key in identities)
-                  or len(set(identities)) != len(cases)
-                  or sum(int(suite.attrib["tests"]) for suite in suites) != len(cases)
-                  or any(int(suite.attrib[key]) for suite in suites
-                         for key in ("failures", "errors", "skipped"))):
-              raise SystemExit("Incomplete or unsuccessful JUnit report")
-          if len(cases) != 4 or any(case.find(tag) is not None for case in cases
-                                   for tag in ("failure", "error", "skipped")):
-              raise SystemExit("All four packaging dry-run tests must pass without skips")
+          require_passing_cases(tree, expected_count=4)
           PYTEST_RESULT

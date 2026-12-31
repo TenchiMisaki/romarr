@@ -3,6 +3,7 @@ name: UI browser smoke
 on:
   pull_request:
     paths:
+      - 'checks/quality/junit_evidence.py'
       - 'romarr/**/*.py'
       - 'romarr/static/**'
       - 'checks/test_ui_browser.py'
@@ -52,17 +53,10 @@ jobs:
           import sys
           import xml.etree.ElementTree as ET
 
-          tree = ET.parse(sys.argv[1])
-          cases = tree.findall(".//testcase")
-          suites = tree.findall(".//testsuite")
-          identities = [(case.get("classname"), case.get("name")) for case in cases]
-          if (not suites or any(not all(key) for key in identities)
-                  or len(set(identities)) != len(cases)
-                  or sum(int(suite.attrib["tests"]) for suite in suites) != len(cases)
-                  or any(int(suite.attrib[key]) for suite in suites
-                         for key in ("failures", "errors", "skipped"))):
-              raise SystemExit("Incomplete or unsuccessful JUnit report")
-          if len(cases) != 2 or any(len(case) for case in cases):
+          from checks.quality.junit_evidence import require_passing_cases
+
+          cases = require_passing_cases(ET.parse(sys.argv[1]), expected_count=2)
+          if any(len(case) for case in cases):
               raise SystemExit("Both upstream browser tests must pass")
           PYTEST_RESULT
       - name: Test navigation, shared layouts, and interactions
@@ -72,16 +66,10 @@ jobs:
           import os
           from pathlib import Path
           from xml.etree import ElementTree
-          tree = ElementTree.parse(Path(os.environ["RUNNER_TEMP"]) / "ui-browser-results.xml")
-          cases = tree.findall(".//testcase")
-          suites = tree.findall(".//testsuite")
+          from checks.quality.junit_evidence import require_passing_cases
+
+          cases = require_passing_cases(ElementTree.parse(Path(os.environ["RUNNER_TEMP"]) / "ui-browser-results.xml"))
           identities = [(case.get("classname"), case.get("name")) for case in cases]
-          if (not suites or any(not all(key) for key in identities)
-                  or len(set(identities)) != len(cases)
-                  or sum(int(suite.attrib["tests"]) for suite in suites) != len(cases)
-                  or any(int(suite.attrib[key]) for suite in suites
-                         for key in ("failures", "errors", "skipped"))):
-              raise SystemExit("Incomplete or unsuccessful JUnit report")
           expected = {
               "test_ui_browser", "test_general_and_plugins_browser", "test_ui_layout_families",
               "test_ui_breakpoints", "test_ui_cross_page", "test_ui_populated_workflows",
@@ -94,9 +82,6 @@ jobs:
               observed.update(matches)
           if observed != expected:
               raise SystemExit("Selected UI test file omitted from the report")
-          if not cases or any(child.tag in ("failure", "error", "skipped")
-                              for case in cases for child in case):
-              raise SystemExit("UI browser tests did not report passing cases without skips")
           print(f"UI browser: {len(cases)} passing cases")
           PY
       - name: Retain browser test evidence
@@ -136,20 +121,10 @@ jobs:
           import sys
           from xml.etree import ElementTree as ET
 
+          from checks.quality.junit_evidence import require_passing_cases
+
           for report in sys.argv[1:]:
-              tree = ET.parse(report)
-              cases = tree.findall(".//testcase")
-              suites = tree.findall(".//testsuite")
-              identities = [(case.get("classname"), case.get("name")) for case in cases]
-              if (not suites or any(not all(key) for key in identities)
-                      or len(set(identities)) != len(cases)
-                      or sum(int(suite.attrib["tests"]) for suite in suites) != len(cases)
-                      or any(int(suite.attrib[key]) for suite in suites
-                             for key in ("failures", "errors", "skipped"))):
-                  raise SystemExit("Incomplete or unsuccessful JUnit report")
-              if len(cases) != 30 or any(case.find(tag) is not None for case in cases
-                                         for tag in ("failure", "error", "skipped")):
-                  raise SystemExit("All 30 browser captures must pass without skips for each revision")
+              require_passing_cases(ET.parse(report), expected_count=30)
           PYTEST_RESULT
           python checks/compare_ui_baselines.py "$captures" >> "$GITHUB_STEP_SUMMARY"
       - name: Upload UI comparison images and findings

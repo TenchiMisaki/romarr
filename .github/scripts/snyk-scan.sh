@@ -15,8 +15,8 @@ status=0
 cat "$scan_log"
 
 case "$status" in
-  0|1)
-    result=$(python3 - "$sarif_file" "$status" <<'PY'
+0 | 1)
+	result=$(python3 - "$sarif_file" "$status" <<'PY'
 import json, sys
 from pathlib import Path
 report = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
@@ -52,23 +52,23 @@ if bool(count) != (int(sys.argv[2]) == 1):
 print(f"Snyk SARIF: {count} results; {blocking} high/critical or unclassified", file=sys.stderr)
 print("blocking" if blocking else "findings" if count else "clean")
 PY
-    )
-    ;;
-  *)
-    if ! grep -Eq '(^|[^[:alnum:]_-])SNYK-0006([^[:alnum:]_-]|$)' "$scan_log"; then
-      echo "::error::$scan_name failed to run (exit $status)."
-      exit "$status"
-    fi
-    # A quota response may not erase findings or partial report evidence.
-    # A returned report alongside a quota error is ambiguous and must be reviewed.
-    if [[ -s "$sarif_file" ]]; then
-      echo "::error::$scan_name returned a report alongside its quota error; analysis is not verified."
-      exit 1
-    fi
-    rm -f -- "$sarif_file"
-    result=quota
-    echo "::notice::$scan_name skipped because the Snyk test quota is exhausted."
-    ;;
+	)
+	;;
+*)
+	if ! grep -Eq '(^|[^[:alnum:]_-])SNYK-0006([^[:alnum:]_-]|$)' "$scan_log"; then
+		echo "::error::$scan_name failed to run (exit $status)."
+		exit "$status"
+	fi
+	# A quota response may not erase findings or partial report evidence.
+	# A returned report alongside a quota error is ambiguous and must be reviewed.
+	if [[ -s "$sarif_file" ]]; then
+		echo "::error::$scan_name returned a report alongside its quota error; analysis is not verified."
+		exit 1
+	fi
+	rm -f -- "$sarif_file"
+	result=quota
+	echo "::notice::$scan_name skipped because the Snyk test quota is exhausted."
+	;;
 esac
 
 printf '### %s\n\n%s\n\n' "$scan_name" "$result" >>"$GITHUB_STEP_SUMMARY"

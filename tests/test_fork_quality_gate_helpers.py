@@ -10,6 +10,7 @@ from types import CodeType, FunctionType, SimpleNamespace
 
 import pytest
 
+from test_fork_ci_evidence import selection_history as selection_history
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -318,31 +319,31 @@ def docker_coverage_functions():
     import os
     import subprocess
     namespace = {"os": os, "subprocess": subprocess, "Path": Path, "re": re}
-    exec(compile(ast.Module(body=functions, type_ignores=[]), str(ROOT), "exec"), namespace)
+    compiled = compile(ast.Module(body=functions, type_ignores=[]), str(ROOT), "exec")
+    for code in compiled.co_consts:
+        if isinstance(code, CodeType):
+            namespace[code.co_name] = FunctionType(code, namespace)
     return namespace
 
 
-def test_coverage_rename_and_changed_line(tmp_path, monkeypatch):
+def test_coverage_rename_and_changed_line(selection_history, monkeypatch):
     """A pure rename adds no statements; a modified renamed file has only its edit."""
-    import subprocess
-    monkeypatch.chdir(tmp_path)
-    def git(*args):
-        return subprocess.check_output(["git", *args], text=True).strip()
-    git("init", "-q")
-    git("config", "user.name", "Fork coverage test")
-    git("config", "user.email", "test@example.invalid")
-    (tmp_path / "old.py").write_text("a = 1\nb = 2\nc = 3\nd = 4\ne = 5\n", encoding="utf-8")
+    root = selection_history.repo
+    git = selection_history.git
+    monkeypatch.chdir(root)
+    (root / "old.py").write_text("a = 1\nb = 2\nc = 3\nd = 4\ne = 5\n", encoding="utf-8")
     git("add", "old.py")
-    git("commit", "-qm", "base")
+    git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "base")
     base = git("rev-parse", "HEAD")
-    assert policy.revision(tmp_path) == base
+    monkeypatch.setattr(policy, "scanner_git", lambda *args: base.encode())
+    assert policy.revision(root) == base
     git("mv", "old.py", "new.py")
-    git("commit", "-qm", "rename")
+    git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "rename")
     changed = docker_coverage_functions()["changed_python"]
     assert list(changed(base)) == []
-    (tmp_path / "new.py").write_text("a = 1\nb = 2\nc = 9\nd = 4\ne = 5\n", encoding="utf-8")
+    (root / "new.py").write_text("a = 1\nb = 2\nc = 9\nd = 4\ne = 5\n", encoding="utf-8")
     git("add", "new.py")
-    git("commit", "-qm", "edit")
+    git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "edit")
     assert list(changed(base)) == [("new.py", {3})]
 
 
@@ -364,3 +365,39 @@ def test_coverage_continuation_and_comment_only():
     assert uncovered("expression.py", {3}, {"executed_lines": [], "missing_lines": [1], "excluded_lines": []}) == ([1], [])
     assert uncovered("expression.py", {3}, {"executed_lines": [1], "missing_lines": [], "excluded_lines": []}) == ([], [])
     assert uncovered("expression.py", {3}, {"executed_lines": [], "missing_lines": [], "excluded_lines": [1]}) == ([1], [1])
+
+
+@pytest.mark.parametrize("mode", ["pass", "empty", "duplicate", "missing-name",
+                                  "count", "suite-skip", "case-skip", "wrong-expected"])
+def test_shared_junit_validation(mode):
+    """Every fork-owned validator rejects unexpected skips and inconsistent reports."""
+    from xml.etree.ElementTree import Element, SubElement
+
+    from checks.quality.junit_evidence import require_passing_cases
+
+    root = Element("testsuites")
+    suite = SubElement(root, "testsuite", tests="1", failures="0", errors="0", skipped="0")
+    case = SubElement(suite, "testcase", classname="suite", name="case")
+    expected = 1
+    if mode == "empty":
+        suite.remove(case)
+        suite.set("tests", "0")
+    elif mode == "duplicate":
+        SubElement(suite, "testcase", classname="suite", name="case")
+        suite.set("tests", "2")
+        expected = 2
+    elif mode == "missing-name":
+        case.attrib.pop("name")
+    elif mode == "count":
+        suite.set("tests", "2")
+    elif mode == "suite-skip":
+        suite.set("skipped", "1")
+    elif mode == "case-skip":
+        SubElement(case, "skipped")
+    elif mode == "wrong-expected":
+        expected = 2
+    if mode == "pass":
+        assert require_passing_cases(root, expected_count=expected) == [case]
+    else:
+        with pytest.raises(ValueError):
+            require_passing_cases(root, expected_count=expected)

@@ -75,15 +75,7 @@ jobs:
         shell: bash
         run: |
           source "$GITHUB_WORKSPACE/checks/quality/scan_revisions.sh"
-          prepare_quality_revisions
-          scan() {
-            args=()
-            if [[ "$GITHUB_EVENT_NAME" == pull_request && "$PWD" == "$GITHUB_WORKSPACE" ]]; then
-              args+=(--base "$PR_BASE")
-            fi
-            python3 "$GITHUB_WORKSPACE/checks/quality/scanner_scope.py" "$out" "${args[@]}"
-          }
-          scan_revisions scan
+          prepare_scanner_scope
       - name: Install pinned Ruff
         if: ${{ !cancelled() && steps.checkout.outcome == 'success' && steps.python_setup.outcome == 'success' }}
         id: ruff_install
@@ -96,6 +88,7 @@ jobs:
         run: |
           source "$GITHUB_WORKSPACE/checks/quality/scan_revisions.sh"
           scan() {
+            local out="$1"
             source "$RUNNER_TEMP/ruff-check/bin/activate"
             ruff check --show-files . > "$out/ruff-discovered.txt"
             python "$GITHUB_WORKSPACE/checks/quality/scanner_scope.py" "$out" --include-ruff-discovery
@@ -129,6 +122,7 @@ jobs:
         run: |
           source "$GITHUB_WORKSPACE/checks/quality/scan_revisions.sh"
           scan() {
+            local out="$1"
             source "$RUNNER_TEMP/pyright-check/bin/activate"
             set +e
             "$GITHUB_WORKSPACE/checks/quality/node_modules/.bin/pyright" --project checks/quality/pyrightconfig.json --pythonpath "$(command -v python)" --outputjson > "$out/pyright.json"
@@ -158,6 +152,7 @@ jobs:
         run: |
           source "$GITHUB_WORKSPACE/checks/quality/scan_revisions.sh"
           scan() {
+            local out="$1"
             set +e
             "$GITHUB_WORKSPACE/checks/quality/node_modules/.bin/eslint" --config "$GITHUB_WORKSPACE/checks/quality/eslint.config.mjs" desktop/chrome desktop/chrome-companion .github/openrabbit --format json --output-file "$out/eslint.json"
             status=$?
@@ -193,6 +188,7 @@ jobs:
         run: |
           source "$GITHUB_WORKSPACE/checks/quality/scan_revisions.sh"
           scan() {
+            local out="$1"
             # Java quality and security analysis; jscpd handles duplication.
             java_files=$(cat "$out/java.csv")
             status=0
@@ -206,7 +202,7 @@ jobs:
         run: |
           status=0
           for tool in ruff pyright eslint pmd; do
-            python3 checks/quality/finding_policy.py "$tool" || status=1
+            python3 -m checks.quality.finding_policy "$tool" || status=1
           done
           exit "$status"
       - name: Retain scanner scope and evidence

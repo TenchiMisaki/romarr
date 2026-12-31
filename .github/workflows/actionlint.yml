@@ -50,20 +50,13 @@ jobs:
         shell: bash
         run: |
           source "$GITHUB_WORKSPACE/checks/quality/scan_revisions.sh"
-          prepare_quality_revisions
-          scan() {
-            args=()
-            if [[ "$GITHUB_EVENT_NAME" == pull_request && "$PWD" == "$GITHUB_WORKSPACE" ]]; then
-              args+=(--base "$PR_BASE")
-            fi
-            python3 "$GITHUB_WORKSPACE/checks/quality/scanner_scope.py" "$out" "${args[@]}"
-          }
-          scan_revisions scan
+          prepare_scanner_scope
       - name: Lint workflows with embedded ShellCheck
         shell: bash
         run: |
           source "$GITHUB_WORKSPACE/checks/quality/scan_revisions.sh"
           scan() {
+            local out="$1"
             mapfile -d '' -t workflows < "$out/workflows.nul"
             status=0
             "$RUNNER_TEMP/actionlint" -shellcheck="$RUNNER_TEMP/shellcheck-v0.11.0/shellcheck" -pyflakes= \
@@ -85,6 +78,7 @@ jobs:
           tar -C "$RUNNER_TEMP" -xzf "$RUNNER_TEMP/zizmor.tar.gz" zizmor
           source "$GITHUB_WORKSPACE/checks/quality/scan_revisions.sh"
           scan() {
+            local out="$1"
             mapfile -d '' -t workflows < "$out/workflows.nul"
             test "${#workflows[@]}" -gt 0
             status=0
@@ -137,7 +131,7 @@ jobs:
         run: |
           status=0
           for tool in actionlint; do
-            python3 checks/quality/finding_policy.py "$tool" || status=1
+            python3 -m checks.quality.finding_policy "$tool" || status=1
           done
           exit "$status"
       - name: Retain scanner scope and evidence

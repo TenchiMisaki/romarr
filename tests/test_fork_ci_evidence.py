@@ -638,12 +638,12 @@ def test_fork_coverage_run_instruments_all_python_sources(args, monkeypatch):
     args.coverage = True
     monkeypatch.setattr(ci, "test_environment", lambda: True)
     monkeypatch.setattr(ci, "clean", lambda root, head: root == args.root and head == HEAD)
-    monkeypatch.setattr(ci, "test_env", lambda: {})
+    monkeypatch.setattr(ci, "test_env", dict)
 
     def launch(command, **kwargs):
         assert command[:5] == [sys.executable, "-m", "coverage", "run", "--source=."]
         assert "--data-file=" + str(args.private / ".coverage") in command
-        assert ["-m", "pytest", "tests/"] == command[6:9]
+        assert command[6:9] == ["-m", "pytest", "tests/"]
         assert kwargs["cwd"] == args.root
         return nullcontext(SimpleNamespace(wait=lambda timeout: 0 if timeout == 2400 else 1))
 

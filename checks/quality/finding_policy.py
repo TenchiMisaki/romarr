@@ -2,10 +2,10 @@
 import collections
 import json
 import os
-import re
-import subprocess
 import sys
 from pathlib import Path
+
+from checks.quality.scanner_scope import git as scanner_git
 
 
 def read_json(path):
@@ -80,10 +80,11 @@ def report_rows(tool, out, root):
     if tool == "vulture":
         rows = []
         for line in (out / "vulture.txt").read_text(encoding="utf-8").splitlines():
-            match = re.fullmatch(r"(.+):(\d+): (.+)", line)
-            if not match:
+            path, separator, remainder = line.partition(":")
+            number, delimiter, message = remainder.partition(": ")
+            if not (separator and delimiter and number.isdecimal() and path and message):
                 raise ValueError("Unrecognized Vulture result")
-            rows.append(key(match[1], int(match[2]), match[3]))
+            rows.append(key(path, int(number), message))
         return rows
     if tool == "shfmt":
         # Each formatting edit has an individual identity; a pre-existing
@@ -100,7 +101,7 @@ def report_rows(tool, out, root):
 
 def revision(root):
     """Read the actual worktree revision."""
-    return subprocess.check_output(["git", "-C", str(root), "rev-parse", "HEAD"], text=True).strip()
+    return scanner_git("-C", str(root), "rev-parse", "HEAD").decode().strip()
 
 
 def compare(tool, out, root, baseline_out=None, baseline_root=None):

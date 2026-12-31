@@ -243,8 +243,7 @@ def actionlint_summary(scope, data, status):
     for row in data:
         print(json.dumps(row, ensure_ascii=True))
     blocking = len(paths)
-    msg = f"Actionlint: {len(known)} workflows, {blocking} findings."
-    return msg
+    return f"Actionlint: {len(known)} workflows, {blocking} findings."
 
 
 def shellcheck_summary(scope, data, status):

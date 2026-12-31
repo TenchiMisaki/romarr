@@ -4,6 +4,7 @@ name: Performance
 on:
   pull_request:
     paths:
+      - 'checks/quality/junit_evidence.py'
       - 'checks/quality/scan_revisions.sh'
       - 'checks/quality/finding_policy.py'
       - '.github/workflows/focused-quality.yml'
@@ -33,7 +34,6 @@ jobs:
         id: checkout
         with:
           persist-credentials: false
-          fetch-depth: 2
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}
         id: python_setup
@@ -51,19 +51,10 @@ jobs:
           import sys
           from xml.etree import ElementTree as ET
 
+          from checks.quality.junit_evidence import require_passing_cases
+
           tree = ET.parse(sys.argv[1])
-          cases = tree.findall(".//testcase")
-          suites = tree.findall(".//testsuite")
-          identities = [(case.get("classname"), case.get("name")) for case in cases]
-          if (not suites or any(not all(key) for key in identities)
-                  or len(set(identities)) != len(cases)
-                  or sum(int(suite.attrib["tests"]) for suite in suites) != len(cases)
-                  or any(int(suite.attrib[key]) for suite in suites
-                         for key in ("failures", "errors", "skipped"))):
-              raise SystemExit("Incomplete or unsuccessful JUnit report")
-          if len(cases) != 1 or any(case.find(tag) is not None for case in cases
-                                   for tag in ("failure", "error", "skipped")):
-              raise SystemExit("The version benchmark test must pass without skips")
+          require_passing_cases(tree, expected_count=1)
           PYTEST_RESULT
       - name: Retain pytest-benchmark evidence
         if: always()
@@ -82,6 +73,7 @@ jobs:
           source "$GITHUB_WORKSPACE/checks/quality/scan_revisions.sh"
           prepare_quality_revisions
           scan() {
+            local out="$1"
             test ! -e setup.cfg
             cp "$GITHUB_WORKSPACE/checks/quality/mutmut.cfg" setup.cfg
             mutmut run | tee "$out/mutation-run.txt"

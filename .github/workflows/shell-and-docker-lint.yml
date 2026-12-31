@@ -25,20 +25,13 @@ jobs:
         shell: bash
         run: |
           source "$GITHUB_WORKSPACE/checks/quality/scan_revisions.sh"
-          prepare_quality_revisions
-          scan() {
-            args=()
-            if [[ "$GITHUB_EVENT_NAME" == pull_request && "$PWD" == "$GITHUB_WORKSPACE" ]]; then
-              args+=(--base "$PR_BASE")
-            fi
-            python3 "$GITHUB_WORKSPACE/checks/quality/scanner_scope.py" "$out" "${args[@]}"
-          }
-          scan_revisions scan
+          prepare_scanner_scope
       - name: ShellCheck all tracked shell scripts
         shell: bash
         run: |
           source "$GITHUB_WORKSPACE/checks/quality/scan_revisions.sh"
           scan() {
+            local out="$1"
             scripts="$out/shell.nul"
             if [[ ! -s "$scripts" ]]; then
               echo 'No tracked shell scripts; coverage not verified.' >> "$GITHUB_STEP_SUMMARY"
@@ -62,6 +55,7 @@ jobs:
         run: |
           source "$GITHUB_WORKSPACE/checks/quality/scan_revisions.sh"
           scan() {
+            local out="$1"
             dockerfiles="$out/docker.nul"
             if [[ ! -s "$dockerfiles" ]]; then
               echo 'No tracked Dockerfiles; coverage not verified.' >> "$GITHUB_STEP_SUMMARY"
@@ -85,7 +79,7 @@ jobs:
         run: |
           status=0
           for tool in shellcheck hadolint; do
-            python3 checks/quality/finding_policy.py "$tool" || status=1
+            python3 -m checks.quality.finding_policy "$tool" || status=1
           done
           exit "$status"
       - name: Retain scanner scope and evidence

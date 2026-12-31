@@ -375,6 +375,13 @@ jobs:
           if set(counts) - {"UNKNOWN", "LOW", "MEDIUM", "HIGH", "CRITICAL"}:
               raise SystemExit("Unknown Trivy severity")
           print("Trivy complete candidate severity totals:", dict(counts))
+          # Keep all vulnerability identities in the job log, without publishing
+          # image artifacts or adding permissions to the maintainer's PR scan.
+          for result in results:
+              for vulnerability in result.get("Vulnerabilities", []):
+                  print(json.dumps({"target": result["Target"], **{key: vulnerability.get(key)
+                      for key in ("VulnerabilityID", "PkgName", "InstalledVersion", "FixedVersion", "Severity")}},
+                      ensure_ascii=True))
           if any(counts[s] for s in ("UNKNOWN", "HIGH", "CRITICAL")):
               raise SystemExit("High, critical or unclassified vulnerabilities require triage")
           PY
@@ -382,12 +389,3 @@ jobs:
             echo "--- gate: CRITICAL with a fix available ---"
             run_trivy --severity CRITICAL --ignore-unfixed --format table --exit-code 1
           fi
-
-      - name: Retain complete fork image vulnerability report
-        if: ${{ !cancelled() && github.repository_id == '1486459831' }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: trivy-candidate-${{ matrix.label }}
-          path: ${{ runner.temp }}/trivy-candidate.json
-          if-no-files-found: error
-          retention-days: 14
