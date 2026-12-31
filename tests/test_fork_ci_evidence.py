@@ -628,3 +628,25 @@ def test_fork_cli_reports_only_allowed_failure_diagnostics(monkeypatch, capsys, 
         ci.cli()
     assert exc.value.code == 2
     assert capsys.readouterr().err == message + "\n"
+
+
+def test_fork_coverage_run_instruments_all_python_sources(args, monkeypatch):
+    """Check the fork coverage command and successful receipt without spawning pytest."""
+    from contextlib import nullcontext
+
+    ci.write(args.private / "pin.json", {"head": HEAD})
+    args.coverage = True
+    monkeypatch.setattr(ci, "test_environment", lambda: True)
+    monkeypatch.setattr(ci, "clean", lambda root, head: root == args.root and head == HEAD)
+    monkeypatch.setattr(ci, "test_env", lambda: {})
+
+    def launch(command, **kwargs):
+        assert command[:5] == [sys.executable, "-m", "coverage", "run", "--source=."]
+        assert "--data-file=" + str(args.private / ".coverage") in command
+        assert ["-m", "pytest", "tests/"] == command[6:9]
+        assert kwargs["cwd"] == args.root
+        return nullcontext(SimpleNamespace(wait=lambda timeout: 0 if timeout == 2400 else 1))
+
+    monkeypatch.setattr(ci.subprocess, "Popen", launch)
+    ci.run(args)
+    assert ci.read(args.private / "run.json") == {"environment": "PASS", "test": "PASS", "exit": 0}
