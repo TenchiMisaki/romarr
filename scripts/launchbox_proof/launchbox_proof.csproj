@@ -14,3 +14,4 @@
     <Reference Include="System.Net.Http" />
   </ItemGroup>
 </Project>
+<!-- Snyk Actions coverage validation -->

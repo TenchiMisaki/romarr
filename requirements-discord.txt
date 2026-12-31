@@ -1,2 +1,3 @@
 # Optional Gateway client for the built-in Discord plugin.
 discord.py>=2.7.1,<3
+# Snyk Actions coverage validation
