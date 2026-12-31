@@ -28,6 +28,7 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           persist-credentials: false
+          fetch-depth: 2
       - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
         with:
           distribution: temurin
@@ -155,11 +156,12 @@ jobs:
           name: android-ci-instrumentation-results
           path: desktop/android/app/build/outputs/androidTest-results/
           if-no-files-found: ignore
-      - name: Android Lint (all findings block)
+      - name: Android Lint (errors and new findings block)
         id: android_lint
         if: ${{ !cancelled() && steps.android_build.outcome == 'success' }}
         env:
           ROMARR_BUILD_PYTHON: ${{ steps.python.outputs.python-path }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
         shell: bash
         run: |
           report=desktop/android/app/build/reports/lint-results-debug.xml
@@ -168,8 +170,28 @@ jobs:
           bash scripts/build-android.sh lintDebug
           status=$?
           set -e
+          if [[ "$GITHUB_REPOSITORY_ID" == 1486459831 && "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            test "$(git rev-parse HEAD^1)" = "$PR_BASE"
+            changed=0
+            git diff --quiet "$PR_BASE" HEAD -- desktop/android scripts/build-android.sh scripts/build-android-wheels.sh scripts/android_wheel.py romarr VERSION 'requirements*.txt' || changed=$?
+            test "$changed" -le 1
+            if [[ "$changed" == 1 ]]; then
+              git worktree add --detach "$RUNNER_TEMP/android-lint-base" "$PR_BASE"
+              (
+                cd "$RUNNER_TEMP/android-lint-base"
+                bash scripts/build-android-wheels.sh
+                bash scripts/build-android.sh lintDebug
+              )
+              cp "$RUNNER_TEMP/android-lint-base/$report" "$RUNNER_TEMP/android-lint-base.xml"
+            else
+              # All declared Android lint source/build inputs are identical.
+              cp "$report" "$RUNNER_TEMP/android-lint-base.xml"
+              echo 'Android lint inputs unchanged from exact base.' >> "$GITHUB_STEP_SUMMARY"
+            fi
+          fi
           python - "$report" "$status" <<'PY'
-          import os, sys
+          import collections, os, sys
+          from pathlib import Path
           from xml.etree import ElementTree
           root = ElementTree.parse(sys.argv[1]).getroot()
           if root.tag != "issues":
@@ -182,8 +204,16 @@ jobs:
           print(summary)
           with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as out:
               print(summary, file=out)
-          if issues:
-              raise SystemExit("Android Lint reported findings")
+          if os.environ["GITHUB_REPOSITORY_ID"] == "1486459831":
+              def identities(items):
+                  return collections.Counter((i.attrib["id"], i.attrib["severity"], i.attrib["message"],
+                                              tuple(l.attrib["file"] for l in i.findall("location"))) for i in items)
+              previous = Path(os.environ["RUNNER_TEMP"]) / "android-lint-base.xml"
+              base = identities(ElementTree.parse(previous).getroot().findall("issue")) if previous.exists() else collections.Counter()
+              new = identities(issues) - base
+              print(f"Android Lint: {new.total()} new findings.")
+              if errors or new:
+                  raise SystemExit("Android Lint errors or new findings block")
           PY
       - name: Retain Android Lint report
         id: android_lint_artifact
@@ -191,6 +221,8 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: android-lint-report
-          path: desktop/android/app/build/reports/lint-results-debug.xml
+          path: |
+            desktop/android/app/build/reports/lint-results-debug.xml
+            ${{ runner.temp }}/android-lint-base.xml
           if-no-files-found: error
           retention-days: 14

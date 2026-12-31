@@ -1,4 +1,4 @@
-# Fork-only quality checks; all reported findings block.
+# Fork-only quality checks; new findings and incomplete analysis block.
 name: Maintenance
 
 on:
@@ -18,12 +18,13 @@ jobs:
     permissions:
       contents: read
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 65
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         id: checkout
         with:
           persist-credentials: false
+          fetch-depth: 2
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}
         id: python_setup
@@ -32,7 +33,20 @@ jobs:
       - name: Inventory committed scanner inputs
         if: ${{ !cancelled() && steps.checkout.outcome == 'success' && steps.python_setup.outcome == 'success' }}
         id: scope
-        run: python checks/quality/scanner_scope.py "$RUNNER_TEMP/quality-scope"
+        env:
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+        shell: bash
+        run: |
+          source "$GITHUB_WORKSPACE/checks/quality/scan_revisions.sh"
+          prepare_quality_revisions
+          scan() {
+            args=()
+            if [[ "$GITHUB_EVENT_NAME" == pull_request && "$PWD" == "$GITHUB_WORKSPACE" ]]; then
+              args+=(--base "$PR_BASE")
+            fi
+            python3 "$GITHUB_WORKSPACE/checks/quality/scanner_scope.py" "$out" "${args[@]}"
+          }
+          scan_revisions scan
       - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
         if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}
         id: quality_node_setup
@@ -45,11 +59,14 @@ jobs:
       - name: Report duplicate source and tests
         if: ${{ !cancelled() && steps.scope.outcome == 'success' && steps.quality_node_deps.outcome == 'success' }}
         run: |
-          out="$RUNNER_TEMP/quality-scope"
-          mapfile -d '' -t duplicate_files < "$out/jscpd.nul"
-          status=0
-          checks/quality/node_modules/.bin/jscpd --no-gitignore --max-size 10mb --max-lines 100000 --fail-on-empty --reporters console,json --output "$out" "${duplicate_files[@]}" || status=$?
-          python checks/quality/scanner_scope.py "$out" --tool jscpd --status "$status"
+          source "$GITHUB_WORKSPACE/checks/quality/scan_revisions.sh"
+          scan() {
+            mapfile -d '' -t duplicate_files < "$out/jscpd.nul"
+            status=0
+            "$GITHUB_WORKSPACE/checks/quality/node_modules/.bin/jscpd" --no-gitignore --max-size 10mb --max-lines 100000 --fail-on-empty --reporters console,json --output "$out" "${duplicate_files[@]}" || status=$?
+            python "$GITHUB_WORKSPACE/checks/quality/scanner_scope.py" "$out" --tool jscpd --status "$status"
+          }
+          scan_revisions scan
       - name: Install and verify pinned shfmt
         if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}
         id: shfmt_install
@@ -60,11 +77,12 @@ jobs:
       - name: Check shell formatting (no edits)
         if: ${{ !cancelled() && steps.checkout.outcome == 'success' && steps.shfmt_install.outcome == 'success' && steps.scope.outcome == 'success' }}
         run: |
-          set -o pipefail
-          out="$RUNNER_TEMP/quality-scope"
-          # Retain and verify the previous shfmt discovery scope as a subset.
-          "$RUNNER_TEMP/shfmt" -f . > "$out/shfmt-discovered.txt"
-          python - "$out" <<'PY_SCOPE'
+          source "$GITHUB_WORKSPACE/checks/quality/scan_revisions.sh"
+          scan() {
+            set -o pipefail
+            # Retain and verify the previous shfmt discovery scope as a subset.
+            "$RUNNER_TEMP/shfmt" -f . > "$out/shfmt-discovered.txt"
+            python - "$out" <<'PY_SCOPE'
           import json, pathlib, subprocess, sys
           out = pathlib.Path(sys.argv[1])
           scope = json.loads((out / "scope.json").read_text())
@@ -73,16 +91,34 @@ jobs:
           if (discovered & tracked) - set(scope["inputs"]["shfmt"]):
               raise SystemExit("shfmt previously discovered tracked inputs not in scope")
           PY_SCOPE
-          mapfile -d '' -t shell_files < "$out/shfmt.nul"
-          status=0
-          "$RUNNER_TEMP/shfmt" -l "${shell_files[@]}" > "$out/shfmt-findings.txt" 2> "$out/shfmt-errors.txt" || status=$?
-          cat "$out/shfmt-errors.txt" >&2
-          cat "$out/shfmt-findings.txt"
-          if [ -s "$out/shfmt-errors.txt" ] || [ "$status" -gt 1 ] || { [ "$status" -eq 1 ] && [ ! -s "$out/shfmt-findings.txt" ]; }; then
-            echo "shfmt analysis NOT VERIFIED" >&2; exit 1
-          fi
-          printf 'shfmt: %s tracked candidate files, %s formatting findings.\n' "${#shell_files[@]}" "$(wc -l < "$out/shfmt-findings.txt")" >> "$GITHUB_STEP_SUMMARY"
-          test "$status" -eq 0 && test ! -s "$out/shfmt-findings.txt"
+            mapfile -d '' -t shell_files < "$out/shfmt.nul"
+            status=0
+            "$RUNNER_TEMP/shfmt" -l "${shell_files[@]}" > "$out/shfmt-findings.txt" 2> "$out/shfmt-errors.txt" || status=$?
+            cat "$out/shfmt-errors.txt" >&2
+            cat "$out/shfmt-findings.txt"
+            if [ -s "$out/shfmt-errors.txt" ] || [ "$status" -gt 1 ] || { [ "$status" -eq 1 ] && [ ! -s "$out/shfmt-findings.txt" ]; }; then
+              echo "shfmt analysis NOT VERIFIED" >&2; exit 1
+            fi
+            printf 'shfmt: %s tracked candidate files, %s formatting findings.\n' "${#shell_files[@]}" "$(wc -l < "$out/shfmt-findings.txt")" >> "$GITHUB_STEP_SUMMARY"
+            : > "$out/shfmt-fingerprints.txt"
+            while IFS= read -r file; do
+              [[ -n "$file" ]] || continue
+              status=0
+              "$RUNNER_TEMP/shfmt" -d "$file" > "$out/shfmt-diff.txt" || status=$?
+              test "$status" -eq 1
+              python3 - "$file" "$out/shfmt-diff.txt" >> "$out/shfmt-fingerprints.txt" <<'PY_DIFF'
+          import json, sys
+          from pathlib import Path
+          rows = Path(sys.argv[2]).read_text().splitlines()
+          edits = [line for line in rows if line.startswith(("+", "-")) and not line.startswith(("+++", "---"))]
+          if not edits:
+              raise SystemExit("Missing formatting edits")
+          for edit in edits:
+              print(json.dumps([sys.argv[1], edit]))
+          PY_DIFF
+            done < "$out/shfmt-findings.txt"
+          }
+          scan_revisions scan
       - name: Install pinned Skylos
         if: ${{ !cancelled() && steps.checkout.outcome == 'success' && steps.python_setup.outcome == 'success' }}
         id: skylos_install
@@ -93,14 +129,17 @@ jobs:
       - name: Report unused code candidates
         if: ${{ !cancelled() && steps.checkout.outcome == 'success' && steps.skylos_install.outcome == 'success' && steps.scope.outcome == 'success' }}
         run: |
-          source "$RUNNER_TEMP/skylos-check/bin/activate"
-          out="$RUNNER_TEMP/quality-scope"
-          mapfile -d '' -t python_files < "$out/python.nul"
-          printf '[tool.skylos]\n' > "$out/skylos.toml"
-          status=0
-          skylos "${python_files[@]}" --no-default-excludes --include-generated --config-file "$out/skylos.toml" \
-            --no-upload --no-cache --format json-ci --progress off --no-clipboard --output "$out/skylos.json" || status=$?
-          python checks/quality/scanner_scope.py "$out" --tool skylos --status "$status"
+          source "$GITHUB_WORKSPACE/checks/quality/scan_revisions.sh"
+          scan() {
+            source "$RUNNER_TEMP/skylos-check/bin/activate"
+            mapfile -d '' -t python_files < "$out/python.nul"
+            printf '[tool.skylos]\n' > "$out/skylos.toml"
+            status=0
+            skylos "${python_files[@]}" --no-default-excludes --include-generated --config-file "$out/skylos.toml" \
+              --no-upload --no-cache --format json-ci --progress off --no-clipboard --output "$out/skylos.json" || status=$?
+            python "$GITHUB_WORKSPACE/checks/quality/scanner_scope.py" "$out" --tool skylos --status "$status"
+          }
+          scan_revisions scan
       - name: Install pinned Vulture
         if: ${{ !cancelled() && steps.checkout.outcome == 'success' && steps.python_setup.outcome == 'success' }}
         id: vulture_install
@@ -111,18 +150,21 @@ jobs:
       - name: Report unused Python code candidates
         if: ${{ !cancelled() && steps.checkout.outcome == 'success' && steps.vulture_install.outcome == 'success' && steps.scope.outcome == 'success' }}
         run: |
-          source "$RUNNER_TEMP/vulture-check/bin/activate"
-          status=0
-          out="$RUNNER_TEMP/quality-scope"
-          mapfile -d '' -t python_files < "$out/python.nul"
-          vulture "${python_files[@]}" --min-confidence 80 --sort-by-size > "$out/vulture.txt" || status=$?
-          cat "$out/vulture.txt"
-          printf 'Vulture: %s tracked Python inputs.\n' "${#python_files[@]}" >> "$GITHUB_STEP_SUMMARY"
-          case "$status" in
-            0) echo 'Vulture completed (exit 0); no findings at the configured confidence.' >> "$GITHUB_STEP_SUMMARY" ;;
-            3) echo 'Vulture reported findings (exit 3).' >> "$GITHUB_STEP_SUMMARY"; exit 1 ;;
-            *) echo "Vulture analysis NOT VERIFIED (exit $status)." >> "$GITHUB_STEP_SUMMARY"; exit "$status" ;;
-          esac
+          source "$GITHUB_WORKSPACE/checks/quality/scan_revisions.sh"
+          scan() {
+            source "$RUNNER_TEMP/vulture-check/bin/activate"
+            status=0
+            mapfile -d '' -t python_files < "$out/python.nul"
+            vulture "${python_files[@]}" --min-confidence 80 --sort-by-size > "$out/vulture.txt" || status=$?
+            cat "$out/vulture.txt"
+            printf 'Vulture: %s tracked Python inputs.\n' "${#python_files[@]}" >> "$GITHUB_STEP_SUMMARY"
+            case "$status" in
+              0) echo 'Vulture completed (exit 0); no findings at the configured confidence.' >> "$GITHUB_STEP_SUMMARY" ;;
+              3) echo 'Vulture reported findings (exit 3).' >> "$GITHUB_STEP_SUMMARY" ;;
+              *) echo "Vulture analysis NOT VERIFIED (exit $status)." >> "$GITHUB_STEP_SUMMARY"; exit "$status" ;;
+            esac
+          }
+          scan_revisions scan
       - name: Install existing locked Python dependencies and deptry
         if: ${{ !cancelled() && steps.checkout.outcome == 'success' && steps.python_setup.outcome == 'success' }}
         id: deptry_install
@@ -134,19 +176,33 @@ jobs:
       - name: Check Python dependency declarations (no edits)
         if: ${{ !cancelled() && steps.checkout.outcome == 'success' && steps.deptry_install.outcome == 'success' && steps.scope.outcome == 'success' }}
         run: |
-          source "$RUNNER_TEMP/deptry-check/bin/activate"
-          out="$RUNNER_TEMP/quality-scope"
-          requirements=$(cat "$out/requirements.csv")
+          source "$GITHUB_WORKSPACE/checks/quality/scan_revisions.sh"
+          scan() {
+            source "$RUNNER_TEMP/deptry-check/bin/activate"
+            requirements=$(cat "$out/requirements.csv")
+            status=0
+            deptry romarr --requirements-files "$requirements" --package-module-name-map discord.py=discord \
+              --json-output "$out/deptry.json" 2> "$out/deptry.stderr" || status=$?
+            cat "$out/deptry.stderr" >&2
+            python "$GITHUB_WORKSPACE/checks/quality/scanner_scope.py" "$out" --tool deptry --status "$status"
+          }
+          scan_revisions scan
+      - name: Enforce exact-base finding differential
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
           status=0
-          deptry romarr --requirements-files "$requirements" --package-module-name-map discord.py=discord \
-            --json-output "$out/deptry.json" 2> "$out/deptry.stderr" || status=$?
-          cat "$out/deptry.stderr" >&2
-          python checks/quality/scanner_scope.py "$out" --tool deptry --status "$status"
+          for tool in jscpd shfmt skylos vulture deptry; do
+            python3 checks/quality/finding_policy.py "$tool" || status=1
+          done
+          exit "$status"
       - name: Retain scanner scope and evidence
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: maintenance-scanner-scope
-          path: ${{ runner.temp }}/quality-scope/
+          path: |
+            ${{ runner.temp }}/quality-scope/
+            ${{ runner.temp }}/quality-baseline/
           if-no-files-found: error
           retention-days: 14

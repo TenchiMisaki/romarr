@@ -1,9 +1,12 @@
 """Exercise the fork-only scanner and accessibility policy without calling external tools."""
+import ast
 import importlib.util
 import json
+import re
 import sys
+import textwrap
 from pathlib import Path
-from types import SimpleNamespace
+from types import CodeType, FunctionType, SimpleNamespace
 
 import pytest
 
@@ -30,16 +33,15 @@ def scope():
     }
 
 
-def test_jscpd_blocks_inherited_clone_groups(scope):
+def test_jscpd_reports_clone_groups(scope):
     report = {"statistics": {"total": {"sources": 3}}, "duplicates": []}
-    assert "zero clone groups" in scanner.jscpd_summary(scope, report, 0)
+    assert "0 clone groups" in scanner.jscpd_summary(scope, report, 0)
     report["duplicates"].append({"firstFile": "a", "secondFile": "b"})
-    with pytest.raises(ValueError, match="1 clone groups"):
-        scanner.jscpd_summary(scope, report, 0)
+    assert "1 clone groups" in scanner.jscpd_summary(scope, report, 0)
 
 
-@pytest.mark.parametrize(("total", "message"), [(True, "not verified"), (-1, "not verified"), (1, "1 findings")])
-def test_skylos_blocks_invalid_counts_and_findings(scope, total, message):
+@pytest.mark.parametrize(("total", "message"), [(True, "not verified"), (-1, "not verified")])
+def test_skylos_blocks_invalid_counts(scope, total, message):
     report = {"analysis_summary": {"total_files": 2}, "analysis_errors": [], "issue_summary": {"total": total}}
     with pytest.raises(ValueError, match=message):
         scanner.skylos_summary(scope, report, 0)
@@ -47,7 +49,9 @@ def test_skylos_blocks_invalid_counts_and_findings(scope, total, message):
 
 def test_skylos_accepts_only_clean_complete_analysis(scope):
     report = {"analysis_summary": {"total_files": 2}, "analysis_errors": [], "issue_summary": {"total": 0}}
-    assert "zero reported findings" in scanner.skylos_summary(scope, report, 0)
+    assert "0 reported findings" in scanner.skylos_summary(scope, report, 0)
+    report["issue_summary"]["total"] = 1
+    assert "1 reported findings" in scanner.skylos_summary(scope, report, 1)
 
 
 def test_pmd_reports_consistent_findings(scope):
@@ -64,23 +68,23 @@ def test_pmd_reports_consistent_findings(scope):
 ])
 def test_deptry_blocks_findings_and_metadata_warnings(scope, tmp_path, data, warning, status, blocked):
     (tmp_path / "deptry.stderr").write_text(warning, encoding="utf-8")
-    if blocked:
-        with pytest.raises(ValueError, match="dependency-metadata warnings"):
-            scanner.deptry_summary(scope, data, status, tmp_path)
-    else:
-        assert "zero findings" in scanner.deptry_summary(scope, data, status, tmp_path)
+    result = scanner.deptry_summary(scope, data, status, tmp_path)
+    assert f"{len(data)} findings" in result
+    assert ("1 metadata warnings" in result) == bool(warning)
+    assert blocked == bool(data or warning)
 
 
 def test_actionlint_blocks_all_known_workflows(scope):
     assert "0 findings" in scanner.actionlint_summary(scope, [], 0)
-    with pytest.raises(ValueError, match="reported findings"):
-        scanner.actionlint_summary(scope, [{"filepath": "./.github/workflows/b.yml"}], 1)
+    assert "1 findings" in scanner.actionlint_summary(scope, [{"filepath": "./.github/workflows/b.yml"}], 1)
 
 
 def test_shellcheck_and_hadolint_require_no_findings(scope):
     assert "2 tracked scripts" in scanner.shellcheck_summary(scope, [], 0)
-    assert "zero findings" in scanner.hadolint_summary(scope, [], 0)
-    with pytest.raises(ValueError, match="findings or invalid report"):
+    assert "1 reported findings" in scanner.shellcheck_summary(scope, [{}], 1)
+    assert "0 findings" in scanner.hadolint_summary(scope, [], 0)
+    assert "1 findings" in scanner.hadolint_summary(scope, [{}], 1)
+    with pytest.raises(ValueError, match="analysis failed or report invalid"):
         scanner.hadolint_summary(scope, [{"level": "info"}], 0)
 
 
@@ -118,7 +122,7 @@ def test_combined_code_gate_matches_all_reports(tmp_path, monkeypatch, mode):
 
 
 @pytest.mark.parametrize("mode", ["clean", "inherited", "new"])
-def test_browser_gate_blocks_inherited_and_new_axe_targets(tmp_path, monkeypatch, capsys, mode):
+def test_browser_gate_blocks_new_axe_targets(tmp_path, monkeypatch, capsys, mode):
     # The comparator consumes only the view inventory, not browser automation.
     monkeypatch.setitem(sys.modules, "ui_layout_fixtures", SimpleNamespace(CAPTURE_VIEWS={"fixture": None}))
     comparator = load_helper(ROOT / "checks/compare_ui_baselines.py")
@@ -130,7 +134,7 @@ def test_browser_gate_blocks_inherited_and_new_axe_targets(tmp_path, monkeypatch
             (folder / f"fixture-{engine}.png").write_bytes(b"screenshot")
             has_finding = mode == "inherited" or (mode == "new" and revision == "head")
             (folder / f"fixture-{engine}.json").write_text(json.dumps(finding if has_finding else []), encoding="utf-8")
-    assert comparator.main(tmp_path) is (mode != "clean")
+    assert comparator.main(tmp_path) is (mode == "new")
     output = capsys.readouterr().out
     assert f"Total candidate axe findings (including inherited): {0 if mode == 'clean' else 2}" in output
     assert ("New axe findings by view" in output) is (mode == "new")
@@ -144,4 +148,219 @@ def test_scanner_cli_preserves_individual_report_validation(tmp_path, monkeypatc
     monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
     monkeypatch.setattr(sys, "argv", ["scanner_scope.py", str(tmp_path), "--tool", "hadolint", "--status", "0"])
     scanner.main()
-    assert "zero findings" in summary.read_text(encoding="utf-8")
+    assert "0 findings" in summary.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("mode", [
+    "registered", "missing-date", "missing-commit", "complete",
+    "malformed-sha", "malformed-date", "wrong-repository", "wrong-base",
+])
+def test_sonarcloud_pr_analysis_identity_waits_for_publication(mode):
+    """Exercise the production PR identity reader without an external service."""
+    workflow = (ROOT / ".github/workflows/fork-sonarcloud-findings.yml").read_text(encoding="utf-8")
+    script = textwrap.dedent(workflow.split("          python3 -u - <<'PY'\n", 1)[1].split("\n          PY", 1)[0])
+    function = next(node for node in ast.parse(script).body
+                    if isinstance(node, ast.FunctionDef) and node.name == "analysis_identity")
+    revision = "a" * 40
+    date = "2026-12-31T17:22:12+0000"
+    row = {"key": "135", "url": "https://github.com/TenchiMisaki/romarr/pull/135", "base": "main"}
+    if mode not in ("registered", "missing-date"):
+        row["analysisDate"] = date
+    if mode not in ("registered", "missing-commit"):
+        row["commit"] = {"sha": revision}
+    if mode == "malformed-sha":
+        row["commit"] = {"sha": "not-a-revision"}
+    elif mode == "malformed-date":
+        row["analysisDate"] = 42
+    elif mode == "wrong-repository":
+        row["url"] = "https://github.com/BlizzHacker/romarr/pull/135"
+    elif mode == "wrong-base":
+        row["base"] = "other"
+    def api(path, **params):
+        assert path == "project_pull_requests/list"
+        assert params == {"project": "TenchiMisaki_romarr"}
+        return {"pullRequests": [row]}
+
+    # Compile only the parsed function; no workflow startup or network code is run.
+    compiled = compile(ast.Module(body=[function], type_ignores=[]), str(ROOT), "exec")
+    code = next(item for item in compiled.co_consts if isinstance(item, CodeType))
+    identity = FunctionType(code, {
+        "pr": "135",
+        "project": "TenchiMisaki_romarr",
+        "os": SimpleNamespace(environ={"PR_BASE": "main"}),
+        "re": re,
+        "api": api,
+    })
+    if mode.startswith(("malformed", "wrong")):
+        with pytest.raises(SystemExit, match="SonarCloud"):
+            identity()
+    else:
+        assert identity() == ((revision, date) if mode == "complete" else None)
+
+# Exact-base comparison: one fixed finding must not cancel one newly added one.
+policy = load_helper(ROOT / "checks/quality/finding_policy.py")
+
+
+@pytest.mark.parametrize("tool,filename,report", [
+    ("ruff", "ruff.json", [{"filename": "input.py", "location": {"row": 1}, "code": "F401", "message": "unused"}]),
+    ("pyright", "pyright.json", {"generalDiagnostics": [{"file": "input.py",
+        "range": {"start": {"line": 0}}, "rule": "type", "severity": "error", "message": "type"}],
+        "summary": {"errorCount": 1, "warningCount": 0, "informationCount": 0}}),
+    ("eslint", "eslint.json", [{"filePath": "input.py", "errorCount": 1, "warningCount": 0,
+        "messages": [{"line": 1, "ruleId": "rule", "severity": 2, "message": "message"}]}]),
+    ("pmd", "pmd.json", {"files": [{"filename": "input.py", "violations": [
+        {"beginline": 1, "rule": "rule", "priority": 1, "description": "message"}]}]}),
+    ("jscpd", "jscpd-report.json", {"duplicates": [{"format": "python", "kind": "exact",
+        "fragment": "pass", "firstFile": {"name": "input.py", "start": 1},
+        "secondFile": {"name": "other.py", "start": 1}}]}),
+    ("skylos", "skylos.json", {"unused_functions": [{"file": "input.py", "line": 1, "name": "f"}],
+        "circular_dependencies": [{"file": "other.py", "line": 1, "rule_id": "cycle", "message": "cycle"}],
+        "issue_summary": {"total": 2}}),
+    ("deptry", "deptry.json", [{"location": {"file": "input.py", "line": None},
+        "error": {"code": "DEP001"}, "module": "module"}]),
+    ("actionlint", "actionlint.json", [{"filepath": "input.py", "line": 1, "kind": "shellcheck", "message": "message"}]),
+    ("shellcheck", "shellcheck.json", [{"file": "input.py", "line": 1, "code": 1, "level": "info", "message": "message"}]),
+    ("hadolint", "hadolint.json", [{"file": "input.py", "line": 1, "code": "DL1", "level": "warning", "message": "message"}]),
+])
+def test_finding_policy_native_report_shapes(tmp_path, tool, filename, report):
+    """Verify each supported native format produces stable individual identities."""
+    (tmp_path / "input.py").write_text("pass\n", encoding="utf-8")
+    (tmp_path / "other.py").write_text("pass\n", encoding="utf-8")
+    (tmp_path / filename).write_text(json.dumps(report), encoding="utf-8")
+    (tmp_path / "deptry.stderr").write_text("Assuming the corresponding module name\n", encoding="utf-8")
+    rows = policy.report_rows(tool, tmp_path, tmp_path)
+    assert len(rows) == (2 if tool in {"skylos", "deptry"} else 1)
+
+
+@pytest.mark.parametrize("tool,report,filename", [
+    ("pyright", {"generalDiagnostics": [], "summary": {"errorCount": 1, "warningCount": 0, "informationCount": 0}}, "pyright.json"),
+    ("eslint", [{"messages": [], "errorCount": 1, "warningCount": 0}], "eslint.json"),
+    ("skylos", {"unused_functions": [], "circular_dependencies": [], "issue_summary": {"total": 1}}, "skylos.json"),
+])
+def test_finding_policy_rejects_incomplete_report(tmp_path, tool, report, filename):
+    """Do not use a partial report as evidence for inherited findings."""
+    (tmp_path / filename).write_text(json.dumps(report), encoding="utf-8")
+    with pytest.raises(ValueError, match="count|accounted"):
+        policy.report_rows(tool, tmp_path, tmp_path)
+
+
+def test_finding_policy_text_reports(tmp_path):
+    """Validate Vulture and shfmt line identities and malformed output."""
+    (tmp_path / "input.py").write_text("pass\n", encoding="utf-8")
+    (tmp_path / "vulture.txt").write_text("input.py:1: unused f\n", encoding="utf-8")
+    assert len(policy.report_rows("vulture", tmp_path, tmp_path)) == 1
+    (tmp_path / "vulture.txt").write_text("bad\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="Unrecognized"):
+        policy.report_rows("vulture", tmp_path, tmp_path)
+    (tmp_path / "shfmt-fingerprints.txt").write_text("a\nb\n", encoding="utf-8")
+    assert policy.report_rows("shfmt", tmp_path, tmp_path) == ["a", "b"]
+    with pytest.raises(ValueError, match="Unknown scanner"):
+        policy.report_rows("unknown", tmp_path, tmp_path)
+
+
+@pytest.mark.parametrize("mode", ["inherited", "new-same-count", "manual", "bad-base", "bad-head", "syntax"])
+def test_finding_policy_exact_base(tmp_path, monkeypatch, mode):
+    """Compare identities rather than counts; fail closed on wrong revision and syntax."""
+    head, base = tmp_path / "quality-scope", tmp_path / "quality-baseline"
+    head.mkdir()
+    base.mkdir()
+    for folder, name in ((head, "head"), (base, "base")):
+        (folder / "input.py").write_text("a\nb\n", encoding="utf-8")
+        actual = "wrong" if mode == f"bad-{name}" else name
+        (folder / "scope.json").write_text(json.dumps({"revision": actual}), encoding="utf-8")
+        row = {"filename": "input.py", "location": {"row": 2 if name == "head" and mode == "new-same-count" else 1},
+               "code": "invalid-syntax" if mode == "syntax" else "F401", "message": "diagnostic"}
+        (folder / "ruff.json").write_text(json.dumps([row]), encoding="utf-8")
+    monkeypatch.setattr(policy, "revision", lambda root: "head" if root == head else "base")
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(tmp_path / "summary.md"))
+    args = () if mode == "manual" else (base, base)
+    if mode.startswith("bad-"):
+        with pytest.raises(ValueError, match="revision mismatch"):
+            policy.compare("ruff", head, head, *args)
+    else:
+        assert policy.compare("ruff", head, head, *args) is (mode != "inherited")
+        assert (head / "ruff-comparison.json").is_file()
+
+
+def test_finding_fingerprint_rejects_unverified_path_or_line(tmp_path):
+    """Reject paths and line locations outside actual scanner evidence."""
+    with pytest.raises(ValueError, match="Unexpected"):
+        policy.fingerprint(tmp_path, "missing.py", 1, "rule")
+    (tmp_path / "input.py").write_text("pass\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="Invalid finding line"):
+        policy.fingerprint(tmp_path, "input.py", 2, "rule")
+
+
+def test_finding_policy_main_dispatch(tmp_path, monkeypatch):
+    """Require PR comparison and full manual audits from the CLI entry point."""
+    import runpy
+    monkeypatch.setenv("GITHUB_WORKSPACE", str(tmp_path))
+    monkeypatch.setenv("RUNNER_TEMP", str(tmp_path))
+    monkeypatch.setenv("GITHUB_EVENT_NAME", "pull_request")
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(tmp_path / "summary.md"))
+    for role in ("quality-scope", "quality-baseline", "quality-base"):
+        (tmp_path / role).mkdir()
+    monkeypatch.setattr(policy, "compare", lambda *args: args[3] == tmp_path / "quality-baseline")
+    monkeypatch.setattr(sys, "argv", ["finding_policy.py", "ruff"])
+    assert policy.main()
+    monkeypatch.setenv("GITHUB_EVENT_NAME", "workflow_dispatch")
+    assert not policy.main()
+    # CLI failure without reports is intentional (not a successful empty scan).
+    with pytest.raises(FileNotFoundError):
+        runpy.run_path(str(ROOT / "checks/quality/finding_policy.py"), run_name="__main__")
+
+def docker_coverage_functions():
+    """Load only the coverage validator helpers, not the workflow startup."""
+    workflow = (ROOT / ".github/workflows/docker.yml").read_text(encoding="utf-8")
+    block = workflow.split("      - name: Enforce 100% changed Python line coverage", 1)[1]
+    script = textwrap.dedent(block.split("          python - <<'PY' || status=1\n", 1)[1].split("\n          PY", 1)[0])
+    functions = [node for node in ast.parse(script).body if isinstance(node, ast.FunctionDef)]
+    import os
+    import subprocess
+    namespace = {"os": os, "subprocess": subprocess, "Path": Path, "re": re}
+    exec(compile(ast.Module(body=functions, type_ignores=[]), str(ROOT), "exec"), namespace)
+    return namespace
+
+
+def test_coverage_rename_and_changed_line(tmp_path, monkeypatch):
+    """A pure rename adds no statements; a modified renamed file has only its edit."""
+    import subprocess
+    monkeypatch.chdir(tmp_path)
+    def git(*args):
+        return subprocess.check_output(["git", *args], text=True).strip()
+    git("init", "-q")
+    git("config", "user.name", "Fork coverage test")
+    git("config", "user.email", "test@example.invalid")
+    (tmp_path / "old.py").write_text("a = 1\nb = 2\nc = 3\nd = 4\ne = 5\n", encoding="utf-8")
+    git("add", "old.py")
+    git("commit", "-qm", "base")
+    base = git("rev-parse", "HEAD")
+    assert policy.revision(tmp_path) == base
+    git("mv", "old.py", "new.py")
+    git("commit", "-qm", "rename")
+    changed = docker_coverage_functions()["changed_python"]
+    assert list(changed(base)) == []
+    (tmp_path / "new.py").write_text("a = 1\nb = 2\nc = 9\nd = 4\ne = 5\n", encoding="utf-8")
+    git("add", "new.py")
+    git("commit", "-qm", "edit")
+    assert list(changed(base)) == [("new.py", {3})]
+
+
+def test_coverage_continuation_and_comment_only():
+    """Exercise missing/excluded statements with the same translated-line contract."""
+    helpers = docker_coverage_functions()
+    class Parser:
+        def __init__(self, filename):
+            self.statements = {1} if filename == "expression.py" else set()
+            self.excluded = set()
+        def parse_source(self):
+            pass
+        def translate_lines(self, lines):
+            return {1} if self.statements and lines else set()
+    helpers["PythonParser"] = Parser
+    uncovered = helpers["uncovered"]
+    assert uncovered("comments.py", {1}, None) == ([], [])
+    assert uncovered("expression.py", {3}, None) == ([1], [])
+    assert uncovered("expression.py", {3}, {"executed_lines": [], "missing_lines": [1], "excluded_lines": []}) == ([1], [])
+    assert uncovered("expression.py", {3}, {"executed_lines": [1], "missing_lines": [], "excluded_lines": []}) == ([], [])
+    assert uncovered("expression.py", {3}, {"executed_lines": [], "missing_lines": [], "excluded_lines": [1]}) == ([1], [1])

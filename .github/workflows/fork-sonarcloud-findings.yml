@@ -24,7 +24,7 @@ jobs:
     steps:
       - name: Require exact analysis and zero open issues
         env:
-          PROJECT: ${{ vars.SONAR_PROJECT_KEY }}
+          PROJECT: TenchiMisaki_romarr
           PR_NUMBER: ${{ github.event.pull_request.number }}
           PR_HEAD: ${{ github.event.pull_request.head.sha }}
           PR_BASE: ${{ github.event.pull_request.base.ref }}
@@ -32,6 +32,7 @@ jobs:
         run: |
           python3 -u - <<'PY'
           import errno
+          import http.client
           import json
           import os
           import socket
@@ -71,7 +72,18 @@ jobs:
                   row = matches[0]
                   if row["url"] != f"https://github.com/TenchiMisaki/romarr/pull/{pr}" or row["base"] != os.environ["PR_BASE"]:
                       raise SystemExit("SonarCloud PR repository or target does not match")
-                  return row["commit"]["sha"], row["analysisDate"]
+                  # Automatic analysis registers the PR before publishing its
+                  # analyzed commit and date. Pending registration is not a
+                  # valid analysis, but it is a retryable state.
+                  commit = row.get("commit")
+                  analysis_date = row.get("analysisDate")
+                  if commit is None or analysis_date is None:
+                      return None
+                  revision = commit.get("sha") if isinstance(commit, dict) else None
+                  if (not isinstance(revision, str) or not re.fullmatch(r"[0-9a-f]{40}", revision)
+                          or not isinstance(analysis_date, str) or not analysis_date):
+                      raise SystemExit("Malformed SonarCloud PR analysis identity")
+                  return revision, analysis_date
               rows = api("project_analyses/search", project=project, ps=1)["analyses"]
               if not rows:
                   return None
@@ -100,6 +112,8 @@ jobs:
                   if error.code not in (429, 500, 502, 503, 504):
                       raise
                   print(f"Attempt {attempt}: transient SonarCloud HTTP {error.code}")
+              except http.client.IncompleteRead:
+                  print(f"Attempt {attempt}: truncated SonarCloud HTTP response")
               except TimeoutError:
                   print(f"Attempt {attempt}: SonarCloud connection timed out")
               except urllib.error.URLError as error:

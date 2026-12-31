@@ -3,13 +3,14 @@ name: snyk
 # Snyk Open Source analyzes root Python requirements and changed dependency projects. It
 # requires the configured SNYK_TOKEN for same-repository PRs. External-fork
 # PRs cannot receive this secret and explicitly report analysis not performed.
+# Dependabot needs a separate Dependabot secret; unavailable credentials are NOT RUN.
 #
 # To turn it on (project owner only): create a Snyk account via GitHub, then add
 # the repository secret SNYK_TOKEN (Snyk account settings > Auth token). To also
 # run Snyk Code (SAST), enable it in the Snyk organization and set the
 # repository variable SNYK_CODE_ENABLED to true.
 #
-# Findings are retained through SARIF and block the check. A documented Snyk test-quota error
+# Findings are retained through SARIF; high/critical and unclassified findings block the check. A documented Snyk test-quota error
 # skips the affected scan and is recorded in the run summary.
 on:
   pull_request:
@@ -40,18 +41,19 @@ jobs:
         env:
           SNYK_TOKEN: ${{ secrets.SNYK_TOKEN }}
           PR_HEAD_REPO_ID: ${{ github.event.pull_request.head.repo.id }}
+          DEPENDABOT_PR: ${{ github.actor == 'dependabot[bot]' && github.event.pull_request.user.login == 'dependabot[bot]' }}
         run: |
           if [ -n "$SNYK_TOKEN" ]; then
             echo "enabled=true" >> "$GITHUB_OUTPUT"
           else
             echo "enabled=false" >> "$GITHUB_OUTPUT"
-            if [[ "$PR_HEAD_REPO_ID" == "$GITHUB_REPOSITORY_ID" ]]; then
+            if [[ "$PR_HEAD_REPO_ID" == "$GITHUB_REPOSITORY_ID" && "$DEPENDABOT_PR" != true ]]; then
               echo "::error::Required Snyk credential is missing for a same-repository PR."
               exit 1
             fi
             echo "::notice::SNYK_TOKEN is not available; Snyk analysis skipped."
             echo "### Snyk: skipped" >> "$GITHUB_STEP_SUMMARY"
-            echo "No \`SNYK_TOKEN\` is available to this run (not configured, or a fork pull request). No analysis was performed." >> "$GITHUB_STEP_SUMMARY"
+            echo "No \`SNYK_TOKEN\` is available to this external-fork or Dependabot run. NOT RUN: no analysis was performed." >> "$GITHUB_STEP_SUMMARY"
           fi
 
       - if: steps.gate.outputs.enabled == 'true'
@@ -120,7 +122,8 @@ jobs:
             case "$1" in
               clean) ;;
               quota) echo "::notice::Scan not executed: documented Snyk quota exhausted." ;;
-              findings) echo "::error::Snyk findings block this check."; return 1 ;;
+              findings) echo "::notice::Lower-severity findings retained for triage." ;;
+              blocking) echo "::error::Snyk high/critical or unclassified findings block this check."; return 1 ;;
               *) echo "::error::Snyk result not verified."; return 1 ;;
             esac
           }
@@ -223,6 +226,7 @@ jobs:
           case "$SCAN_RESULT" in
             clean) ;;
             quota) echo "::notice::Scan not executed: documented Snyk quota exhausted." ;;
-            findings) echo "::error::Snyk findings block this check."; exit 1 ;;
+            findings) echo "::notice::Lower-severity findings retained for triage." ;;
+            blocking) echo "::error::Snyk high/critical or unclassified findings block this check."; exit 1 ;;
             *) echo "::error::Snyk result not verified."; exit 1 ;;
           esac

@@ -1,0 +1,149 @@
+"""Compare verified scanner reports without allowing aggregate counts to hide regressions."""
+import collections
+import json
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+
+def read_json(path):
+    """Read a required scanner report."""
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def fingerprint(root, path, line, *details):
+    """Anchor findings to the exact source content, not unstable runner paths/line offsets."""
+    relative = (root / path).resolve().relative_to(root.resolve()).as_posix()
+    source = root / relative
+    if not source.is_file():
+        raise ValueError(f"Unexpected finding source: {relative}")
+    anchor = ""
+    if line:
+        lines = source.read_text(encoding="utf-8", errors="replace").splitlines()
+        if 0 < line <= len(lines):
+            anchor = lines[line - 1].strip()
+        else:
+            raise ValueError(f"Invalid finding line: {relative}:{line}")
+    return json.dumps([relative, anchor, *details], sort_keys=True, ensure_ascii=True)
+
+
+def report_rows(tool, out, root):
+    """Extract individual rule, source and message identities from native reports."""
+    def key(path, line, *details):
+        return fingerprint(root, path, line, *details)
+
+    if tool == "ruff":
+        data = read_json(out / "ruff.json")
+        return [key(r["filename"], None if r.get("cell") else r["location"]["row"],
+                    r["code"], r["message"], r.get("cell")) for r in data]
+    if tool == "pyright":
+        data = read_json(out / "pyright.json")
+        rows = data["generalDiagnostics"]
+        if len(rows) != sum(data["summary"][k] for k in ("errorCount", "warningCount", "informationCount")):
+            raise ValueError("Pyright diagnostic count does not match summary")
+        return [key(r["file"], r["range"]["start"]["line"] + 1, r.get("rule"),
+                    r["severity"], r["message"]) for r in rows]
+    if tool == "eslint":
+        data = read_json(out / "eslint.json")
+        if any(len(r["messages"]) != r["errorCount"] + r["warningCount"] for r in data):
+            raise ValueError("ESLint diagnostic count does not match summary")
+        return [key(r["filePath"], m["line"], m["ruleId"], m["severity"], m["message"])
+                for r in data for m in r["messages"]]
+    if tool == "pmd":
+        data = read_json(out / "pmd.json")
+        return [key(r["filename"], v["beginline"], v["rule"], v["priority"], v["description"])
+                for r in data["files"] for v in r["violations"]]
+    if tool == "jscpd":
+        data = read_json(out / "jscpd-report.json")
+        return [json.dumps([r["format"], r["kind"], r["fragment"],
+                            sorted(key(r[k]["name"], r[k]["start"])
+                                   for k in ("firstFile", "secondFile"))], ensure_ascii=True)
+                for r in data["duplicates"]]
+    if tool == "skylos":
+        data = read_json(out / "skylos.json")
+        rows = [key(r["file"], r.get("line"), kind, r.get("full_name", r.get("name")))
+                for kind, values in data.items() if kind.startswith("unused_") for r in values]
+        rows.extend(key(r["file"], r["line"], r["rule_id"], r["message"])
+                    for r in data["circular_dependencies"])
+        if len(rows) != data["issue_summary"]["total"]:
+            raise ValueError("Skylos issue inventory not fully accounted for")
+        return rows
+    if tool == "deptry":
+        data = read_json(out / "deptry.json")
+        rows = [key(r["location"]["file"], r["location"]["line"], r["error"], r["module"]) for r in data]
+        rows.extend(json.dumps(["metadata warning", line.strip()]) for line in
+                    (out / "deptry.stderr").read_text(encoding="utf-8").splitlines()
+                    if "Assuming the corresponding module name" in line)
+        return rows
+    if tool == "vulture":
+        rows = []
+        for line in (out / "vulture.txt").read_text(encoding="utf-8").splitlines():
+            match = re.fullmatch(r"(.+):(\d+): (.+)", line)
+            if not match:
+                raise ValueError("Unrecognized Vulture result")
+            rows.append(key(match[1], int(match[2]), match[3]))
+        return rows
+    if tool == "shfmt":
+        # Each formatting edit has an individual identity; a pre-existing
+        # misformatted file does not grandfather additional formatting changes.
+        return [line for line in (out / "shfmt-fingerprints.txt").read_text(encoding="utf-8").splitlines()]
+    if tool == "actionlint":
+        return [key(r["filepath"], r["line"], r["kind"], r["message"])
+                for r in read_json(out / "actionlint.json")]
+    if tool in {"shellcheck", "hadolint"}:
+        return [key(r["file"], r["line"], r["code"], r["level"], r["message"])
+                for r in read_json(out / f"{tool}.json")]
+    raise ValueError(f"Unknown scanner: {tool}")
+
+
+def revision(root):
+    """Read the actual worktree revision."""
+    return subprocess.check_output(["git", "-C", str(root), "rev-parse", "HEAD"], text=True).strip()
+
+
+def compare(tool, out, root, baseline_out=None, baseline_root=None):
+    """Require exact evidence and block new identities, not merely count increases."""
+    if read_json(out / "scope.json")["revision"] != revision(root):
+        raise ValueError("Candidate evidence revision mismatch")
+    current = collections.Counter(report_rows(tool, out, root))
+    parse_incomplete = tool == "ruff" and any(r["code"] in {"invalid-syntax", "E999"}
+                                             for r in read_json(out / "ruff.json"))
+    previous = collections.Counter()
+    if baseline_out is not None:
+        if read_json(baseline_out / "scope.json")["revision"] != revision(baseline_root):
+            raise ValueError("Baseline evidence revision mismatch")
+        previous.update(report_rows(tool, baseline_out, baseline_root))
+    new = current - previous
+    inherited = current & previous
+    resolved = previous - current
+    summary = (f"{tool}: {current.total()} candidate; {inherited.total()} inherited; "
+               f"{new.total()} new; {resolved.total()} resolved. "
+               f"{'Exact base comparison.' if baseline_out else 'Full audit (no baseline exemption).'}")
+    result = {"tool": tool, "candidate_revision": revision(root),
+              "baseline_revision": revision(baseline_root) if baseline_root else None,
+              "summary": summary, "new": sorted(new.items()), "inherited": sorted(inherited.items()),
+              "resolved": sorted(resolved.items())}
+    (out / f"{tool}-comparison.json").write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
+    print(summary)
+    with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as report:
+        print(summary, file=report)
+    if parse_incomplete:
+        print("Ruff parser coverage NOT VERIFIED; syntax diagnostics block even if inherited.")
+    return bool(new) or parse_incomplete
+
+
+def main():
+    """Evaluate candidate and baseline reports in their own worktrees."""
+    tool = sys.argv[1]
+    root = Path(os.environ["GITHUB_WORKSPACE"])
+    temp = Path(os.environ["RUNNER_TEMP"])
+    pr = os.environ["GITHUB_EVENT_NAME"] == "pull_request"
+    return compare(tool, temp / "quality-scope", root,
+                   temp / "quality-baseline" if pr else None,
+                   temp / "quality-base" if pr else None)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

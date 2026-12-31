@@ -6,22 +6,56 @@ Dependabot version updates are restricted to the fork-owned Python scanner locks
 
 ## Fork finding policy
 
-On applicable pull requests and manual runs, every reported finding blocks, including pre-existing findings on unchanged lines. A successful scanner process or upload does not establish that its findings are clean. Missing, malformed or incomplete required analysis, test evidence or scanner execution failures block. Retain raw reports and distinguish not run from clean. Do not suppress findings just to make a check green. Actual GitHub macOS or Swift test/analysis failures block; only verified runner unavailability may be accepted under the existing merge procedure. The documented Snyk test-quota exception and external PR credential isolation remain explicit non-execution, not clean scans. A missing configured Snyk credential on a same-repository PR fails.
+Applicable pull requests block new individual findings, not simply increases in total counts.
+For supported quality scanners, the same installed tools scan the exact event base and the
+candidate merge checkout independently. Both reports must be valid; the retained differential
+documents new, inherited and resolved identities. Full manual audits without a PR base
+report and block all findings. The main-branch SonarCloud and workflow security audits
+remain independent of PR quality gating and synchronization. Existing findings are not
+certified clean or suppressed.
 
-- Code: Ruff, Pyright, ESLint and PMD block all reported diagnostics or violations. A parser failure or missing report is not clean coverage.
-- Maintenance: Skylos, jscpd, deptry, shfmt and Vulture findings block. Native scanner thresholds and exclusions define source scope; the report records available inventories and coverage.
-- Docs: broken links and Markdown findings block. Secrets: Gitleaks findings block without exposing secret values.
-- API: Schemathesis requires passing cases on its two allowlisted GET game and queue routes; oasdiff breaking findings block. This is not full API coverage.
-- Android Lint: every reported issue blocks; instrumentation requires complete passing results. The fork's general emulator run allows exactly the maintainer's live SSO and real LAN discovery assumptions when their exact opt-in skip reasons and originating test methods are verified. They are reported as NOT RUN, not passes. Every other skip fails; both targeted starter-plugin jobs require their one applicable test to pass.
-- Performance: pytest-benchmark measures version sorting without an invented timing threshold; Mutmut surviving or otherwise not-killed mutants block. These are narrow probes, not repository-wide mutation or benchmark coverage.
-- Changed Python coverage: every added or edited executable line in every tracked Python file must have 100% coverage in the exact fork PR checkout. Missing file evidence or newly changed excluded lines fail. Deletion-only changes and non-executable lines have no coverage requirement. Native coverage measurement does not automatically cover independent subprocess or platform-only code; absent evidence blocks until applicable hosted proof is added.
-- Actionlint, embedded ShellCheck and Zizmor report all applicable workflow findings; ShellCheck and Hadolint check all tracked matching files without a severity cutoff.
-- CodeQL, Snyk, OSV and fork-built Trivy scans gate current reports, including inherited findings. GitHub security alert triage remains separate; existing dismissals are not changed by this policy.
-- UI/browser tests must execute passing cases without skips; candidate axe findings block.
+Missing, malformed or incomplete required analysis, test evidence or scanner execution
+failures block. Actual GitHub macOS or Swift test/analysis failures block; only verified
+runner unavailability may be accepted under the existing merge procedure. Documented
+Snyk test-quota and GitHub external-fork or Dependabot credential-isolation exceptions
+are explicitly NOT RUN. A missing configured Snyk credential on an ordinary same-repository
+PR fails. To enable Dependabot scanning, an owner must configure its separate
+Dependabot SNYK_TOKEN secret; this change does not modify credentials.
+
+- Code: Ruff, Pyright, ESLint and PMD block new diagnostics or violations. Incomplete
+  analysis, including inherited Python parser failures, blocks regardless of the comparison.
+- Maintenance: Skylos, jscpd, deptry, shfmt and Vulture block new findings. Native scanner
+  thresholds and exclusions define source scope; the report records inventories and coverage.
+- Docs: new broken internal links and Markdown findings block. External link results
+  are retained separately; timeouts and access errors are not certified clean.
+- Secrets: unresolved Gitleaks matches block, including inherited matches. Only individually
+  verified false positives may be accepted through a separately reviewed, narrow exception.
+- API: Schemathesis requires passing cases on its two allowlisted GET game and queue routes;
+  oasdiff breaking findings block. This is not full API coverage.
+- Android Lint: errors, fatal issues and new warnings block. Both targeted starter-plugin
+  jobs require their one applicable case to pass. The general emulator allows only the
+  two verified maintainer live SSO and real LAN opt-in skips (NOT RUN).
+- Performance: pytest-benchmark measures version sorting without an invented timing
+  threshold; new non-killed mutations block. The base and candidate mutation inventories
+  are retained. These are narrow probes, not repository-wide performance coverage.
+- Changed Python coverage: every changed executable statement must have 100% coverage.
+  Renames retain their source identity; comments with no executable statements need no
+  coverage record. Coverage's own parser maps multiline changes to their executable
+  statements. Unmeasured or excluded changed statements block. Deletion-only changes
+  and non-executable lines have no coverage requirement.
+- Workflow lint: Actionlint and embedded ShellCheck block new diagnostics. Zizmor uses
+  strict collection; new or high-severity findings block the PR, and main audit findings
+  fail independently. ShellCheck and Hadolint block new findings.
+- Snyk and Trivy retain all available severity findings; high, critical and unclassified
+  findings block even when inherited or unfixed. Lower-severity findings remain visible
+  for triage. Snyk does not repeat base scans that consume the limited allowance. CodeQL,
+  OSV and dependency review keep their existing blocking gates and complete inventories.
+- UI/browser tests must execute passing cases without skips; new candidate axe targets
+  block, while inherited targets remain in the comparison evidence.
 - Fork-owned regression tests: the independent Linux `Fork-owned tests (no skips)` check runs every file in `checks/fork-regression-tests.txt` and rejects missing files, missing cases, reported skips, failures, errors and inconsistent result accounting. New fork-only test files must be inventoried. The fork-owned targeted API, state, packaging, benchmark, browser and Android starter-plugin checks require successful applicable cases with zero skips, consistent JUnit totals and unique case identities; all six selected UI test files must be represented. The general Android emulator permits only the two documented opt-in exceptions above.
 - Maintainer-owned Docker and native platform test selection, skips and test code are not changed by this policy. The separately named `Fork macOS verification` check independently verifies required steps and accepts a no-runner cancellation or failure only when GitHub reports exact runner-acquisition failure and no steps executed. Legitimate inapplicable cases in inherited full suites retain their existing behavior; an uncovered changed executable Python line still blocks the fork-specific coverage gate. Actual failures in inherited tests remain separate upstream issues.
 
-The Code and Maintenance jobs inventory committed source paths from the exact checkout. Ruff uses the declared minimum Python version, preserves native discovery (including stubs/notebooks) and previous default rules plus broader rules; Skylos and Vulture receive all tracked Python files. PMD receives all tracked Java files with Quickstart and security rules. jscpd includes prior roots and tracked source/config formats, preserves existing duplication thresholds and the 10 MB cap, and retains the reported source count and clone JSON. shfmt includes extensionless shell scripts and its mksh/zsh discovery separately from ShellCheck; deptry checks the combined declared requirements (not per-profile resolution). Collection errors fail. Configured scope is distinct from analyzer-reported coverage and does not certify hosted/private scanner parity.
+The Code and Maintenance jobs inventory committed source paths from both exact checkouts on PRs, using the same scanner versions and workflow options. Ruff uses the declared minimum Python version, preserves native discovery (including stubs/notebooks) and previous default rules plus broader rules; Skylos and Vulture receive all tracked Python files. PMD receives all tracked Java files with Quickstart and security rules. jscpd includes prior roots and tracked source/config formats, preserves existing duplication thresholds and the 10 MB cap, and retains the reported source count and clone JSON. shfmt includes extensionless shell scripts and its mksh/zsh discovery separately from ShellCheck; deptry checks the combined declared requirements (not per-profile resolution). Collection errors fail. Configured scope is distinct from analyzer-reported coverage and does not certify hosted/private scanner parity.
 
 SonarCloud automatic analysis continues with the existing hosted profile and quality gate. Its independent read-only report gate waits for the exact public fork revision and blocks reported open issues or a nonpassing quality gate. Main analysis reports overall code; automatic PR analysis reports new code only, not inherited candidate findings. No second scanner is started. Scorecard retains its existing published report and checks all SARIF findings in a separate job.
 
@@ -29,4 +63,4 @@ Synchronization retains the exact-candidate Gitleaks gate before publication and
 
 Service-side settings, alert dispositions and branch protection remain unchanged. A skipped scoped job is not proof of whole-repository or all-platform validation. No autonomous runner or local CI is introduced.
 
-Use the report artifacts and compare like-for-like runs. Do not add required checks or suppress findings to obtain a green result. Regenerate the Python lock using `uv pip compile --generate-hashes --python-version 3.13 locks/additional-checks.in -o locks/additional-checks.txt` and the Node lock with `npm install --prefix checks/quality --package-lock-only --ignore-scripts`.
+Use the report artifacts and compare like-for-like runs. Do not add required checks or suppress findings to obtain a green result. Full manual audits retain the existing inherited findings gate; routine upstream synchronization still runs only its existing security checks. Regenerate the Python lock using `uv pip compile --generate-hashes --python-version 3.13 locks/additional-checks.in -o locks/additional-checks.txt` and the Node lock with `npm install --prefix checks/quality --package-lock-only --ignore-scripts`.

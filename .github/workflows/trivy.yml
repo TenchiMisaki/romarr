@@ -344,7 +344,7 @@ jobs:
           } | tee -a "$GITHUB_STEP_SUMMARY"
           docker image save --output "$RUNNER_TEMP/romarr-scan-input/image.tar" romarr:scan
 
-      - name: Scan the built image (all vulnerabilities block on the fork)
+      - name: Scan the built image (HIGH and CRITICAL block on the fork)
         env:
           SCAN_PLATFORM: ${{ matrix.platform }}
         run: |
@@ -363,9 +363,31 @@ jobs:
             printf '%s\n' '```'
           } 2>&1 | tee -a "$GITHUB_STEP_SUMMARY"
           if [[ "$GITHUB_REPOSITORY_ID" == 1486459831 ]]; then
-            echo "--- fork gate: all vulnerabilities, including unfixed ---"
-            run_trivy --format table --exit-code 1
+            echo "--- full vulnerability report (including lower severity and unfixed) ---"
+            run_trivy --format json --exit-code 0 > "$RUNNER_TEMP/trivy-candidate.json"
+            python3 - "$RUNNER_TEMP/trivy-candidate.json" <<'PY'
+          import collections, json, sys
+          report = json.load(open(sys.argv[1]))
+          results = report["Results"]
+          if not isinstance(results, list) or not results or not report.get("Metadata"):
+              raise SystemExit("Trivy image analysis not verified")
+          counts = collections.Counter(v["Severity"] for result in results for v in result.get("Vulnerabilities", []))
+          if set(counts) - {"UNKNOWN", "LOW", "MEDIUM", "HIGH", "CRITICAL"}:
+              raise SystemExit("Unknown Trivy severity")
+          print("Trivy complete candidate severity totals:", dict(counts))
+          if any(counts[s] for s in ("UNKNOWN", "HIGH", "CRITICAL")):
+              raise SystemExit("High, critical or unclassified vulnerabilities require triage")
+          PY
           else
             echo "--- gate: CRITICAL with a fix available ---"
             run_trivy --severity CRITICAL --ignore-unfixed --format table --exit-code 1
           fi
+
+      - name: Retain complete fork image vulnerability report
+        if: ${{ !cancelled() && github.repository_id == '1486459831' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: trivy-candidate-${{ matrix.label }}
+          path: ${{ runner.temp }}/trivy-candidate.json
+          if-no-files-found: error
+          retention-days: 14

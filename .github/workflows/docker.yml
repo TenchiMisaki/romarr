@@ -243,47 +243,68 @@ jobs:
           import re
           import subprocess
 
+          from coverage.parser import PythonParser
+
+          def git(*args):
+              return subprocess.check_output(["git", *args])
+
+          def changed_python(base):
+              # Keep both sides of renames, including renames across suffixes.
+              rows = iter(git("diff", "--find-renames", "--name-status", "-z",
+                              "--diff-filter=ACMRT", f"{base}...HEAD", "--").split(b"\0")[:-1])
+              ancestor = git("merge-base", base, "HEAD").decode().strip()
+              for raw in rows:
+                  kind = raw.decode()
+                  old = os.fsdecode(next(rows))
+                  path = os.fsdecode(next(rows)) if kind.startswith(("R", "C")) else old
+                  if not path.endswith(".py"):
+                      continue
+                  if kind.startswith("A") or not old.endswith(".py") or kind.startswith("C"):
+                      added = set(range(1, len(Path(path).read_bytes().splitlines()) + 1))
+                  else:
+                      before = git("rev-parse", f"{ancestor}:{old}").decode().strip()
+                      after = git("rev-parse", f"HEAD:{path}").decode().strip()
+                      diff = git("diff", "--no-ext-diff", "--no-textconv", "--unified=0",
+                                 before, after).decode("utf-8")
+                      added = set()
+                      for start, count in re.findall(r"^@@ .*? \+(\d+)(?:,(\d+))? @@", diff, re.M):
+                          added.update(range(int(start), int(start) + (int(count) if count else 1)))
+                  if added:
+                      yield path, added
+
+          def uncovered(path, added, entry):
+              # Coverage translates multiline expressions to their executable
+              # statement line. A file with no executable changes needs no record.
+              parser = PythonParser(filename=path)
+              parser.parse_source()
+              relevant = parser.translate_lines(added)
+              measured = set(entry["executed_lines"]) | set(entry["missing_lines"]) if entry else set()
+              excluded = set(entry["excluded_lines"]) if entry else set()
+              statements = relevant & (parser.statements | parser.excluded | excluded)
+              missing = statements - (measured - (set(entry["missing_lines"]) if entry else set()))
+              return sorted(missing), sorted(relevant & excluded)
+
           tmp = Path(os.environ["RUNNER_TEMP"])
           base = json.loads((tmp / "romarr-evidence-private/pin.json").read_text())["base"]
           files = json.loads((tmp / "romarr-coverage.json").read_text())["files"]
           if not files:
               raise SystemExit("Coverage did not report any Python files")
-          paths = subprocess.check_output([
-              "git", "diff", "--name-only", "--no-renames", "--diff-filter=AMT",
-              "-z", f"{base}...HEAD", "--", "*.py"
-          ]).split(b"\0")
           failures = []
-          for raw in filter(None, paths):
-              path = os.fsdecode(raw)
-              diff = subprocess.check_output([
-                  "git", "diff", "--no-ext-diff", "--no-textconv", "--no-renames",
-                  "--unified=0", f"{base}...HEAD", "--", path
-              ], text=True)
-              added = set()
-              for start, count in re.findall(r"^@@ .*? \+(\d+)(?:,(\d+))? @@", diff, re.M):
-                  length = int(count) if count else 1
-                  added.update(range(int(start), int(start) + length))
-              if not added:
-                  continue
-              entry = files.get(path)
-              if entry is None:
-                  failures.append(f"{path}: changed lines have no coverage record")
-                  continue
-              missing = added & set(entry["missing_lines"])
-              excluded = added & set(entry["excluded_lines"])
+          for path, added in changed_python(base):
+              missing, excluded = uncovered(path, added, files.get(path))
               if missing or excluded:
-                  failures.append(f"{path}: uncovered {sorted(missing)}, excluded {sorted(excluded)}")
+                  failures.append(f"{path}: uncovered or unmeasured {missing}, excluded {excluded}")
           if failures:
               print("\n".join(failures))
               with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
-                  print("## Uncovered or unverified changed Python lines", file=summary)
+                  print("## Uncovered or unverified changed Python statements", file=summary)
                   print("\n".join(failures), file=summary)
               raise SystemExit("Changed Python coverage is incomplete")
           PY
-          diff-cover "$RUNNER_TEMP/romarr-coverage.xml" --diff-file="$RUNNER_TEMP/romarr-coverage.diff" --fail-under=100 \
+          diff-cover "$RUNNER_TEMP/romarr-coverage.xml" --diff-file="$RUNNER_TEMP/romarr-coverage.diff" --fail-under=0 \
             > "$RUNNER_TEMP/romarr-coverage.txt" || status=$?
           {
-            printf '## Changed-line coverage (100%% required)\n\n'
+            printf '## Changed-line report (statement gate above requires 100%%)\n\n'
             sed '/^Diff: /d; s/^/    /' "$RUNNER_TEMP/romarr-coverage.txt"
           } >> "$GITHUB_STEP_SUMMARY"
           exit "$status"

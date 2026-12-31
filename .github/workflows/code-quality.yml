@@ -1,9 +1,11 @@
-# Fork-only quality checks; block all reported diagnostics.
+# Fork-only quality checks; block new diagnostics and incomplete analysis.
 name: Code
 
 on:
   pull_request:
     paths:
+      - 'checks/quality/scan_revisions.sh'
+      - 'checks/quality/finding_policy.py'
       - '*.md'
       - '**/*.md'
       - '**/*.py'
@@ -53,7 +55,7 @@ jobs:
     permissions:
       contents: read
     runs-on: ubuntu-24.04
-    timeout-minutes: 32
+    timeout-minutes: 48
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         id: checkout
@@ -69,13 +71,19 @@ jobs:
         if: ${{ !cancelled() && steps.checkout.outcome == 'success' && steps.python_setup.outcome == 'success' }}
         id: scope
         env:
-          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+        shell: bash
         run: |
-          args=()
-          if [[ "$EVENT_NAME" == pull_request ]]; then
-            args+=(--base HEAD^1)
-          fi
-          python checks/quality/scanner_scope.py "$RUNNER_TEMP/quality-scope" "${args[@]}"
+          source "$GITHUB_WORKSPACE/checks/quality/scan_revisions.sh"
+          prepare_quality_revisions
+          scan() {
+            args=()
+            if [[ "$GITHUB_EVENT_NAME" == pull_request && "$PWD" == "$GITHUB_WORKSPACE" ]]; then
+              args+=(--base "$PR_BASE")
+            fi
+            python3 "$GITHUB_WORKSPACE/checks/quality/scanner_scope.py" "$out" "${args[@]}"
+          }
+          scan_revisions scan
       - name: Install pinned Ruff
         if: ${{ !cancelled() && steps.checkout.outcome == 'success' && steps.python_setup.outcome == 'success' }}
         id: ruff_install
@@ -86,16 +94,19 @@ jobs:
       - name: Check Python source (no edits)
         if: ${{ !cancelled() && steps.checkout.outcome == 'success' && steps.ruff_install.outcome == 'success' && steps.scope.outcome == 'success' }}
         run: |
-          source "$RUNNER_TEMP/ruff-check/bin/activate"
-          out="$RUNNER_TEMP/quality-scope"
-          ruff check --show-files . > "$out/ruff-discovered.txt"
-          python checks/quality/scanner_scope.py "$out" --include-ruff-discovery
-          mapfile -d '' -t ruff_files < "$out/ruff.nul"
-          target=$(cat "$out/python-target")
-          status=0
-          ruff check --target-version "$target" --select E4,E7,E9,F,B,UP,I,S,SIM,RET,PIE,PLR1714,RUF005,RUF010,RUF015,W292,W291,W293 \
-            --per-file-ignores 'tests/**/*.py:S101' --output-format=json -- "${ruff_files[@]}" > "$out/ruff.json" || status=$?
-          python checks/quality/scanner_scope.py "$out" --tool ruff --status "$status"
+          source "$GITHUB_WORKSPACE/checks/quality/scan_revisions.sh"
+          scan() {
+            source "$RUNNER_TEMP/ruff-check/bin/activate"
+            ruff check --show-files . > "$out/ruff-discovered.txt"
+            python "$GITHUB_WORKSPACE/checks/quality/scanner_scope.py" "$out" --include-ruff-discovery
+            mapfile -d '' -t ruff_files < "$out/ruff.nul"
+            target=$(cat "$out/python-target")
+            status=0
+            ruff check --target-version "$target" --select E4,E7,E9,F,B,UP,I,S,SIM,RET,PIE,PLR1714,RUF005,RUF010,RUF015,W292,W291,W293 \
+              --per-file-ignores 'tests/**/*.py:S101' --output-format=json -- "${ruff_files[@]}" > "$out/ruff.json" || status=$?
+            python "$GITHUB_WORKSPACE/checks/quality/scanner_scope.py" "$out" --tool ruff --status "$status"
+          }
+          scan_revisions scan
       - name: Install locked check dependencies
         if: ${{ !cancelled() && steps.checkout.outcome == 'success' && steps.python_setup.outcome == 'success' }}
         id: pyright_deps
@@ -116,49 +127,57 @@ jobs:
         if: ${{ !cancelled() && steps.checkout.outcome == 'success' && steps.pyright_deps.outcome == 'success' && steps.node_tools.outcome == 'success' }}
         shell: bash
         run: |
-          source "$RUNNER_TEMP/pyright-check/bin/activate"
-          set +e
-          checks/quality/node_modules/.bin/pyright --project checks/quality/pyrightconfig.json --pythonpath "$(command -v python)" --outputjson > pyright.json
-          status=$?
-          set -e
-          python - "$status" <<'PY'
+          source "$GITHUB_WORKSPACE/checks/quality/scan_revisions.sh"
+          scan() {
+            source "$RUNNER_TEMP/pyright-check/bin/activate"
+            set +e
+            "$GITHUB_WORKSPACE/checks/quality/node_modules/.bin/pyright" --project checks/quality/pyrightconfig.json --pythonpath "$(command -v python)" --outputjson > "$out/pyright.json"
+            status=$?
+            set -e
+            python - "$status" "$out/pyright.json" <<'PY'
           import json, sys
-          summary = json.load(open("pyright.json"))["summary"]
+          summary = json.load(open(sys.argv[2]))["summary"]
           assert int(sys.argv[1]) in (0, 1) and summary["filesAnalyzed"] > 0, summary
           with open(__import__("os").environ["GITHUB_STEP_SUMMARY"], "a") as out:
               print("Pyright:", summary, file=out)
           print(summary)
           PY
+          }
+          scan_revisions scan
       - name: Retain Pyright evidence
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: pyright-report
-          path: pyright.json
+          path: ${{ runner.temp }}/quality-scope/pyright.json
           if-no-files-found: error
           retention-days: 14
       - name: Run ESLint
         if: ${{ !cancelled() && steps.checkout.outcome == 'success' && steps.node_tools.outcome == 'success' }}
         shell: bash
         run: |
-          set +e
-          checks/quality/node_modules/.bin/eslint --config checks/quality/eslint.config.mjs desktop/chrome desktop/chrome-companion .github/openrabbit --format json --output-file eslint.json
-          status=$?
-          set -e
-          node - "$status" <<'JS'
+          source "$GITHUB_WORKSPACE/checks/quality/scan_revisions.sh"
+          scan() {
+            set +e
+            "$GITHUB_WORKSPACE/checks/quality/node_modules/.bin/eslint" --config "$GITHUB_WORKSPACE/checks/quality/eslint.config.mjs" desktop/chrome desktop/chrome-companion .github/openrabbit --format json --output-file "$out/eslint.json"
+            status=$?
+            set -e
+            node - "$status" "$out/eslint.json" <<'JS'
           const fs = require("node:fs");
-          const rows = JSON.parse(fs.readFileSync("eslint.json", "utf8"));
+          const rows = JSON.parse(fs.readFileSync(process.argv[3], "utf8"));
           if (![0, 1].includes(Number(process.argv[2])) || !rows.length || rows.some(r => r.fatalErrorCount)) process.exit(1);
           const summary = "ESLint: " + rows.length + " files; " + rows.reduce((n, r) => n + r.errorCount, 0) + " findings";
           console.log(summary);
           fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, summary + "\n");
           JS
+          }
+          scan_revisions scan
       - name: Retain ESLint evidence
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: eslint-report
-          path: eslint.json
+          path: ${{ runner.temp }}/quality-scope/eslint.json
           if-no-files-found: error
           retention-days: 14
       - name: Install and verify pinned PMD
@@ -172,19 +191,31 @@ jobs:
       - name: Check tracked Java sources
         if: ${{ !cancelled() && steps.checkout.outcome == 'success' && steps.pmd_install.outcome == 'success' && steps.scope.outcome == 'success' }}
         run: |
-          # Java quality and security analysis; jscpd handles duplication.
-          out="$RUNNER_TEMP/quality-scope"
-          java_files=$(cat "$out/java.csv")
+          source "$GITHUB_WORKSPACE/checks/quality/scan_revisions.sh"
+          scan() {
+            # Java quality and security analysis; jscpd handles duplication.
+            java_files=$(cat "$out/java.csv")
+            status=0
+            "$RUNNER_TEMP/pmd-bin-7.31.0/bin/pmd" check -d "$java_files" -f json -R rulesets/java/quickstart.xml,category/java/security.xml --no-cache -r "$out/pmd.json" || status=$?
+            python "$GITHUB_WORKSPACE/checks/quality/scanner_scope.py" "$out" --tool pmd --status "$status"
+          }
+          scan_revisions scan
+      - name: Enforce exact-base finding differential
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
           status=0
-          "$RUNNER_TEMP/pmd-bin-7.31.0/bin/pmd" check -d "$java_files" -f json -R rulesets/java/quickstart.xml,category/java/security.xml --no-cache -r "$out/pmd.json" || status=$?
-          python checks/quality/scanner_scope.py "$out" --tool pmd --status "$status"
-      - name: Block all code findings, including inherited findings
-        run: python checks/quality/scanner_scope.py "$RUNNER_TEMP/quality-scope" --check-code-findings
+          for tool in ruff pyright eslint pmd; do
+            python3 checks/quality/finding_policy.py "$tool" || status=1
+          done
+          exit "$status"
       - name: Retain scanner scope and evidence
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: code-scanner-scope
-          path: ${{ runner.temp }}/quality-scope/
+          path: |
+            ${{ runner.temp }}/quality-scope/
+            ${{ runner.temp }}/quality-baseline/
           if-no-files-found: error
           retention-days: 14

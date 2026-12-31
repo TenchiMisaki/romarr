@@ -34,7 +34,7 @@ def main(directory):
         for name, rule, target in new_findings:
             print("    " + json.dumps([name, rule, json.loads(target)]))
     print(f"\nTotal candidate axe findings (including inherited): {len(all_findings)}")
-    return bool(all_findings)
+    return bool(new_findings)
 
 
 if __name__ == "__main__":

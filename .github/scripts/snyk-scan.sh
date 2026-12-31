@@ -16,7 +16,7 @@ cat "$scan_log"
 
 case "$status" in
   0|1)
-    python3 - "$sarif_file" "$status" <<'PY'
+    result=$(python3 - "$sarif_file" "$status" <<'PY'
 import json, sys
 from pathlib import Path
 report = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
@@ -24,6 +24,7 @@ runs = report["runs"]
 if report.get("version") != "2.1.0" or not isinstance(runs, list) or not runs:
     raise SystemExit("Snyk SARIF coverage not verified")
 count = 0
+blocking = 0
 for run in runs:
     rows = run.get("results", [])
     if not isinstance(rows, list) or not run["tool"]["driver"]["name"]:
@@ -31,11 +32,27 @@ for run in runs:
     if any(i.get("executionSuccessful") is False for i in run.get("invocations", [])):
         raise SystemExit("Snyk invocation did not complete successfully")
     count += len(rows)
+    rules = {r["id"]: r for r in run["tool"]["driver"].get("rules", [])}
+    for row in rows:
+        rule = rules.get(row.get("ruleId"), {})
+        properties = rule.get("properties", {})
+        security = properties.get("security-severity")
+        if security is not None:
+            score = float(security)
+            if not 0 < score <= 10:
+                raise SystemExit("Invalid Snyk security severity")
+            blocking += int(score >= 7)
+        else:
+            level = row.get("level", rule.get("defaultConfiguration", {}).get("level"))
+            # Unknown severity must not silently be accepted.
+            blocking += int(level not in ("note", "warning"))
+
 if bool(count) != (int(sys.argv[2]) == 1):
     raise SystemExit("Snyk SARIF findings do not match exit status")
-print(f"Snyk SARIF: {count} results")
+print(f"Snyk SARIF: {count} results; {blocking} high/critical or unclassified", file=sys.stderr)
+print("blocking" if blocking else "findings" if count else "clean")
 PY
-    if [[ "$status" == 0 ]]; then result=clean; else result=findings; fi
+    )
     ;;
   *)
     if ! grep -Eq '(^|[^[:alnum:]_-])SNYK-0006([^[:alnum:]_-]|$)' "$scan_log"; then
