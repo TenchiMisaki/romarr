@@ -644,7 +644,10 @@ def test_snyk_exact_pr_line_scope(selection_history, source, flow, expected):
 
 def test_android_declared_inventory_rejects_omissions(tmp_path):
     """A passing subset cannot satisfy the full instrumentation case inventory."""
-    from checks.quality.junit_evidence import android_case_inventory, require_exact_inventory
+    from checks.quality.junit_evidence import (
+        android_case_inventory,
+        require_exact_inventory,
+    )
     (tmp_path / "Example.java").write_text(
         "package org.romarr.android;\nclass Example {\n"
         " @Test public void first() {}\n @Test public void second() {}\n}\n", encoding="utf-8")
@@ -769,3 +772,142 @@ def test_macos_carry_forward_preserves_original_no_runner_evidence():
     assert not matches(current, {**prior, "steps": [{"name": "Whole suite"}]}, 1)
     assert not copied({**current, "completed_at": "2026-12-31T21:18:25Z"})
     assert not copied({**current, "runner_id": 8})
+
+
+@pytest.mark.parametrize(("diff", "source", "message"), [
+    ("@@ -0,0 +1 @@\n+new\n", [], "insertion occurrence"),
+    ("@@ -1,2 +1,2 @@\n-a\n+b\n@@ -1 +1 @@\n-a\n+b\n", ["a"], "Incomplete unified diff hunk"),
+    ("@@ -1 +1 @@\n?bad\n", ["a"], "Unexpected unified diff row"),
+    ("@@ -1,0 +1,0 @@\n+new\n", ["a"], "exceeds reported range"),
+    ("@@ -1 +1 @@\n a\n", ["a"], "Incomplete or empty unified diff"),
+])
+def test_diff_rejects_unverified_hunks(diff, source, message):
+    with pytest.raises(ValueError, match=message):
+        policy.diff_edits(diff, source)
+
+
+def test_diff_insertions_keep_distinct_original_anchors():
+    assert policy.diff_edits("@@ -0,0 +1 @@\n+before\n", ["a"]) == [(1, "insert-before", "before")]
+    assert policy.diff_edits("@@ -1,0 +2 @@\n+after\n", ["a"]) == [(1, "insert-after", "after")]
+
+
+@pytest.mark.parametrize(("function", "diff", "message"), [
+    ("other.demo", "", "Unexpected mutation function"),
+    ("romarr.version.x_missing", "", "Unverified mutation function"),
+    ("romarr.version.x_demo", "@@ -1 +1 @@\n-unknown\n+new\n", "Unverified mutation source occurrence"),
+])
+def test_mutations_reject_unverified_source(function, diff, message):
+    with pytest.raises(ValueError, match=message):
+        policy.mutation_edits("def demo():\n    pass\n", function, diff)
+
+
+@pytest.mark.parametrize(("source", "message"), [
+    ("package a;\nclass Example { @Test void bad() {} }", "test declarations"),
+    ("class Example {\n @Test public void test() {}\n}", "test identities"),
+    ("package a;\nclass Example {\n @Test public void test() {}\n @Test public void test() {}\n}", "test identities"),
+    ("package a;\nclass Example {}", "Missing Android instrumentation inventory"),
+])
+def test_android_inventory_rejects_unsupported_declarations(tmp_path, source, message):
+    from checks.quality.junit_evidence import android_case_inventory
+
+    (tmp_path / "Example.java").write_text(source, encoding="utf-8")
+    with pytest.raises(ValueError, match=message):
+        android_case_inventory(tmp_path)
+
+
+def test_android_inventory_rejects_duplicate_classes(tmp_path):
+    from checks.quality.junit_evidence import android_case_inventory
+
+    source = "package a;\nclass Example {\n @Test public void test() {}\n}"
+    for folder in ("first", "second"):
+        path = tmp_path / folder / "Example.java"
+        path.parent.mkdir()
+        path.write_text(source, encoding="utf-8")
+    with pytest.raises(ValueError, match="Duplicate Android test identity"):
+        android_case_inventory(tmp_path)
+
+
+def test_clone_occurrence_reindent_does_not_hide_added_copy(tmp_path):
+    import collections
+
+    old, new = tmp_path / "base", tmp_path / "head"
+    old.mkdir()
+    new.mkdir()
+    text = "one()\ntwo()\n"
+    for root, paths, content in ((old, ("a.py", "b.py"), text),
+                                 (new, ("a.py", "b.py", "c.py"), "    one()\n    two()\n")):
+        for path in paths:
+            (root / path).write_text(content, encoding="utf-8")
+
+    def pair(a, b, column):
+        def member(path):
+            return {"name": path, "start": 1, "end": 2, "startLoc": {"line": 1, "column": column},
+                    "endLoc": {"line": 2, "column": column + 5}}
+        return {"format": "python", "kind": "exact", "fragment": "one()\ntwo()",
+                "firstFile": member(a), "secondFile": member(b)}
+
+    baseline = [pair("a.py", "b.py", 0)]
+    candidate = [pair("a.py", "b.py", 4), pair("a.py", "c.py", 4)]
+    rows = collections.Counter(policy.clone_key(new, row, {}, old) for row in candidate)
+    inherited = policy.inherited_clones(candidate, baseline, new, old, rows)
+    assert inherited.total() == 1
+    assert (rows - inherited).total() == 1
+    assert policy.clone_occurrence(new, candidate[0]["firstFile"], {}, old)[0] == ("a.py", 1, 0, 2, 5)
+    with pytest.raises(ValueError, match="duplicate source"):
+        policy.clone_occurrence(new, {**candidate[0]["firstFile"], "name": "missing.py"})
+    with pytest.raises(ValueError, match="duplicate range"):
+        policy.clone_occurrence(new, {**candidate[0]["firstFile"], "end": 3})
+    with pytest.raises(ValueError, match="duplicate columns"):
+        policy.clone_occurrence(new, {**candidate[0]["firstFile"], "endLoc": {"line": 1, "column": 0}})
+
+
+def test_ruff_summary_separates_changed_syntax(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    scope = {"inputs": {"ruff": ["a.py", "b.py"]}, "changed_paths": ["a.py"]}
+    rows = [{"filename": path, "code": "invalid-syntax", "message": "parser",
+             "location": {"row": 1, "column": 1}} for path in ("a.py", "b.py")]
+    assert "1 syntax diagnostics outside changed-file scope, 1 in changed inputs" in scanner.ruff_summary(scope, rows, 1)
+
+
+def test_scorecard_uses_only_exact_native_producer_record():
+    from datetime import datetime
+
+    reader = workflow_function(".github/workflows/scorecard.yml",
+                               "      - name: Fail on incomplete Scorecard checks and reported findings",
+                               "scorecard_record", {"datetime": datetime, "json": json})
+    producer = {"started_at": "2026-12-31T20:09:20Z", "completed_at": "2026-12-31T20:10:02Z"}
+    record = {"date": "2026-12-31T20:09:27Z", "repo": {"name": "github.com/TenchiMisaki/romarr", "commit": "a" * 40},
+              "scorecard": {"version": "v5.7.0"}, "checks": [{"name": "License", "score": 10}]}
+
+    def log(data):
+        return f"2026-12-31T20:09:47Z {json.dumps(data)}"
+
+    assert reader("timestamp unrelated\ntimestamp {invalid\n" + log(record), "TenchiMisaki/romarr", "a" * 40, producer) == record
+    for bad in ("", log(record) + "\n" + log(record)):
+        with pytest.raises(SystemExit, match="completion evidence"):
+            reader(bad, "TenchiMisaki/romarr", "a" * 40, producer)
+    for bad in ({**record, "date": "2026-12-31T20:11:00Z"}, {**record, "repo": {**record["repo"], "commit": "b" * 40}}):
+        with pytest.raises(SystemExit, match="identity mismatch"):
+            reader(log(bad), "TenchiMisaki/romarr", "a" * 40, producer)
+
+
+def test_jscpd_compare_exact_base_and_reformatted_pair(tmp_path, monkeypatch):
+    old, new = tmp_path / "base", tmp_path / "head"
+    old.mkdir()
+    new.mkdir()
+    for root, name, indent in ((old, "base", ""), (new, "head", "    ")):
+        def member(path):
+            (root / path).write_text(indent + "one()\n" + indent + "two()\n", encoding="utf-8")
+            column = len(indent)
+            return {"name": path, "start": 1, "end": 2, "startLoc": {"line": 1, "column": column},
+                    "endLoc": {"line": 2, "column": column + 5}}
+        row = {"format": "python", "kind": "exact", "fragment": "one()\ntwo()",
+               "firstFile": member("a.py"), "secondFile": member("b.py")}
+        (root / "scope.json").write_text(json.dumps({"revision": name}), encoding="utf-8")
+        (root / "jscpd-report.json").write_text(json.dumps({"duplicates": [row]}), encoding="utf-8")
+    monkeypatch.setattr(policy, "revision", lambda root: "head" if root == new else "base")
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(tmp_path / "summary.md"))
+    assert not policy.compare("jscpd", new, new, old, old)
+    result = json.loads((new / "jscpd-comparison.json").read_text())
+    assert not result["new"] and len(result["inherited"]) == 1
+    assert not policy.compare("jscpd", old, old, old, old)

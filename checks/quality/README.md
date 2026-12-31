@@ -151,7 +151,9 @@ quality gate. Its independent read-only report gate waits for the exact public
 fork revision and blocks reported open issues or a nonpassing quality gate. Main
 analysis reports overall code; automatic PR analysis reports new code only, not
 inherited candidate findings. No second scanner is started. Scorecard retains
-its existing published report and checks all SARIF findings in a separate job.
+its existing publication attempt and checks all SARIF findings in a separate
+job. Completion is verified using the exact producing job's native JSON record,
+not an external publication that could be missing or replaced by another run.
 
 Synchronization retains the exact-candidate Gitleaks gate before publication and
 automatic PR closeout still depends only on successful sync. The independent

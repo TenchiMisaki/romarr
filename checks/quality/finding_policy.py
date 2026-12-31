@@ -16,17 +16,20 @@ def read_json(path):
     return json.loads(path.read_text(encoding="utf-8"))
 
 
-def source_line_map(relative, lines, baseline_root, line_maps):
-    """Align unchanged source occurrences once per file."""
-    if relative not in line_maps:
+def source_line_map(relative, lines, baseline_root, line_maps, *, clone=False):
+    """Align source occurrences once per file and comparison mode."""
+    key = (relative, clone)
+    if key not in line_maps:
         previous = baseline_root / relative
         old = previous.read_text(encoding="utf-8", errors="replace").splitlines() if previous.is_file() else []
+        if clone:
+            old, lines = [line.strip() for line in old], [line.strip() for line in lines]
         if old == lines:
-            line_maps[relative] = None
+            line_maps[key] = None
         else:
             blocks = difflib.SequenceMatcher(None, old, lines, autojunk=False).get_matching_blocks()
-            line_maps[relative] = {b + i + 1: a + i + 1 for a, b, size in blocks for i in range(size)}
-    return line_maps[relative]
+            line_maps[key] = {b + i + 1: a + i + 1 for a, b, size in blocks for i in range(size)}
+    return line_maps[key]
 
 
 def fingerprint(root, path, line, *details, baseline_root=None, line_maps=None):
@@ -128,9 +131,8 @@ def mutation_edits(source, function, diff):
             edits = diff_edits(diff, lines, origin - 1)
         except ValueError:
             continue
-        if all(start <= line <= node.end_lineno for line, _, _ in edits):
-            if edits not in possible:
-                possible.append(edits)
+        if all(start <= line <= node.end_lineno for line, _, _ in edits) and edits not in possible:
+            possible.append(edits)
     if len(possible) != 1:
         raise ValueError(f"Unverified mutation source occurrence: {name}")
     return possible[0]
@@ -167,13 +169,19 @@ def clone_occurrence(root, entry, line_maps=None, baseline_root=None):
         raise ValueError(f"Unverified duplicate columns: {relative}")
     contiguous = True
     if baseline_root is not None:
-        mapping = source_line_map(relative, lines, baseline_root, line_maps)
-        if mapping is not None:
-            mapped = [mapping.get(line) for line in range(start, end + 1)]
-            if None in mapped:
-                return None, False
-            contiguous = mapped == list(range(mapped[0], mapped[-1] + 1))
-            start, end = mapped[0], mapped[-1]
+        mapping = source_line_map(relative, lines, baseline_root, line_maps, clone=True)
+        mapped = list(range(start, end + 1)) if mapping is None else [
+            mapping.get(line) for line in range(start, end + 1)]
+        if None in mapped:
+            return None, False
+        contiguous = mapped == list(range(mapped[0], mapped[-1] + 1))
+        old = (baseline_root / relative).read_text(encoding="utf-8", errors="replace").splitlines()
+        # Translate scanner columns into the corresponding old indentation.
+        def indentation(text):
+            return len(text) - len(text.lstrip())
+        first_column += indentation(old[mapped[0] - 1]) - indentation(lines[start - 1])
+        last_column += indentation(old[mapped[-1] - 1]) - indentation(lines[end - 1])
+        start, end = mapped[0], mapped[-1]
     return (relative, start, first_column, end, last_column), contiguous
 
 
@@ -223,11 +231,11 @@ def inherited_clones(candidate_rows, base_rows, root, baseline_root, new):
             inherited[key] += 1
             continue
         group = (row["format"], row["kind"])
-        def covering(interval):
+        def covering(interval, clone_group):
             path, start, start_col, end, end_col = interval
-            return {component for component, bounds in by_file[group + (path,)]
+            return {component for component, bounds in by_file[(*clone_group, path)]
                     if bounds[:2] <= (start, start_col) and (end, end_col) <= bounds[2:]}
-        if covering(pair[0][0]) & covering(pair[1][0]):
+        if covering(pair[0][0], group) & covering(pair[1][0], group):
             inherited[key] += 1
     return inherited
 

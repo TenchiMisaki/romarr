@@ -182,8 +182,8 @@ def ruff_summary(scope, data, status):
         location = row["location"]
         message = annotation_text(f"{code}: {row['message']}")
         print(f"::{level} file={annotation_text(path, True)},line={location['row']},col={location['column']}::{message}")
-    note = (f"; {parse_count} syntax diagnostics outside changed-file scope; parser coverage NOT VERIFIED"
-            if parse_count else "")
+    note = (f"; {parse_count - changed_parse} syntax diagnostics outside changed-file scope, "
+            f"{changed_parse} in changed inputs; parser coverage NOT VERIFIED" if parse_count else "")
     return f"Ruff: {len(known)} tracked inputs, {len(data)} diagnostics{note}."
 
 

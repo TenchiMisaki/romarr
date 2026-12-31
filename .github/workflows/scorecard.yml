@@ -80,9 +80,6 @@ jobs:
           import json
           import os
           import subprocess
-          import time
-          import urllib.error
-          import urllib.request
           from collections import Counter
           from datetime import datetime
           from pathlib import Path
@@ -113,31 +110,47 @@ jobs:
           ]))
           if run["head_sha"] != head or str(run["run_attempt"]) != attempt:
               raise SystemExit("Scorecard run identity not verified")
-          started = datetime.fromisoformat(run["run_started_at"])
-          url = f"https://api.securityscorecards.dev/projects/github.com/{repository}"
-          for number in range(1, 9):
-              try:
-                  with urllib.request.urlopen(url, timeout=10) as response:
-                      published = json.load(response)
-              except urllib.error.HTTPError as error:
-                  if error.code not in {404, 429, 500, 502, 503, 504}:
-                      raise
-                  print(f"Attempt {number}: Scorecard publication unavailable ({error.code})")
-              except urllib.error.URLError:
-                  print(f"Attempt {number}: Scorecard publication temporarily unavailable")
-              else:
-                  repo = published["repo"]
-                  if repo["name"].casefold() != f"github.com/{repository}".casefold():
-                      raise SystemExit("Scorecard published repository identity mismatch")
-                  if repo["commit"] == head and datetime.fromisoformat(published["date"]) >= started:
-                      break
-                  print(f"Attempt {number}: exact current Scorecard publication not yet available")
-              if number < 8:
-                  time.sleep(10)
-          else:
-              raise SystemExit("Scorecard per-check completion evidence not verified")
+          # The pinned action emits its native JSON result in its own job log.
+          # Use that exact producer rather than a public API record that may
+          # be unavailable for forks or have been replaced by another run.
+          jobs = json.loads(subprocess.check_output([
+              "gh", "api", f"repos/{repository}/actions/runs/{run_id}/attempts/{attempt}/jobs?per_page=100"
+          ]))["jobs"]
+          producers = [job for job in jobs if job["name"] == "Scorecard analysis"]
+          if len(producers) != 1:
+              raise SystemExit("Scorecard producer job not verified")
+          producer = producers[0]
+          if (producer["head_sha"] != head or str(producer["run_id"]) != run_id
+                  or str(producer["run_attempt"]) != attempt or producer["conclusion"] != "success"):
+              raise SystemExit("Scorecard producer identity not verified")
+          logs = subprocess.check_output([
+              "gh", "api", f"repos/{repository}/actions/jobs/{producer['id']}/logs"
+          ], text=True)
 
-          checks = published["checks"]
+          def scorecard_record(logs, repository, head, producer):
+              started = datetime.fromisoformat(producer["started_at"])
+              completed = datetime.fromisoformat(producer["completed_at"])
+              matches = []
+              for line in logs.splitlines():
+                  _, _, body = line.partition(" ")
+                  if not body.startswith("{"):
+                      continue
+                  try:
+                      record = json.loads(body)
+                  except ValueError:
+                      continue
+                  if not isinstance(record, dict) or not {"date", "repo", "scorecard", "checks"} <= record.keys():
+                      continue
+                  if (record["repo"]["name"].casefold() != f"github.com/{repository}".casefold()
+                          or record["repo"]["commit"] != head
+                          or not started <= datetime.fromisoformat(record["date"]) <= completed):
+                      raise SystemExit("Scorecard native record identity mismatch")
+                  matches.append(record)
+              if len(matches) != 1:
+                  raise SystemExit("Scorecard per-check completion evidence not verified")
+              return matches[0]
+
+          checks = scorecard_record(logs, repository, head, producer)["checks"]
           names = [check["name"] for check in checks]
           if len(set(names)) != len(names) or set(names) != expected_checks:
               raise SystemExit("Scorecard published and SARIF check inventories disagree")
