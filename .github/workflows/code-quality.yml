@@ -40,7 +40,6 @@ on:
       - '.github/openrabbit/**'
       - 'checks/quality/eslint.config.mjs'
       - '.github/workflows/code-quality.yml'
-      - '.github/actions/fork-scanner-scope/action.yml'
   workflow_dispatch:
 
 permissions: {}
@@ -57,17 +56,23 @@ jobs:
       contents: read
     runs-on: ubuntu-24.04
     timeout-minutes: 48
+    env:
+      PR_BASE: ${{ github.event.pull_request.base.sha }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         id: checkout
         with:
           persist-credentials: false
           fetch-depth: 2
-      - uses: ./.github/actions/fork-scanner-scope
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}
-        id: scope
+        id: python_setup
         with:
-          pr-base: ${{ github.event.pull_request.base.sha }}
+          python-version: '3.13'
+      - id: scope
+        if: ${{ !cancelled() && steps.python_setup.outcome == 'success' }}
+        shell: bash
+        run: source "$GITHUB_WORKSPACE/checks/quality/scan_revisions.sh" && prepare_scanner_scope
       - name: Install pinned Ruff
         if: ${{ !cancelled() && steps.checkout.outcome == 'success' && steps.scope.outcome == 'success' }}
         id: ruff_install

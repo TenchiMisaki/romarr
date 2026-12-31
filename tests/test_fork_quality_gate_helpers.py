@@ -82,6 +82,8 @@ def test_actionlint_blocks_all_known_workflows(scope):
 def test_shellcheck_and_hadolint_require_no_findings(scope):
     assert "2 tracked scripts" in scanner.shellcheck_summary(scope, [], 0)
     assert "1 reported findings" in scanner.shellcheck_summary(scope, [{}], 1)
+    with pytest.raises(ValueError, match="ShellCheck analysis failed or report invalid"):
+        scanner.shellcheck_summary(scope, [], 1)
     assert "0 findings" in scanner.hadolint_summary(scope, [], 0)
     assert "1 findings" in scanner.hadolint_summary(scope, [{}], 1)
     with pytest.raises(ValueError, match="analysis failed or report invalid"):
