@@ -4,12 +4,10 @@ name: API
 on:
   pull_request:
     paths:
-      - 'checks/quality/junit_evidence.py'
       - '.github/workflows/api-contracts.yml'
       - 'romarr/**'
       - 'requirements*.txt'
       - 'locks/additional-checks.*'
-      - 'checks/quality/test_api_contract.py'
 
 permissions: {}
 
@@ -19,55 +17,20 @@ concurrency:
 
 jobs:
   validation:
-    name: Schemathesis + oasdiff
+    name: oasdiff
     if: github.repository_id == '1486459831'
     permissions:
       contents: read
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        id: checkout
-        timeout-minutes: 2
-        with:
-          persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         if: ${{ !cancelled() }}
         timeout-minutes: 3
         id: python_setup
         with:
           python-version: '3.13'
-      - name: Install locked check dependencies
-        if: ${{ !cancelled() && steps.checkout.outcome == 'success' && steps.python_setup.outcome == 'success' }}
-        id: api_deps
-        timeout-minutes: 5
-        run: |
-          python -m venv "$RUNNER_TEMP/schemathesis-venv"
-          source "$RUNNER_TEMP/schemathesis-venv/bin/activate"
-          python -m pip install --only-binary=:all: --require-hashes -r locks/additional-checks.txt
-      - name: Exercise generated read-only API cases
-        if: ${{ !cancelled() && steps.checkout.outcome == 'success' && steps.api_deps.outcome == 'success' }}
-        timeout-minutes: 9
-        run: |
-          source "$RUNNER_TEMP/schemathesis-venv/bin/activate"
-          timeout --kill-after=30s 8m python -m pytest -q checks/quality/test_api_contract.py --junitxml=schemathesis.xml
-          python - <<'PY'
-          from xml.etree import ElementTree
-          from checks.quality.junit_evidence import require_passing_cases
-
-          tree = ElementTree.parse("schemathesis.xml")
-          require_passing_cases(tree, expected_count=2)
-          PY
-      - name: Retain Schemathesis evidence
-        if: always()
-        timeout-minutes: 2
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: schemathesis-report
-          path: schemathesis.xml
-          if-no-files-found: error
-          retention-days: 14
-      # Fresh candidate checkout and separate dependencies keep ordinary test side effects out of the comparison.
+      # Compare exact candidate and base OpenAPI definitions.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: ${{ !cancelled() }}
         id: candidate_checkout

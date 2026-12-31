@@ -6,17 +6,8 @@ on:
       - 'checks/quality/junit_evidence.py'
       - 'romarr/**/*.py'
       - 'romarr/static/**'
-      - 'checks/test_ui_browser.py'
       - 'tests/test_site_downloader.py'
       - 'tests/test_ui_repairs_browser.py'
-      - 'checks/test_ui_breakpoints.py'
-      - 'checks/test_ui_cross_page.py'
-      - 'checks/test_ui_populated_workflows.py'
-      - 'checks/test_ui_layout_families.py'
-      - 'checks/ui_layout_fixtures.py'
-      - 'checks/test_general_and_plugins_browser.py'
-      - 'checks/test_ui_page_baselines.py'
-      - 'checks/compare_ui_baselines.py'
       - 'locks/extra-checks.*'
       - '.github/workflows/ui-browser-smoke.yml'
 
@@ -59,81 +50,11 @@ jobs:
           if any(len(case) for case in cases):
               raise SystemExit("Both upstream browser tests must pass")
           PYTEST_RESULT
-      - name: Test navigation, shared layouts, and interactions
-        run: |
-          python -m pytest -q --junitxml="$RUNNER_TEMP/ui-browser-results.xml" checks/test_ui_browser.py checks/test_general_and_plugins_browser.py checks/test_ui_layout_families.py checks/test_ui_breakpoints.py checks/test_ui_cross_page.py checks/test_ui_populated_workflows.py
-          python - <<'PY'
-          import os
-          from pathlib import Path
-          from xml.etree import ElementTree
-          from checks.quality.junit_evidence import require_passing_cases
-
-          cases = require_passing_cases(ElementTree.parse(Path(os.environ["RUNNER_TEMP"]) / "ui-browser-results.xml"))
-          identities = [(case.get("classname"), case.get("name")) for case in cases]
-          expected = {
-              "test_ui_browser", "test_general_and_plugins_browser", "test_ui_layout_families",
-              "test_ui_breakpoints", "test_ui_cross_page", "test_ui_populated_workflows",
-          }
-          observed = set()
-          for classname, _ in identities:
-              matches = expected.intersection(classname.split("."))
-              if len(matches) != 1:
-                  raise SystemExit("Unexpected UI test outside selected file inventory")
-              observed.update(matches)
-          if observed != expected:
-              raise SystemExit("Selected UI test file omitted from the report")
-          print(f"UI browser: {len(cases)} passing cases")
-          PY
       - name: Retain browser test evidence
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ui-browser-results
-          path: |
-            ${{ runner.temp }}/upstream-browser-results.xml
-            ${{ runner.temp }}/ui-browser-results.xml
-          if-no-files-found: error
-          retention-days: 7
-      - name: Check out the PR base for comparisons
-        id: baseline
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ github.event.pull_request.base.sha }}
-          path: ui-comparison-base
-          persist-credentials: false
-      - name: Compare layout screenshots and accessibility
-        if: steps.baseline.outcome == 'success'
-        shell: bash
-        run: |
-          captures="$RUNNER_TEMP/ui-comparison"
-          mkdir -p "$captures"
-          curl --proto '=https' --proto-redir '=https' --fail --silent --show-error --location --output "$captures/axe.tgz" \
-            https://registry.npmjs.org/axe-core/-/axe-core-4.11.1.tgz
-          actual=$(openssl dgst -sha512 -binary "$captures/axe.tgz" | openssl base64 -A)
-          test "$actual" = 'BASOg+YwO2C+346x3LZOeoovTIoTrRqEsqMa6fmfAV0P+U9mFr9NsyOEpiYvFjbc64NMrSswhV50WdXzdb/Z5A=='
-          tar -xOzf "$captures/axe.tgz" package/axe.min.js > "$captures/axe.min.js"
-          rm "$captures/axe.tgz"
-          export ROMARR_AXE_JS="$captures/axe.min.js"
-          capture_tests="$GITHUB_WORKSPACE/checks/test_ui_page_baselines.py"
-          (cd ui-comparison-base && ROMARR_UI_CAPTURE_DIR="$captures/base" python -m pytest -q --junitxml="$RUNNER_TEMP/ui-base-results.xml" "$capture_tests")
-          ROMARR_UI_CAPTURE_DIR="$captures/head" python -m pytest -q --junitxml="$RUNNER_TEMP/ui-head-results.xml" "$capture_tests"
-          python - "$RUNNER_TEMP/ui-base-results.xml" "$RUNNER_TEMP/ui-head-results.xml" <<'PYTEST_RESULT'
-          import sys
-          from xml.etree import ElementTree as ET
-
-          from checks.quality.junit_evidence import require_passing_cases
-
-          for report in sys.argv[1:]:
-              require_passing_cases(ET.parse(report), expected_count=30)
-          PYTEST_RESULT
-          python checks/compare_ui_baselines.py "$captures" >> "$GITHUB_STEP_SUMMARY"
-      - name: Upload UI comparison images and findings
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: ui-comparison
-          path: |
-            ${{ runner.temp }}/ui-comparison/base/
-            ${{ runner.temp }}/ui-comparison/head/
+          path: ${{ runner.temp }}/upstream-browser-results.xml
           if-no-files-found: error
           retention-days: 7

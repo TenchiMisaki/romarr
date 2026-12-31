@@ -64,9 +64,8 @@ Dependabot SNYK_TOKEN secret; this change does not modify credentials.
   fail verification. Only findings introduced by the PR block. Default-branch
   and manual scans audit the full tracked tree independently. Native push
   protection and fork synchronization are unchanged.
-- API: Schemathesis requires passing cases on its two allowlisted GET game and
-  queue routes;
-  oasdiff breaking findings block. This is not full API coverage.
+- API: oasdiff breaking compatibility findings block. This is a schema
+  comparison, not full API coverage or an extra test suite.
 - Android Lint: new errors, fatal issues and warnings block on the fork. Both
   targeted starter-plugin
   jobs require their one applicable case to pass. The ARM64 job retries the
@@ -75,9 +74,8 @@ Dependabot SNYK_TOKEN secret; this change does not modify credentials.
   general emulator requires the complete declared instrumentation inventory;
   only the two verified maintainer live SSO and real LAN opt-in skips (NOT RUN)
   are allowed.
-- Performance: pytest-benchmark measures version sorting without an invented
-  timing
-  threshold; new non-killed mutations block. Mutation identities use verified
+- Mutation analysis: Mutmut exercises the existing upstream version tests.
+  New non-killed mutations block. Mutation identities use verified
   original source occurrences, independent of outcomes; outcome changes remain
   visible. The base and candidate mutation inventories are retained. These are
   narrow probes, not repository-wide performance coverage.
@@ -108,14 +106,12 @@ Dependabot SNYK_TOKEN secret; this change does not modify credentials.
   dependency review retain their existing gates. Raw CodeQL SARIF finding
   totals are not an independent PR gate; the native code-scanning check
   evaluates PR alerts. Full fork audits still block reported findings.
-- UI/browser tests must execute passing cases without skips; new candidate axe
-  targets
-  block, while inherited targets remain in the comparison evidence.
-- Existing targeted API, state, packaging, benchmark, browser and Android
-  starter-plugin checks require successful applicable cases with zero skips,
-  consistent JUnit totals and unique case identities; all six selected UI test
-  files must be represented. The general Android emulator permits only the two
-  documented opt-in exceptions above.
+- Existing targeted upstream browser, packaging and Android starter-plugin
+  checks require successful applicable cases with zero skips, consistent JUnit
+  totals and unique case identities. The general Android emulator permits only
+  the two documented opt-in exceptions above.
+- No new fork-specific test files, fixtures or test-only suites belong on
+  this production fork. Experimental tests belong on authorized test forks.
 - Maintainer-owned Docker and native platform test selection, skips and test
   code are not changed by this policy. The separately named `Fork macOS
   verification` check independently verifies required steps and accepts a
