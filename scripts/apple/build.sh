@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Usage: build.sh test|unsigned|unsigned-artifacts VERSION|unsigned-simulator-artifacts VERSION
 #   test      run the unit tests on the Mac
-#   unsigned  build the iPhone/iPad and Mac apps for release without signing
+#   unsigned [Xcode settings]  build the iPhone/iPad and Mac apps without signing
 # Needs no Apple account. Run scripts/apple/generate.sh first.
 set -euo pipefail
 
@@ -15,9 +15,10 @@ case "${1:-}" in
       -derivedDataPath "$derived" CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM= test
     ;;
   unsigned)
+    shift
     for spec in 'ROMarr-iOS|generic/platform=iOS' 'ROMarr-macOS|generic/platform=macOS'; do
       xcodebuild -project ROMarr.xcodeproj -scheme "${spec%%|*}" -configuration Release \
-        -destination "${spec#*|}" -derivedDataPath "$derived" CODE_SIGNING_ALLOWED=NO build
+        -destination "${spec#*|}" -derivedDataPath "$derived" CODE_SIGNING_ALLOWED=NO "$@" build
     done
     ;;
   unsigned-artifacts|unsigned-simulator-artifacts)
