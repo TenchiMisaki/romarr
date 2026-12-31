@@ -40,6 +40,7 @@ on:
       - '.github/openrabbit/**'
       - 'checks/quality/eslint.config.mjs'
       - '.github/workflows/code-quality.yml'
+      - '.github/actions/fork-scanner-scope/action.yml'
   workflow_dispatch:
 
 permissions: {}
@@ -62,22 +63,13 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 2
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      - uses: ./.github/actions/fork-scanner-scope
         if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}
-        id: python_setup
-        with:
-          python-version: '3.13'
-      - name: Inventory committed scanner inputs
-        if: ${{ !cancelled() && steps.checkout.outcome == 'success' && steps.python_setup.outcome == 'success' }}
         id: scope
-        env:
-          PR_BASE: ${{ github.event.pull_request.base.sha }}
-        shell: bash
-        run: |
-          source "$GITHUB_WORKSPACE/checks/quality/scan_revisions.sh"
-          prepare_scanner_scope
+        with:
+          pr-base: ${{ github.event.pull_request.base.sha }}
       - name: Install pinned Ruff
-        if: ${{ !cancelled() && steps.checkout.outcome == 'success' && steps.python_setup.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' && steps.scope.outcome == 'success' }}
         id: ruff_install
         run: |
           python -m venv "$RUNNER_TEMP/ruff-check"
@@ -101,7 +93,7 @@ jobs:
           }
           scan_revisions scan
       - name: Install locked check dependencies
-        if: ${{ !cancelled() && steps.checkout.outcome == 'success' && steps.python_setup.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' && steps.scope.outcome == 'success' }}
         id: pyright_deps
         run: |
           python -m venv "$RUNNER_TEMP/pyright-check"

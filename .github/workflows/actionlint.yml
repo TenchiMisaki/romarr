@@ -7,6 +7,8 @@ on:
       - 'checks/quality/finding_policy.py'
       - '.github/workflows/*.yml'
       - '.github/workflows/*.yaml'
+      - '.github/actions/**/action.yml'
+      - '.github/actions/**/action.yaml'
       - '.github/actionlint.yaml'
       - 'checks/quality/scanner_scope.py'
 
@@ -81,8 +83,10 @@ jobs:
             local out="$1"
             mapfile -d '' -t workflows < "$out/workflows.nul"
             test "${#workflows[@]}" -gt 0
+            git ls-files -z -- ':(glob).github/actions/**/action.yml' ':(glob).github/actions/**/action.yaml' > "$out/local-actions.nul"
+            mapfile -d '' -t local_actions < "$out/local-actions.nul"
             status=0
-            "$RUNNER_TEMP/zizmor" --offline --strict-collection --format=json -- "${workflows[@]}" > "$out/zizmor.json" || status=$?
+            "$RUNNER_TEMP/zizmor" --offline --strict-collection --format=json -- "${workflows[@]}" "${local_actions[@]}" > "$out/zizmor.json" || status=$?
             case "$status" in
               0|11|12|13|14) ;;
               *) echo "Zizmor collection or analysis failed (exit $status)"; exit 1 ;;

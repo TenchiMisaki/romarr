@@ -9,7 +9,6 @@ from pathlib import Path
 from types import CodeType, FunctionType, SimpleNamespace
 
 import pytest
-
 from test_fork_ci_evidence import selection_history as selection_history
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -183,7 +182,8 @@ def test_sonarcloud_pr_analysis_identity_waits_for_publication(mode):
         return {"pullRequests": [row]}
 
     # Compile only the parsed function; no workflow startup or network code is run.
-    compiled = compile(ast.Module(body=[function], type_ignores=[]), str(ROOT), "exec")
+    # The synthetic filename prevents coverage reporting on a nonexistent Python source.
+    compiled = compile(ast.Module(body=[function], type_ignores=[]), "<sonarcloud-workflow>", "exec")
     code = next(item for item in compiled.co_consts if isinstance(item, CodeType))
     identity = FunctionType(code, {
         "pr": "135",
@@ -253,8 +253,8 @@ def test_finding_policy_text_reports(tmp_path):
     (tmp_path / "vulture.txt").write_text("bad\n", encoding="utf-8")
     with pytest.raises(ValueError, match="Unrecognized"):
         policy.report_rows("vulture", tmp_path, tmp_path)
-    (tmp_path / "shfmt-fingerprints.txt").write_text("a\nb\n", encoding="utf-8")
-    assert policy.report_rows("shfmt", tmp_path, tmp_path) == ["a", "b"]
+    (tmp_path / "shfmt-fingerprints.txt").write_text(json.dumps(["input.py", 1, "-pass", []]) + "\n", encoding="utf-8")
+    assert len(policy.report_rows("shfmt", tmp_path, tmp_path)) == 1
     with pytest.raises(ValueError, match="Unknown scanner"):
         policy.report_rows("unknown", tmp_path, tmp_path)
 
@@ -281,6 +281,28 @@ def test_finding_policy_exact_base(tmp_path, monkeypatch, mode):
     else:
         assert policy.compare("ruff", head, head, *args) is (mode != "inherited")
         assert (head / "ruff-comparison.json").is_file()
+
+
+def test_finding_fingerprint_aligns_occurrences(tmp_path):
+    base, head = tmp_path / "base", tmp_path / "head"
+    base.mkdir()
+    head.mkdir()
+    source = "def first():\n    value = 1\ndef second():\n    value = 1\n"
+    (base / "input.py").write_text(source, encoding="utf-8")
+    (head / "input.py").write_text("# comment\n" + source, encoding="utf-8")
+    original = policy.fingerprint(base, "input.py", 2, "F841")
+    maps = {}
+    assert policy.fingerprint(head, "input.py", 3, "F841", baseline_root=base, line_maps=maps) == original
+    assert policy.fingerprint(head, "input.py", 5, "F841", baseline_root=base, line_maps=maps) != original
+    (head / "input.py").write_text(source.replace("value = 1", "value = 2", 1), encoding="utf-8")
+    assert policy.fingerprint(head, "input.py", 2, "F841", baseline_root=base, line_maps={}) != original
+    (head / "new.py").write_text("pass\n", encoding="utf-8")
+    assert policy.fingerprint(head, "new.py", 1, "F841", baseline_root=base, line_maps={})
+    for folder, row, message in ((base, 2, "Redefinition from line 1"), (head, 2, "Redefinition from line 2")):
+        (folder / "ruff.json").write_text(json.dumps([{"filename": "input.py", "location": {"row": row},
+                                                     "code": "F811", "message": message}]), encoding="utf-8")
+    (head / "input.py").write_text(source, encoding="utf-8")
+    assert policy.report_rows("ruff", base, base) == policy.report_rows("ruff", head, head, base)
 
 
 def test_finding_fingerprint_rejects_unverified_path_or_line(tmp_path):
@@ -318,12 +340,44 @@ def docker_coverage_functions():
     functions = [node for node in ast.parse(script).body if isinstance(node, ast.FunctionDef)]
     import os
     import subprocess
-    namespace = {"os": os, "subprocess": subprocess, "Path": Path, "re": re}
-    compiled = compile(ast.Module(body=functions, type_ignores=[]), str(ROOT), "exec")
+    import tokenize
+    namespace = {"os": os, "subprocess": subprocess, "Path": Path, "re": re, "tokenize": tokenize}
+    # These functions come from YAML, not a Python source file.
+    compiled = compile(ast.Module(body=functions, type_ignores=[]), "<docker-coverage-workflow>", "exec")
     for code in compiled.co_consts:
         if isinstance(code, CodeType):
             namespace[code.co_name] = FunctionType(code, namespace)
     return namespace
+
+
+def test_android_lint_baseline_identity(tmp_path):
+    import collections
+    from xml.etree.ElementTree import Element, ElementTree, SubElement, parse
+
+    workflow = (ROOT / ".github/workflows/android-ci.yml").read_text(encoding="utf-8")
+    block = workflow.split("      - name: Android Lint (errors and new findings block)", 1)[1]
+    script = textwrap.dedent(block.split("<<'PY'\n", 1)[1].split("\n          PY", 1)[0])
+    functions = [node for node in ast.parse(script).body if isinstance(node, ast.FunctionDef)]
+    namespace = {"collections": collections, "Path": Path, "ElementTree": SimpleNamespace(parse=parse)}
+    compiled = compile(ast.Module(body=functions, type_ignores=[]), "<android-lint-workflow>", "exec")
+    for code in compiled.co_consts:
+        if isinstance(code, CodeType):
+            namespace[code.co_name] = FunctionType(code, namespace)
+    candidates = []
+    for role in ("base", "head"):
+        checkout = tmp_path / role
+        checkout.mkdir()
+        report = checkout / "lint.xml"
+        root = Element("issues")
+        issue = SubElement(root, "issue", id="Example", severity="Error", message="Issue")
+        SubElement(issue, "location", file=str(checkout / "src/example.java"))
+        ElementTree(root).write(report)
+        issues, errors = namespace["read_report"](report, 1)
+        assert errors == 1
+        candidates.append(namespace["identities"](issues, checkout))
+        with pytest.raises(SystemExit, match="Lint execution failed"):
+            namespace["read_report"](report, 2)
+    assert candidates[0] == candidates[1]
 
 
 def test_coverage_rename_and_changed_line(selection_history, monkeypatch):
@@ -347,8 +401,11 @@ def test_coverage_rename_and_changed_line(selection_history, monkeypatch):
     assert list(changed(base)) == [("new.py", {3})]
 
 
-def test_coverage_continuation_and_comment_only():
+def test_coverage_continuation_and_comment_only(tmp_path, monkeypatch):
     """Exercise missing/excluded statements with the same translated-line contract."""
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "comments.py").write_text("# first\n", encoding="utf-8")
+    (tmp_path / "expression.py").write_text("values = [\n    1,\n    2,\n    # comment\n]\n", encoding="utf-8")
     helpers = docker_coverage_functions()
     class Parser:
         def __init__(self, filename):
@@ -361,6 +418,7 @@ def test_coverage_continuation_and_comment_only():
     helpers["PythonParser"] = Parser
     uncovered = helpers["uncovered"]
     assert uncovered("comments.py", {1}, None) == ([], [])
+    assert uncovered("expression.py", {4}, None) == ([], [])
     assert uncovered("expression.py", {3}, None) == ([1], [])
     assert uncovered("expression.py", {3}, {"executed_lines": [], "missing_lines": [1], "excluded_lines": []}) == ([1], [])
     assert uncovered("expression.py", {3}, {"executed_lines": [1], "missing_lines": [], "excluded_lines": []}) == ([], [])
@@ -368,10 +426,10 @@ def test_coverage_continuation_and_comment_only():
 
 
 @pytest.mark.parametrize("mode", ["pass", "empty", "duplicate", "missing-name",
-                                  "count", "suite-skip", "case-skip", "wrong-expected"])
+                                  "count", "suite-skip", "case-skip", "wrong-expected", "cancel-count", "nested", "orphan", "root-suite"])
 def test_shared_junit_validation(mode):
     """Every fork-owned validator rejects unexpected skips and inconsistent reports."""
-    from xml.etree.ElementTree import Element, SubElement
+    from xml.etree.ElementTree import Element, ElementTree, SubElement
 
     from checks.quality.junit_evidence import require_passing_cases
 
@@ -396,8 +454,19 @@ def test_shared_junit_validation(mode):
         SubElement(case, "skipped")
     elif mode == "wrong-expected":
         expected = 2
-    if mode == "pass":
-        assert require_passing_cases(root, expected_count=expected) == [case]
+    elif mode == "cancel-count":
+        suite.set("tests", "0")
+        second = SubElement(root, "testsuite", tests="2", failures="0", errors="0", skipped="0")
+        SubElement(second, "testcase", classname="other", name="case")
+        expected = 2
+    elif mode == "nested":
+        SubElement(suite, "testsuite", tests="0", failures="0", errors="0", skipped="0")
+    elif mode == "orphan":
+        SubElement(root, "testcase", classname="orphan", name="case")
+    elif mode == "root-suite":
+        root = suite
+    if mode in {"pass", "root-suite"}:
+        assert require_passing_cases(ElementTree(root), expected_count=expected) == [case]
     else:
         with pytest.raises(ValueError):
             require_passing_cases(root, expected_count=expected)

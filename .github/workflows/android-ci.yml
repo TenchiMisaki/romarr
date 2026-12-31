@@ -170,47 +170,61 @@ jobs:
           bash scripts/build-android.sh lintDebug
           status=$?
           set -e
+          base_status=0
+          base_root="$GITHUB_WORKSPACE"
           if [[ "$GITHUB_REPOSITORY_ID" == 1486459831 && "$GITHUB_EVENT_NAME" == pull_request ]]; then
             test "$(git rev-parse HEAD^1)" = "$PR_BASE"
             changed=0
             git diff --quiet "$PR_BASE" HEAD -- desktop/android scripts/build-android.sh scripts/build-android-wheels.sh scripts/android_wheel.py romarr VERSION 'requirements*.txt' || changed=$?
             test "$changed" -le 1
             if [[ "$changed" == 1 ]]; then
-              git worktree add --detach "$RUNNER_TEMP/android-lint-base" "$PR_BASE"
-              (
-                cd "$RUNNER_TEMP/android-lint-base"
-                bash scripts/build-android-wheels.sh
-                bash scripts/build-android.sh lintDebug
-              )
-              cp "$RUNNER_TEMP/android-lint-base/$report" "$RUNNER_TEMP/android-lint-base.xml"
+              base_root="$RUNNER_TEMP/android-lint-base"
+              git worktree add --detach "$base_root" "$PR_BASE"
+              (cd "$base_root" && bash scripts/build-android-wheels.sh)
+              (cd "$base_root" && bash scripts/build-android.sh lintDebug) || base_status=$?
+              cp "$base_root/$report" "$RUNNER_TEMP/android-lint-base.xml"
             else
               # All declared Android lint source/build inputs are identical.
+              base_status=$status
               cp "$report" "$RUNNER_TEMP/android-lint-base.xml"
               echo 'Android lint inputs unchanged from exact base.' >> "$GITHUB_STEP_SUMMARY"
             fi
           fi
-          python - "$report" "$status" <<'PY'
+          python - "$report" "$status" "$base_status" "$base_root" <<'PY'
           import collections, os, sys
           from pathlib import Path
           from xml.etree import ElementTree
-          root = ElementTree.parse(sys.argv[1]).getroot()
-          if root.tag != "issues":
-              raise SystemExit("Invalid Android Lint report")
-          issues = root.findall("issue")
-          errors = sum(i.get("severity") in ("Error", "Fatal") for i in issues)
-          if not (int(sys.argv[2]) == 0 or (int(sys.argv[2]) == 1 and errors)):
-              raise SystemExit("Lint execution failed")
+          def read_report(path, status):
+              root = ElementTree.parse(path).getroot()
+              if root.tag != "issues":
+                  raise SystemExit("Invalid Android Lint report")
+              issues = root.findall("issue")
+              errors = sum(i.get("severity") in ("Error", "Fatal") for i in issues)
+              if not (int(status) == 0 or (int(status) == 1 and errors)):
+                  raise SystemExit("Lint execution failed")
+              return issues, errors
+
+          def identities(items, checkout):
+              checkout = Path(checkout)
+              def location(value):
+                  path = Path(value)
+                  return path.relative_to(checkout).as_posix() if path.is_absolute() else path.as_posix()
+              return collections.Counter((i.attrib["id"], i.attrib["severity"],
+                                          i.attrib["message"].replace(str(checkout) + "/", ""),
+                                          tuple(location(l.attrib["file"]) for l in i.findall("location"))) for i in items)
+
+          issues, errors = read_report(sys.argv[1], sys.argv[2])
           summary = f"Android Lint: {len(issues)} findings, {errors} errors"
           print(summary)
           with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as out:
               print(summary, file=out)
           if os.environ["GITHUB_REPOSITORY_ID"] == "1486459831":
-              def identities(items):
-                  return collections.Counter((i.attrib["id"], i.attrib["severity"], i.attrib["message"],
-                                              tuple(l.attrib["file"] for l in i.findall("location"))) for i in items)
               previous = Path(os.environ["RUNNER_TEMP"]) / "android-lint-base.xml"
-              base = identities(ElementTree.parse(previous).getroot().findall("issue")) if previous.exists() else collections.Counter()
-              new = identities(issues) - base
+              base = collections.Counter()
+              if os.environ["GITHUB_EVENT_NAME"] == "pull_request":
+                  base_issues, _ = read_report(previous, sys.argv[3])
+                  base = identities(base_issues, sys.argv[4])
+              new = identities(issues, os.environ["GITHUB_WORKSPACE"]) - base
               print(f"Android Lint: {new.total()} new findings.")
               if errors or new:
                   raise SystemExit("Android Lint errors or new findings block")

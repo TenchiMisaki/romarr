@@ -1,7 +1,9 @@
 """Compare verified scanner reports without allowing aggregate counts to hide regressions."""
 import collections
+import difflib
 import json
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -13,31 +15,45 @@ def read_json(path):
     return json.loads(path.read_text(encoding="utf-8"))
 
 
-def fingerprint(root, path, line, *details):
+def fingerprint(root, path, line, *details, baseline_root=None, line_maps=None):
     """Anchor findings to the exact source content, not unstable runner paths/line offsets."""
     relative = (root / path).resolve().relative_to(root.resolve()).as_posix()
     source = root / relative
     if not source.is_file():
         raise ValueError(f"Unexpected finding source: {relative}")
     anchor = ""
+    occurrence = line
     if line:
         lines = source.read_text(encoding="utf-8", errors="replace").splitlines()
         if 0 < line <= len(lines):
             anchor = lines[line - 1].strip()
         else:
             raise ValueError(f"Invalid finding line: {relative}:{line}")
-    return json.dumps([relative, anchor, *details], sort_keys=True, ensure_ascii=True)
+        if baseline_root is not None:
+            if relative not in line_maps:
+                previous = baseline_root / relative
+                old = previous.read_text(encoding="utf-8", errors="replace").splitlines() if previous.is_file() else []
+                if old == lines:
+                    line_maps[relative] = None
+                else:
+                    blocks = difflib.SequenceMatcher(None, old, lines, autojunk=False).get_matching_blocks()
+                    line_maps[relative] = {b + i + 1: a + i + 1 for a, b, size in blocks for i in range(size)}
+            mapping = line_maps[relative]
+            occurrence = line if mapping is None else mapping.get(line, ["new", line])
+    return json.dumps([relative, anchor, occurrence, *details], sort_keys=True, ensure_ascii=True)
 
 
-def report_rows(tool, out, root):
+def report_rows(tool, out, root, baseline_root=None):
     """Extract individual rule, source and message identities from native reports."""
+    line_maps = {}
     def key(path, line, *details):
-        return fingerprint(root, path, line, *details)
+        return fingerprint(root, path, line, *details, baseline_root=baseline_root, line_maps=line_maps)
 
     if tool == "ruff":
         data = read_json(out / "ruff.json")
         return [key(r["filename"], None if r.get("cell") else r["location"]["row"],
-                    r["code"], r["message"], r.get("cell")) for r in data]
+                    r["code"], re.sub(r"\bfrom line \d+\b", "from line", r["message"])
+                    if r["code"] == "F811" else r["message"], r.get("cell")) for r in data]
     if tool == "pyright":
         data = read_json(out / "pyright.json")
         rows = data["generalDiagnostics"]
@@ -89,7 +105,7 @@ def report_rows(tool, out, root):
     if tool == "shfmt":
         # Each formatting edit has an individual identity; a pre-existing
         # misformatted file does not grandfather additional formatting changes.
-        return [line for line in (out / "shfmt-fingerprints.txt").read_text(encoding="utf-8").splitlines()]
+        return [key(*json.loads(line)) for line in (out / "shfmt-fingerprints.txt").read_text(encoding="utf-8").splitlines()]
     if tool == "actionlint":
         return [key(r["filepath"], r["line"], r["kind"], r["message"])
                 for r in read_json(out / "actionlint.json")]
@@ -108,7 +124,7 @@ def compare(tool, out, root, baseline_out=None, baseline_root=None):
     """Require exact evidence and block new identities, not merely count increases."""
     if read_json(out / "scope.json")["revision"] != revision(root):
         raise ValueError("Candidate evidence revision mismatch")
-    current = collections.Counter(report_rows(tool, out, root))
+    current = collections.Counter(report_rows(tool, out, root, baseline_root))
     parse_incomplete = tool == "ruff" and any(r["code"] in {"invalid-syntax", "E999"}
                                              for r in read_json(out / "ruff.json"))
     previous = collections.Counter()

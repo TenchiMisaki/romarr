@@ -242,6 +242,7 @@ jobs:
           from pathlib import Path
           import re
           import subprocess
+          import tokenize
 
           from coverage.parser import PythonParser
 
@@ -272,12 +273,21 @@ jobs:
                   if added:
                       yield path, added
 
+          def code_lines(path, added):
+              # Comments and whitespace-only edits inside multiline statements are not code.
+              ignored = {tokenize.COMMENT, tokenize.NL, tokenize.NEWLINE, tokenize.INDENT,
+                         tokenize.DEDENT, tokenize.ENCODING, tokenize.ENDMARKER}
+              with tokenize.open(path) as source:
+                  return added & {line for token in tokenize.generate_tokens(source.readline)
+                                  if token.type not in ignored
+                                  for line in range(token.start[0], token.end[0] + 1)}
+
           def uncovered(path, added, entry):
               # Coverage translates multiline expressions to their executable
               # statement line. A file with no executable changes needs no record.
               parser = PythonParser(filename=path)
               parser.parse_source()
-              relevant = parser.translate_lines(added)
+              relevant = parser.translate_lines(code_lines(path, added))
               measured = set(entry["executed_lines"]) | set(entry["missing_lines"]) if entry else set()
               excluded = set(entry["excluded_lines"]) if entry else set()
               statements = relevant & (parser.statements | parser.excluded | excluded)

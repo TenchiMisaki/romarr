@@ -62,6 +62,7 @@ jobs:
     timeout-minutes: 5
     permissions:
       contents: read
+      actions: read
     steps:
       - name: Require successful Scorecard analysis and upload
         env:
@@ -71,12 +72,19 @@ jobs:
         with:
           name: scorecard-sarif
           path: scorecard-evidence
-      - name: Fail on every reported Scorecard finding
+      - name: Fail on incomplete Scorecard checks and reported findings
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           python3 - <<'PY'
           import json
           import os
+          import subprocess
+          import time
+          import urllib.error
+          import urllib.request
           from collections import Counter
+          from datetime import datetime
           from pathlib import Path
 
           report = json.loads(Path("scorecard-evidence/results.sarif").read_text())
@@ -84,16 +92,62 @@ jobs:
           if report.get("version") != "2.1.0" or not isinstance(runs, list) or not runs:
               raise SystemExit("Scorecard SARIF collection not verified")
           counts = Counter()
+          expected_checks = set()
           for run in runs:
               if run["tool"]["driver"]["name"] != "Scorecard" or not isinstance(run["results"], list):
                   raise SystemExit("Invalid Scorecard result")
               if any(i.get("executionSuccessful") is False for i in run.get("invocations", [])):
                   raise SystemExit("Scorecard analysis not verified")
+              expected_checks.update(rule["name"] for rule in run["tool"]["driver"]["rules"])
               for result in run["results"]:
                   counts[result["ruleId"]] += 1
+          if not expected_checks:
+              raise SystemExit("Scorecard did not disclose its check inventory")
+
+          repository = os.environ["GITHUB_REPOSITORY"]
+          run_id = os.environ["GITHUB_RUN_ID"]
+          attempt = os.environ["GITHUB_RUN_ATTEMPT"]
+          head = os.environ["GITHUB_SHA"]
+          run = json.loads(subprocess.check_output([
+              "gh", "api", f"repos/{repository}/actions/runs/{run_id}/attempts/{attempt}"
+          ]))
+          if run["head_sha"] != head or str(run["run_attempt"]) != attempt:
+              raise SystemExit("Scorecard run identity not verified")
+          started = datetime.fromisoformat(run["run_started_at"])
+          url = f"https://api.securityscorecards.dev/projects/github.com/{repository}"
+          for number in range(1, 9):
+              try:
+                  with urllib.request.urlopen(url, timeout=10) as response:
+                      published = json.load(response)
+              except urllib.error.HTTPError as error:
+                  if error.code not in {404, 429, 500, 502, 503, 504}:
+                      raise
+                  print(f"Attempt {number}: Scorecard publication unavailable ({error.code})")
+              except urllib.error.URLError:
+                  print(f"Attempt {number}: Scorecard publication temporarily unavailable")
+              else:
+                  repo = published["repo"]
+                  if repo["name"].casefold() != f"github.com/{repository}".casefold():
+                      raise SystemExit("Scorecard published repository identity mismatch")
+                  if repo["commit"] == head and datetime.fromisoformat(published["date"]) >= started:
+                      break
+                  print(f"Attempt {number}: exact current Scorecard publication not yet available")
+              if number < 8:
+                  time.sleep(10)
+          else:
+              raise SystemExit("Scorecard per-check completion evidence not verified")
+
+          checks = published["checks"]
+          names = [check["name"] for check in checks]
+          if len(set(names)) != len(names) or set(names) != expected_checks:
+              raise SystemExit("Scorecard published and SARIF check inventories disagree")
+          incomplete = [check["name"] for check in checks
+                        if type(check["score"]) is not int or not 0 <= check["score"] <= 10]
+          if incomplete:
+              raise SystemExit(f"Scorecard checks did not complete: {', '.join(incomplete)}")
           total = sum(counts.values())
           with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
-              print(f"Scorecard findings: {total} in {len(runs)} SARIF runs", file=summary)
+              print(f"Scorecard: {len(checks)} completed checks on exact run revision; {total} SARIF findings", file=summary)
               for rule, count in sorted(counts.items()):
                   print(f"- {rule}: {count}", file=summary)
           if total:
