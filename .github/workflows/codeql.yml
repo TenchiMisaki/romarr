@@ -64,7 +64,14 @@ jobs:
           build-mode: ${{ matrix.build-mode }}
       - name: Build unsigned Apple app targets for Swift analysis
         if: matrix.language == 'swift'
-        run: scripts/apple/build.sh unsigned
+        # CodeQL traces compiler processes. Xcode's integrated Swift driver
+        # and compilation caches can keep those invocations out of the trace.
+        run: >-
+          scripts/apple/build.sh unsigned
+          CODE_SIGNING_REQUIRED=NO
+          COMPILATION_CACHE_ENABLE_CACHING=NO
+          SWIFT_ENABLE_COMPILE_CACHE=NO
+          SWIFT_USE_INTEGRATED_DRIVER=NO
       - name: Perform CodeQL analysis
         uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         with:
