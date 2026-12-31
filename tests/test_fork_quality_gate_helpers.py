@@ -895,15 +895,16 @@ def test_jscpd_compare_exact_base_and_reformatted_pair(tmp_path, monkeypatch):
     old, new = tmp_path / "base", tmp_path / "head"
     old.mkdir()
     new.mkdir()
+    def member(root, path, indent):
+        (root / path).write_text(indent + "one()\n" + indent + "two()\n", encoding="utf-8")
+        column = len(indent)
+        return {"name": path, "start": 1, "end": 2, "startLoc": {"line": 1, "column": column},
+                "endLoc": {"line": 2, "column": column + 5}}
+
     for root, name, indent in ((old, "base", ""), (new, "head", "    ")):
-        def member(path):
-            (root / path).write_text(indent + "one()\n" + indent + "two()\n", encoding="utf-8")
-            column = len(indent)
-            return {"name": path, "start": 1, "end": 2, "startLoc": {"line": 1, "column": column},
-                    "endLoc": {"line": 2, "column": column + 5}}
         row = {"format": "python", "kind": "exact", "fragment": "one()\ntwo()",
-               "firstFile": member("a.py"), "secondFile": member("b.py")}
-        (root / "scope.json").write_text(json.dumps({"revision": name}), encoding="utf-8")
+               "firstFile": member(root, "a.py", indent), "secondFile": member(root, "b.py", indent)}
+        (root / "scope.json").write_text(json.dumps({"revision": name, "changed_paths": []}), encoding="utf-8")
         (root / "jscpd-report.json").write_text(json.dumps({"duplicates": [row]}), encoding="utf-8")
     monkeypatch.setattr(policy, "revision", lambda root: "head" if root == new else "base")
     monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(tmp_path / "summary.md"))
@@ -911,3 +912,30 @@ def test_jscpd_compare_exact_base_and_reformatted_pair(tmp_path, monkeypatch):
     result = json.loads((new / "jscpd-comparison.json").read_text())
     assert not result["new"] and len(result["inherited"]) == 1
     assert not policy.compare("jscpd", old, old, old, old)
+
+
+def test_scorecard_retained_producer_preserves_exact_execution():
+    from datetime import datetime
+
+    reader = workflow_function(".github/workflows/scorecard.yml",
+                               "      - name: Fail on incomplete Scorecard checks and reported findings",
+                               "scorecard_producer", {"datetime": datetime})
+    original = {"id": 1, "name": "Scorecard analysis", "run_id": 55, "run_attempt": 1,
+                "head_sha": "a" * 40, "status": "completed", "conclusion": "success",
+                "created_at": "2026-12-31T20:09:19Z", "started_at": "2026-12-31T20:09:20Z",
+                "completed_at": "2026-12-31T20:10:02Z", "runner_id": 100,
+                "steps": [{"name": "Scorecard"}]}
+    copied = {**original, "id": 2, "run_attempt": 2, "created_at": "2026-12-31T21:17:25Z"}
+    assert reader(lambda n: {1: [original], 2: [copied]}[n], "55", "2", "a" * 40) == original
+    assert reader(lambda n: {1: [original], 2: []}[n], "55", "2", "a" * 40) == original
+    for bad in ({**original, "head_sha": "b" * 40}, {**original, "conclusion": "failure"},
+                {**original, "completed_at": "2026-12-31T20:10:03Z"},
+                {**original, "run_id": 56}):
+        with pytest.raises(SystemExit, match="producer"):
+            reader(lambda n: {1: [bad], 2: [copied]}[n], "55", "2", "a" * 40)
+    with pytest.raises(SystemExit, match="execution"):
+        reader(lambda n: [{**original, "runner_id": None}], "55", "1", "a" * 40)
+    with pytest.raises(SystemExit, match="producer"):
+        reader(lambda n: [original, original], "55", "1", "a" * 40)
+    with pytest.raises(SystemExit, match="producer"):
+        reader(lambda n: [], "55", "2", "a" * 40)

@@ -113,16 +113,42 @@ jobs:
           # The pinned action emits its native JSON result in its own job log.
           # Use that exact producer rather than a public API record that may
           # be unavailable for forks or have been replaced by another run.
-          jobs = json.loads(subprocess.check_output([
-              "gh", "api", f"repos/{repository}/actions/runs/{run_id}/attempts/{attempt}/jobs?per_page=100"
-          ]))["jobs"]
-          producers = [job for job in jobs if job["name"] == "Scorecard analysis"]
-          if len(producers) != 1:
+          def scorecard_producer(get_jobs, run_id, attempt, head):
+              carried = None
+              for number in range(int(attempt), 0, -1):
+                  candidates = [job for job in get_jobs(number) if job["name"] == "Scorecard analysis"]
+                  if not candidates:
+                      continue
+                  if len(candidates) != 1:
+                      raise SystemExit("Scorecard producer job not verified")
+                  job = candidates[0]
+                  if (job["head_sha"] != head or str(job["run_id"]) != run_id
+                          or job["run_attempt"] != number or job["status"] != "completed"
+                          or job["conclusion"] != "success"):
+                      raise SystemExit("Scorecard producer identity not verified")
+                  created = datetime.fromisoformat(job["created_at"])
+                  started = datetime.fromisoformat(job["started_at"])
+                  completed = datetime.fromisoformat(job["completed_at"])
+                  times = (started, completed)
+                  if carried is not None and times != carried:
+                      raise SystemExit("Scorecard retained producer timestamps disagree")
+                  # A copied successful job has a new creation timestamp after
+                  # its original execution completed. Its logs belong to the
+                  # actual producer from an earlier attempt of this same run.
+                  if completed < created:
+                      carried = times
+                      continue
+                  if created <= started <= completed and job["runner_id"] and job["steps"]:
+                      return job
+                  raise SystemExit("Scorecard producer execution not verified")
               raise SystemExit("Scorecard producer job not verified")
-          producer = producers[0]
-          if (producer["head_sha"] != head or str(producer["run_id"]) != run_id
-                  or str(producer["run_attempt"]) != attempt or producer["conclusion"] != "success"):
-              raise SystemExit("Scorecard producer identity not verified")
+
+          def get_jobs(number):
+              return json.loads(subprocess.check_output([
+                  "gh", "api", f"repos/{repository}/actions/runs/{run_id}/attempts/{number}/jobs?per_page=100"
+              ]))["jobs"]
+
+          producer = scorecard_producer(get_jobs, run_id, attempt, head)
           logs = subprocess.check_output([
               "gh", "api", f"repos/{repository}/actions/jobs/{producer['id']}/logs"
           ], text=True)
