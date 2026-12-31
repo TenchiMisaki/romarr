@@ -932,7 +932,7 @@ def test_scorecard_retained_producer_preserves_exact_execution():
                 {**original, "completed_at": "2026-12-31T20:10:03Z"},
                 {**original, "run_id": 56}):
         with pytest.raises(SystemExit, match="producer"):
-            reader(lambda n: {1: [bad], 2: [copied]}[n], "55", "2", "a" * 40)
+            reader(lambda n, bad=bad: {1: [bad], 2: [copied]}[n], "55", "2", "a" * 40)
     with pytest.raises(SystemExit, match="execution"):
         reader(lambda n: [{**original, "runner_id": None}], "55", "1", "a" * 40)
     with pytest.raises(SystemExit, match="producer"):
