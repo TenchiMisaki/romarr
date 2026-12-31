@@ -1,9 +1,6 @@
 name: Cartridge Windows binary proof
 
 on:
-  pull_request:
-    paths:
-      - ".github/workflows/cartridge-windows-proof.yml"
   workflow_dispatch:
     inputs:
       asset_id:
@@ -20,31 +17,12 @@ on:
         required: true
         type: string
 
-concurrency:
-  group: pr-validation-cartridge-windows-proof-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
-
 permissions:
   contents: read
 
 jobs:
-  verify-public-asset:
-    if: github.event_name == 'pull_request'
-    runs-on: ubuntu-latest
-    timeout-minutes: 3
-    permissions: {}
-    steps:
-      - name: Verify the published Cartridge asset metadata
-        run: |
-          curl --fail --silent --show-error --retry 2 --max-time 20 \
-            --header 'Accept: application/vnd.github+json' \
-            https://api.github.com/repos/BlizzHacker/romarr/releases/assets/674921646 \
-            | jq --exit-status '.name == "Cartridge-Windows-Portable-0.2.0-x64.exe"
-                and .size == 109985956
-                and .digest == "sha256:af024bfa3ceaf88dd99feb32ed068fb3dc5b75454830c5373ab219e8627d1471"'
-
   download-approved-draft:
-    if: github.event_name == 'workflow_dispatch' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
     runs-on: windows-latest
     timeout-minutes: 8
     # GitHub requires push access to download an unpublished release asset.

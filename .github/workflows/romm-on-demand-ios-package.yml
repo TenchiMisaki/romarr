@@ -7,10 +7,6 @@ on:
       - 'scripts/apple/romm_on_demand_package_smoke.sh'
       - '.github/workflows/romm-on-demand-ios-package.yml'
 
-concurrency:
-  group: pr-validation-romm-on-demand-ios-package-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
-
 permissions:
   contents: read
 

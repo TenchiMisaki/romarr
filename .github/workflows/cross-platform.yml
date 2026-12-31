@@ -24,8 +24,8 @@ on:
 
 concurrency:
   group: every-platform-${{ github.ref }}
-  # Keep only the latest validation run for each PR or branch.
-  cancel-in-progress: true
+  # Let running PR suites finish so new pushes do not interrupt runner assignment.
+  cancel-in-progress: ${{ github.event_name != 'pull_request' }}
 
 permissions:
   contents: read
@@ -35,47 +35,7 @@ env:
   PYTHONUTF8: "1"
 
 jobs:
-  scope:
-    name: Classify fork PR platform coverage
-    if: github.repository_id == '1486459831' && github.event_name == 'pull_request'
-    runs-on: ubuntu-latest
-    permissions:
-      pull-requests: read
-    outputs:
-      skip: ${{ steps.scope.outputs.skip }}
-    steps:
-      - id: scope
-        env:
-          GH_TOKEN: ${{ github.token }}
-          PR_REPOSITORY: ${{ github.repository }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
-          PR_HEAD: ${{ github.event.pull_request.head.sha }}
-        run: |
-          # A missing, stale, or incomplete file list keeps the full matrix.
-          [[ "$PR_NUMBER" =~ ^[1-9][0-9]*$ && "$PR_HEAD" =~ ^[0-9a-f]{40}$ ]] || exit 0
-          pr_url="repos/$PR_REPOSITORY/pulls/$PR_NUMBER"
-          pr=$(gh api "$pr_url") || exit 0
-          files=$(gh api --paginate --slurp "$pr_url/files?per_page=100") || exit 0
-          current_head=$(gh api "$pr_url" --jq .head.sha) || exit 0
-          [[ "$current_head" == "$PR_HEAD" ]] || exit 0
-          count=$(jq -er --arg head "$PR_HEAD" 'select(.head.sha == $head) | .changed_files' <<< "$pr") || exit 0
-          if jq -e --argjson count "$count" '
-            def independent_path:
-              . == "README.md" or . == "CHANGELOG.md" or
-              startswith("docs/") and endswith(".md") or
-              . == ".github/workflows/docker.yml" or
-              . == ".github/workflows/openrabbit_first_review.yml";
-            add | length > 0 and length == $count and
-              all(.[]; (.filename | independent_path) and
-                ((.previous_filename // .filename) | independent_path))
-          ' <<< "$files" > /dev/null; then
-            echo "skip=true" >> "$GITHUB_OUTPUT"
-            echo "Only documentation or independent Docker and review workflows changed."
-          fi
-
   tests:
-    needs: scope
-    if: ${{ !cancelled() && !failure() && needs.scope.outputs.skip != 'true' }}
     name: ${{ matrix.platform }} Suite / py${{ matrix.python }}
     runs-on: ${{ matrix.os }}
     # Temporarily allow macOS runner acquisition failures without failing the
@@ -434,8 +394,6 @@ jobs:
         run: brew test local/romarr/romarr
 
   macos-archive-transfer-proofs:
-    needs: scope
-    if: ${{ !cancelled() && !failure() && needs.scope.outputs.skip != 'true' }}
     name: macOS Integrations / py3.13
     runs-on: macos-latest
     # Temporarily optional until GitHub expands public macOS ARM64 runner
@@ -690,8 +648,6 @@ jobs:
           PY
 
   plugins-boot:
-    needs: scope
-    if: ${{ !cancelled() && !failure() && needs.scope.outputs.skip != 'true' }}
     name: ${{ matrix.platform }} Integrations / py3.13
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
@@ -1033,154 +989,4 @@ jobs:
           if len(cases) != 1 or any(case.find(result) is not None for case in cases
                                      for result in ("failure", "error", "skipped")):
               raise SystemExit("Expected the 4 GiB upload case to pass with zero skips.")
-          PY
-
-  fork-macos-evidence:
-    name: Fork macOS verification
-    # The maintainer's macOS jobs remain unchanged. This is a fork-owned status
-    # which independently inspects their actual runner and test-step evidence.
-    needs: [scope, tests, macos-archive-transfer-proofs]
-    if: ${{ always() && github.repository_id == '1486459831' && github.repository == 'TenchiMisaki/romarr' && needs.scope.outputs.skip != 'true' }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    permissions:
-      actions: read
-      checks: read
-    steps:
-      - name: Verify macOS results without changing the maintainer jobs
-        env:
-          GH_TOKEN: ${{ github.token }}
-          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
-        run: |
-          python3 - <<'PY'
-          import json
-          import os
-          import re
-          import subprocess
-
-          repository = "TenchiMisaki/romarr"
-          run_id = os.environ["GITHUB_RUN_ID"]
-          attempt = os.environ["GITHUB_RUN_ATTEMPT"]
-          head = os.environ["EXPECTED_HEAD"]
-          if (os.environ["GITHUB_REPOSITORY"] != repository
-                  or os.environ["GITHUB_REPOSITORY_ID"] != "1486459831"
-                  or not re.fullmatch(r"[1-9][0-9]*", run_id)
-                  or not re.fullmatch(r"[1-9][0-9]*", attempt)
-                  or not re.fullmatch(r"[0-9a-f]{40}", head)):
-              raise SystemExit("Unexpected fork workflow identity")
-
-          def api(path):
-              result = subprocess.check_output(
-                  ["gh", "api", "--paginate", "--slurp", path], timeout=60)
-              return json.loads(result)
-
-          expected = {
-              "macOS Suite / py3.13": [
-                  "Install suite dependencies", "Verify native filesystem coverage",
-                  "Require both offline fixture cases to pass", "Whole suite",
-                  "Install the formula from a local tap", "Run the formula's own test",
-              ],
-              "macOS Integrations / py3.13": [
-                  "Require the real-provider serialization test to pass",
-                  "Require all three reference comparisons to pass",
-                  "Require the RAR extraction and import cases to pass",
-                  "Require both real rclone transfers to pass",
-                  "Require the real Igir round-trip test to pass",
-                  "Test download, conversion, and resumable upload",
-              ],
-          }
-
-          def classify(job, required, annotations, evidence_attempt):
-              if (job["run_id"] != int(run_id) or job["run_attempt"] != evidence_attempt
-                      or job["head_sha"] != head or job["status"] != "completed"):
-                  return "FAIL: stale or incomplete job"
-              steps = job["steps"]
-              if job["conclusion"] in ("cancelled", "failure") and job["runner_id"] == 0 and steps == []:
-                  failures = [row["message"] for row in annotations(job) if row["annotation_level"] == "failure"]
-                  if failures == ["The job was not acquired by Runner of type hosted even after multiple attempts"]:
-                      return "NOT RUN: verified hosted-runner acquisition failure"
-                  return "FAIL: runner unavailability not verified"
-              if job["conclusion"] != "success" or not job["runner_id"] or not steps:
-                  return "FAIL: job unsuccessful or execution not verified"
-              if any(step["status"] != "completed" or step["conclusion"] not in ("success", "skipped")
-                     for step in steps):
-                  return "FAIL: test or setup step unsuccessful"
-              for name in required:
-                  matches = [step for step in steps if step["name"] == name]
-                  if len(matches) != 1 or matches[0]["conclusion"] != "success":
-                      return "FAIL: required test step not verified"
-              return "PASS: actual test steps succeeded"
-
-          def annotations(job):
-              job_id = job["id"]
-              path = f"repos/{repository}/check-runs/{job_id}"
-              if (type(job_id) is not int or job_id < 1
-                      or job["check_run_url"] != f"https://api.github.com/{path}"):
-                  raise ValueError("Unexpected check-run identity")
-              return [row for page in api(f"{path}/annotations?per_page=100") for row in page]
-
-          def copied_cancellation(job):
-              # A targeted rerun copies non-executed jobs with null runner IDs,
-              # a new created_at, and a completed_at from the original attempt.
-              dates = [job.get("created_at"), job.get("completed_at")]
-              return (job.get("status") == "completed"
-                      and job.get("conclusion") in ("cancelled", "failure")
-                      and job.get("runner_id") is None and job.get("steps") == []
-                      and all(isinstance(value, str) and re.fullmatch(
-                          r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z", value) for value in dates)
-                      and dates[1] < dates[0])
-
-          def carry_forward_matches(current, previous, prior_attempt):
-              return (copied_cancellation(current)
-                      and previous.get("name") == current.get("name")
-                      and previous.get("run_id") == current.get("run_id") == int(run_id)
-                      and previous.get("head_sha") == current.get("head_sha") == head
-                      and previous.get("run_attempt") == prior_attempt < current.get("run_attempt")
-                      and previous.get("status") == "completed"
-                      and previous.get("conclusion") == current.get("conclusion")
-                      and previous.get("completed_at") == current.get("completed_at")
-                      and previous.get("steps") == []
-                      and previous.get("runner_id") in (0, None))
-
-          inventories = {}
-          def jobs_for(evidence_attempt):
-              if evidence_attempt not in inventories:
-                  pages = api(f"repos/{repository}/actions/runs/{run_id}/attempts/{evidence_attempt}/jobs?per_page=100")
-                  jobs = [job for page in pages for job in page["jobs"]]
-                  if (not pages or any(page["total_count"] != len(jobs) for page in pages)
-                          or any(job["run_id"] != int(run_id) or job["head_sha"] != head
-                                 or job["run_attempt"] != evidence_attempt for job in jobs)):
-                      raise SystemExit("Incomplete or mismatched job inventory")
-                  inventories[evidence_attempt] = jobs
-              return inventories[evidence_attempt]
-
-          def verify(job, required):
-              current = job
-              if not copied_cancellation(current):
-                  return classify(current, required, annotations, int(attempt))
-              for prior_attempt in range(int(attempt) - 1, 0, -1):
-                  previous = [row for row in jobs_for(prior_attempt) if row["name"] == current["name"]]
-                  if len(previous) != 1 or not carry_forward_matches(current, previous[0], prior_attempt):
-                      return "FAIL: prior runner evidence not verified"
-                  original = previous[0]
-                  if original["runner_id"] == 0:
-                      if original["created_at"] > original["completed_at"]:
-                          return "FAIL: original job timestamps not verified"
-                      return classify(original, required, annotations, prior_attempt)
-                  current = original
-              return "FAIL: original runner evidence not found"
-
-          jobs = jobs_for(int(attempt))
-          results = {}
-          for name, required in expected.items():
-              candidates = [job for job in jobs if job["name"] == name]
-              results[name] = (verify(candidates[0], required) if len(candidates) == 1
-                               else "FAIL: expected exactly one job")
-          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
-              print("## Fork macOS evidence", file=summary)
-              for name, result in results.items():
-                  print(f"- {name}: {result}", file=summary)
-                  print(f"{name}: {result}")
-          if any(result.startswith("FAIL") for result in results.values()):
-              raise SystemExit("Fork macOS verification failed")
           PY

@@ -67,18 +67,17 @@ Dependabot SNYK_TOKEN secret; this change does not modify credentials.
 - API: oasdiff breaking compatibility findings block. This is a schema
   comparison, not full API coverage or an extra test suite.
 - Android Lint: new errors, fatal issues and warnings block on the fork.
-  The general emulator requires the complete declared official instrumentation
-  inventory; only the two verified maintainer live SSO and real LAN opt-in
-  skips (NOT RUN) are allowed. The maintainer's Android plugin workflow remains
-  intact. The fork-only starter-plugin proof is retired.
+  Its standalone scanner workflow retains the necessary build setup. The
+  maintainer's Android instrumentation workflows remain exactly upstream.
 - Mutation analysis: Mutmut exercises the existing upstream version tests.
   New non-killed mutations block. Mutation identities use verified
   original source occurrences, independent of outcomes; outcome changes remain
   visible. The base and candidate mutation inventories are retained. These are
   narrow probes, not repository-wide performance coverage.
-- Docker runs the maintainer's standard test suite and evidence checks.
-  The fork-only changed-line coverage wrapper and coverage gate are retired.
-  Source identity, test accounting, and failed-test enforcement remain.
+- Docker runs the exact maintainer workflow and standard test evidence
+  helper. The separate fork evidence wrapper and changed-line coverage gate
+  are retired. Source identity, test accounting and failed-test enforcement
+  remain in the maintainer workflow.
 - Workflow lint: Actionlint and embedded ShellCheck block new diagnostics.
   Zizmor uses
   strict collection; new findings block the PR, and main audit
@@ -97,21 +96,18 @@ Dependabot SNYK_TOKEN secret; this change does not modify credentials.
   dependency review retain their existing gates. Raw CodeQL SARIF finding
   totals are not an independent PR gate; the native code-scanning check
   evaluates PR alerts. Full fork audits still block reported findings.
-- Existing targeted upstream browser, packaging and Android checks retain
-  their applicable test and evidence requirements. The general Android
-  emulator permits only the two documented opt-in exceptions above.
+- Production platform testing uses official upstream workflows and test
+  sources without fork-specific overrides or duplicate test-only workflows.
+  Proposed platform-test changes belong upstream and arrive through normal
+  fork synchronization. Independent code/security scanners and review tools
+  remain intact. Release-only operations are not test evidence.
 - No new fork-specific test files, fixtures or test-only suites belong on
   this production fork. Experimental tests belong on authorized test forks.
-- Maintainer-owned Docker and native platform test selection, skips and test
-  code are not changed by this policy. The separately named `Fork macOS
-  verification` check independently verifies required steps and accepts a
-  no-runner cancellation or failure only when GitHub reports exact
-  runner-acquisition failure and no steps executed. A targeted rerun that
-  copies an earlier no-runner record must verify the original same-head attempt
-  and its annotation before accepting the exception. Legitimate inapplicable
-  cases in inherited full suites retain their existing behavior; an uncovered
-  changed executable Python line still blocks the fork-specific coverage gate.
-  Actual failures in inherited tests remain separate upstream issues.
+- Actual maintainer platform failures are not accepted as passes. Audit
+  cancelled, skipped and unexecuted checks directly from GitHub records;
+  only confirmed hosted runner unavailability may be accepted under the
+  existing merge procedure. No separate fork macOS test-verification job
+  remains.
 
 The Code and Maintenance jobs inventory committed source paths from both exact
 checkouts on PRs, using the same scanner versions and workflow options. Ruff

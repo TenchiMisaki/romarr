@@ -7,10 +7,6 @@ on:
       - desktop/android/app/build.gradle
       - desktop/windows/ROMarr.Desktop.csproj
 
-concurrency:
-  group: pr-validation-server-release-preflight-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
-
 permissions: {}
 
 jobs:
