@@ -89,6 +89,17 @@ jobs:
                   return None
               return rows[0]["revision"], rows[0]["date"]
 
+          def verified_issue_count(response, page_size):
+              if not isinstance(response, dict) or page_size < 1:
+                  raise SystemExit("Malformed SonarCloud issue response")
+              count, paging, items = response.get("total"), response.get("paging"), response.get("issues")
+              if (type(count) is not int or count < 0 or not isinstance(paging, dict)
+                      or type(paging.get("total")) is not int or paging["total"] != count
+                      or not isinstance(items, list) or len(items) != min(count, page_size)
+                      or any(not isinstance(item, dict) or not item.get("key") for item in items)):
+                  raise SystemExit("SonarCloud issue count not verified")
+              return count
+
           deadline = time.monotonic() + 20 * 60
           attempt = 0
           interval = 30
@@ -103,9 +114,7 @@ jobs:
                       issues = api("issues/search", componentKeys=project, resolved="false", ps=1, **options)
                       gate = api("qualitygates/project_status", projectKey=project, **options)["projectStatus"]["status"]
                       if analysis_identity() == identity:
-                          count = issues["total"]
-                          if type(count) is not int or count < 0 or issues["paging"]["total"] != count:
-                              raise SystemExit("SonarCloud issue count not verified")
+                          count = verified_issue_count(issues, 1)
                           if gate not in ("OK", "ERROR", "WARN", "NONE"):
                               raise SystemExit("Unknown SonarCloud quality gate status")
                           observed = (identity, count, gate)

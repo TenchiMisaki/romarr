@@ -4,6 +4,8 @@ on:
   pull_request:
     paths:
       - '.github/workflows/android-ci.yml'
+      - 'checks/quality/junit_evidence.py'
+      - 'checks/quality/finding_policy.py'
       - 'desktop/android/**'
       - 'scripts/build-android.sh'
       - 'scripts/build-android-wheels.sh'
@@ -71,8 +73,10 @@ jobs:
           from pathlib import Path
           from xml.etree import ElementTree
           import os
+          from checks.quality.junit_evidence import android_case_inventory, require_exact_inventory
 
           reports = Path("desktop/android/app/build/outputs/androidTest-results")
+          expected = android_case_inventory(Path("desktop/android/app/src/androidTest"))
           # Both cases are maintainer-owned, explicitly opt-in live proofs.
           # This emulator invocation supplies neither liveSso nor lanAddress.
           exceptions = {
@@ -120,7 +124,8 @@ jobs:
                               or not any(line.strip().startswith(frame) for line in lines[1:])):
                           raise SystemExit(f"Unexpected Android skip: {'.'.join(key)}")
                       not_run[key] = exceptions[key][1]
-          if not exceptions.keys() <= seen or len(seen) == len(not_run):
+          require_exact_inventory(expected, seen)
+          if not exceptions.keys() <= expected or len(seen) == len(not_run):
               raise SystemExit("Incomplete Android instrumentation case inventory")
           with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
               print(f"Android instrumentation: {len(seen) - len(not_run)} passed; "
@@ -209,9 +214,13 @@ jobs:
               checkout = Path(checkout)
               line_maps = {}
               def location(item):
+                  source = (checkout / item.attrib["file"]).resolve(strict=True)
+                  relative = source.relative_to(checkout.resolve()).as_posix()
+                  if source.is_dir():
+                      return "directory:" + relative
                   line = int(item.attrib["line"]) if "line" in item.attrib else None
                   column = int(item.attrib["column"]) if "column" in item.attrib else None
-                  return fingerprint(checkout, item.attrib["file"], line, column,
+                  return fingerprint(checkout, relative, line, column,
                                      baseline_root=baseline_root, line_maps=line_maps)
               return collections.Counter((i.attrib["id"], i.attrib["severity"],
                                           i.attrib["message"].replace(str(checkout) + "/", ""),

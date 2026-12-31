@@ -89,7 +89,7 @@ jobs:
           scan() {
             local out="$1"
             status=0
-            "$RUNNER_TEMP/lychee/bin/lychee" --offline --no-progress --format json --output "$out/links.json" './**/*.md' || status=$?
+            "$RUNNER_TEMP/lychee/bin/lychee" --offline --include-fragments=anchor-only --no-progress --format json --output "$out/links.json" './**/*.md' || status=$?
             test "$status" -eq 0 || test "$status" -eq 2
             status=0
             "$RUNNER_TEMP/markdownlint-action/node_modules/.bin/markdownlint-cli2" '**/*.md' > "$out/markdownlint.txt" 2>&1 || status=$?

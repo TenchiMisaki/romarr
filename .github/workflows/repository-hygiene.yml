@@ -96,25 +96,15 @@ jobs:
               status=0
               "$RUNNER_TEMP/shfmt" -d "$file" > "$out/shfmt-diff.txt" || status=$?
               test "$status" -eq 1
-              python3 - "$file" "$out/shfmt-diff.txt" >> "$out/shfmt-fingerprints.txt" <<'PY_DIFF'
-          import json, re, sys
+              python3 - "$file" "$out/shfmt-diff.txt" "$GITHUB_WORKSPACE" >> "$out/shfmt-fingerprints.txt" <<'PY_DIFF'
+          import json, sys
           from pathlib import Path
-          rows = Path(sys.argv[2]).read_text().splitlines()
-          hunks = []
-          for row in rows:
-              if match := re.match(r"^@@ -(\d+)(?:,\d+)? \+\d+(?:,\d+)? @@", row):
-                  hunks.append((int(match[1]), []))
-              elif hunks:
-                  hunks[-1][1].append(row)
-          emitted = 0
-          for start, hunk in hunks:
-              context = [row for row in hunk if row.startswith(" ")]
-              for edit in hunk:
-                  if edit.startswith(("+", "-")):
-                      print(json.dumps([sys.argv[1], max(1, start), edit, context]))
-                      emitted += 1
-          if not emitted:
-              raise SystemExit("Missing formatting edits")
+          sys.path.insert(0, sys.argv[3])
+          from checks.quality.finding_policy import diff_edits
+          source = Path(sys.argv[1]).read_text(encoding="utf-8").splitlines()
+          diff = Path(sys.argv[2]).read_text(encoding="utf-8")
+          for line, kind, text in diff_edits(diff, source):
+              print(json.dumps([sys.argv[1], line, kind, text]))
           PY_DIFF
             done < "$out/shfmt-findings.txt"
           }

@@ -215,8 +215,10 @@ policy = load_helper(ROOT / "checks/quality/finding_policy.py")
     ("pmd", "pmd.json", {"files": [{"filename": "input.py", "violations": [
         {"beginline": 1, "rule": "rule", "priority": 1, "description": "message"}]}]}),
     ("jscpd", "jscpd-report.json", {"duplicates": [{"format": "python", "kind": "exact",
-        "fragment": "pass", "firstFile": {"name": "input.py", "start": 1},
-        "secondFile": {"name": "other.py", "start": 1}}]}),
+        "fragment": "pass", "firstFile": {"name": "input.py", "start": 1, "end": 1,
+            "startLoc": {"line": 1, "column": 0}, "endLoc": {"line": 1, "column": 4}},
+        "secondFile": {"name": "other.py", "start": 1, "end": 1,
+            "startLoc": {"line": 1, "column": 0}, "endLoc": {"line": 1, "column": 4}}}]}),
     ("skylos", "skylos.json", {"unused_functions": [{"file": "input.py", "line": 1, "name": "f"}],
         "circular_dependencies": [{"file": "other.py", "line": 1, "rule_id": "cycle", "message": "cycle"}],
         "issue_summary": {"total": 2}}),
@@ -256,7 +258,7 @@ def test_finding_policy_text_reports(tmp_path):
     (tmp_path / "vulture.txt").write_text("bad\n", encoding="utf-8")
     with pytest.raises(ValueError, match="Unrecognized"):
         policy.report_rows("vulture", tmp_path, tmp_path)
-    (tmp_path / "shfmt-fingerprints.txt").write_text(json.dumps(["input.py", 1, "-pass", []]) + "\n", encoding="utf-8")
+    (tmp_path / "shfmt-fingerprints.txt").write_text(json.dumps(["input.py", 1, "remove", "pass"]) + "\n", encoding="utf-8")
     assert len(policy.report_rows("shfmt", tmp_path, tmp_path)) == 1
     with pytest.raises(ValueError, match="Unknown scanner"):
         policy.report_rows("unknown", tmp_path, tmp_path)
@@ -390,6 +392,21 @@ def test_android_lint_baseline_identity(tmp_path):
             location.set("line", "5")
             assert namespace["identities"]([issue], checkout, baseline_root) != candidates[0]
     assert candidates[0] == candidates[1]
+    directory_issue = Element("issue", id="IconMissingDensityFolder", severity="Warning", message="Issue")
+    for role in ("base", "head"):
+        directory = tmp_path / role / "res"
+        directory.mkdir()
+        location = SubElement(directory_issue, "location", file=str(directory)) if role == "base" else directory_issue.find("location")
+        location.set("file", str(directory))
+        result = namespace["identities"]([directory_issue], tmp_path / role,
+                                         tmp_path / "base" if role == "head" else None)
+        if role == "base":
+            inherited = result
+        else:
+            assert result == inherited
+    location.set("file", str(tmp_path))
+    with pytest.raises(ValueError):
+        namespace["identities"]([directory_issue], tmp_path / "head")
 
 
 def workflow_function(path, marker, name, globals_):
@@ -623,3 +640,132 @@ def test_snyk_exact_pr_line_scope(selection_history, source, flow, expected):
     actual = select_evidence(history, merge, GITHUB_EVENT_PATH=str(event), GITHUB_SHA=merge)
     assert actual.returncode == 0, actual.stderr
     assert actual.stdout.strip() == expected
+
+
+def test_android_declared_inventory_rejects_omissions(tmp_path):
+    """A passing subset cannot satisfy the full instrumentation case inventory."""
+    from checks.quality.junit_evidence import android_case_inventory, require_exact_inventory
+    (tmp_path / "Example.java").write_text(
+        "package org.romarr.android;\nclass Example {\n"
+        " @Test public void first() {}\n @Test public void second() {}\n}\n", encoding="utf-8")
+    expected = {("org.romarr.android.Example", "first"), ("org.romarr.android.Example", "second")}
+    assert android_case_inventory(tmp_path) == expected
+    require_exact_inventory(expected, expected)
+    with pytest.raises(ValueError, match="missing"):
+        require_exact_inventory(expected, {("org.romarr.android.Example", "first")})
+    (tmp_path / "Unknown.kt").write_text("class Unknown", encoding="utf-8")
+    with pytest.raises(ValueError, match="Unsupported"):
+        android_case_inventory(tmp_path)
+
+
+@pytest.mark.parametrize("response,valid", [
+    ({"total": 0, "paging": {"total": 0}, "issues": []}, True),
+    ({"total": 2, "paging": {"total": 2}, "issues": [{"key": "issue"}]}, True),
+    ({"total": 0, "paging": {"total": 0}}, False),
+    ({"total": 0, "paging": {"total": 0}, "issues": [{"key": "issue"}]}, False),
+    ({"total": 1, "paging": {"total": 1}, "issues": []}, False),
+    ({"total": 1, "paging": {"total": 0}, "issues": [{"key": "issue"}]}, False),
+])
+def test_sonarcloud_issue_collection(response, valid):
+    """A count is valid only when the requested page actually corroborates it."""
+    reader = workflow_function(".github/workflows/fork-sonarcloud-findings.yml",
+                               "          python3 -u - ", "verified_issue_count", {})
+    if valid:
+        assert reader(response, 1) == response["total"]
+    else:
+        with pytest.raises(SystemExit, match="SonarCloud"):
+            reader(response, 1)
+
+
+def test_shfmt_edits_ignore_changed_diff_context(tmp_path):
+    """Preserve actual edited occurrences, independent of nearby non-edit text."""
+    first = ["if true; then", "echo one", "fi", "echo three"]
+    second = [*first[:3], "echo changed"]
+    template = "--- sample.sh\n+++ sample.sh\n@@ -1,4 +1,4 @@\n if true; then\n-echo one\n+  echo one\n fi\n "
+    a = policy.diff_edits(template + first[-1] + "\n", first)
+    b = policy.diff_edits(template + second[-1] + "\n", second)
+    assert a == b == [(2, "remove", "echo one"), (2, "add", "  echo one")]
+    with pytest.raises(ValueError, match="does not match"):
+        policy.diff_edits(template + "incorrect\n", second)
+    old, new = tmp_path / "base", tmp_path / "head"
+    for root, lines in ((old, first), (new, ["# intro", *second])):
+        root.mkdir()
+        (root / "sample.sh").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    assert policy.fingerprint(old, "sample.sh", 2, "remove", "echo one") == policy.fingerprint(
+        new, "sample.sh", 3, "remove", "echo one", baseline_root=old, line_maps={})
+
+
+def test_mutations_preserve_occurrence_and_ignore_outcome(tmp_path):
+    """Identical mutations in different statements remain separate identities."""
+    source = "def demo():\n    value = 1\n    keep()\n    value = 1\n"
+    first = "--- x\n+++ x\n@@ -1,4 +1,4 @@\n def demo():\n-    value = 1\n+    value = 2\n     keep()\n     value = 1\n"
+    second = "--- x\n+++ x\n@@ -1,4 +1,4 @@\n def demo():\n     value = 1\n     keep()\n-    value = 1\n+    value = 2\n"
+    function = "romarr.version.x_demo"
+    a = policy.mutation_edits(source, function, first)
+    b = policy.mutation_edits(source, function, second)
+    assert a != b
+    old, new = tmp_path / "base", tmp_path / "head"
+    for root, text in ((old, source), (new, "# new comment\n" + source)):
+        (root / "romarr").mkdir(parents=True)
+        (root / "romarr/version.py").write_text(text, encoding="utf-8")
+    current = policy.mutation_edits("# new comment\n" + source, function, first)
+    reference, reference_outcomes = policy.mutation_identities([(function, "no tests", a)], old)
+    candidate, candidate_outcomes = policy.mutation_identities([(function, "survived", current)], new, old)
+    assert reference == candidate and reference_outcomes != candidate_outcomes
+    different, _ = policy.mutation_identities([(function, "survived", b)], old)
+    assert (different - reference).total() == 1
+
+
+def test_jscpd_inherited_subset_pair_and_new_copy(tmp_path):
+    """Deleting or trimming old clones passes; an added copy or extension is new."""
+    import collections
+
+    old, new = tmp_path / "base", tmp_path / "head"
+    old.mkdir()
+    new.mkdir()
+    lines = [f"line_{i}" for i in range(1, 7)]
+    for name in ("a.py", "b.py", "c.py"):
+        (old / name).write_text("\n".join(lines) + "\n", encoding="utf-8")
+    for name, content in (("b.py", [*lines[:2], *lines[3:], "added"]), ("c.py", lines), ("d.py", lines)):
+        (new / name).write_text("\n".join(content) + "\n", encoding="utf-8")
+    def member(path, start, end):
+        return {"name": path, "start": start, "end": end, "startLoc": {"line": start, "column": 0},
+                "endLoc": {"line": end, "column": 2}}
+    def pair(a, a_end, b, b_end):
+        return {"format": "python", "kind": "exact", "fragment": "example",
+                "firstFile": member(a, 1, a_end), "secondFile": member(b, 1, b_end)}
+    baseline = [pair("a.py", 6, "b.py", 6), pair("a.py", 6, "c.py", 6)]
+    candidate = [pair("b.py", 5, "c.py", 6), pair("b.py", 6, "c.py", 6),
+                 pair("c.py", 6, "d.py", 6)]
+    rows = collections.Counter(policy.clone_key(new, row, {}, old) for row in candidate)
+    inherited = policy.inherited_clones(candidate, baseline, new, old, rows)
+    assert inherited.total() == 1
+    assert inherited[policy.clone_key(new, candidate[0], {}, old)] == 1
+    assert (rows - inherited).total() == 2
+
+
+def test_secret_history_remerge_gate():
+    """Only supported merge resolutions are eligible for the PR history scan."""
+    workflow = (ROOT / ".github/workflows/repository-secret-patterns.yml").read_text(encoding="utf-8")
+    assert "--diff-merges=remerge" in workflow
+    assert "--min-parents=3" in workflow
+    assert "--diff-merges=first-parent" not in workflow
+
+
+def test_macos_carry_forward_preserves_original_no_runner_evidence():
+    """Targeted reruns may copy cancelled checks without copying annotations."""
+    marker = "      - name: Verify macOS results without changing the maintainer jobs"
+    globals_ = {"re": re, "run_id": "55", "head": "a" * 40}
+    copied = workflow_function(".github/workflows/cross-platform.yml", marker, "copied_cancellation", globals_)
+    globals_["copied_cancellation"] = copied
+    matches = workflow_function(".github/workflows/cross-platform.yml", marker, "carry_forward_matches", globals_)
+    prior = {"name": "macOS Suite / py3.13", "run_id": 55, "head_sha": "a" * 40, "run_attempt": 1,
+             "status": "completed", "conclusion": "cancelled", "runner_id": 0, "steps": [],
+             "created_at": "2026-12-31T20:42:57Z", "completed_at": "2026-12-31T20:58:31Z"}
+    current = {**prior, "run_attempt": 2, "runner_id": None, "created_at": "2026-12-31T21:17:25Z"}
+    assert copied(current) and matches(current, prior, 1)
+    assert not matches(current, {**prior, "head_sha": "b" * 40}, 1)
+    assert not matches(current, {**prior, "conclusion": "failure"}, 1)
+    assert not matches(current, {**prior, "steps": [{"name": "Whole suite"}]}, 1)
+    assert not copied({**current, "completed_at": "2026-12-31T21:18:25Z"})
+    assert not copied({**current, "runner_id": 8})

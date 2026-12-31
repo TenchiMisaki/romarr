@@ -50,14 +50,18 @@ Dependabot SNYK_TOKEN secret; this change does not modify credentials.
   analysis of affected inputs blocks regardless of the comparison. Inherited
   parser diagnostics in unchanged inputs remain visible, not PR-blocking.
 - Maintenance: Skylos, jscpd, deptry, shfmt and Vulture block new findings.
-  Native scanner
-  thresholds and exclusions define source scope; the report records inventories
-  and coverage.
-- Docs: new broken internal links and Markdown findings block. External link
-  results
+  Native scanner thresholds and exclusions define source scope; the report records
+  inventories and coverage. Compare new or modified code against all scanned
+  repository code, including upstream. Inherited duplicate subsets, changed
+  representatives and unrelated unchanged clones do not block the PR. New
+  copied ranges and additional copies do. Formatting edits preserve the
+  original source occurrence independently of diff context.
+- Docs: new broken internal links (including target section anchors) and
+  Markdown findings block. External link results
   are retained separately; timeouts and access errors are not certified clean.
 - Secrets: Gitleaks scans PR-introduced commits and the exact candidate merge
-  resolutions; only findings introduced by the PR block. Default-branch and
+  resolutions using two-parent remerge diffs; unsupported multi-parent merges
+  fail verification. Only findings introduced by the PR block. Default-branch and
   manual scans audit the full tracked tree independently. Native push protection
   and fork synchronization are unchanged.
 - API: Schemathesis requires passing cases on its two allowlisted GET game and
@@ -68,14 +72,14 @@ Dependabot SNYK_TOKEN secret; this change does not modify credentials.
   jobs require their one applicable case to pass. The ARM64 job retries the
   verified transient device-mapper bootstrap failure once, before installing
   either APK. A wrong ABI or unsuccessful instrumentation still fails. The
-  general emulator allows
-  only the
-  two verified maintainer live SSO and real LAN opt-in skips (NOT RUN).
+  general emulator requires the complete declared instrumentation inventory;
+  only the two verified maintainer live SSO and real LAN opt-in skips (NOT RUN)
+  are allowed.
 - Performance: pytest-benchmark measures version sorting without an invented
   timing
-  threshold; new non-killed mutations block. The base and candidate mutation
-  inventories
-  are retained. These are narrow probes, not repository-wide performance
+  threshold; new non-killed mutations block. Mutation identities use verified
+  original source occurrences, independent of outcomes; outcome changes remain
+  visible. The base and candidate mutation inventories are retained. These are narrow probes, not repository-wide performance
   coverage.
 - Changed Python coverage: every changed executable statement must have 100%
   coverage.
@@ -122,7 +126,9 @@ Dependabot SNYK_TOKEN secret; this change does not modify credentials.
   code are not changed by this policy. The separately named `Fork macOS
   verification` check independently verifies required steps and accepts a
   no-runner cancellation or failure only when GitHub reports exact
-  runner-acquisition failure and no steps executed. Legitimate inapplicable
+  runner-acquisition failure and no steps executed. A targeted rerun that
+  copies an earlier no-runner record must verify the original same-head attempt
+  and its annotation before accepting the exception. Legitimate inapplicable
   cases in inherited full suites retain their existing behavior; an uncovered
   changed executable Python line still blocks the fork-specific coverage gate.
   Actual failures in inherited tests remain separate upstream issues.

@@ -78,13 +78,16 @@ jobs:
             cp "$GITHUB_WORKSPACE/checks/quality/mutmut.cfg" setup.cfg
             mutmut run | tee "$out/mutation-run.txt"
             mutmut results --all true | tee "$out/mutation-results.txt"
-            python - "$out" <<'PY_MUTATION'
+            python - "$out" "$GITHUB_WORKSPACE" <<'PY_MUTATION'
           import json
           import re
           import subprocess
           import sys
           from pathlib import Path
+          sys.path.insert(0, sys.argv[2])
+          from checks.quality.finding_policy import mutation_edits
           out = Path(sys.argv[1])
+          source = Path("romarr/version.py").read_text(encoding="utf-8")
           rows = (out / "mutation-results.txt").read_text().splitlines()
           records = [re.fullmatch(r"\s*(romarr\.version\.\S+):\s*(.+)", line) for line in rows if line.strip()]
           totals = re.findall(r"(\d+)/(\d+)\s", (out / "mutation-run.txt").read_text())
@@ -99,12 +102,9 @@ jobs:
                   continue
               if row[2] not in {"survived", "no tests", "timeout", "suspicious", "skipped"}:
                   raise SystemExit(f"Unexpected mutation outcome: {row[2]}")
+              function = row[1].rsplit("__mutmut_", 1)[0]
               detail = subprocess.check_output(["mutmut", "show", row[1]], text=True)
-              edits = [line for line in detail.splitlines() if line.startswith(("+", "-"))
-                       and not line.startswith(("---", "+++"))]
-              if not edits:
-                  raise SystemExit("Missing mutation identity")
-              identities.append([row[1].rsplit("__mutmut_", 1)[0], row[2], edits])
+              identities.append([function, row[2], mutation_edits(source, function, detail)])
           (out / "mutation-identities.json").write_text(json.dumps(identities))
           print(f"Mutmut: {total} mutants, {len(identities)} not killed")
           PY_MUTATION
@@ -113,14 +113,20 @@ jobs:
           python - <<'PY'
           import collections, json, os
           from pathlib import Path
+          from checks.quality.finding_policy import mutation_identities
           tmp = Path(os.environ["RUNNER_TEMP"])
-          def load(role):
-              return collections.Counter(json.dumps(row, sort_keys=True) for row in
-                                         json.loads((tmp / role / "mutation-identities.json").read_text()))
-          candidate = load("quality-scope")
-          base = load("quality-baseline") if os.environ["GITHUB_EVENT_NAME"] == "pull_request" else collections.Counter()
+          root = Path(os.environ["GITHUB_WORKSPACE"])
+          pr = os.environ["GITHUB_EVENT_NAME"] == "pull_request"
+          base_root = tmp / "quality-base" if pr else None
+          def load(role, source, baseline=None):
+              rows = json.loads((tmp / role / "mutation-identities.json").read_text())
+              return mutation_identities(rows, source, baseline)
+          candidate, candidate_outcomes = load("quality-scope", root, base_root)
+          base, base_outcomes = load("quality-baseline", base_root) if pr else (collections.Counter(), {})
           new = candidate - base
+          changed_outcomes = sum(candidate_outcomes[key] != base_outcomes[key] for key in candidate.keys() & base.keys())
           print(f"Mutation: {candidate.total()} not killed, {(candidate & base).total()} inherited, {new.total()} new.")
+          print(f"Outcome changes among inherited identities: {changed_outcomes}.")
           if new:
               raise SystemExit("New non-killed mutations block this check")
           PY

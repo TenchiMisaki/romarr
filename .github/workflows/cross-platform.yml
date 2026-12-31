@@ -1090,8 +1090,8 @@ jobs:
               ],
           }
 
-          def classify(job, required, annotations):
-              if (job["run_id"] != int(run_id) or job["run_attempt"] != int(attempt)
+          def classify(job, required, annotations, evidence_attempt):
+              if (job["run_id"] != int(run_id) or job["run_attempt"] != evidence_attempt
                       or job["head_sha"] != head or job["status"] != "completed"):
                   return "FAIL: stale or incomplete job"
               steps = job["steps"]
@@ -1119,14 +1119,62 @@ jobs:
                   raise ValueError("Unexpected check-run identity")
               return [row for page in api(f"{path}/annotations?per_page=100") for row in page]
 
-          pages = api(f"repos/{repository}/actions/runs/{run_id}/attempts/{attempt}/jobs?per_page=100")
-          jobs = [job for page in pages for job in page["jobs"]]
-          if not pages or any(page["total_count"] != len(jobs) for page in pages):
-              raise SystemExit("Incomplete job inventory")
+          def copied_cancellation(job):
+              # A targeted rerun copies non-executed jobs with null runner IDs,
+              # a new created_at, and a completed_at from the original attempt.
+              dates = [job.get("created_at"), job.get("completed_at")]
+              return (job.get("status") == "completed"
+                      and job.get("conclusion") in ("cancelled", "failure")
+                      and job.get("runner_id") is None and job.get("steps") == []
+                      and all(isinstance(value, str) and re.fullmatch(
+                          r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z", value) for value in dates)
+                      and dates[1] < dates[0])
+
+          def carry_forward_matches(current, previous, prior_attempt):
+              return (copied_cancellation(current)
+                      and previous.get("name") == current.get("name")
+                      and previous.get("run_id") == current.get("run_id") == int(run_id)
+                      and previous.get("head_sha") == current.get("head_sha") == head
+                      and previous.get("run_attempt") == prior_attempt < current.get("run_attempt")
+                      and previous.get("status") == "completed"
+                      and previous.get("conclusion") == current.get("conclusion")
+                      and previous.get("completed_at") == current.get("completed_at")
+                      and previous.get("steps") == []
+                      and previous.get("runner_id") in (0, None))
+
+          inventories = {}
+          def jobs_for(evidence_attempt):
+              if evidence_attempt not in inventories:
+                  pages = api(f"repos/{repository}/actions/runs/{run_id}/attempts/{evidence_attempt}/jobs?per_page=100")
+                  jobs = [job for page in pages for job in page["jobs"]]
+                  if (not pages or any(page["total_count"] != len(jobs) for page in pages)
+                          or any(job["run_id"] != int(run_id) or job["head_sha"] != head
+                                 or job["run_attempt"] != evidence_attempt for job in jobs)):
+                      raise SystemExit("Incomplete or mismatched job inventory")
+                  inventories[evidence_attempt] = jobs
+              return inventories[evidence_attempt]
+
+          def verify(job, required):
+              current = job
+              if not copied_cancellation(current):
+                  return classify(current, required, annotations, int(attempt))
+              for prior_attempt in range(int(attempt) - 1, 0, -1):
+                  previous = [row for row in jobs_for(prior_attempt) if row["name"] == current["name"]]
+                  if len(previous) != 1 or not carry_forward_matches(current, previous[0], prior_attempt):
+                      return "FAIL: prior runner evidence not verified"
+                  original = previous[0]
+                  if original["runner_id"] == 0:
+                      if original["created_at"] > original["completed_at"]:
+                          return "FAIL: original job timestamps not verified"
+                      return classify(original, required, annotations, prior_attempt)
+                  current = original
+              return "FAIL: original runner evidence not found"
+
+          jobs = jobs_for(int(attempt))
           results = {}
           for name, required in expected.items():
               candidates = [job for job in jobs if job["name"] == name]
-              results[name] = (classify(candidates[0], required, annotations) if len(candidates) == 1
+              results[name] = (verify(candidates[0], required) if len(candidates) == 1
                                else "FAIL: expected exactly one job")
           with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
               print("## Fork macOS evidence", file=summary)

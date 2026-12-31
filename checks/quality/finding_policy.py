@@ -1,4 +1,5 @@
 """Compare verified scanner reports without allowing aggregate counts to hide regressions."""
+import ast
 import collections
 import difflib
 import json
@@ -13,6 +14,19 @@ from checks.quality.scanner_scope import git as scanner_git
 def read_json(path):
     """Read a required scanner report."""
     return json.loads(path.read_text(encoding="utf-8"))
+
+
+def source_line_map(relative, lines, baseline_root, line_maps):
+    """Align unchanged source occurrences once per file."""
+    if relative not in line_maps:
+        previous = baseline_root / relative
+        old = previous.read_text(encoding="utf-8", errors="replace").splitlines() if previous.is_file() else []
+        if old == lines:
+            line_maps[relative] = None
+        else:
+            blocks = difflib.SequenceMatcher(None, old, lines, autojunk=False).get_matching_blocks()
+            line_maps[relative] = {b + i + 1: a + i + 1 for a, b, size in blocks for i in range(size)}
+    return line_maps[relative]
 
 
 def fingerprint(root, path, line, *details, baseline_root=None, line_maps=None):
@@ -30,17 +44,192 @@ def fingerprint(root, path, line, *details, baseline_root=None, line_maps=None):
         else:
             raise ValueError(f"Invalid finding line: {relative}:{line}")
         if baseline_root is not None:
-            if relative not in line_maps:
-                previous = baseline_root / relative
-                old = previous.read_text(encoding="utf-8", errors="replace").splitlines() if previous.is_file() else []
-                if old == lines:
-                    line_maps[relative] = None
-                else:
-                    blocks = difflib.SequenceMatcher(None, old, lines, autojunk=False).get_matching_blocks()
-                    line_maps[relative] = {b + i + 1: a + i + 1 for a, b, size in blocks for i in range(size)}
-            mapping = line_maps[relative]
+            mapping = source_line_map(relative, lines, baseline_root, line_maps)
             occurrence = line if mapping is None else mapping.get(line, ["new", line])
     return json.dumps([relative, anchor, occurrence, *details], sort_keys=True, ensure_ascii=True)
+
+
+def diff_edits(diff, source_lines, offset=0):
+    """Return each unified-diff edit with its verified original source occurrence."""
+    edits = []
+    cursor = None
+    old_left = new_left = 0
+    removed, added = [], []
+    def flush():
+        if removed:
+            edits.extend((line, "remove", text) for line, text in removed)
+            edits.extend((removed[min(index, len(removed) - 1)][0], "add", text)
+                         for index, text in enumerate(added))
+        elif added:
+            if not source_lines or cursor is None or not 1 <= cursor <= len(source_lines) + 1:
+                raise ValueError("Unverified insertion occurrence")
+            anchor = min(cursor, len(source_lines))
+            side = "insert-before" if cursor <= len(source_lines) else "insert-after"
+            edits.extend((anchor, side, text) for text in added)
+        removed.clear()
+        added.clear()
+
+    for row in diff.splitlines():
+        match = re.fullmatch(r"@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@.*", row)
+        if match:
+            flush()
+            if old_left or new_left:
+                raise ValueError("Incomplete unified diff hunk")
+            old_left, new_left = (int(match[number]) if match[number] is not None else 1 for number in (2, 4))
+            cursor = offset + int(match[1]) + (old_left == 0)
+        elif cursor is None or row == r"\ No newline at end of file":
+            continue
+        elif not row or row[0] not in " +-":
+            raise ValueError("Unexpected unified diff row")
+        else:
+            kind, text = row[0], row[1:]
+            if kind in " -":
+                if not 1 <= cursor <= len(source_lines) or source_lines[cursor - 1] != text:
+                    raise ValueError("Unified diff does not match original source")
+                old_left -= 1
+            if kind in " +":
+                new_left -= 1
+            if kind == " ":
+                flush()
+            elif kind == "-":
+                removed.append((cursor, text))
+            else:
+                added.append(text)
+            if kind in " -":
+                cursor += 1
+            if min(old_left, new_left) < 0:
+                raise ValueError("Unified diff hunk exceeds reported range")
+    flush()
+    if old_left or new_left or not edits:
+        raise ValueError("Incomplete or empty unified diff")
+    return edits
+
+
+def mutation_edits(source, function, diff):
+    """Map Mutmut's function-relative diff back to the real source file."""
+    prefix = "romarr.version.x_"
+    if not function.startswith(prefix):
+        raise ValueError("Unexpected mutation function")
+    name = function.removeprefix(prefix)
+    tree = ast.parse(source)
+    nodes = [node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == name]
+    if len(nodes) != 1:
+        raise ValueError("Unverified mutation function")
+    node = nodes[0]
+    start = min([node.lineno, *(item.lineno for item in node.decorator_list)])
+    lines = source.splitlines()
+    # The pinned Mutmut version diffs the original and mutated function text.
+    # Leading comments may be retained by its CST printer; verify the offset
+    # against original source instead of assuming it from the mutant ordinal.
+    previous_end = max([0, *(item.end_lineno for item in tree.body if item.end_lineno < start)])
+    possible = []
+    for origin in range(previous_end + 1, start + 1):
+        try:
+            edits = diff_edits(diff, lines, origin - 1)
+        except ValueError:
+            continue
+        if all(start <= line <= node.end_lineno for line, _, _ in edits):
+            if edits not in possible:
+                possible.append(edits)
+    if len(possible) != 1:
+        raise ValueError(f"Unverified mutation source occurrence: {name}")
+    return possible[0]
+
+
+def mutation_identities(rows, root, baseline_root=None):
+    """Return separate identity and outcome counters for non-killed mutants."""
+    line_maps = {}
+    identities = collections.Counter()
+    outcomes = collections.defaultdict(collections.Counter)
+    for function, outcome, edits in rows:
+        key = json.dumps([function, [fingerprint(root, "romarr/version.py", line, kind, text,
+                                                    baseline_root=baseline_root, line_maps=line_maps)
+                                      for line, kind, text in edits]], sort_keys=True)
+        identities[key] += 1
+        outcomes[key][outcome] += 1
+    return identities, outcomes
+
+
+def clone_occurrence(root, entry, line_maps=None, baseline_root=None):
+    """Validate a native clone interval and optionally map it to the base."""
+    relative = (root / entry["name"]).resolve().relative_to(root.resolve()).as_posix()
+    source = root / relative
+    if not source.is_file():
+        raise ValueError(f"Unverified duplicate source: {relative}")
+    lines = source.read_text(encoding="utf-8", errors="replace").splitlines()
+    start, end = entry["start"], entry["end"]
+    if type(start) is not int or type(end) is not int or not 1 <= start <= end <= len(lines):
+        raise ValueError(f"Unverified duplicate range: {relative}")
+    first_column, last_column = entry["startLoc"]["column"], entry["endLoc"]["column"]
+    if (type(first_column) is not int or type(last_column) is not int
+            or min(first_column, last_column) < 0
+            or entry["startLoc"]["line"] != start or entry["endLoc"]["line"] != end):
+        raise ValueError(f"Unverified duplicate columns: {relative}")
+    contiguous = True
+    if baseline_root is not None:
+        mapping = source_line_map(relative, lines, baseline_root, line_maps)
+        if mapping is not None:
+            mapped = [mapping.get(line) for line in range(start, end + 1)]
+            if None in mapped:
+                return None, False
+            contiguous = mapped == list(range(mapped[0], mapped[-1] + 1))
+            start, end = mapped[0], mapped[-1]
+    return (relative, start, first_column, end, last_column), contiguous
+
+
+def clone_key(root, row, line_maps, baseline_root=None):
+    """Keep exact native clone evidence for direct baseline comparisons."""
+    for member in ("firstFile", "secondFile"):
+        clone_occurrence(root, row[member])
+    return json.dumps([row["format"], row["kind"], row["fragment"],
+                       sorted([fingerprint(root, row[member]["name"], row[member][boundary],
+                                            row[member][boundary + "Loc"]["column"],
+                                            baseline_root=baseline_root, line_maps=line_maps)
+                               for boundary in ("start", "end")]
+                              for member in ("firstFile", "secondFile"))], ensure_ascii=True)
+
+
+def inherited_clones(candidate_rows, base_rows, root, baseline_root, new):
+    """Recognize inherited subsets and equivalent pairs, not newly copied ranges."""
+    parents = {}
+    def representative(node):
+        parents.setdefault(node, node)
+        while parents[node] != node:
+            parents[node] = parents[parents[node]]
+            node = parents[node]
+        return node
+
+    for row in base_rows:
+        group = (row["format"], row["kind"])
+        left, right = (group + clone_occurrence(baseline_root, row[member])[0]
+                       for member in ("firstFile", "secondFile"))
+        parents[representative(right)] = representative(left)
+    by_file = collections.defaultdict(list)
+    for node in parents:
+        by_file[node[:3]].append((representative(node), node[3:]))
+    line_maps = {}
+    inherited = collections.Counter()
+    for row in candidate_rows:
+        key = clone_key(root, row, line_maps, baseline_root)
+        if inherited[key] >= new[key]:
+            continue
+        pair = [clone_occurrence(root, row[member], line_maps, baseline_root)
+                for member in ("firstFile", "secondFile")]
+        if any(interval is None for interval, _ in pair):
+            continue
+        # Entirely unchanged contiguous code already existed at both locations.
+        # A changed scanner representative for that code cannot be a new copy.
+        if all(contiguous for _, contiguous in pair):
+            inherited[key] += 1
+            continue
+        group = (row["format"], row["kind"])
+        def covering(interval):
+            path, start, start_col, end, end_col = interval
+            return {component for component, bounds in by_file[group + (path,)]
+                    if bounds[:2] <= (start, start_col) and (end, end_col) <= bounds[2:]}
+        if covering(pair[0][0]) & covering(pair[1][0]):
+            inherited[key] += 1
+    return inherited
 
 
 def report_rows(tool, out, root, baseline_root=None):
@@ -73,10 +262,7 @@ def report_rows(tool, out, root, baseline_root=None):
                 for r in data["files"] for v in r["violations"]]
     if tool == "jscpd":
         data = read_json(out / "jscpd-report.json")
-        return [json.dumps([r["format"], r["kind"], r["fragment"],
-                            sorted(key(r[k]["name"], r[k]["start"])
-                                   for k in ("firstFile", "secondFile"))], ensure_ascii=True)
-                for r in data["duplicates"]]
+        return [clone_key(root, row, line_maps, baseline_root) for row in data["duplicates"]]
     if tool == "skylos":
         data = read_json(out / "skylos.json")
         rows = [key(r["file"], r.get("line"), kind, r.get("full_name", r.get("name")))
@@ -137,8 +323,16 @@ def compare(tool, out, root, baseline_out=None, baseline_root=None):
     new = current - previous
     inherited = current & previous
     resolved = previous - current
+    if tool == "jscpd" and baseline_out is not None:
+        equivalents = inherited_clones(read_json(out / "jscpd-report.json")["duplicates"],
+                                       read_json(baseline_out / "jscpd-report.json")["duplicates"],
+                                       root, baseline_root, new)
+        inherited.update(equivalents)
+        new.subtract(equivalents)
+        new = +new
+    resolved_label = "base-only groups" if tool == "jscpd" else "resolved"
     summary = (f"{tool}: {current.total()} candidate; {inherited.total()} inherited; "
-               f"{new.total()} new; {resolved.total()} resolved. "
+               f"{new.total()} new; {resolved.total()} {resolved_label}. "
                f"{'Exact base comparison.' if baseline_out else 'Full audit (no baseline exemption).'}")
     result = {"tool": tool, "candidate_revision": revision(root),
               "baseline_revision": revision(baseline_root) if baseline_root else None,

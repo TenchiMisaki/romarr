@@ -1,4 +1,38 @@
 """Validate complete, passing JUnit evidence from fork-owned targeted checks."""
+import re
+
+
+def android_case_inventory(source_root):
+    """Enumerate the Java instrumentation cases, failing on unsupported source shapes."""
+    expected = set()
+    if list(source_root.rglob("*.kt")):
+        raise ValueError("Unsupported Kotlin instrumentation inventory")
+    for path in sorted(source_root.rglob("*.java")):
+        source = path.read_text(encoding="utf-8")
+        annotations = re.findall(r"(?<![\w.])@(?:org\.junit\.)?Test\b", source)
+        names = re.findall(r"(?m)^\s*@(?:org\.junit\.)?Test\b(?:\([^\n]*\))?\s+public\s+void\s+(\w+)\s*\(", source)
+        if len(names) != len(annotations):
+            raise ValueError(f"Unverified Android test declarations: {path.name}")
+        if not names:
+            continue
+        package = re.search(r"(?m)^package\s+([\w.]+)\s*;", source)
+        if package is None or len(names) != len(set(names)):
+            raise ValueError(f"Unverified Android test identities: {path.name}")
+        for name in names:
+            key = (f"{package.group(1)}.{path.stem}", name)
+            if key in expected:
+                raise ValueError(f"Duplicate Android test identity: {key}")
+            expected.add(key)
+    if not expected:
+        raise ValueError("Missing Android instrumentation inventory")
+    return expected
+
+
+def require_exact_inventory(expected, seen):
+    """Reject missing or unexpected test identities."""
+    if not expected or seen != expected:
+        raise ValueError(f"Incomplete test inventory: missing {sorted(expected - seen)}, "
+                         f"unexpected {sorted(seen - expected)}")
 
 
 def require_passing_cases(tree, expected_count=None):
