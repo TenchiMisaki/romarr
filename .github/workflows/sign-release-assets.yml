@@ -61,13 +61,13 @@ jobs:
             refs/tags/v[0-9]*) ;;
             *) echo "::error::run this workflow from main or a release tag, not $RUN_REF"; exit 1 ;;
           esac
-          grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(-(alpha|beta|rc)\.[0-9]+)?$' <<<"$TAG" \
+          printf '%s' "$TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(-(alpha|beta|rc)\.[0-9]+)?$' \
             || { echo "::error::'$TAG' is not a release tag like v1.20.0"; exit 1; }
 
       - name: Match the signing identity to this repository
         run: |
           set -eu
-          grep -Eq '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$' <<<"$GITHUB_REPOSITORY"
+          printf '%s' "$GITHUB_REPOSITORY" | grep -Eq '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$'
           repository_pattern=$(printf '%s' "$GITHUB_REPOSITORY" | sed 's/[.]/\\./g')
           printf 'SIGNATURE_IDENTITY_REGEXP=^https://github\.com/%s/\.github/workflows/sign-release-assets\.yml@refs/(tags/v[0-9].*|heads/main)$\n' \
             "$repository_pattern" >> "$GITHUB_ENV"

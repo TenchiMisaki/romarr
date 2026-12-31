@@ -437,16 +437,14 @@ jobs:
             || { echo "bundled Archive.org plugin did not install"; exit 1; }
 
           echo "--- privileges were dropped ---"
-          smoke_logs=$(docker logs smoke 2>&1)
-          grep -q "starting as 1000:1000 with umask 002" <<<"$smoke_logs" \
+          docker logs smoke 2>&1 | grep -q "starting as 1000:1000 with umask 002" \
             || { echo "entrypoint did not drop to PUID:PGID"; exit 1; }
 
           echo "--- mounted downloads were not rewritten ---"
           after=$(stat -c '%u:%g:%a' "$RUNNER_TEMP/romarr-downloads/source.rar")
           test "$after" = "$before" \
             || { echo "source permissions changed: $before -> $after"; exit 1; }
-          smoke_pid=$(docker inspect -f '{{.State.Pid}}' smoke)
-          test "$(awk '/^Umask:/ {print $2}' "/proc/$smoke_pid/status")" = "0002" \
+          test "$(awk '/^Umask:/ {print $2}' /proc/$(docker inspect -f '{{.State.Pid}}' smoke)/status)" = "0002" \
             || { echo "server process did not inherit UMASK=002"; exit 1; }
 
           echo "--- a PUID user can mount a cloud folder with FUSE ---"
@@ -458,7 +456,7 @@ jobs:
             || { echo "a PUID user cannot mount with FUSE"; exit 1; }
 
           smoke_image_id=$(docker container inspect --format '{{.Image}}' smoke)
-          printf 'image_id=%s\n' "$smoke_image_id" >> "$GITHUB_OUTPUT"
+          printf 'image_id=%s\n' "$(docker container inspect --format '{{.Image}}' smoke)" >> "$GITHUB_OUTPUT"
           docker rm -f smoke
 
       # A GitHub Actions artifact, not a public tag, OCI registry push, or signed release.
