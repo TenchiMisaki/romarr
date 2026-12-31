@@ -187,7 +187,6 @@ jobs:
 
       - name: Test without credentials
         id: source_tests
-        if: ${{ !cancelled() && steps.source_pin.outcome == 'success' }}
         env:
           ROMARR_ARCHIVE_ORG_PLUGIN_SOURCE: ${{ runner.temp }}/archive-org-proof
         run: >-

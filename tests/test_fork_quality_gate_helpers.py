@@ -134,3 +134,14 @@ def test_browser_gate_blocks_inherited_and_new_axe_targets(tmp_path, monkeypatch
     output = capsys.readouterr().out
     assert f"Total candidate axe findings (including inherited): {0 if mode == 'clean' else 2}" in output
     assert ("New axe findings by view" in output) is (mode == "new")
+
+
+def test_scanner_cli_preserves_individual_report_validation(tmp_path, monkeypatch, scope):
+    """Exercise the report-validation dispatch alongside the new combined gate."""
+    (tmp_path / "scope.json").write_text(json.dumps(scope), encoding="utf-8")
+    (tmp_path / "hadolint.json").write_text("[]", encoding="utf-8")
+    summary = tmp_path / "summary.md"
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
+    monkeypatch.setattr(sys, "argv", ["scanner_scope.py", str(tmp_path), "--tool", "hadolint", "--status", "0"])
+    scanner.main()
+    assert "zero findings" in summary.read_text(encoding="utf-8")

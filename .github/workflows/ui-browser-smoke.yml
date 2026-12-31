@@ -100,8 +100,18 @@ jobs:
           rm "$captures/axe.tgz"
           export ROMARR_AXE_JS="$captures/axe.min.js"
           capture_tests="$GITHUB_WORKSPACE/checks/test_ui_page_baselines.py"
-          (cd ui-comparison-base && ROMARR_UI_CAPTURE_DIR="$captures/base" python -m pytest -q "$capture_tests")
-          ROMARR_UI_CAPTURE_DIR="$captures/head" python -m pytest -q "$capture_tests"
+          (cd ui-comparison-base && ROMARR_UI_CAPTURE_DIR="$captures/base" python -m pytest -q --junitxml="$RUNNER_TEMP/ui-base-results.xml" "$capture_tests")
+          ROMARR_UI_CAPTURE_DIR="$captures/head" python -m pytest -q --junitxml="$RUNNER_TEMP/ui-head-results.xml" "$capture_tests"
+          python - "$RUNNER_TEMP/ui-base-results.xml" "$RUNNER_TEMP/ui-head-results.xml" <<'PYTEST_RESULT'
+          import sys
+          from xml.etree import ElementTree as ET
+
+          for report in sys.argv[1:]:
+              cases = ET.parse(report).findall(".//testcase")
+              if len(cases) != 30 or any(case.find(tag) is not None for case in cases
+                                         for tag in ("failure", "error", "skipped")):
+                  raise SystemExit("All 30 browser captures must pass without skips for each revision")
+          PYTEST_RESULT
           python checks/compare_ui_baselines.py "$captures" >> "$GITHUB_STEP_SUMMARY"
       - name: Upload UI comparison images and findings
         if: always()

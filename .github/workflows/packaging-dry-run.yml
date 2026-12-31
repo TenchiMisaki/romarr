@@ -33,8 +33,17 @@ jobs:
           "$RUNNER_TEMP/packaging-test/bin/python" -m pip install -r requirements.txt pytest
       - name: Render packages and verify release metadata
         run: |
-          "$RUNNER_TEMP/packaging-test/bin/python" -m pytest -q \
+          "$RUNNER_TEMP/packaging-test/bin/python" -m pytest -q --junitxml="$RUNNER_TEMP/packaging-results.xml" \
             tests/test_release_scripts.py::test_the_checked_in_packaging_is_consistent \
             tests/test_release_scripts.py::test_bump_moves_every_package_and_verifies_clean \
             tests/test_release_scripts.py::test_bump_repeats_the_digest_and_archive_checksums \
             tests/test_release_scripts.py::test_verify_catches_each_kind_of_drift
+          "$RUNNER_TEMP/packaging-test/bin/python" - "$RUNNER_TEMP/packaging-results.xml" <<'PYTEST_RESULT'
+          import sys
+          from xml.etree import ElementTree as ET
+
+          cases = ET.parse(sys.argv[1]).findall(".//testcase")
+          if len(cases) != 4 or any(case.find(tag) is not None for case in cases
+                                   for tag in ("failure", "error", "skipped")):
+              raise SystemExit("All four packaging dry-run tests must pass without skips")
+          PYTEST_RESULT

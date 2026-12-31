@@ -31,4 +31,14 @@ jobs:
       - name: Install property test dependencies
         run: 'python -m pip install --only-binary=:all: --require-hashes -r locks/extra-checks.txt'
       - name: Exercise persisted updater and queue state
-        run: python -m pytest -q checks/test_update_and_queue_properties.py
+        run: |
+          python -m pytest -q checks/test_update_and_queue_properties.py --junitxml="$RUNNER_TEMP/property-results.xml"
+          python - "$RUNNER_TEMP/property-results.xml" <<'PYTEST_RESULT'
+          import sys
+          from xml.etree import ElementTree as ET
+
+          cases = ET.parse(sys.argv[1]).findall(".//testcase")
+          if len(cases) != 2 or any(case.find(tag) is not None for case in cases
+                                   for tag in ("failure", "error", "skipped")):
+              raise SystemExit("Both property tests must pass without skips")
+          PYTEST_RESULT
