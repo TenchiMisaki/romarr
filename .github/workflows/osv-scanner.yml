@@ -38,18 +38,59 @@ permissions:
   contents: read
 
 jobs:
+  inventory:
+    name: inventory every tracked Python lockfile
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      scan-args: ${{ steps.locks.outputs.scan-args }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Build complete explicit OSV lockfile input
+        id: locks
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PYTHON'
+          import os
+          import pathlib
+          import re
+          import subprocess
+
+          tracked = subprocess.check_output(["git", "ls-files", "-z", "--", "locks/"])
+          locks = sorted(path.decode("utf-8") for path in tracked.split(b"\0")
+                         if path and path.endswith(b".txt"))
+          if not locks:
+              raise SystemExit("No tracked Python lockfiles found; refusing incomplete scan")
+          for path in locks:
+              if not re.fullmatch(r"locks/[A-Za-z0-9_./-]+\.txt", path):
+                  raise SystemExit(f"Unexpected lockfile path: {path!r}")
+              file = pathlib.Path(path)
+              if file.is_symlink() or not file.is_file() or not file.stat().st_size:
+                  raise SystemExit(f"Lockfile missing, empty, or not a regular file: {path}")
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+              print("scan-args<<OSV_SCAN_ARGS", "-r", "./", sep="\n", file=output)
+              for path in locks:
+                  print(f"--lockfile=requirements.txt:./{path}", file=output)
+              print("OSV_SCAN_ARGS", file=output)
+          print(f"Explicitly scanning {len(locks)} tracked Python lockfiles:")
+          print(*locks, sep="\n")
+          PYTHON
+
   pull-request:
     name: all vulnerabilities in the candidate
     if: github.event_name == 'pull_request'
+    needs: inventory
     permissions:
       actions: read
       contents: read
       security-events: write
     uses: google/osv-scanner-action/.github/workflows/osv-scanner-reusable.yml@b063649de1d90608953d3544d68935524358a428 # v2.8.1
     with:
-      scan-args: |-
-        -r
-        ./
+      scan-args: ${{ needs.inventory.outputs.scan-args }}
       # A fork's token cannot write code-scanning results; the scan still runs.
       fail-on-vuln: true
       ref: ${{ github.sha }}
@@ -58,13 +99,13 @@ jobs:
   full-scan:
     name: full scan (manual)
     if: github.event_name == 'workflow_dispatch'
+    needs: inventory
     permissions:
       actions: read
       contents: read
       security-events: write
     uses: google/osv-scanner-action/.github/workflows/osv-scanner-reusable.yml@b063649de1d90608953d3544d68935524358a428 # v2.8.1
     with:
-      scan-args: |-
-        -r
-        ./
+      scan-args: ${{ needs.inventory.outputs.scan-args }}
       fail-on-vuln: true
+      ref: ${{ github.sha }}
