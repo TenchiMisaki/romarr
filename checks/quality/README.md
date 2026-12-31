@@ -63,8 +63,8 @@ Dependabot SNYK_TOKEN secret; this change does not modify credentials.
 - API: Schemathesis requires passing cases on its two allowlisted GET game and
   queue routes;
   oasdiff breaking findings block. This is not full API coverage.
-- Android Lint: new errors, fatal issues and warnings block on the fork. Both targeted
-  starter-plugin
+- Android Lint: new errors, fatal issues and warnings block on the fork. Both
+  targeted starter-plugin
   jobs require their one applicable case to pass. The general emulator allows
   only the
   two verified maintainer live SSO and real LAN opt-in skips (NOT RUN).
@@ -94,7 +94,8 @@ Dependabot SNYK_TOKEN secret; this change does not modify credentials.
   Snyk does not repeat base scans that consume the limited allowance; its
   candidate report and location scope do not establish an exact finding
   baseline. Severe dependency findings on changed resolver inputs whose scope
-  cannot be determined require separate triage, not a false clean result. Lower-severity findings remain visible for triage. Maintainer-owned
+  cannot be determined require separate triage, not a false clean result.
+  Lower-severity findings remain visible for triage. Maintainer-owned
   Trivy image and OSV dependency workflow behavior is preserved at the fork
   base: OSV already compares PR vulnerabilities with the base. CodeQL and
   dependency review retain their existing gates.
