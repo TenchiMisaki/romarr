@@ -50,8 +50,8 @@ Dependabot SNYK_TOKEN secret; this change does not modify credentials.
   analysis of affected inputs blocks regardless of the comparison. Inherited
   parser diagnostics in unchanged inputs remain visible, not PR-blocking.
 - Maintenance: Skylos, jscpd, deptry, shfmt and Vulture block new findings.
-  Native scanner thresholds and exclusions define source scope; the report records
-  inventories and coverage. Compare new or modified code against all scanned
+  Native scanner thresholds and exclusions define source scope; the report
+  records inventories and coverage. Compare new or modified code against all scanned
   repository code, including upstream. Inherited duplicate subsets, changed
   representatives and unrelated unchanged clones do not block the PR. New
   copied ranges and additional copies do. Formatting edits preserve the
@@ -61,8 +61,8 @@ Dependabot SNYK_TOKEN secret; this change does not modify credentials.
   are retained separately; timeouts and access errors are not certified clean.
 - Secrets: Gitleaks scans PR-introduced commits and the exact candidate merge
   resolutions using two-parent remerge diffs; unsupported multi-parent merges
-  fail verification. Only findings introduced by the PR block. Default-branch and
-  manual scans audit the full tracked tree independently. Native push protection
+  fail verification. Only findings introduced by the PR block. Default-branch
+  and manual scans audit the full tracked tree independently. Native push protection
   and fork synchronization are unchanged.
 - API: Schemathesis requires passing cases on its two allowlisted GET game and
   queue routes;
@@ -79,8 +79,8 @@ Dependabot SNYK_TOKEN secret; this change does not modify credentials.
   timing
   threshold; new non-killed mutations block. Mutation identities use verified
   original source occurrences, independent of outcomes; outcome changes remain
-  visible. The base and candidate mutation inventories are retained. These are narrow probes, not repository-wide performance
-  coverage.
+  visible. The base and candidate mutation inventories are retained. These are
+  narrow probes, not repository-wide performance coverage.
 - Changed Python coverage: every changed executable statement must have 100%
   coverage.
   Renames retain their source identity; comments with no executable statements
@@ -111,13 +111,7 @@ Dependabot SNYK_TOKEN secret; this change does not modify credentials.
 - UI/browser tests must execute passing cases without skips; new candidate axe
   targets
   block, while inherited targets remain in the comparison evidence.
-- Fork-owned regression tests: the independent Linux `Fork-owned tests (no
-  skips)` check runs every file in `checks/fork-regression-tests.txt` and
-  rejects missing files, missing cases, deselections, reported skips,
-  failures, errors and inconsistent result accounting. Collected pytest case
-  identities must exactly match passing call identities and the JUnit count.
-  New fork-only test files must be inventoried.
-  The fork-owned targeted API, state, packaging, benchmark, browser and Android
+- Existing targeted API, state, packaging, benchmark, browser and Android
   starter-plugin checks require successful applicable cases with zero skips,
   consistent JUnit totals and unique case identities; all six selected UI test
   files must be represented. The general Android emulator permits only the two
