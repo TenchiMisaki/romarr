@@ -9,6 +9,7 @@ from pathlib import Path
 from types import CodeType, FunctionType, SimpleNamespace
 
 import pytest
+from test_fork_ci_evidence import select_evidence
 from test_fork_ci_evidence import selection_history as selection_history
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -261,7 +262,7 @@ def test_finding_policy_text_reports(tmp_path):
         policy.report_rows("unknown", tmp_path, tmp_path)
 
 
-@pytest.mark.parametrize("mode", ["inherited", "new-same-count", "manual", "bad-base", "bad-head", "syntax"])
+@pytest.mark.parametrize("mode", ["inherited", "new-same-count", "manual", "bad-base", "bad-head", "syntax", "changed-syntax", "manual-syntax"])
 def test_finding_policy_exact_base(tmp_path, monkeypatch, mode):
     """Compare identities rather than counts; fail closed on wrong revision and syntax."""
     head, base = tmp_path / "quality-scope", tmp_path / "quality-baseline"
@@ -270,18 +271,18 @@ def test_finding_policy_exact_base(tmp_path, monkeypatch, mode):
     for folder, name in ((head, "head"), (base, "base")):
         (folder / "input.py").write_text("a\nb\n", encoding="utf-8")
         actual = "wrong" if mode == f"bad-{name}" else name
-        (folder / "scope.json").write_text(json.dumps({"revision": actual}), encoding="utf-8")
+        (folder / "scope.json").write_text(json.dumps({"revision": actual, "changed_paths": ["input.py"] if mode == "changed-syntax" else []}), encoding="utf-8")
         row = {"filename": "input.py", "location": {"row": 2 if name == "head" and mode == "new-same-count" else 1},
-               "code": "invalid-syntax" if mode == "syntax" else "F401", "message": "diagnostic"}
+               "code": "invalid-syntax" if "syntax" in mode else "F401", "message": "diagnostic"}
         (folder / "ruff.json").write_text(json.dumps([row]), encoding="utf-8")
     monkeypatch.setattr(policy, "revision", lambda root: "head" if root == head else "base")
     monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(tmp_path / "summary.md"))
-    args = () if mode == "manual" else (base, base)
+    args = () if mode.startswith("manual") else (base, base)
     if mode.startswith("bad-"):
         with pytest.raises(ValueError, match="revision mismatch"):
             policy.compare("ruff", head, head, *args)
     else:
-        assert policy.compare("ruff", head, head, *args) is (mode != "inherited")
+        assert policy.compare("ruff", head, head, *args) is (mode not in {"inherited", "syntax"})
         assert (head / "ruff-comparison.json").is_file()
 
 
@@ -357,7 +358,7 @@ def test_android_lint_baseline_identity(tmp_path):
     from xml.etree.ElementTree import Element, ElementTree, SubElement, parse
 
     workflow = (ROOT / ".github/workflows/android-ci.yml").read_text(encoding="utf-8")
-    block = workflow.split("      - name: Android Lint (errors and new findings block)", 1)[1]
+    block = workflow.split("      - name: Android Lint (new findings block)", 1)[1]
     script = textwrap.dedent(block.split("<<'PY'\n", 1)[1].split("\n          PY", 1)[0])
     functions = [node for node in ast.parse(script).body if isinstance(node, ast.FunctionDef)]
     namespace = {"collections": collections, "Path": Path, "ElementTree": SimpleNamespace(parse=parse)}
@@ -472,3 +473,37 @@ def test_shared_junit_validation(mode):
     else:
         with pytest.raises(ValueError):
             require_passing_cases(root, expected_count=expected)
+
+
+@pytest.mark.parametrize(("source", "flow", "expected"), [
+    ("scripts/ci_evidence.py", False, "clean"),
+    ("feature.txt", False, "blocking"),
+    ("scripts/ci_evidence.py", True, "blocking"),
+    ("missing.py", False, "blocking"),
+])
+def test_snyk_exact_pr_line_scope(selection_history, source, flow, expected):
+    """Run the inline SARIF decision on a real synthetic merge, without Snyk quota."""
+    history = selection_history
+    history.git("switch", "--detach", history.base)
+    history.git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                "merge", "--no-ff", "-m", "Synthetic PR", history.contribution)
+    event = history.destination / "event.json"
+    event.write_text(json.dumps({"pull_request": {
+        "base": {"sha": history.base}, "head": {"sha": history.contribution}}}), encoding="utf-8")
+    merge = history.git("rev-parse", "HEAD")
+
+    def sarif_location(path):
+        return {"physicalLocation": {"artifactLocation": {"uri": path}, "region": {"startLine": 1}}}
+
+    result = {"ruleId": "fixture", "level": "error", "locations": [sarif_location(source)]}
+    if flow:
+        result["codeFlows"] = [{"threadFlows": [{"locations": [{"location": sarif_location("feature.txt")}]}]}]
+    report = history.destination / "snyk.json"
+    report.write_text(json.dumps({"version": "2.1.0", "runs": [{
+        "tool": {"driver": {"name": "Fixture"}}, "results": [result]}]}), encoding="utf-8")
+    shell = (ROOT / ".github/scripts/snyk-scan.sh").read_text(encoding="utf-8")
+    script = shell.split("<<'PY'\n", 1)[1].split("\nPY", 1)[0]
+    history.selector = f"import sys\nsys.argv = {[str(report), str(report), '1', 'code']!r}\n" + script
+    actual = select_evidence(history, merge, GITHUB_EVENT_PATH=str(event), GITHUB_SHA=merge)
+    assert actual.returncode == 0, actual.stderr
+    assert actual.stdout.strip() == expected

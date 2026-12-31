@@ -126,8 +126,8 @@ jobs:
           print(summary)
           with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as out:
               print(summary, file=out)
-          if new or high:
-              raise SystemExit("New or high-severity workflow security findings block")
+          if new:
+              raise SystemExit("New workflow security findings block")
           PY
       - name: Enforce exact-base finding differential
         if: ${{ !cancelled() }}

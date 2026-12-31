@@ -47,8 +47,8 @@ Dependabot SNYK_TOKEN secret; this change does not modify credentials.
 
 - Code: Ruff, Pyright, ESLint and PMD block new diagnostics or violations.
   Incomplete
-  analysis, including inherited Python parser failures, blocks regardless of the
-  comparison.
+  analysis of affected inputs blocks regardless of the comparison. Inherited
+  parser diagnostics in unchanged inputs remain visible, not PR-blocking.
 - Maintenance: Skylos, jscpd, deptry, shfmt and Vulture block new findings.
   Native scanner
   thresholds and exclusions define source scope; the report records inventories
@@ -56,14 +56,14 @@ Dependabot SNYK_TOKEN secret; this change does not modify credentials.
 - Docs: new broken internal links and Markdown findings block. External link
   results
   are retained separately; timeouts and access errors are not certified clean.
-- Secrets: unresolved Gitleaks matches block, including inherited matches. Only
-  individually
-  verified false positives may be accepted through a separately reviewed, narrow
-  exception.
+- Secrets: Gitleaks scans PR-introduced commits and the exact candidate merge
+  resolutions; only findings introduced by the PR block. Default-branch and
+  manual scans audit the full tracked tree independently. Native push protection
+  and fork synchronization are unchanged.
 - API: Schemathesis requires passing cases on its two allowlisted GET game and
   queue routes;
   oasdiff breaking findings block. This is not full API coverage.
-- Android Lint: errors, fatal issues and new warnings block. Both targeted
+- Android Lint: new errors, fatal issues and warnings block on the fork. Both targeted
   starter-plugin
   jobs require their one applicable case to pass. The general emulator allows
   only the
@@ -85,19 +85,19 @@ Dependabot SNYK_TOKEN secret; this change does not modify credentials.
   and non-executable lines have no coverage requirement.
 - Workflow lint: Actionlint and embedded ShellCheck block new diagnostics.
   Zizmor uses
-  strict collection; new or high-severity findings block the PR, and main audit
+  strict collection; new findings block the PR, and main audit
   findings
   fail independently. ShellCheck and Hadolint block new findings.
-- Snyk and Trivy retain all available severity findings; high, critical and
-  unclassified
-  findings block even when inherited or unfixed. Trivy records complete
-  vulnerability identities in the existing image scan job log, without
-  publishing PR image artifacts. Lower-severity findings remain
-  visible
-  for triage. Snyk does not repeat base scans that consume the limited
-  allowance. CodeQL,
-  OSV and dependency review keep their existing blocking gates and complete
-  inventories.
+- Snyk retains all available severity findings in SARIF; high, critical and
+  unclassified findings on PR-introduced lines block, as does unverified scope
+  for a severe finding. Related locations and code-flow locations are checked.
+  Snyk does not repeat base scans that consume the limited allowance; its
+  candidate report and location scope do not establish an exact finding
+  baseline. Severe dependency findings on changed resolver inputs whose scope
+  cannot be determined require separate triage, not a false clean result. Lower-severity findings remain visible for triage. Maintainer-owned
+  Trivy image and OSV dependency workflow behavior is preserved at the fork
+  base: OSV already compares PR vulnerabilities with the base. CodeQL and
+  dependency review retain their existing gates.
 - UI/browser tests must execute passing cases without skips; new candidate axe
   targets
   block, while inherited targets remain in the comparison evidence.

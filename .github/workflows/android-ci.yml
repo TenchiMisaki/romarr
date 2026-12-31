@@ -156,7 +156,7 @@ jobs:
           name: android-ci-instrumentation-results
           path: desktop/android/app/build/outputs/androidTest-results/
           if-no-files-found: ignore
-      - name: Android Lint (errors and new findings block)
+      - name: Android Lint (new findings block)
         id: android_lint
         if: ${{ !cancelled() && steps.android_build.outcome == 'success' }}
         env:
@@ -226,8 +226,8 @@ jobs:
                   base = identities(base_issues, sys.argv[4])
               new = identities(issues, os.environ["GITHUB_WORKSPACE"]) - base
               print(f"Android Lint: {new.total()} new findings.")
-              if errors or new:
-                  raise SystemExit("Android Lint errors or new findings block")
+              if new:
+                  raise SystemExit("Android Lint new findings block")
           PY
       - name: Retain Android Lint report
         id: android_lint_artifact

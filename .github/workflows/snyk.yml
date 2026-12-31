@@ -10,7 +10,7 @@ name: snyk
 # run Snyk Code (SAST), enable it in the Snyk organization and set the
 # repository variable SNYK_CODE_ENABLED to true.
 #
-# Findings are retained through SARIF; high/critical and unclassified findings block the check. A documented Snyk test-quota error
+# Findings are retained through SARIF; high/critical and unclassified findings on PR lines block the check. A documented Snyk test-quota error
 # skips the affected scan and is recorded in the run summary.
 on:
   pull_request:
@@ -123,7 +123,7 @@ jobs:
               clean) ;;
               quota) echo "::notice::Scan not executed: documented Snyk quota exhausted." ;;
               findings) echo "::notice::Lower-severity findings retained for triage." ;;
-              blocking) echo "::error::Snyk high/critical or unclassified findings block this check."; return 1 ;;
+              blocking) echo "::error::Snyk severe PR findings or unverified severe finding scope block this check."; return 1 ;;
               *) echo "::error::Snyk result not verified."; return 1 ;;
             esac
           }
@@ -160,6 +160,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
+          fetch-depth: 2
           persist-credentials: false
 
       - if: matrix.ecosystem == 'pip'
@@ -227,6 +228,6 @@ jobs:
             clean) ;;
             quota) echo "::notice::Scan not executed: documented Snyk quota exhausted." ;;
             findings) echo "::notice::Lower-severity findings retained for triage." ;;
-            blocking) echo "::error::Snyk high/critical or unclassified findings block this check."; exit 1 ;;
+            blocking) echo "::error::Snyk severe PR findings or unverified severe finding scope block this check."; exit 1 ;;
             *) echo "::error::Snyk result not verified."; exit 1 ;;
           esac

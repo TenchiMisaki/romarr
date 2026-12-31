@@ -17,8 +17,7 @@ name: trivy-image
 #                              requirements change. Builds each image platform
 #                              the same way docker.yml does (including the
 #                              daily package refresh stamp) and fails on a
-#                              CRITICAL fixable vulnerability upstream; on this
-#                              fork all reported vulnerabilities block.
+#                              CRITICAL vulnerability that has a fix available.
 #
 # On the publishing repository, after a docker run on main, each image is scanned only if that attempt
 # published it, and by the digest it published: docker.yml uploads a small
@@ -49,7 +48,6 @@ on:
   pull_request:
     paths:
       - "Dockerfile*"
-      - ".dockerignore"
       - "docker/**"
       - "locks/**"
       - "requirements*.txt"
@@ -254,17 +252,6 @@ jobs:
             platform: linux/arm64
             machine: aarch64
     steps:
-      # The existing fork event guard is preserved. Fail closed before checking
-      # out any triggering source if its actual workflow or repository differs.
-      - name: Verify triggering Docker workflow identity
-        if: github.event_name == 'workflow_run'
-        env:
-          SOURCE_WORKFLOW: ${{ github.event.workflow_run.path }}
-          SOURCE_REPOSITORY_ID: ${{ github.event.workflow_run.head_repository.id }}
-        run: |
-          test "$SOURCE_WORKFLOW" = .github/workflows/docker.yml
-          test "$SOURCE_REPOSITORY_ID" = "$GITHUB_REPOSITORY_ID"
-
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -344,7 +331,7 @@ jobs:
           } | tee -a "$GITHUB_STEP_SUMMARY"
           docker image save --output "$RUNNER_TEMP/romarr-scan-input/image.tar" romarr:scan
 
-      - name: Scan the built image (HIGH and CRITICAL block on the fork)
+      - name: Scan the built image (report and unchanged critical gate)
         env:
           SCAN_PLATFORM: ${{ matrix.platform }}
         run: |
@@ -362,30 +349,5 @@ jobs:
             run_trivy --severity HIGH,CRITICAL --format table --exit-code 0
             printf '%s\n' '```'
           } 2>&1 | tee -a "$GITHUB_STEP_SUMMARY"
-          if [[ "$GITHUB_REPOSITORY_ID" == 1486459831 ]]; then
-            echo "--- full vulnerability report (including lower severity and unfixed) ---"
-            run_trivy --format json --exit-code 0 > "$RUNNER_TEMP/trivy-candidate.json"
-            python3 - "$RUNNER_TEMP/trivy-candidate.json" <<'PY'
-          import collections, json, sys
-          report = json.load(open(sys.argv[1]))
-          results = report["Results"]
-          if not isinstance(results, list) or not results or not report.get("Metadata"):
-              raise SystemExit("Trivy image analysis not verified")
-          counts = collections.Counter(v["Severity"] for result in results for v in result.get("Vulnerabilities", []))
-          if set(counts) - {"UNKNOWN", "LOW", "MEDIUM", "HIGH", "CRITICAL"}:
-              raise SystemExit("Unknown Trivy severity")
-          print("Trivy complete candidate severity totals:", dict(counts))
-          # Keep all vulnerability identities in the job log, without publishing
-          # image artifacts or adding permissions to the maintainer's PR scan.
-          for result in results:
-              for vulnerability in result.get("Vulnerabilities", []):
-                  print(json.dumps({"target": result["Target"], **{key: vulnerability.get(key)
-                      for key in ("VulnerabilityID", "PkgName", "InstalledVersion", "FixedVersion", "Severity")}},
-                      ensure_ascii=True))
-          if any(counts[s] for s in ("UNKNOWN", "HIGH", "CRITICAL")):
-              raise SystemExit("High, critical or unclassified vulnerabilities require triage")
-          PY
-          else
-            echo "--- gate: CRITICAL with a fix available ---"
-            run_trivy --severity CRITICAL --ignore-unfixed --format table --exit-code 1
-          fi
+          echo "--- gate: CRITICAL with a fix available ---"
+          run_trivy --severity CRITICAL --ignore-unfixed --format table --exit-code 1

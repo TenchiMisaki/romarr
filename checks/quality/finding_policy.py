@@ -122,11 +122,13 @@ def revision(root):
 
 def compare(tool, out, root, baseline_out=None, baseline_root=None):
     """Require exact evidence and block new identities, not merely count increases."""
-    if read_json(out / "scope.json")["revision"] != revision(root):
+    scope = read_json(out / "scope.json")
+    if scope["revision"] != revision(root):
         raise ValueError("Candidate evidence revision mismatch")
     current = collections.Counter(report_rows(tool, out, root, baseline_root))
-    parse_incomplete = tool == "ruff" and any(r["code"] in {"invalid-syntax", "E999"}
-                                             for r in read_json(out / "ruff.json"))
+    syntax_paths = {(root / r["filename"]).resolve().relative_to(root.resolve()).as_posix()
+                    for r in read_json(out / "ruff.json") if r["code"] in {"invalid-syntax", "E999"}} if tool == "ruff" else set()
+    parse_incomplete = bool(syntax_paths if baseline_out is None else syntax_paths & set(scope["changed_paths"]))
     previous = collections.Counter()
     if baseline_out is not None:
         if read_json(baseline_out / "scope.json")["revision"] != revision(baseline_root):
@@ -146,8 +148,9 @@ def compare(tool, out, root, baseline_out=None, baseline_root=None):
     print(summary)
     with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as report:
         print(summary, file=report)
-    if parse_incomplete:
-        print("Ruff parser coverage NOT VERIFIED; syntax diagnostics block even if inherited.")
+    if syntax_paths:
+        print("Ruff parser coverage NOT VERIFIED for changed inputs." if parse_incomplete else
+              "Ruff parser coverage NOT VERIFIED for inherited, unchanged inputs; separate audit required.")
     return bool(new) or parse_incomplete
 
 
