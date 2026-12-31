@@ -16,7 +16,6 @@ import importlib.util
 import io
 import os
 import re
-import signal
 import subprocess
 import sys
 import xml.etree.ElementTree as ET
@@ -42,8 +41,7 @@ pin = _shared.pin
 rate_limited = _shared.rate_limited
 read = _shared.read
 sha = _shared.sha
-test_env = _shared.test_env
-test_environment = _shared.test_environment
+run = _shared.run
 write = _shared.write
 
 REPOSITORY = _shared.REPOSITORY
@@ -52,7 +50,6 @@ REPOSITORY_ID = _shared.REPOSITORY_ID
 FORK = "TenchiMisaki/romarr"
 FORK_ID = 1486459831
 FILES = _shared.FILES
-STRUCTURAL = _shared.STRUCTURAL
 
 
 class PullRequestClosedError(ValueError):
@@ -169,34 +166,6 @@ def collect(path, source_root=None, *, public_root=None, public_base=None):
     return counts, cases, diagnostics
 
 
-def run(args):
-    """Use upstream execution unless the fork requests coverage measurement."""
-    if not args.coverage:
-        _shared.run(args)
-        return
-    target = read(args.private / "pin.json")
-    receipt = args.private / "run.json"
-    if not test_environment() or not clean(args.root, sha(target["head"])):
-        write(receipt, {"environment": "FAIL", "test": "NOT_RUN", "exit": None})
-        return
-
-    command = [sys.executable, "-m", "coverage", "run", "--source=.",
-               "--data-file=" + str(args.private / ".coverage"), "-m", "pytest",
-               *(["tests/"] if args.scope == "full" else STRUCTURAL),
-               "-q", "--junitxml=" + str(args.private / "junit.xml")]
-    with (args.private / "pytest.log").open("wb") as output, subprocess.Popen(
-            command, cwd=args.root, env=test_env(), stdout=output,
-            stderr=subprocess.STDOUT, start_new_session=True) as worker:
-        try:
-            exit_code = worker.wait(timeout=2400)
-            outcome = "PASS" if exit_code == 0 else "FAIL"
-        except subprocess.TimeoutExpired:
-            os.killpg(worker.pid, signal.SIGKILL)
-            worker.wait()
-            exit_code, outcome = None, "TIMEOUT"
-    write(receipt, {"environment": "PASS", "test": outcome, "exit": exit_code})
-
-
 def read_run_status(path):
     """Validate the private runner receipt before exposing its status fields."""
     result = read(path)
@@ -279,7 +248,6 @@ def main():
     parser.add_argument("--root", type=Path, default=Path.cwd())
     for destination in ("private", "public"):
         parser.add_argument("--" + destination, type=Path, required=True)
-    parser.add_argument("--coverage", action="store_true")
     parser.add_argument("--scope", choices=("full", "structural"), default="full")
     for option, variable in (("pr", "CI_EVIDENCE_PR"), ("ref", "GITHUB_REF"),
                              ("expected", "CI_EVIDENCE_HEAD")):

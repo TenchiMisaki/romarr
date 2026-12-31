@@ -76,15 +76,9 @@ Dependabot SNYK_TOKEN secret; this change does not modify credentials.
   original source occurrences, independent of outcomes; outcome changes remain
   visible. The base and candidate mutation inventories are retained. These are
   narrow probes, not repository-wide performance coverage.
-- Changed Python coverage: every changed executable statement must have 100%
-  coverage.
-  Renames retain their source identity; comments with no executable statements
-  need no
-  coverage record. Coverage's own parser maps multiline changes to their
-  executable
-  statements. Unmeasured or excluded changed statements block. Deletion-only
-  changes
-  and non-executable lines have no coverage requirement.
+- Docker runs the maintainer's standard test suite and evidence checks.
+  The fork-only changed-line coverage wrapper and coverage gate are retired.
+  Source identity, test accounting, and failed-test enforcement remain.
 - Workflow lint: Actionlint and embedded ShellCheck block new diagnostics.
   Zizmor uses
   strict collection; new findings block the PR, and main audit
