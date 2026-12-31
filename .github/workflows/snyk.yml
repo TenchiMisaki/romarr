@@ -1,16 +1,15 @@
 name: snyk
 
 # Snyk Open Source analyzes root Python requirements and changed dependency projects. It
-# activates the moment the repository has a SNYK_TOKEN secret, and until then
-# every step is skipped and the run says so. No Snyk badge is shown in the
-# README, because none would be true yet.
+# requires the configured SNYK_TOKEN for same-repository PRs. External-fork
+# PRs cannot receive this secret and explicitly report analysis not performed.
 #
 # To turn it on (project owner only): create a Snyk account via GitHub, then add
 # the repository secret SNYK_TOKEN (Snyk account settings > Auth token). To also
 # run Snyk Code (SAST), enable it in the Snyk organization and set the
 # repository variable SNYK_CODE_ENABLED to true.
 #
-# Findings are reported through SARIF. A documented Snyk test-quota error
+# Findings are retained through SARIF and block the check. A documented Snyk test-quota error
 # skips the affected scan and is recorded in the run summary.
 on:
   pull_request:
@@ -40,11 +39,16 @@ jobs:
         id: gate
         env:
           SNYK_TOKEN: ${{ secrets.SNYK_TOKEN }}
+          PR_HEAD_REPO_ID: ${{ github.event.pull_request.head.repo.id }}
         run: |
           if [ -n "$SNYK_TOKEN" ]; then
             echo "enabled=true" >> "$GITHUB_OUTPUT"
           else
             echo "enabled=false" >> "$GITHUB_OUTPUT"
+            if [[ "$PR_HEAD_REPO_ID" == "$GITHUB_REPOSITORY_ID" ]]; then
+              echo "::error::Required Snyk credential is missing for a same-repository PR."
+              exit 1
+            fi
             echo "::notice::SNYK_TOKEN is not available; Snyk analysis skipped."
             echo "### Snyk: skipped" >> "$GITHUB_STEP_SUMMARY"
             echo "No \`SNYK_TOKEN\` is available to this run (not configured, or a fork pull request). No analysis was performed." >> "$GITHUB_STEP_SUMMARY"
@@ -76,11 +80,12 @@ jobs:
 
       - if: steps.gate.outputs.enabled == 'true'
         name: Snyk Open Source
+        id: oss
         env:
           SNYK_TOKEN: ${{ secrets.SNYK_TOKEN }}
         run: |
           bash .github/scripts/snyk-scan.sh 'Snyk Open Source' snyk-open-source.sarif \
-            test --file=requirements.txt --package-manager=pip --severity-threshold=medium
+            test --file=requirements.txt --package-manager=pip --severity-threshold=low
 
       - if: steps.gate.outputs.enabled == 'true' && hashFiles('snyk-open-source.sarif') != ''
         uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
@@ -90,17 +95,43 @@ jobs:
 
       - if: steps.gate.outputs.enabled == 'true' && vars.SNYK_CODE_ENABLED == 'true'
         name: Snyk Code
+        id: code
         env:
           SNYK_TOKEN: ${{ secrets.SNYK_TOKEN }}
         run: |
           bash .github/scripts/snyk-scan.sh 'Snyk Code' snyk-code.sarif \
-            code test --severity-threshold=high
+            code test --severity-threshold=low
 
       - if: steps.gate.outputs.enabled == 'true' && vars.SNYK_CODE_ENABLED == 'true' && hashFiles('snyk-code.sarif') != ''
         uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         with:
           sarif_file: snyk-code.sarif
           category: snyk-code
+
+      - name: Enforce completed Snyk finding policy after report uploads
+        if: ${{ !cancelled() && steps.gate.outputs.enabled == 'true' }}
+        env:
+          OSS_RESULT: ${{ steps.oss.outputs.scan_status }}
+          CODE_RESULT: ${{ steps.code.outputs.scan_status }}
+          CODE_ENABLED: ${{ vars.SNYK_CODE_ENABLED }}
+        shell: bash
+        run: |
+          require_result() {
+            case "$1" in
+              clean) ;;
+              quota) echo "::notice::Scan not executed: documented Snyk quota exhausted." ;;
+              findings) echo "::error::Snyk findings block this check."; return 1 ;;
+              *) echo "::error::Snyk result not verified."; return 1 ;;
+            esac
+          }
+          status=0
+          require_result "$OSS_RESULT" || status=1
+          if [[ "$CODE_ENABLED" == true ]]; then
+            require_result "$CODE_RESULT" || status=1
+          else
+            echo "::notice::Snyk Code not executed: repository configuration disables it."
+          fi
+          exit "$status"
 
   extra-dependencies:
     name: Snyk Open Source (${{ matrix.project }})
@@ -173,6 +204,7 @@ jobs:
       - uses: snyk/actions/setup@9adf32b1121593767fc3c057af55b55db032dc04 # v1.0.0
 
       - name: Scan the selected dependency project
+        id: project_scan
         env:
           SNYK_TOKEN: ${{ secrets.SNYK_TOKEN }}
         run: bash .github/scripts/snyk-extra-project.sh
@@ -182,3 +214,15 @@ jobs:
         with:
           sarif_file: snyk-extra.sarif
           category: snyk-open-source-${{ matrix.project }}
+
+      - name: Enforce dependency project finding policy after report upload
+        if: ${{ !cancelled() }}
+        env:
+          SCAN_RESULT: ${{ steps.project_scan.outputs.scan_status }}
+        run: |
+          case "$SCAN_RESULT" in
+            clean) ;;
+            quota) echo "::notice::Scan not executed: documented Snyk quota exhausted." ;;
+            findings) echo "::error::Snyk findings block this check."; exit 1 ;;
+            *) echo "::error::Snyk result not verified."; exit 1 ;;
+          esac

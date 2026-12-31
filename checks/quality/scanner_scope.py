@@ -195,8 +195,11 @@ def jscpd_summary(scope, data, status):
     total = data["statistics"]["total"]
     if status != 0 or total["sources"] <= 0:
         raise ValueError("jscpd analysis not verified")
+    count = len(data["duplicates"])
+    if count:
+        raise ValueError(f"jscpd: {count} clone groups; findings block this check")
     return (f"jscpd: {scope['counts']['jscpd']} candidates, {total['sources']} reported sources, "
-            f"{len(data['duplicates'])} clone groups (advisory). Aggregate coverage only.")
+            "zero clone groups. Aggregate coverage only.")
 
 
 def skylos_summary(scope, data, status):
@@ -204,7 +207,12 @@ def skylos_summary(scope, data, status):
     count = data["analysis_summary"]["total_files"]
     if status not in (0, 1) or data["analysis_errors"] or count != scope["counts"]["python"]:
         raise ValueError("Skylos analysis incomplete")
-    return f"Skylos: {count} analyzed Python files; review advisory findings in artifact."
+    findings = data["issue_summary"]["total"]
+    if type(findings) is not int or findings < 0:
+        raise ValueError("Skylos finding count not verified")
+    if findings:
+        raise ValueError(f"Skylos: {findings} findings across {count} analyzed files")
+    return f"Skylos: {count} analyzed Python files, zero reported findings."
 
 
 def pmd_summary(scope, data, status):
@@ -214,7 +222,7 @@ def pmd_summary(scope, data, status):
     count = sum(len(f["violations"]) for f in data["files"])
     if bool(count) != (status == 4):
         raise ValueError("PMD exit and report disagree")
-    return (f"PMD: {scope['counts']['java']} Java inputs, {count} advisory violations; "
+    return (f"PMD: {scope['counts']['java']} Java inputs, {count} violations; "
             "no processing/configuration errors.")
 
 
@@ -224,30 +232,30 @@ def deptry_summary(scope, data, status, out):
         raise ValueError("deptry analysis not verified")
     warnings = sum("Assuming the corresponding module name" in line for line in
                    (out / "deptry.stderr").read_text(encoding="utf-8", errors="replace").splitlines())
+    if data or warnings:
+        raise ValueError(f"deptry: {len(data)} findings, {warnings} dependency-metadata warnings")
     return (f"deptry: {scope['deptry_source_count']} application Python inputs, "
-            f"{scope['counts']['requirements']} declarations, {len(data)} advisory findings, "
-            f"{warnings} dependency-metadata warnings; combined scope, not per-profile proof.")
+            f"{scope['counts']['requirements']} declarations, zero findings; "
+            "combined scope, not per-profile proof.")
 
 
 def actionlint_summary(scope, data, status):
-    """Require clean changed workflows while retaining inherited diagnostics."""
+    """Require clean workflow analysis, including inherited diagnostics."""
     if data is None and status == 0:
         data = []
     if not isinstance(data, list) or status not in (0, 1) or bool(data) != (status == 1):
         raise ValueError("Actionlint analysis not verified")
-    changed = set(scope["inputs"]["changed-workflows"])
     known = set(scope["inputs"]["workflows"])
     paths = [row["filepath"].removeprefix("./") for row in data]
     if not set(paths) <= known:
         raise ValueError("Actionlint reported unexpected paths")
     for row in data:
         print(json.dumps(row, ensure_ascii=True))
-    blocking = sum(p in changed for p in paths)
-    msg = (f"Actionlint: {len(known)} workflows, {len(data)} findings ({blocking} in changed workflows); "
-           "existing changed-file gate preserved.")
+    blocking = len(paths)
+    msg = f"Actionlint: {len(known)} workflows, {blocking} findings."
     if blocking:
         print(msg)
-        raise ValueError("Actionlint findings in changed workflows")
+        raise ValueError("Actionlint reported findings")
     return msg
 
 
@@ -255,14 +263,14 @@ def shellcheck_summary(scope, data, status):
     """Preserve the existing warning/error gate and require a valid report."""
     if not isinstance(data, list) or status != 0 or data:
         raise ValueError("ShellCheck warning-threshold gate failed or report invalid")
-    return f"ShellCheck: {scope['counts']['changed-shell']} selected scripts, no warning/error findings."
+    return f"ShellCheck: {scope['counts']['shell']} tracked scripts, no reported findings."
 
 
 def hadolint_summary(scope, data, status):
     """Preserve the existing error threshold and report all diagnostics."""
-    if not isinstance(data, list) or status != 0 or any(row.get("level") == "error" for row in data):
-        raise ValueError("Hadolint: error-threshold gate failed or report invalid")
-    return f"Hadolint: {scope['counts']['changed-docker']} selected Dockerfiles, {len(data)} advisory findings."
+    if not isinstance(data, list) or status != 0 or data:
+        raise ValueError("Hadolint: findings or invalid report")
+    return f"Hadolint: {scope['counts']['docker']} tracked Dockerfiles, zero findings."
 
 
 def summarize(out, tool, status):
@@ -281,16 +289,47 @@ def summarize(out, tool, status):
         print(msg, file=summary)
 
 
+def check_code_findings(out):
+    """Fail for every reported diagnostic after all four scanners finish."""
+    scope = json.loads((out / "scope.json").read_text(encoding="utf-8"))
+    if scope["revision"] != git("rev-parse", "HEAD").decode().strip():
+        raise ValueError("Scanner evidence does not match the checkout")
+    ruff = json.loads((out / "ruff.json").read_text(encoding="utf-8"))
+    pmd = json.loads((out / "pmd.json").read_text(encoding="utf-8"))
+    pyright = json.loads(Path("pyright.json").read_text(encoding="utf-8"))
+    eslint = json.loads(Path("eslint.json").read_text(encoding="utf-8"))
+    counts = {
+        "Ruff": len(ruff),
+        "PMD": sum(len(row["violations"]) for row in pmd["files"]),
+        "Pyright": len(pyright["generalDiagnostics"]),
+        "ESLint": sum(len(row["messages"]) for row in eslint),
+    }
+    summary = pyright["summary"]
+    if counts["Pyright"] != sum(summary[key] for key in ("errorCount", "warningCount", "informationCount")):
+        raise ValueError("Pyright diagnostic count does not match summary")
+    if any(len(row["messages"]) != row["errorCount"] + row["warningCount"] for row in eslint):
+        raise ValueError("ESLint diagnostic count does not match summary")
+    with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
+        print("Blocking findings (full scanned scope, including inherited):", file=summary)
+        for tool, count in counts.items():
+            print(f"- {tool}: {count}", file=summary)
+    if any(counts.values()):
+        raise SystemExit("Code findings block this check; see scanner reports.")
+
+
 def main():
     """Dispatch inventory and report validation without running any scanner."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("output", type=Path)
     parser.add_argument("--base")
+    parser.add_argument("--check-code-findings", action="store_true")
     parser.add_argument("--include-ruff-discovery", action="store_true")
     parser.add_argument("--tool", choices=("ruff", "jscpd", "skylos", "pmd", "deptry", "actionlint", "hadolint", "shellcheck"))
     parser.add_argument("--status", type=int)
     args = parser.parse_args()
-    if args.tool:
+    if args.check_code_findings:
+        check_code_findings(args.output)
+    elif args.tool:
         if args.status is None or args.base:
             parser.error("Report validation requires --status, not --base")
         summarize(args.output, args.tool, args.status)

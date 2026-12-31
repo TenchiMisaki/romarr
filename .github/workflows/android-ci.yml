@@ -64,6 +64,19 @@ jobs:
           arch: x86_64
           disable-animations: true
           script: bash scripts/build-android.sh connectedDebugAndroidTest
+      - name: Require completed instrumentation cases
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          from xml.etree import ElementTree
+          reports = Path("desktop/android/app/build/outputs/androidTest-results")
+          cases = [case for report in reports.rglob("TEST-*.xml")
+                   for case in ElementTree.parse(report).iter("testcase")]
+          if not cases or any(child.tag in ("failure", "error", "skipped")
+                              for case in cases for child in case):
+              raise SystemExit("Instrumentation did not report passing cases without skips")
+          print(f"Android instrumentation: {len(cases)} passing cases")
+          PY
       - name: Report failed instrumentation cases
         if: failure()
         shell: bash
@@ -83,17 +96,16 @@ jobs:
           if not found:
               print("No failing instrumentation case was recorded in the XML reports.")
           PY
-      - name: Retain failed instrumentation reports
-        if: failure()
+      - name: Retain instrumentation reports
+        if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: android-ci-instrumentation-results
           path: desktop/android/app/build/outputs/androidTest-results/
           if-no-files-found: ignore
-      - name: Android Lint (advisory findings)
+      - name: Android Lint (all findings block)
         id: android_lint
         if: ${{ !cancelled() && steps.android_build.outcome == 'success' }}
-        continue-on-error: true
         env:
           ROMARR_BUILD_PYTHON: ${{ steps.python.outputs.python-path }}
         shell: bash
@@ -108,34 +120,25 @@ jobs:
           import os, sys
           from xml.etree import ElementTree
           root = ElementTree.parse(sys.argv[1]).getroot()
-          assert root.tag == "issues"
+          if root.tag != "issues":
+              raise SystemExit("Invalid Android Lint report")
           issues = root.findall("issue")
           errors = sum(i.get("severity") in ("Error", "Fatal") for i in issues)
-          assert int(sys.argv[2]) == 0 or (int(sys.argv[2]) == 1 and errors), "Lint execution failed"
-          summary = f"Android Lint: {len(issues)} findings, {errors} errors (advisory)"
+          if not (int(sys.argv[2]) == 0 or (int(sys.argv[2]) == 1 and errors)):
+              raise SystemExit("Lint execution failed")
+          summary = f"Android Lint: {len(issues)} findings, {errors} errors"
           print(summary)
           with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as out:
               print(summary, file=out)
+          if issues:
+              raise SystemExit("Android Lint reported findings")
           PY
       - name: Retain Android Lint report
         id: android_lint_artifact
         if: ${{ !cancelled() && steps.android_build.outcome == 'success' && steps.android_lint.outcome != 'skipped' }}
-        continue-on-error: true
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: android-lint-report
           path: desktop/android/app/build/reports/lint-results-debug.xml
           if-no-files-found: error
           retention-days: 14
-      - name: Report advisory Lint execution status
-        if: ${{ !cancelled() && steps.android_build.outcome == 'success' }}
-        continue-on-error: true
-        env:
-          LINT_OUTCOME: ${{ steps.android_lint.outcome }}
-          ARTIFACT_OUTCOME: ${{ steps.android_lint_artifact.outcome }}
-        shell: bash
-        run: |
-          if [[ "$LINT_OUTCOME" != success || "$ARTIFACT_OUTCOME" != success ]]; then
-            echo "::warning::Android Lint or report publication was not successful; instrumentation remains independent."
-            printf 'Android Lint execution: %s; report publication: %s (advisory, not verified).\n' "$LINT_OUTCOME" "$ARTIFACT_OUTCOME" >> "$GITHUB_STEP_SUMMARY"
-          fi

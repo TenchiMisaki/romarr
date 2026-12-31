@@ -5,7 +5,7 @@ workspace=$(git rev-parse --show-toplevel)
 scan="$workspace/.github/scripts/snyk-scan.sh"
 report="$workspace/snyk-extra.sarif"
 label="Snyk Open Source ($SNYK_PROJECT)"
-args=(--severity-threshold=medium)
+args=(--severity-threshold=low)
 
 case "$SNYK_ECOSYSTEM" in
   pip)

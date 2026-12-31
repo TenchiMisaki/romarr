@@ -180,7 +180,7 @@ def run(args):
         write(receipt, {"environment": "FAIL", "test": "NOT_RUN", "exit": None})
         return
 
-    command = [sys.executable, "-m", "coverage", "run", "--source=romarr",
+    command = [sys.executable, "-m", "coverage", "run", "--source=.",
                "--data-file=" + str(args.private / ".coverage"), "-m", "pytest",
                *(["tests/"] if args.scope == "full" else STRUCTURAL),
                "-q", "--junitxml=" + str(args.private / "junit.xml")]

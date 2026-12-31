@@ -114,9 +114,11 @@ jobs:
           root_password=$(openssl rand -hex 24)
           echo "::add-mask::$password"
           echo "::add-mask::$root_password"
-          echo "ROMARR_TEST_DB_PASSWORD=$password" >> "$GITHUB_ENV"
-          echo "DB_ROOT_PASSWORD=$root_password" >> "$GITHUB_ENV"
-          echo "ROMARR_TEST_DB_TLS_DIR=$RUNNER_TEMP/db-tls" >> "$GITHUB_ENV"
+          {
+            echo "ROMARR_TEST_DB_PASSWORD=$password"
+            echo "DB_ROOT_PASSWORD=$root_password"
+            echo "ROMARR_TEST_DB_TLS_DIR=$RUNNER_TEMP/db-tls"
+          } >> "$GITHUB_ENV"
           scripts/ci/db-tls-servers.sh certs "$RUNNER_TEMP/db-tls"
 
       - name: Start the six servers

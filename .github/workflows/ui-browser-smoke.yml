@@ -57,10 +57,30 @@ jobs:
               raise SystemExit("Both upstream browser tests must pass")
           PYTEST_RESULT
       - name: Test navigation, shared layouts, and interactions
-        run: python -m pytest -q checks/test_ui_browser.py checks/test_general_and_plugins_browser.py checks/test_ui_layout_families.py checks/test_ui_breakpoints.py checks/test_ui_cross_page.py checks/test_ui_populated_workflows.py
+        run: |
+          python -m pytest -q --junitxml="$RUNNER_TEMP/ui-browser-results.xml" checks/test_ui_browser.py checks/test_general_and_plugins_browser.py checks/test_ui_layout_families.py checks/test_ui_breakpoints.py checks/test_ui_cross_page.py checks/test_ui_populated_workflows.py
+          python - <<'PY'
+          import os
+          from pathlib import Path
+          from xml.etree import ElementTree
+          cases = ElementTree.parse(Path(os.environ["RUNNER_TEMP"]) / "ui-browser-results.xml").findall(".//testcase")
+          if not cases or any(child.tag in ("failure", "error", "skipped")
+                              for case in cases for child in case):
+              raise SystemExit("UI browser tests did not report passing cases without skips")
+          print(f"UI browser: {len(cases)} passing cases")
+          PY
+      - name: Retain browser test evidence
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ui-browser-results
+          path: |
+            ${{ runner.temp }}/upstream-browser-results.xml
+            ${{ runner.temp }}/ui-browser-results.xml
+          if-no-files-found: error
+          retention-days: 7
       - name: Check out the PR base for comparisons
         id: baseline
-        continue-on-error: true
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event.pull_request.base.sha }}
@@ -68,7 +88,6 @@ jobs:
           persist-credentials: false
       - name: Compare layout screenshots and accessibility
         if: steps.baseline.outcome == 'success'
-        continue-on-error: true
         shell: bash
         run: |
           captures="$RUNNER_TEMP/ui-comparison"
@@ -86,12 +105,11 @@ jobs:
           python checks/compare_ui_baselines.py "$captures" >> "$GITHUB_STEP_SUMMARY"
       - name: Upload UI comparison images and findings
         if: always()
-        continue-on-error: true
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ui-comparison
           path: |
             ${{ runner.temp }}/ui-comparison/base/
             ${{ runner.temp }}/ui-comparison/head/
-          if-no-files-found: ignore
+          if-no-files-found: error
           retention-days: 7

@@ -5,6 +5,13 @@ on:
     paths:
       - 'docker-compose.yml'
       - 'Dockerfile'
+      - '.dockerignore'
+      - 'locks/alpine-runtime.txt'
+      - 'locks/alpine-discord.txt'
+      - 'locks/oidc-runtime.txt'
+      - 'locks/postgres-runtime.txt'
+      - 'locks/mysql-runtime.txt'
+      - 'locks/browser-build.txt'
       - 'docker/**'
       - 'romarr/**'
       - 'requirements.txt'

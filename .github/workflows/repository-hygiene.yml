@@ -1,4 +1,4 @@
-# Fork-only quality checks; individual findings retain their original policy.
+# Fork-only quality checks; all reported findings block.
 name: Maintenance
 
 on:
@@ -81,7 +81,8 @@ jobs:
           if [ -s "$out/shfmt-errors.txt" ] || [ "$status" -gt 1 ] || { [ "$status" -eq 1 ] && [ ! -s "$out/shfmt-findings.txt" ]; }; then
             echo "shfmt analysis NOT VERIFIED" >&2; exit 1
           fi
-          printf 'shfmt: %s tracked candidate files, %s advisory formatting findings.\n' "${#shell_files[@]}" "$(wc -l < "$out/shfmt-findings.txt")" >> "$GITHUB_STEP_SUMMARY"
+          printf 'shfmt: %s tracked candidate files, %s formatting findings.\n' "${#shell_files[@]}" "$(wc -l < "$out/shfmt-findings.txt")" >> "$GITHUB_STEP_SUMMARY"
+          test "$status" -eq 0 && test ! -s "$out/shfmt-findings.txt"
       - name: Install pinned Skylos
         if: ${{ !cancelled() && steps.checkout.outcome == 'success' && steps.python_setup.outcome == 'success' }}
         id: skylos_install
@@ -119,7 +120,7 @@ jobs:
           printf 'Vulture: %s tracked Python inputs.\n' "${#python_files[@]}" >> "$GITHUB_STEP_SUMMARY"
           case "$status" in
             0) echo 'Vulture completed (exit 0); no findings at the configured confidence.' >> "$GITHUB_STEP_SUMMARY" ;;
-            3) echo 'Vulture reported findings (exit 3); advisory only, not a clean scan.' >> "$GITHUB_STEP_SUMMARY" ;;
+            3) echo 'Vulture reported findings (exit 3).' >> "$GITHUB_STEP_SUMMARY"; exit 1 ;;
             *) echo "Vulture analysis NOT VERIFIED (exit $status)." >> "$GITHUB_STEP_SUMMARY"; exit "$status" ;;
           esac
       - name: Install existing locked Python dependencies and deptry
@@ -147,5 +148,5 @@ jobs:
         with:
           name: maintenance-scanner-scope
           path: ${{ runner.temp }}/quality-scope/
-          if-no-files-found: warn
+          if-no-files-found: error
           retention-days: 14

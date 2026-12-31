@@ -1,4 +1,4 @@
-# Fork-only quality checks; individual findings retain their original policy.
+# Fork-only quality checks; detected compatibility failures block.
 name: API
 
 on:
@@ -50,6 +50,12 @@ jobs:
         run: |
           source "$RUNNER_TEMP/schemathesis-venv/bin/activate"
           timeout --kill-after=30s 8m python -m pytest -q checks/quality/test_api_contract.py --junitxml=schemathesis.xml
+          python - <<'PY'
+          from xml.etree import ElementTree
+          cases = ElementTree.parse("schemathesis.xml").findall(".//testcase")
+          if len(cases) != 2 or any(case.find(tag) is not None for case in cases for tag in ("failure", "error", "skipped")):
+              raise SystemExit("Expected both generated API cases to complete without skips")
+          PY
       - name: Retain Schemathesis evidence
         if: always()
         timeout-minutes: 2
@@ -57,7 +63,7 @@ jobs:
         with:
           name: schemathesis-report
           path: schemathesis.xml
-          if-no-files-found: warn
+          if-no-files-found: error
           retention-days: 14
       # Fresh candidate checkout and separate dependencies keep ordinary test side effects out of the comparison.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -104,8 +110,16 @@ jobs:
           echo "f426537c8798109d096d2b72e63b02bfcc1de03f3b732c215032b872f76b39c9  $RUNNER_TEMP/oasdiff.tar.gz" | sha256sum --check
           tar -xzf "$RUNNER_TEMP/oasdiff.tar.gz" -C "$RUNNER_TEMP" oasdiff
           "$RUNNER_TEMP/oasdiff" breaking base-openapi.json candidate-openapi.json --format json > oasdiff-report.json
-          python -m json.tool oasdiff-report.json
-          echo "See oasdiff-report for compatibility changes (advisory)." >> "$GITHUB_STEP_SUMMARY"
+          python - <<'PY'
+          import json
+          from pathlib import Path
+          report = json.loads(Path("oasdiff-report.json").read_text(encoding="utf-8"))
+          if not isinstance(report, list):
+              raise SystemExit("Invalid API compatibility report")
+          print(f"oasdiff: {len(report)} compatibility findings")
+          if report:
+              raise SystemExit("API compatibility findings block this check")
+          PY
       - name: Retain oasdiff evidence
         if: always()
         timeout-minutes: 2
@@ -113,5 +127,5 @@ jobs:
         with:
           name: oasdiff-report
           path: api-candidate/oasdiff-report.json
-          if-no-files-found: warn
+          if-no-files-found: error
           retention-days: 14

@@ -73,12 +73,32 @@ jobs:
           arch: x86_64
           disable-animations: true
           script: bash scripts/build-android.sh connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=org.romarr.android.StarterPluginProofTest
+      - name: Verify the x86_64 starter-plugin test actually passed
+        shell: bash
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          from xml.etree import ElementTree as ET
+
+          root = Path("desktop/android/app/build/outputs/androidTest-results")
+          cases = [case for report in root.rglob("TEST-*.xml")
+                   for case in ET.parse(report).iter("testcase")]
+          if len(cases) != 1:
+              raise SystemExit(f"Expected one starter-plugin test, got {len(cases)}")
+          case = cases[0]
+          if (case.get("classname") != "org.romarr.android.StarterPluginProofTest"
+                  or case.get("name") != "starterPluginsInstallAndStartInsideTheApp"
+                  or any(child.tag in ("failure", "error", "skipped") for child in case)):
+              raise SystemExit("The expected starter-plugin instrumentation test did not pass")
+          print("Verified one passing x86_64 starter-plugin test")
+          PY
       - name: Retain instrumentation results
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: android-starter-plugin-results
           path: desktop/android/app/build/outputs/androidTest-results/
+          if-no-files-found: error
 
   starter-plugins-arm64:
     needs: starter-plugins
@@ -174,7 +194,7 @@ jobs:
         with:
           name: android-arm64-instrumentation
           path: instrumentation.txt
-          if-no-files-found: ignore
+          if-no-files-found: error
       - name: Stop the disposable Android runtime
         if: always()
         run: docker rm --force romarr-android-arm64 || true

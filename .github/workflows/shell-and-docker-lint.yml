@@ -19,16 +19,16 @@ jobs:
         with:
           fetch-depth: 2
           persist-credentials: false
-      - name: Inventory changed tracked shell scripts and Dockerfiles
+      - name: Inventory tracked shell scripts and Dockerfiles
         run: python3 checks/quality/scanner_scope.py "$RUNNER_TEMP/quality-scope" --base HEAD^1
-      - name: ShellCheck changed shell scripts
+      - name: ShellCheck all tracked shell scripts
         shell: bash
         run: |
           out="$RUNNER_TEMP/quality-scope"
-          scripts="$out/changed-shell.nul"
+          scripts="$out/shell.nul"
           if [[ ! -s "$scripts" ]]; then
-            echo 'No changed tracked shell scripts.' >> "$GITHUB_STEP_SUMMARY"
-            exit 0
+            echo 'No tracked shell scripts; coverage not verified.' >> "$GITHUB_STEP_SUMMARY"
+            exit 1
           fi
           curl --proto '=https' --proto-redir '=https' --fail --silent --show-error --location --output "$RUNNER_TEMP/shellcheck.tar.xz" \
             https://github.com/koalaman/shellcheck/releases/download/v0.11.0/shellcheck-v0.11.0.linux.x86_64.tar.xz
@@ -37,18 +37,18 @@ jobs:
           tar -C "$RUNNER_TEMP" -xJf "$RUNNER_TEMP/shellcheck.tar.xz" shellcheck-v0.11.0/shellcheck
           mapfile -d '' -t shell_files < "$scripts"
           status=0
-          "$RUNNER_TEMP/shellcheck-v0.11.0/shellcheck" --severity=warning --format=json -- "${shell_files[@]}" > "$out/shellcheck.json" || status=$?
+          "$RUNNER_TEMP/shellcheck-v0.11.0/shellcheck" --format=json -- "${shell_files[@]}" > "$out/shellcheck.json" || status=$?
           cat "$out/shellcheck.json"
           python3 checks/quality/scanner_scope.py "$out" --tool shellcheck --status "$status"
-      - name: Hadolint changed Dockerfiles
+      - name: Hadolint all tracked Dockerfiles
         if: ${{ !cancelled() }}
         shell: bash
         run: |
           out="$RUNNER_TEMP/quality-scope"
-          dockerfiles="$out/changed-docker.nul"
+          dockerfiles="$out/docker.nul"
           if [[ ! -s "$dockerfiles" ]]; then
-            echo 'No changed tracked Dockerfiles.' >> "$GITHUB_STEP_SUMMARY"
-            exit 0
+            echo 'No tracked Dockerfiles; coverage not verified.' >> "$GITHUB_STEP_SUMMARY"
+            exit 1
           fi
           curl --proto '=https' --proto-redir '=https' --fail --silent --show-error --location --output "$RUNNER_TEMP/hadolint" \
             https://github.com/hadolint/hadolint/releases/download/v2.15.1/hadolint-linux-x86_64
@@ -57,7 +57,7 @@ jobs:
           chmod +x "$RUNNER_TEMP/hadolint"
           mapfile -d '' -t docker_files < "$dockerfiles"
           status=0
-          "$RUNNER_TEMP/hadolint" --failure-threshold error --format json -- "${docker_files[@]}" > "$out/hadolint.json" || status=$?
+          "$RUNNER_TEMP/hadolint" --format json -- "${docker_files[@]}" > "$out/hadolint.json" || status=$?
           cat "$out/hadolint.json"
           python3 checks/quality/scanner_scope.py "$out" --tool hadolint --status "$status"
       - name: Retain scanner scope and evidence
@@ -66,5 +66,5 @@ jobs:
         with:
           name: shell-docker-scanner-scope
           path: ${{ runner.temp }}/quality-scope/
-          if-no-files-found: warn
+          if-no-files-found: error
           retention-days: 14

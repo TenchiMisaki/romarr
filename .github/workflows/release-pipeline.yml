@@ -655,6 +655,7 @@ jobs:
           DRY_RUN: ${{ needs.validate.outputs.dry_run }}
           NO_RELEASE: ${{ needs.validate.outputs.no_release }}
           SOURCE_REHEARSAL: ${{ needs.validate.outputs.source_rehearsal }}
+          SKIP: ${{ needs.validate.outputs.skip }}
         run: |
           {
             if [ "$NO_RELEASE" = true ] && [ "$SOURCE_REHEARSAL" = true ]; then
@@ -674,6 +675,16 @@ jobs:
             echo "A job that skipped itself for missing secrets reports success; its step summary says so."
           } >> "$GITHUB_STEP_SUMMARY"
           if jq -e '[.[] | select(.result == "failure")] | length > 0' <<<"$RESULTS" > /dev/null; then exit 1; fi
+          # Fork PR rehearsals must prove their applicable jobs, not merely finish.
+          if [[ "$GITHUB_REPOSITORY_ID" == 1486459831 && "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            jq -e '.validate.result == "success"' <<<"$RESULTS" >/dev/null
+            if [[ "$SKIP" != true ]]; then
+              jq -e '[."packaging-pr", ."render-packaging", ."android-build"] | all(.result == "success")' <<<"$RESULTS" >/dev/null
+            elif [[ "$SOURCE_REHEARSAL" == true ]]; then
+              jq -e '."android-build".result == "success"' <<<"$RESULTS" >/dev/null
+            fi
+            jq -e '[.[] | select(.result == "cancelled")] | length == 0' <<<"$RESULTS" >/dev/null
+          fi
 
   alert:
     name: alert

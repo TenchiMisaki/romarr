@@ -1,0 +1,136 @@
+# Fork-only report gate. SonarCloud Automatic Analysis remains the sole scanner.
+# This reads the public project's existing results; no SONAR_TOKEN or write permission.
+name: SonarCloud reported findings
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fork-sonarcloud-findings-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  findings:
+    name: Verify exact SonarCloud analysis and reported issues
+    if: github.repository_id == '1486459831' && github.repository == 'TenchiMisaki/romarr'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Require exact analysis and zero open issues
+        env:
+          PROJECT: ${{ vars.SONAR_PROJECT_KEY }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          PR_BASE: ${{ github.event.pull_request.base.ref }}
+        shell: bash
+        run: |
+          python3 -u - <<'PY'
+          import errno
+          import json
+          import os
+          import socket
+          import re
+          import time
+          import urllib.error
+          import urllib.parse
+          import urllib.request
+          from pathlib import Path
+
+          project = os.environ["PROJECT"]
+          if project != "TenchiMisaki_romarr":
+              raise SystemExit("Configured SonarCloud project identity does not match the fork")
+          pr = os.environ["PR_NUMBER"]
+          head = os.environ["PR_HEAD"] if pr else os.environ["GITHUB_SHA"]
+          if not re.fullmatch(r"[0-9a-f]{40}", head):
+              raise SystemExit("Invalid expected SonarCloud source revision")
+          if pr:
+              if not re.fullmatch(r"[1-9][0-9]*", pr):
+                  raise SystemExit("Invalid PR number")
+          elif os.environ["GITHUB_REF"] != "refs/heads/main":
+              raise SystemExit("Only main-branch reports and PR reports are supported")
+
+          def api(path, **params):
+              url = "https://sonarcloud.io/api/" + path + "?" + urllib.parse.urlencode(params)
+              with urllib.request.urlopen(url, timeout=15) as response:
+                  return json.load(response)
+
+          def analysis_identity():
+              if pr:
+                  rows = api("project_pull_requests/list", project=project)["pullRequests"]
+                  matches = [row for row in rows if str(row["key"]) == pr]
+                  if not matches:
+                      return None
+                  if len(matches) != 1:
+                      raise SystemExit("Ambiguous SonarCloud PR identity")
+                  row = matches[0]
+                  if row["url"] != f"https://github.com/TenchiMisaki/romarr/pull/{pr}" or row["base"] != os.environ["PR_BASE"]:
+                      raise SystemExit("SonarCloud PR repository or target does not match")
+                  return row["commit"]["sha"], row["analysisDate"]
+              rows = api("project_analyses/search", project=project, ps=1)["analyses"]
+              if not rows:
+                  return None
+              return rows[0]["revision"], rows[0]["date"]
+
+          deadline = time.monotonic() + 20 * 60
+          attempt = 0
+          interval = 30
+          options = {"pullRequest": pr} if pr else {}
+          while True:
+              attempt += 1
+              try:
+                  identity = analysis_identity()
+                  if identity is not None and identity[0] == head:
+                      issues = api("issues/search", componentKeys=project, resolved="false", ps=1, **options)
+                      gate = api("qualitygates/project_status", projectKey=project, **options)["projectStatus"]["status"]
+                      if analysis_identity() == identity:
+                          count = issues["total"]
+                          if type(count) is not int or count < 0 or issues["paging"]["total"] != count:
+                              raise SystemExit("SonarCloud issue count not verified")
+                          if gate not in ("OK", "ERROR", "WARN", "NONE"):
+                              raise SystemExit("Unknown SonarCloud quality gate status")
+                          break
+                  print(f"Attempt {attempt}: exact stable automatic analysis not yet available")
+              except urllib.error.HTTPError as error:
+                  if error.code not in (429, 500, 502, 503, 504):
+                      raise
+                  print(f"Attempt {attempt}: transient SonarCloud HTTP {error.code}")
+              except TimeoutError:
+                  print(f"Attempt {attempt}: SonarCloud connection timed out")
+              except urllib.error.URLError as error:
+                  reason = error.reason
+                  transient = (isinstance(reason, TimeoutError)
+                               or (isinstance(reason, socket.gaierror) and reason.errno == socket.EAI_AGAIN)
+                               or (isinstance(reason, OSError) and reason.errno in (
+                                   errno.ECONNRESET, errno.ETIMEDOUT, errno.ECONNREFUSED)))
+                  if not transient:
+                      raise
+                  print(f"Attempt {attempt}: transient SonarCloud connection error")
+              remaining = deadline - time.monotonic()
+              if remaining <= 0:
+                  raise SystemExit("Required exact SonarCloud analysis not verified within 20 minutes")
+              print(f"Retry in {min(interval, int(remaining))} seconds; {int(remaining)} seconds remaining")
+              time.sleep(min(interval, remaining))
+
+          scope = "PR new-code analysis; inherited findings not assessed here" if pr else "overall main-branch analysis"
+          result = {"project": project, "revision": head, "analysis_date": identity[1],
+                    "scope": scope, "open_issues": count, "quality_gate": gate}
+          Path(os.environ["RUNNER_TEMP"], "sonar-findings.json").write_text(json.dumps(result, indent=2) + "\n")
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
+              print(f"SonarCloud {scope}: {count} open issues, quality gate {gate}; revision {head}.", file=summary)
+          if count or gate != "OK":
+              raise SystemExit("SonarCloud reported findings or unsuccessful quality gate")
+          PY
+      - name: Retain exact analysis report evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sonarcloud-findings
+          path: ${{ runner.temp }}/sonar-findings.json
+          if-no-files-found: error
+          retention-days: 14

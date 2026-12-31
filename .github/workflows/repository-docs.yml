@@ -1,4 +1,4 @@
-# Fork-only quality checks; individual findings retain their original policy.
+# Fork-only quality checks; findings and execution failures block.
 name: Docs
 
 on:
@@ -42,7 +42,6 @@ jobs:
       - name: Scan repository documentation links
         if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}
         id: links
-        continue-on-error: true
         uses: lycheeverse/lychee-action@e7477775783ea5526144ba13e8db5eec57747ce8 # v2.9.0
         with:
           args: >-
@@ -51,22 +50,20 @@ jobs:
           token: ''
           fail: true
           jobSummary: true
-      - name: Report advisory outcomes
+      - name: Report outcomes
         if: always()
         env:
           DOCS_OUTCOME: ${{ steps.links.outcome }}
         run: |
           printf 'Repository link outcome: %s. Failure means findings or tool error; see the log.\n' "$DOCS_OUTCOME" >> "$GITHUB_STEP_SUMMARY"
-      - name: Check root and docs Markdown (no automatic edits)
+      - name: Check tracked Markdown (no automatic edits)
         if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}
         id: lint
-        continue-on-error: true
         uses: DavidAnson/markdownlint-cli2-action@3ce8f712b5d8f31acd8e201be6d97e3d2bb23eb7 # v25.1.0
         with:
           globs: |
-            *.md
-            docs/**/*.md
-      - name: Report advisory outcome
+            **/*.md
+      - name: Report outcome
         if: always()
         env:
           OUTCOME: ${{ steps.lint.outcome }}

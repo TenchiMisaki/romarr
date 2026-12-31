@@ -17,20 +17,24 @@ def main(directory):
     print("## Browser layout comparison\n")
     print("| View | Screenshot | New axe findings |\n|---|---|---|")
     new_findings = []
+    all_findings = []
     for slug in CAPTURE_VIEWS:
         for engine in ("chromium", "webkit"):
             name = f"{slug}-{engine}"
             image = f"{name}.png"
             audit = f"{name}.json"
             changed = (base / image).read_bytes() != (head / image).read_bytes()
-            new = sorted(findings(head / audit) - findings(base / audit))
+            current = findings(head / audit)
+            new = sorted(current - findings(base / audit))
+            all_findings.extend((name, rule, target) for rule, target in sorted(current))
             print(f"| {name} | {'Changed · review artifact' if changed else 'Matches base'} | {len(new)} |")
             new_findings.extend((name, rule, target) for rule, target in new)
     if new_findings:
         print("\nNew axe findings by view, rule, and target:\n")
         for name, rule, target in new_findings:
             print("    " + json.dumps([name, rule, json.loads(target)]))
-    return bool(new_findings)
+    print(f"\nTotal candidate axe findings (including inherited): {len(all_findings)}")
+    return bool(all_findings)
 
 
 if __name__ == "__main__":

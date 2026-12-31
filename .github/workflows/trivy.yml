@@ -17,7 +17,8 @@ name: trivy-image
 #                              requirements change. Builds each image platform
 #                              the same way docker.yml does (including the
 #                              daily package refresh stamp) and fails on a
-#                              CRITICAL vulnerability that has a fix available.
+#                              CRITICAL fixable vulnerability upstream; on this
+#                              fork all reported vulnerabilities block.
 #
 # On the publishing repository, after a docker run on main, each image is scanned only if that attempt
 # published it, and by the digest it published: docker.yml uploads a small
@@ -48,6 +49,7 @@ on:
   pull_request:
     paths:
       - "Dockerfile*"
+      - ".dockerignore"
       - "docker/**"
       - "locks/**"
       - "requirements*.txt"
@@ -219,7 +221,7 @@ jobs:
   pull-request:
     # Keep the original amd64 check names for existing branch rules.
     name: scan built image (${{ matrix.label }})
-    if: github.event_name == 'pull_request' || ((github.repository != 'BlizzHacker/romarr' || github.repository_id != '1314859463') && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || (github.event_name == 'workflow_run' && github.event.workflow_run.event == 'push' && github.event.workflow_run.head_branch == 'main' && github.event.workflow_run.head_repository.full_name == github.repository && github.event.workflow_run.conclusion == 'success')))
+    if: github.event_name == 'pull_request' || ((github.repository != 'BlizzHacker/romarr' || github.repository_id != '1314859463') && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || (github.event_name == 'workflow_run' && github.event.workflow_run.event == 'push' && github.event.workflow_run.path == '.github/workflows/docker.yml' && github.event.workflow_run.head_branch == 'main' && github.event.workflow_run.head_repository.full_name == github.repository && github.event.workflow_run.head_repository.id == github.repository_id && github.event.workflow_run.conclusion == 'success')))
     runs-on: ubuntu-latest
     timeout-minutes: 30
     strategy:
@@ -331,7 +333,7 @@ jobs:
           } | tee -a "$GITHUB_STEP_SUMMARY"
           docker image save --output "$RUNNER_TEMP/romarr-scan-input/image.tar" romarr:scan
 
-      - name: Scan the built image (report and unchanged critical gate)
+      - name: Scan the built image (all vulnerabilities block on the fork)
         env:
           SCAN_PLATFORM: ${{ matrix.platform }}
         run: |
@@ -349,5 +351,10 @@ jobs:
             run_trivy --severity HIGH,CRITICAL --format table --exit-code 0
             printf '%s\n' '```'
           } 2>&1 | tee -a "$GITHUB_STEP_SUMMARY"
-          echo "--- gate: CRITICAL with a fix available ---"
-          run_trivy --severity CRITICAL --ignore-unfixed --format table --exit-code 1
+          if [[ "$GITHUB_REPOSITORY_ID" == 1486459831 ]]; then
+            echo "--- fork gate: all vulnerabilities, including unfixed ---"
+            run_trivy --format table --exit-code 1
+          else
+            echo "--- upstream gate: CRITICAL with a fix available ---"
+            run_trivy --severity CRITICAL --ignore-unfixed --format table --exit-code 1
+          fi

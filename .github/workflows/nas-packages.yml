@@ -147,8 +147,8 @@ jobs:
           git init -q "$RUNNER_TEMP/spksrc"
           git -C "$RUNNER_TEMP/spksrc" fetch -q --depth 1 https://github.com/SynoCommunity/spksrc.git "$SPKSRC_REF"
           git -C "$RUNNER_TEMP/spksrc" checkout -q FETCH_HEAD
-          cp -r packaging/synology/spksrc/spk/romarr "$RUNNER_TEMP/spksrc/spk/"
-          cp -r packaging/synology/spksrc/cross/romarr "$RUNNER_TEMP/spksrc/cross/"
+          cp -R packaging/synology/spksrc/spk/romarr "$RUNNER_TEMP/spksrc/spk/"
+          cp -R packaging/synology/spksrc/cross/romarr "$RUNNER_TEMP/spksrc/cross/"
           docker run --rm -v "$RUNNER_TEMP/spksrc:/spksrc" -w /spksrc ghcr.io/synocommunity/spksrc \
             make -C spk/romarr arch-noarch-7.1
           mkdir -p dist && cp "$RUNNER_TEMP"/spksrc/packages/romarr_noarch-dsm7_*.spk dist/
@@ -213,7 +213,7 @@ jobs:
           set -eu
           curl --proto '=https' --proto-redir '=https' -fsSL -o "$RUNNER_TEMP/apkg-tools.py" "$APKG_TOOLS_URL"
           echo "$APKG_TOOLS_SHA256  $RUNNER_TEMP/apkg-tools.py" | sha256sum -c -
-          cp -r packaging/asustor/apk "$RUNNER_TEMP/apk"
+          cp -R packaging/asustor/apk "$RUNNER_TEMP/apk"
           mkdir -p dist
           (cd "$RUNNER_TEMP" && python3 apkg-tools.py create apk --destination "$GITHUB_WORKSPACE/dist")
       - name: Install and run it the way ADM does

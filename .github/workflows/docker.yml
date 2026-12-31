@@ -173,12 +173,11 @@ jobs:
       - name: Prepare changed-line coverage
         id: coverage
         if: github.repository_id == '1486459831' && github.event_name == 'pull_request'
-        continue-on-error: true
         env:
           COVERAGE_REF: ${{ steps.evidence_prepare.outputs.coverage_ref }}
         run: |
           PR_BASE=$(python -c 'import json, sys; print(json.load(open(sys.argv[1]))["base"])' "$RUNNER_TEMP/romarr-evidence-private/pin.json")
-          git diff --no-ext-diff --no-textconv "$PR_BASE...HEAD" -- ':(glob)romarr/**/*.py' > "$RUNNER_TEMP/romarr-coverage.diff"
+          git diff --no-ext-diff --no-textconv "$PR_BASE...HEAD" -- '*.py' > "$RUNNER_TEMP/romarr-coverage.diff"
           if [[ -s "$RUNNER_TEMP/romarr-coverage.diff" ]] ||
              [[ -n "$(git diff --name-only "$PR_BASE...HEAD" -- .github/workflows/docker.yml scripts/ci_evidence.py scripts/fork_ci_evidence.py locks/coverage.in locks/coverage.txt)" ]]; then
             git cat-file blob "$COVERAGE_REF:locks/coverage.txt" > "$RUNNER_TEMP/romarr-coverage.lock"
@@ -188,6 +187,7 @@ jobs:
 
       - name: Test without credentials
         id: source_tests
+        if: ${{ !cancelled() && steps.source_pin.outcome == 'success' }}
         env:
           ROMARR_ARCHIVE_ORG_PLUGIN_SOURCE: ${{ runner.temp }}/archive-org-proof
         run: >-
@@ -230,17 +230,64 @@ jobs:
           --root "$GITHUB_WORKSPACE" --private "$RUNNER_TEMP/romarr-evidence-private"
           --public "$RUNNER_TEMP/romarr-evidence-public"
 
-      - name: Report changed-line coverage
+      - name: Enforce 100% changed Python line coverage
         if: steps.coverage.outputs.enabled == 'true' && steps.evidence_gate.outcome == 'success'
-        continue-on-error: true
         run: |
           python -m coverage xml --data-file="$RUNNER_TEMP/romarr-evidence-private/.coverage" -o "$RUNNER_TEMP/romarr-coverage.xml"
-          diff-cover "$RUNNER_TEMP/romarr-coverage.xml" --diff-file="$RUNNER_TEMP/romarr-coverage.diff" \
-            > "$RUNNER_TEMP/romarr-coverage.txt"
+          python -m coverage json --data-file="$RUNNER_TEMP/romarr-evidence-private/.coverage" -o "$RUNNER_TEMP/romarr-coverage.json"
+          # Do not let diff-cover silently ignore unmeasured or excluded source.
+          status=0
+          python - <<'PY' || status=1
+          import json
+          import os
+          from pathlib import Path
+          import re
+          import subprocess
+
+          tmp = Path(os.environ["RUNNER_TEMP"])
+          base = json.loads((tmp / "romarr-evidence-private/pin.json").read_text())["base"]
+          files = json.loads((tmp / "romarr-coverage.json").read_text())["files"]
+          if not files:
+              raise SystemExit("Coverage did not report any Python files")
+          paths = subprocess.check_output([
+              "git", "diff", "--name-only", "--no-renames", "--diff-filter=AMT",
+              "-z", f"{base}...HEAD", "--", "*.py"
+          ]).split(b"\0")
+          failures = []
+          for raw in filter(None, paths):
+              path = os.fsdecode(raw)
+              diff = subprocess.check_output([
+                  "git", "diff", "--no-ext-diff", "--no-textconv", "--no-renames",
+                  "--unified=0", f"{base}...HEAD", "--", path
+              ], text=True)
+              added = set()
+              for start, count in re.findall(r"^@@ .*? \+(\d+)(?:,(\d+))? @@", diff, re.M):
+                  length = int(count) if count else 1
+                  added.update(range(int(start), int(start) + length))
+              if not added:
+                  continue
+              entry = files.get(path)
+              if entry is None:
+                  failures.append(f"{path}: changed lines have no coverage record")
+                  continue
+              missing = added & set(entry["missing_lines"])
+              excluded = added & set(entry["excluded_lines"])
+              if missing or excluded:
+                  failures.append(f"{path}: uncovered {sorted(missing)}, excluded {sorted(excluded)}")
+          if failures:
+              print("\n".join(failures))
+              with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
+                  print("## Uncovered or unverified changed Python lines", file=summary)
+                  print("\n".join(failures), file=summary)
+              raise SystemExit("Changed Python coverage is incomplete")
+          PY
+          diff-cover "$RUNNER_TEMP/romarr-coverage.xml" --diff-file="$RUNNER_TEMP/romarr-coverage.diff" --fail-under=100 \
+            > "$RUNNER_TEMP/romarr-coverage.txt" || status=$?
           {
-            printf '## Changed-line coverage\n\n'
+            printf '## Changed-line coverage (100%% required)\n\n'
             sed '/^Diff: /d; s/^/    /' "$RUNNER_TEMP/romarr-coverage.txt"
           } >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"
 
   image:
     needs: test
@@ -390,14 +437,16 @@ jobs:
             || { echo "bundled Archive.org plugin did not install"; exit 1; }
 
           echo "--- privileges were dropped ---"
-          docker logs smoke 2>&1 | grep -q "starting as 1000:1000 with umask 002" \
+          smoke_logs=$(docker logs smoke 2>&1)
+          grep -q "starting as 1000:1000 with umask 002" <<<"$smoke_logs" \
             || { echo "entrypoint did not drop to PUID:PGID"; exit 1; }
 
           echo "--- mounted downloads were not rewritten ---"
           after=$(stat -c '%u:%g:%a' "$RUNNER_TEMP/romarr-downloads/source.rar")
           test "$after" = "$before" \
             || { echo "source permissions changed: $before -> $after"; exit 1; }
-          test "$(awk '/^Umask:/ {print $2}' /proc/$(docker inspect -f '{{.State.Pid}}' smoke)/status)" = "0002" \
+          smoke_pid=$(docker inspect -f '{{.State.Pid}}' smoke)
+          test "$(awk '/^Umask:/ {print $2}' "/proc/$smoke_pid/status")" = "0002" \
             || { echo "server process did not inherit UMASK=002"; exit 1; }
 
           echo "--- a PUID user can mount a cloud folder with FUSE ---"
@@ -409,7 +458,7 @@ jobs:
             || { echo "a PUID user cannot mount with FUSE"; exit 1; }
 
           smoke_image_id=$(docker container inspect --format '{{.Image}}' smoke)
-          printf 'image_id=%s\n' "$(docker container inspect --format '{{.Image}}' smoke)" >> "$GITHUB_OUTPUT"
+          printf 'image_id=%s\n' "$smoke_image_id" >> "$GITHUB_OUTPUT"
           docker rm -f smoke
 
       # A GitHub Actions artifact, not a public tag, OCI registry push, or signed release.

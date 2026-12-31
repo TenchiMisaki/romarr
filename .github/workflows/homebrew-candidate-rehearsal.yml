@@ -3,6 +3,7 @@ on:
   pull_request:
     paths:
       - '.github/workflows/homebrew-candidate-rehearsal.yml'
+      - 'packaging/homebrew/Formula/romarr.rb'
   workflow_dispatch:
     inputs:
       candidate_sha:
