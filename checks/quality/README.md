@@ -51,19 +51,19 @@ Dependabot SNYK_TOKEN secret; this change does not modify credentials.
   parser diagnostics in unchanged inputs remain visible, not PR-blocking.
 - Maintenance: Skylos, jscpd, deptry, shfmt and Vulture block new findings.
   Native scanner thresholds and exclusions define source scope; the report
-  records inventories and coverage. Compare new or modified code against all scanned
-  repository code, including upstream. Inherited duplicate subsets, changed
-  representatives and unrelated unchanged clones do not block the PR. New
-  copied ranges and additional copies do. Formatting edits preserve the
-  original source occurrence independently of diff context.
+  records inventories and coverage. Compare new or modified code against all
+  scanned repository code, including upstream. Inherited duplicate subsets,
+  changed representatives and unrelated unchanged clones do not block the
+  PR. New copied ranges and additional copies do. Formatting edits preserve
+  the original source occurrence independently of diff context.
 - Docs: new broken internal links (including target section anchors) and
   Markdown findings block. External link results
   are retained separately; timeouts and access errors are not certified clean.
 - Secrets: Gitleaks scans PR-introduced commits and the exact candidate merge
   resolutions using two-parent remerge diffs; unsupported multi-parent merges
   fail verification. Only findings introduced by the PR block. Default-branch
-  and manual scans audit the full tracked tree independently. Native push protection
-  and fork synchronization are unchanged.
+  and manual scans audit the full tracked tree independently. Native push
+  protection and fork synchronization are unchanged.
 - API: Schemathesis requires passing cases on its two allowlisted GET game and
   queue routes;
   oasdiff breaking findings block. This is not full API coverage.
