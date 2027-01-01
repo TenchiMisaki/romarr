@@ -3,6 +3,7 @@ on:
   pull_request:
     paths:
       - '.github/workflows/fork-sonar-coverage-proof.yml'
+      - '.clusterfuzzlite/**'
   workflow_dispatch:
 
 permissions:
@@ -20,7 +21,9 @@ jobs:
             runner: ubuntu-24.04
           - language: csharp
             runner: windows-latest
-    timeout-minutes: 15
+          - language: fuzz
+            runner: ubuntu-24.04
+    timeout-minutes: 30
     steps:
       - name: Check out the exact coverage revision
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -34,7 +37,11 @@ jobs:
           python-version: '3.13'
       - name: Install locked check dependencies
         if: matrix.language == 'python'
-        run: 'python -m pip install --only-binary=:all: --require-hashes -r locks/additional-checks.txt'
+        shell: bash
+        run: |
+          awk '/^coverage==/{keep=1} keep{print} keep && $0 !~ /\\$/{exit}' locks/additional-checks.txt > "$RUNNER_TEMP/coverage-lock.txt"
+          grep -q '^coverage==' "$RUNNER_TEMP/coverage-lock.txt"
+          python -m pip install --require-hashes --only-binary=:all: --no-binary=rom-hub -r locks/ci.txt -r "$RUNNER_TEMP/coverage-lock.txt"
       - name: Collect Python line and branch coverage
         if: matrix.language == 'python'
         shell: bash
@@ -46,7 +53,11 @@ jobs:
           mkdir "$out"
           printf '[run]\nbranch = True\nrelative_files = True\nsource = romarr\n' > "$out/coveragerc"
           export COVERAGE_RCFILE="$out/coveragerc" COVERAGE_FILE="$RUNNER_TEMP/sonar-python.data"
-          python -m coverage run -m pytest -q tests/test_version.py
+          python -m coverage run -m pytest -q \
+            tests/test_version.py tests/test_selection.py tests/test_update_retention.py \
+            tests/test_repairs.py tests/test_chat_agent.py tests/test_auth.py \
+            tests/test_app.py tests/test_lan_discovery.py \
+            tests/test_file_reports.py tests/test_file_report_paths.py
           python -m coverage xml -o "$out/coverage.xml"
           git rev-parse HEAD 'HEAD^{tree}' > "$out/source-revision.txt"
       - name: Set up the native coverage SDK
@@ -76,9 +87,42 @@ jobs:
           git rev-parse HEAD 'HEAD^{tree}' | Set-Content (Join-Path $out 'source-revision.txt')
           if ($LASTEXITCODE -ne 0) { throw 'Source identity collection failed' }
       - name: Retain coverage and revision evidence
+        if: matrix.language != 'fuzz'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: sonar-${{ matrix.language }}-coverage
           path: ${{ runner.temp }}/sonar-${{ matrix.language }}
           if-no-files-found: error
           retention-days: 7
+      - name: Verify the default user can compile every fuzz target
+        if: matrix.language == 'fuzz'
+        shell: bash
+        run: |
+          docker build --file .clusterfuzzlite/Dockerfile --tag romarr-fuzz-build-proof .
+          test "$(docker image inspect --format '{{.Config.User}}' romarr-fuzz-build-proof)" = 10001:10001
+          docker run --rm --network none --cap-drop ALL --security-opt no-new-privileges \
+            --env ARCHITECTURE=x86_64 --env FUZZING_LANGUAGE=python \
+            --env FUZZING_ENGINE=libfuzzer --env SANITIZER=address \
+            romarr-fuzz-build-proof bash -ec '
+              test "$(id -u)" = 10001
+              compile
+              for target in "$SRC"/romarr/fuzz/fuzz_*.py; do
+                name=${target##*/}
+                test -x "$OUT/${name%.py}"
+              done
+              test -s "$OUT/sanitizer_with_fuzzer.so"
+            '
+
+      - name: Prepare writable fuzz build output
+        if: matrix.language == 'fuzz'
+        shell: bash
+        run: |
+          test ! -e build-out && test ! -L build-out
+          sudo install -d -m 0755 -o 10001 -g 10001 build-out
+      - name: Verify the ClusterFuzzLite build contract
+        if: matrix.language == 'fuzz'
+        uses: google/clusterfuzzlite/actions/build_fuzzers@884713a6c30a92e5e8544c39945cd7cb630abcd1 # v1
+        with:
+          language: python
+          sanitizer: address
+          keep-unaffected-fuzz-targets: true

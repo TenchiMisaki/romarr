@@ -13,47 +13,50 @@ using System.Reflection;
 using Unbroken.LaunchBox.Plugins;
 using Unbroken.LaunchBox.Plugins.Data;
 
-internal static class Program
+namespace ROMarr.LaunchBoxProof
 {
-    private static int _failures;
-
-    private static void Check(string step, bool ok, string detail = "")
+    internal static class Program
     {
-        if (!ok) _failures++;
-        Console.WriteLine($"  [{(ok ? "PASS" : "FAIL")}] {step}" +
-                          (detail == "" ? "" : $" -- {detail}"));
-    }
+        private static int _failures;
 
-    private static int Main(string[] args)
-    {
-        Console.WriteLine($"LaunchBox plugin proof -- {DateTime.UtcNow:s}Z");
-        var xml = File.ReadAllText(args[0]);
-        var manager = new FakeDataManager();
-        PluginHelper.DataManager = manager;
+        private static void Check(string step, bool ok, string detail = "")
+        {
+            if (!ok) _failures++;
+            Console.WriteLine($"  [{(ok ? "PASS" : "FAIL")}] {step}" +
+                              (detail == "" ? "" : $" -- {detail}"));
+        }
 
-        var plugin = new ROMarr.ROMarrSyncMenuItem();
-        Check("the plugin implements ISystemMenuItemPlugin",
-              plugin is ISystemMenuItemPlugin);
+        private static int Main(string[] args)
+        {
+            Console.WriteLine($"LaunchBox plugin proof -- {DateTime.UtcNow:s}Z");
+            var xml = File.ReadAllText(args[0]);
+            var manager = new FakeDataManager();
+            PluginHelper.DataManager = manager;
 
-        var import = typeof(ROMarr.ROMarrSyncMenuItem).GetMethod(
-            "Import", BindingFlags.NonPublic | BindingFlags.Static);
-        var added = (int)import.Invoke(null, new object[] { xml });
-        Check("Import() adds games from the live export XML", added > 0,
-              $"{added} games, {manager.Platforms.Count} platforms auto-created");
-        Check("every game carries a path and a platform",
-              added > 0 && Array.TrueForAll(manager.GetAllGames(), g =>
-                  !string.IsNullOrWhiteSpace(g.ApplicationPath) &&
-                  !string.IsNullOrWhiteSpace(g.Platform)));
-        Check("Save() was called once the import had something to keep",
-              manager.Saves == 1);
+            var plugin = new ROMarr.ROMarrSyncMenuItem();
+            Check("the plugin implements ISystemMenuItemPlugin",
+                  plugin is ISystemMenuItemPlugin);
 
-        var again = (int)import.Invoke(null, new object[] { xml });
-        Check("a second import adds nothing (the dedupe the README promises)",
-              again == 0, $"library still {manager.Games.Count}");
+            var import = typeof(ROMarr.ROMarrSyncMenuItem).GetMethod(
+                "Import", BindingFlags.NonPublic | BindingFlags.Static);
+            var added = (int)import.Invoke(null, new object[] { xml });
+            Check("Import() adds games from the live export XML", added > 0,
+                  $"{added} games, {manager.Platforms.Count} platforms auto-created");
+            Check("every game carries a path and a platform",
+                  added > 0 && Array.TrueForAll(manager.GetAllGames(), g =>
+                      !string.IsNullOrWhiteSpace(g.ApplicationPath) &&
+                      !string.IsNullOrWhiteSpace(g.Platform)));
+            Check("Save() was called once the import had something to keep",
+                  manager.Saves == 1);
 
-        Console.WriteLine(_failures == 0
-            ? "All LaunchBox proofs passed."
-            : $"{_failures} proof(s) FAILED.");
-        return _failures == 0 ? 0 : 1;
+            var again = (int)import.Invoke(null, new object[] { xml });
+            Check("a second import adds nothing (the dedupe the README promises)",
+                  again == 0, $"library still {manager.Games.Count}");
+
+            Console.WriteLine(_failures == 0
+                ? "All LaunchBox proofs passed."
+                : $"{_failures} proof(s) FAILED.");
+            return _failures == 0 ? 0 : 1;
+        }
     }
 }

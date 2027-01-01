@@ -1060,8 +1060,9 @@ def _json_instructions(defs: list[dict]) -> str:
 
 
 def _parse_json_reply(text: str, names: set[str]):
-    """Read a JSON-mode reply: ('tool', name, args) or ('answer', text)."""
-    stripped = re.sub(r"^```(?:json)?|```$", "", text.strip(), flags=re.MULTILINE).strip()
+    """Return the reply kind, its name or text, and any tool arguments."""
+    stripped = re.sub(r"^```(?:json)?", "", text.strip(), flags=re.MULTILINE)
+    stripped = re.sub(r"```$", "", stripped, flags=re.MULTILINE).strip()
     start = stripped.find("{")
     if start >= 0:
         try:
@@ -1074,8 +1075,8 @@ def _parse_json_reply(text: str, names: set[str]):
             if isinstance(name, str) and name in names:
                 return "tool", name, args if isinstance(args, dict) else {}
             if isinstance(value.get("answer"), str):
-                return "answer", value["answer"]
-    return "answer", text.strip()
+                return "answer", value["answer"], None
+    return "answer", text.strip(), None
 
 
 def _wire(messages: list[dict], json_mode: bool) -> list[dict]:
