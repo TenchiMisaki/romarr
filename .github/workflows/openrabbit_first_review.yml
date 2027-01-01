@@ -31,11 +31,15 @@ jobs:
       pull_number: ${{ steps.dispatch.outputs.pull_number }}
       head_sha: ${{ steps.dispatch.outputs.head_sha }}
     steps:
-      - name: Check out trusted workflow helper
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-        with:
-          ref: ${{ github.sha }}
-          persist-credentials: false
+      - name: Load trusted default-branch workflow helper
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REF" == refs/heads/main && "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ ]]
+          gh api "repos/TenchiMisaki/romarr/contents/.github/openrabbit/check-status.sh?ref=$GITHUB_SHA" --jq .content |
+            base64 --decode > "$RUNNER_TEMP/openrabbit-check-status.sh"
+          test -s "$RUNNER_TEMP/openrabbit-check-status.sh"
       # Read event metadata only. The reviewer runs separately on trusted main.
       - name: Dispatch review for the current pull request head
         id: dispatch
@@ -67,7 +71,7 @@ jobs:
           fi
 
           printf 'pull_number=%s\nhead_sha=%s\n' "$pull_number" "$REVIEW_SHA" >> "$GITHUB_OUTPUT"
-          OPENRABBIT_PR="$pull_number" OPENRABBIT_HEAD="$REVIEW_SHA" bash .github/openrabbit/check-status.sh queue
+          OPENRABBIT_PR="$pull_number" OPENRABBIT_HEAD="$REVIEW_SHA" bash "$RUNNER_TEMP/openrabbit-check-status.sh" queue
 
   recover:
     needs: queue
@@ -82,18 +86,22 @@ jobs:
       contents: read
       checks: write
     steps:
-      - name: Check out trusted workflow helper
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-        with:
-          ref: ${{ github.sha }}
-          persist-credentials: false
+      - name: Load trusted default-branch workflow helper
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REF" == refs/heads/main && "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ ]]
+          gh api "repos/TenchiMisaki/romarr/contents/.github/openrabbit/check-status.sh?ref=$GITHUB_SHA" --jq .content |
+            base64 --decode > "$RUNNER_TEMP/openrabbit-check-status.sh"
+          test -s "$RUNNER_TEMP/openrabbit-check-status.sh"
       - name: Recover an orphaned pending check without dispatching a review
         env:
           GH_TOKEN: ${{ github.token }}
           OPENRABBIT_PR: ${{ needs.queue.outputs.pull_number }}
           OPENRABBIT_HEAD: ${{ needs.queue.outputs.head_sha }}
           OPENRABBIT_CHECK_ID: ${{ needs.queue.outputs.recover_id }}
-        run: bash .github/openrabbit/check-status.sh recover
+        run: bash "$RUNNER_TEMP/openrabbit-check-status.sh" recover
 
   reconcile:
     if: >-
@@ -111,11 +119,15 @@ jobs:
       contents: read
       checks: write
     steps:
-      - name: Check out trusted workflow helper
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-        with:
-          ref: ${{ github.sha }}
-          persist-credentials: false
+      - name: Load trusted default-branch workflow helper
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REF" == refs/heads/main && "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ ]]
+          gh api "repos/TenchiMisaki/romarr/contents/.github/openrabbit/check-status.sh?ref=$GITHUB_SHA" --jq .content |
+            base64 --decode > "$RUNNER_TEMP/openrabbit-check-status.sh"
+          test -s "$RUNNER_TEMP/openrabbit-check-status.sh"
       - name: Finalize an interrupted review check
         env:
           GH_TOKEN: ${{ github.token }}
@@ -127,5 +139,5 @@ jobs:
           pattern='^OpenRabbit PR #([1-9][0-9]*) at ([0-9a-f]{40}) check (0|[1-9][0-9]*)$'
           if [[ "$REVIEW_TITLE" =~ $pattern ]]; then
             OPENRABBIT_PR="${BASH_REMATCH[1]}" OPENRABBIT_HEAD="${BASH_REMATCH[2]}" \
-              OPENRABBIT_CHECK_ID="${BASH_REMATCH[3]}" bash .github/openrabbit/check-status.sh reconcile "$RUN_CONCLUSION"
+              OPENRABBIT_CHECK_ID="${BASH_REMATCH[3]}" bash "$RUNNER_TEMP/openrabbit-check-status.sh" reconcile "$RUN_CONCLUSION"
           fi
