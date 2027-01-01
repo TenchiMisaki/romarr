@@ -3,7 +3,10 @@ import argparse
 import http.client
 import json
 import os
+import re
 import sys
+from datetime import UTC, datetime, timedelta
+from urllib.parse import quote
 
 REPO = "TenchiMisaki/romarr"
 REPO_ID = 1486459831
@@ -14,6 +17,7 @@ REASONS = {
     "outgoing-secret": "HOLD: unpublished outgoing secret finding",
     "sync-secret": "HOLD: incoming sync secret scan rejected",
     "pr-secret": "HOLD: PR secret scan rejected",
+    "github-secret": "HOLD: GitHub secret scan rejected or incomplete",
 }
 
 class Hold(RuntimeError):
@@ -87,26 +91,159 @@ def state(read):
         raise Hold("Latest hold status could not be verified")
     return records[0]
 
-def require_clear(read=api):
+
+WORKFLOW_ID = 471710948
+WORKFLOW_PATH = ".github/workflows/repository-secret-patterns.yml"
+SCAN_STEPS = {
+    "pull_request": "Scan only secrets introduced by the exact pull request",
+    "push": "Check working tree for generic secret patterns (redacted)",
+    "workflow_dispatch": "Check working tree for generic secret patterns (redacted)",
+}
+
+
+class ScanRejected(Hold):
+    pass
+
+
+def time_value(value):
+    if not isinstance(value, str) or not value.endswith("Z"):
+        raise Hold("Missing or malformed GitHub evidence time")
+    return datetime.fromisoformat(value)
+
+
+def matching_run(run):
+    if (run["repository"]["id"], run["workflow_id"], run["path"], run["name"]) != (
+        REPO_ID, WORKFLOW_ID, WORKFLOW_PATH, "Secrets"
+    ):
+        raise Hold("Unexpected secret workflow identity")
+    if (type(run["id"]) is not int or run["id"] <= 0
+            or type(run["run_attempt"]) is not int or not 1 <= run["run_attempt"] <= 51
+            or not re.fullmatch(r"[0-9a-f]{40}", run["head_sha"])):
+        raise Hold("Invalid secret workflow run identity")
+    return run["head_repository"]["id"] == REPO_ID and run["event"] in SCAN_STEPS
+
+
+def workflow_runs(read, cleared, now):
+    if now < cleared or now - cleared >= timedelta(days=58):
+        raise Hold("Security hold evidence window expired; owner review required")
+    workflow = read(f"repos/{REPO}/actions/workflows/{WORKFLOW_ID}")
+    if (workflow["id"], workflow["path"], workflow["name"], workflow["state"]) != (
+        WORKFLOW_ID, WORKFLOW_PATH, "Secrets", "active"
+    ):
+        raise Hold("Secret workflow unavailable or changed")
+    # A workflow can be rerun for 30 days. Include pre-release runs so a
+    # newer attempt cannot hide a post-release rejection.
+    start = cleared - timedelta(days=31)
+    created = quote(f">={start.strftime('%Y-%m-%dT%H:%M:%SZ')}", safe="")
+    rows = []
+    for page in range(1, 11):
+        result = read(
+            f"repos/{REPO}/actions/workflows/{WORKFLOW_ID}/runs"
+            f"?created={created}&per_page=100&page={page}"
+        )
+        count = result["total_count"]
+        batch = result["workflow_runs"]
+        if type(count) is not int or not 0 <= count < 1000 or not isinstance(batch, list):
+            raise Hold("Secret workflow inventory exceeds verified API coverage")
+        if page == 1:
+            expected = count
+        if count != expected:
+            raise Hold("Secret workflow inventory changed during verification")
+        rows.extend(batch)
+        if len(rows) >= expected:
+            break
+        if len(batch) != 100:
+            raise Hold("Incomplete secret workflow inventory")
+    if len(rows) != expected or len({row["id"] for row in rows}) != expected:
+        raise Hold("Incomplete or duplicate secret workflow inventory")
+    return rows
+
+
+def inspect_attempt(read, run, attempt, cleared):
+    endpoint = f"repos/{REPO}/actions/runs/{run['id']}/attempts/{attempt}"
+    detail = read(endpoint)
+    if not matching_run(detail) or any(
+        detail[key] != run[key] for key in ("id", "head_sha", "event")
+    ) or detail["run_attempt"] != attempt:
+        raise Hold("Unexpected secret workflow attempt identity")
+    if time_value(detail["updated_at"]) < cleared:
+        return
+    jobs = read(f"{endpoint}/jobs?per_page=100")
+    entries = jobs["jobs"]
+    if not isinstance(entries, list) or jobs["total_count"] != len(entries) or len(entries) > 100:
+        raise Hold("Incomplete Gitleaks job inventory")
+    if not entries and (detail["status"] != "completed"
+                        or detail["conclusion"] in {"cancelled", "skipped"}):
+        return
+    if len(entries) != 1:
+        raise Hold("Missing or ambiguous Gitleaks job")
+    job = entries[0]
+    if (job["name"], job["workflow_name"], job["run_id"], job["run_attempt"], job["head_sha"]) != (
+        "Gitleaks", "Secrets", run["id"], attempt, run["head_sha"]
+    ):
+        raise Hold("Unexpected Gitleaks job identity")
+    if job["status"] != "completed":
+        if detail["status"] == "completed":
+            raise Hold("Inconsistent Gitleaks job evidence")
+        return
+    completed = time_value(job["completed_at"])
+    if completed < cleared:
+        return
+    if job["conclusion"] in {"failure", "timed_out", "action_required", "startup_failure"}:
+        raise ScanRejected("Gitleaks rejected or could not complete; owner release required")
+    steps = [step for step in job["steps"] if step["name"] == SCAN_STEPS[run["event"]]]
+    if any(step["status"] == "completed" and step["conclusion"] == "failure" for step in steps):
+        raise ScanRejected("Gitleaks rejected or could not complete; owner release required")
+    if job["conclusion"] in {"cancelled", "skipped"}:
+        if detail["conclusion"] not in {"cancelled", "skipped", None}:
+            raise Hold("Inconsistent cancelled Gitleaks scan")
+        return
+    if (job["conclusion"] != "success" or len(steps) != 1
+            or steps[0]["status"] != "completed" or steps[0]["conclusion"] != "success"):
+        raise Hold("Gitleaks scan success could not be verified")
+
+
+def check_recent_scans(read, row, now=None):
+    cleared = time_value(row["created_at"])
+    rows = workflow_runs(read, cleared, now or datetime.now(UTC))
+    for run in rows:
+        # The API returns updated_at for the latest attempt, including reruns.
+        if time_value(run["updated_at"]) < cleared:
+            continue
+        if not matching_run(run):
+            continue
+        if (run["run_attempt"] == 1 and run["status"] == "completed"
+                and run["conclusion"] == "success"):
+            continue
+        for attempt in range(1, run["run_attempt"] + 1):
+            inspect_attempt(read, run, attempt, cleared)
+
+
+def require_clear(read=api, *, persist=True):
     try:
         row = state(read)
         if (row["state"], row["creator"]["login"], row["creator"]["id"]) != ("success", *OWNER):
             raise Hold("Security hold ACTIVE; explicit owner release required")
+        try:
+            check_recent_scans(read, row)
+        except ScanRejected:
+            if persist:
+                trip("github-secret", read, expected_clear_id=row["id"])
+            raise
+        if state(read)["id"] != row["id"]:
+            raise Hold("Security hold changed during verification")
     except (KeyError, TypeError, ValueError) as error:
         raise Hold("Malformed hold evidence") from error
 
-def trip(reason, read=api):
+
+def trip(reason, read=api, *, expected_clear_id=None):
     if reason not in REASONS:
         raise Hold("Invalid hold reason")
-    # Never write a success/clear state from automated code.
-    try:
-        require_clear(read)
-    except Hold:
-        # Still try to write a failure when state is unverified, but avoid
-        # repeated writes when it is already known to be latched.
-        current = state(read)
-        if current["state"] in {"failure", "error", "pending"}:
-            return
+    current = state(read)
+    if current["state"] in {"failure", "error", "pending"}:
+        return
+    if expected_clear_id is not None and current["id"] != expected_clear_id:
+        raise Hold("Owner release changed during rejection verification")
     row = read(f"repos/{REPO}/statuses/{ANCHOR}",
                {"state": "failure", "context": CONTEXT, "description": REASONS[reason]})
     if row["state"] != "failure" or row["context"] != CONTEXT:
@@ -114,16 +251,20 @@ def trip(reason, read=api):
     if state(read)["state"] != "failure":
         raise Hold("Hold readback not verified")
 
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--trip", choices=REASONS)
+    parser.add_argument("--read-only", action="store_true")
     args = parser.parse_args()
     try:
+        if args.trip and args.read_only:
+            raise Hold("Read-only mode cannot write a hold")
         if args.trip:
             trip(args.trip)
             print("ROMarr security hold ACTIVE; owner release required")
         else:
-            require_clear()
+            require_clear(persist=not args.read_only)
             print("ROMarr security hold CLEAR")
         return 0
     except (Hold, KeyError, TypeError, ValueError) as error:
