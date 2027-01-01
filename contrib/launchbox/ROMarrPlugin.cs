@@ -107,7 +107,8 @@ namespace ROMarr
 
                 if (string.IsNullOrWhiteSpace(path) ||
                     string.IsNullOrWhiteSpace(title) ||
-                    known.Contains(path))
+                    string.IsNullOrWhiteSpace(platformName) ||
+                    !known.Add(path))
                 {
                     continue;
                 }

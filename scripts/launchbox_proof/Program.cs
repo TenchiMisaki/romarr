@@ -1,6 +1,6 @@
 // Executes the LaunchBox plugin's import logic against a live ROMarr export.
 //
-//   launchbox_proof.exe <export.xml>
+//   launchbox_proof.exe <export.xml> [expected-import-count]
 //
 // The XML comes from /api/v1/frontend/export?format=launchbox on a real
 // install; Import() is the plugin's own private method, reached by
@@ -42,6 +42,12 @@ namespace ROMarr.LaunchBoxProof
             var added = (int)import.Invoke(null, new object[] { xml });
             Check("Import() adds games from the live export XML", added > 0,
                   $"{added} games, {manager.Platforms.Count} platforms auto-created");
+            if (args.Length > 1)
+            {
+                Check("Import() adds only valid, unique games from the fixture",
+                      int.TryParse(args[1], out var expected) && added == expected,
+                      $"added {added}, expected {args[1]}");
+            }
             Check("every game carries a path and a platform",
                   added > 0 && Array.TrueForAll(manager.GetAllGames(), g =>
                       !string.IsNullOrWhiteSpace(g.ApplicationPath) &&

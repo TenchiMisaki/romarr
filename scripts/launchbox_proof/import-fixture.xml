@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LaunchBox>
+  <Game>
+    <Title>Sample One</Title>
+    <ApplicationPath>Z:\proof\sample-one.sfc</ApplicationPath>
+    <Platform>Super Nintendo Entertainment System</Platform>
+    <Notes>Importer regression fixture</Notes>
+  </Game>
+  <Game>
+    <Title>Duplicate Launch Path</Title>
+    <ApplicationPath>z:\proof\SAMPLE-ONE.sfc</ApplicationPath>
+    <Platform>Super Nintendo Entertainment System</Platform>
+  </Game>
+  <Game>
+    <Title>Missing Platform</Title>
+    <ApplicationPath>Z:\proof\missing-platform.sfc</ApplicationPath>
+  </Game>
+  <Game>
+    <Title>Sample Two</Title>
+    <ApplicationPath>Z:\proof\sample-two.sfc</ApplicationPath>
+    <Platform>Super Nintendo Entertainment System</Platform>
+  </Game>
+</LaunchBox>

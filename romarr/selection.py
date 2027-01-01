@@ -667,7 +667,6 @@ _BRACKET_GROUP_RE = re.compile(
 _YEAR_GROUP_RE = re.compile(r"^(?:19|20)\d{2}$")
 _INVERTED_ARTICLE_RE = re.compile(rf",\s*(?:the|an?)(?=\s*$|\s*[:{_DASH_CHARS}])", re.IGNORECASE)
 _LEADING_ARTICLE_RE = re.compile(r"^\s*(?:the|an?)\s+", re.IGNORECASE)
-_PLUS_SEP_RE = re.compile(r"\s*\+\s*")
 _PLATFORM_SEP_RE = re.compile(rf"\s+[{_DASH_CHARS}]\s+|:\s+")
 _TRAILING_SUBTITLE_SEP_RE = re.compile(rf"^\s*(?::|[{_DASH_CHARS}]+(?=\s))")
 _TRAILING_CHUNK_SPLIT_RE = re.compile(rf"\s*:\s*|\s+[{_DASH_CHARS}]+\s+")
@@ -907,7 +906,7 @@ def _prefix_is_platform(core: str, r_tokens: list[str], start: int) -> bool:
 
 def _within_single_crossover_part(core: str, start: int, end: int) -> bool:
     """Whether `[start, end)` sits wholly inside one `+`-delimited compilation part."""
-    parts = [part for part in _PLUS_SEP_RE.split(core) if _normalise(part)]
+    parts = [part for part in core.split("+") if _normalise(part)]
     if len(parts) <= 1:
         return False
     pos = 0

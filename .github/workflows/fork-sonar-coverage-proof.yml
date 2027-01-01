@@ -57,7 +57,11 @@ jobs:
             tests/test_version.py tests/test_selection.py tests/test_update_retention.py \
             tests/test_repairs.py tests/test_chat_agent.py tests/test_auth.py \
             tests/test_app.py tests/test_lan_discovery.py \
-            tests/test_file_reports.py tests/test_file_report_paths.py
+            tests/test_file_reports.py tests/test_file_report_paths.py \
+            tests/test_frontends.py tests/test_ledger_identity.py tests/test_crossover_parts.py \
+            tests/test_hub_acquisition.py \
+            tests/test_library.py tests/test_every_client.py tests/test_soundtracks.py \
+            tests/test_standalone_mdm.py tests/test_standalone_nntp.py
           python -m coverage xml -o "$out/coverage.xml"
           git rev-parse HEAD 'HEAD^{tree}' > "$out/source-revision.txt"
       - name: Set up the native coverage SDK
@@ -84,6 +88,13 @@ jobs:
           $probe = Join-Path $build 'ServerAddressChecks.dll'
           & (Join-Path $tool 'dotnet-coverage.exe') collect --output (Join-Path $out 'coverage.xml') --output-format xml dotnet $probe
           if ($LASTEXITCODE -ne 0) { throw 'Coverage collection failed' }
+          $launchBox = Join-Path $env:RUNNER_TEMP 'sonar-launchbox-build'
+          dotnet build scripts/launchbox_proof/launchbox_proof.csproj --output $launchBox
+          if ($LASTEXITCODE -ne 0) { throw 'LaunchBox proof failed to build' }
+          $import = Join-Path $launchBox 'launchbox_proof.exe'
+          $fixture = Join-Path $env:GITHUB_WORKSPACE 'scripts/launchbox_proof/import-fixture.xml'
+          & (Join-Path $tool 'dotnet-coverage.exe') collect --output (Join-Path $out 'launchbox-coverage.xml') --output-format xml $import $fixture 2
+          if ($LASTEXITCODE -ne 0) { throw 'LaunchBox coverage collection failed' }
           git rev-parse HEAD 'HEAD^{tree}' | Set-Content (Join-Path $out 'source-revision.txt')
           if ($LASTEXITCODE -ne 0) { throw 'Source identity collection failed' }
       - name: Retain coverage and revision evidence

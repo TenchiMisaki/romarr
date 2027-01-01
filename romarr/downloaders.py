@@ -6224,10 +6224,10 @@ def _without_url_secrets(text: str) -> str:
     return re.sub(r"\S+", without_query, text)
 
 
-def _ledger_key(row: dict) -> tuple:
+def _ledger_key(row: dict) -> tuple[str, str, str]:
     """A row's identity across re-reads: its id, or url+time for old ledgers."""
     if row.get("id"):
-        return ("id", str(row["id"]))
+        return ("id", str(row["id"]), "")
     return ("url", str(row.get("url") or ""), str(row.get("at") or ""))
 
 
