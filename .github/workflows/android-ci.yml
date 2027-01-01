@@ -1,5 +1,9 @@
 name: Android Lint
 
+concurrency:
+  group: pr-validation-android-ci-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 on:
   pull_request:
     paths:
@@ -13,10 +17,6 @@ on:
       - 'romarr/**'
       - 'VERSION'
   workflow_dispatch:
-
-concurrency:
-  group: pr-validation-android-ci-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   android:

@@ -12,10 +12,6 @@ on:
       - '.github/actionlint.yaml'
       - 'checks/quality/scanner_scope.py'
 
-concurrency:
-  group: pr-validation-actionlint-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
-
 jobs:
   actionlint:
     permissions:
@@ -168,3 +164,7 @@ jobs:
             ${{ runner.temp }}/quality-baseline/
           if-no-files-found: error
           retention-days: 14
+
+concurrency:
+  group: pr-validation-actionlint-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
