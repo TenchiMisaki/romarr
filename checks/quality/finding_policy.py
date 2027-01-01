@@ -334,7 +334,13 @@ def report_rows(tool, out, root, baseline_root=None):
         # misformatted file does not grandfather additional formatting changes.
         return [key(*json.loads(line)) for line in (out / "shfmt-fingerprints.txt").read_text(encoding="utf-8").splitlines()]
     if tool == "actionlint":
-        return [actionlint_identity(root, r, key) for r in read_json(out / "actionlint.json")]
+        rows = read_json(out / "actionlint.json")
+        # The status-aware validator accepts JSON null only on a clean run.
+        if rows is None:
+            return []
+        if not isinstance(rows, list):
+            raise ValueError("Invalid Actionlint report")
+        return [actionlint_identity(root, r, key) for r in rows]
     if tool in {"shellcheck", "hadolint"}:
         return [key(r["file"], r["line"], r["code"], r["level"], r["message"])
                 for r in read_json(out / f"{tool}.json")]
