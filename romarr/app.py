@@ -17615,7 +17615,16 @@ class ROMarr:
         except Exception:
             return html_bytes
         import re
-        text = re.sub(r'(?<!\s)\s++crossorigin(?:="[^"]*")?', '', text)
+        chunks = []
+        start = 0
+        for attr in re.finditer(r'(?<=\s)crossorigin(?:="[^"]*")?', text):
+            before = attr.start()
+            while before > start and text[before - 1].isspace():
+                before -= 1
+            chunks.append(text[start:before])
+            start = attr.end()
+        chunks.append(text[start:])
+        text = "".join(chunks)
         safe_origin = json.dumps(origin).replace("<", "\\u003c")
         safe_path = json.dumps(initial_path if initial_path.startswith("/") else "/" + initial_path).replace("<", "\\u003c")
         socket_paths = json.dumps(sorted(portal_socket.SOCKET_PATHS))

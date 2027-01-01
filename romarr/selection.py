@@ -53,9 +53,35 @@ _PC_GAME_EVIDENCE = (
     "gog", "fitgirl", "dodi", "elamigos", "kaos", "repack", "portable",
     "x64", "win64", "steam", "steamrip", "multi", "build",
 )
-_VERSION_STRING = re.compile(
-    r"\bv\d++(?:\.\d++){1,3}[a-z]?\b|(?<![\d.])\d++\.\d++\.\d++(?:\.\d++)?(?![\d.])",
-    re.IGNORECASE)
+_VERSION_START = re.compile(r"\bv(?=\d)|(?<![\d.])(?=\d)", re.IGNORECASE)
+_PREFIXED_VERSION = re.compile(r"v\d+(?:\.\d+){1,3}[a-z]?\b", re.IGNORECASE)
+_DOTTED_VERSION = re.compile(r"\d+\.\d+\.\d+(?:\.\d+)?(?![\d.])")
+
+
+def _version_matches(title: str):
+    """Match versions only at candidate starts, outside existing digit runs."""
+    end = 0
+    for candidate in _VERSION_START.finditer(title):
+        start = candidate.start()
+        if start < end:
+            continue
+        pattern = _PREFIXED_VERSION if candidate[0] else _DOTTED_VERSION
+        match = pattern.match(title, start)
+        if match:
+            end = match.end()
+            yield match
+
+
+def _without_version_strings(title: str) -> str:
+    pieces = []
+    start = 0
+    for match in _version_matches(title):
+        pieces.extend((title[start:match.start()], " "))
+        start = match.end()
+    pieces.append(title[start:])
+    return "".join(pieces)
+
+
 # A PC build for another operating system is not a Windows game.
 _OTHER_OS_MARKERS = ("linux", "mac", "macos", "osx", "android", "apk")
 
@@ -634,7 +660,7 @@ def other_has_rom_evidence(release: Release, platform, *, wanted: str = "") -> b
         if any(_mentions(spaced, m) for m in _OTHER_OS_MARKERS):
             return False
         return bool(any(_mentions(spaced, m) for m in _PC_GAME_EVIDENCE)
-                    or _VERSION_STRING.search(lowered)
+                    or next(_version_matches(lowered), None) is not None
                     or _has_extension(lowered, platform.extensions))
     if _has_extension(lowered, _evidence_extensions(platform)):
         return True
@@ -2188,7 +2214,7 @@ def newest_first(releases: list[Release], wanted: str, platform: Platform | None
         if UPDATE not in held or version is None:
             continue
         name = _strip_brackets(title_before_parts(
-            _scene_spaced(_VERSION_STRING.sub(" ", release.title)), named))
+            _scene_spaced(_without_version_strings(release.title)), named))
         offer = (_normalise(name), frozenset(detect_regions(release.title)), held & asked,
                  BASE in held, update_versions.offered_family(release.title, platform.slug),
                  names_group(release.title, preferred_group), protocol_rank(release, profile))

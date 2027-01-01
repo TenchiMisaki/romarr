@@ -509,7 +509,7 @@ def held_parts(title: str, wanted: str, platform_slug: str) -> frozenset[str]:
     return parts
 
 
-_JOIN_RE = re.compile(r"\+\s*+|(?<!\s)\s++&\s++")
+_JOIN_RE = re.compile(r"[+&]")
 
 
 def extras_are_parts(title: str) -> bool:
@@ -521,7 +521,23 @@ def extras_are_parts(title: str) -> bool:
     title = str(title or "")
     if "+" not in title and "&" not in title:
         return True
-    return all(_MARKER_RE.search(part.lower()) for part in _JOIN_RE.split(title)[1:])
+    start = 0
+    joined = False
+    for separator in _JOIN_RE.finditer(title):
+        position = separator.start()
+        after = separator.end()
+        if separator[0] == "&" and not (
+            position > start and title[position - 1].isspace()
+            and after < len(title) and title[after].isspace()
+        ):
+            continue
+        if joined and not _MARKER_RE.search(title[start:position].lower()):
+            return False
+        while after < len(title) and title[after].isspace():
+            after += 1
+        start = after
+        joined = True
+    return not joined or bool(_MARKER_RE.search(title[start:].lower()))
 
 
 def file_role(relative: str, header: PackageHeader | None = None, wanted: str = "",
