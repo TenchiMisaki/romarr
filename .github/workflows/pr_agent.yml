@@ -1,5 +1,5 @@
 name: OpenRabbit PR review
-run-name: "OpenRabbit PR #${{ inputs.pull_number }} at ${{ inputs.head_sha }}"
+run-name: "OpenRabbit PR #${{ inputs.pull_number }} at ${{ inputs.head_sha }} check ${{ inputs.check_run_id }}"
 
 on:
   workflow_dispatch:
@@ -12,6 +12,10 @@ on:
         description: Exact current pull request head SHA
         required: true
         type: string
+      check_run_id:
+        description: Exact-head queued check ID (automatic dispatch)
+        default: 0
+        type: number
       first_review:
         description: Skip if OpenRabbit already reviewed this PR
         default: false
@@ -28,7 +32,39 @@ on:
 permissions: {}
 
 jobs:
+  prepare:
+    if: >-
+      github.repository_id == '1486459831' &&
+      github.event_name == 'workflow_dispatch' &&
+      github.ref == 'refs/heads/main'
+    concurrency:
+      group: openrabbit-queue-${{ inputs.head_sha }}
+      queue: max
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      checks: write
+      pull-requests: read
+    outputs:
+      id: ${{ steps.check.outputs.id }}
+    steps:
+      - name: Check out trusted workflow helper
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Resolve the exact-head check
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OPENRABBIT_PR: ${{ inputs.pull_number }}
+          OPENRABBIT_HEAD: ${{ inputs.head_sha }}
+          OPENRABBIT_CHECK_ID: ${{ inputs.check_run_id }}
+        run: bash .github/openrabbit/check-status.sh prepare
+
   review:
+    needs: prepare
     if: >-
       github.repository_id == '1486459831' &&
       github.event_name == 'workflow_dispatch' &&
@@ -41,20 +77,36 @@ jobs:
       contents: read
       pull-requests: write
       statuses: write
+      checks: write
     runs-on: ubuntu-24.04
     # Large PR reviews make several OpenRouter requests sequentially.
-    timeout-minutes: 25
+    timeout-minutes: 90
     env:
       OPENRABBIT_PR: ${{ inputs.pull_number }}
       OPENRABBIT_HEAD: ${{ inputs.head_sha }}
+      OPENRABBIT_CHECK_ID: ${{ needs.prepare.outputs.id }}
       OPENRABBIT_FIRST_REVIEW: ${{ inputs.first_review }}
       OPENRABBIT_FINAL_REVIEW: ${{ inputs.final_review }}
       OPENRABBIT_PROVIDER_RECOVERED: ${{ inputs.provider_recovered }}
     steps:
       - name: Record the review time budget
         run: |
-          # Reserve two minutes from the job limit for runner and finalization overhead.
-          printf 'OPENRABBIT_JOB_DEADLINE_MS=%s\n' "$(( ($(date +%s) + 23 * 60) * 1000 ))" >> "$GITHUB_ENV"
+          # Reserve three minutes from the job limit for runner and finalization overhead.
+          printf 'OPENRABBIT_JOB_DEADLINE_MS=%s\n' "$(( ($(date +%s) + 87 * 60) * 1000 ))" >> "$GITHUB_ENV"
+
+      - name: Check out the fork's trusted workflow helper
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.sha }}
+          path: romarr
+          persist-credentials: false
+
+      - name: Mark exact-head review in progress
+        id: start
+        working-directory: romarr
+        run: bash .github/openrabbit/check-status.sh start
+        env:
+          GH_TOKEN: ${{ github.token }}
 
       - name: Check the OpenRouter credential
         id: credential
@@ -66,14 +118,6 @@ jobs:
           fi
         env:
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
-
-      - name: Check out the fork's trusted workflow helper
-        if: steps.credential.outputs.available == 'true'
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-        with:
-          ref: refs/heads/main
-          path: romarr
-          persist-credentials: false
 
       - name: Set up Node
         if: steps.credential.outputs.available == 'true'
@@ -108,9 +152,41 @@ jobs:
           npm run build
 
       - name: Review with OpenRabbit
+        id: review
         if: steps.gate.outputs.eligible == 'true'
         working-directory: romarr
         run: node .github/openrabbit/review.mjs review
         env:
           GITHUB_TOKEN: ${{ github.token }}
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+
+      - name: Finalize the exact-head OpenRabbit check
+        if: always() && steps.start.outcome == 'success'
+        working-directory: romarr
+        env:
+          GH_TOKEN: ${{ github.token }}
+          JOB_STATUS: ${{ job.status }}
+          CREDENTIAL: ${{ steps.credential.outputs.available }}
+          GATE_RESULT: ${{ steps.gate.outputs.conclusion }}
+          REVIEW_RESULT: ${{ steps.review.outputs.conclusion }}
+        run: |
+          conclusion=failure
+          message="OpenRabbit review failed or could not publish a verified review."
+          if [[ "$JOB_STATUS" == cancelled ]]; then
+            conclusion=cancelled
+            message="OpenRabbit review was canceled."
+          elif [[ "$JOB_STATUS" == success ]]; then
+            if [[ "$CREDENTIAL" != true ]]; then
+              conclusion=neutral
+              message="OpenRabbit skipped: provider credential unavailable."
+            else
+              result="${REVIEW_RESULT:-$GATE_RESULT}"
+              case "$result" in
+                success) conclusion=success; message="OpenRabbit review published or verified for this exact revision." ;;
+                neutral) conclusion=neutral; message="OpenRabbit deferred or skipped. See the review job summary." ;;
+                timed_out) conclusion=timed_out; message="OpenRabbit review deadline reached before publication." ;;
+              esac
+            fi
+          fi
+          bash .github/openrabbit/check-status.sh finish "$conclusion" "$message"
+          if [[ "$conclusion" == failure || "$conclusion" == timed_out ]]; then exit 1; fi
