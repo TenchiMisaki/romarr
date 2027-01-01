@@ -172,8 +172,8 @@ export async function run({ mode, env, fetch, review }) {
   await loadBudget();
   const remainingRequests = freeReviewBudget - budget.used;
   console.log(`OpenRabbit free-request budget: ${remainingRequests} tracked requests left; review estimates ${plan.estimatedRequests}.`);
-  if (remainingRequests === 0) {
-    return 'OpenRabbit deferred: no requests remain in the tracked UTC daily budget.';
+  if (remainingRequests < plan.estimatedRequests) {
+    return 'OpenRabbit deferred: tracked UTC daily budget below the estimated review request count.';
   }
   if (mode === 'check') return null;
   if (mode !== 'review' || !env.OPENROUTER_API_KEY) throw new Error('Missing OpenRouter API key.');
@@ -190,6 +190,7 @@ export async function run({ mode, env, fetch, review }) {
   let hold;
   let persisted = false;
   let quotaExhausted = false;
+  let deadlineExhausted = false;
   let quotaWriteFailed = false;
   let debitQueue = Promise.resolve();
 
@@ -240,7 +241,7 @@ export async function run({ mode, env, fetch, review }) {
       return;
     }
     try {
-      if (hold || quotaExhausted) {
+      if (hold || quotaExhausted || deadlineExhausted) {
         reply.writeHead(429).end();
         return;
       }
@@ -270,7 +271,10 @@ export async function run({ mode, env, fetch, review }) {
       const retryBudgeted = jobDeadline > 0 && remaining() >= relayBudgetMs - replyReserveMs;
       for (let attempt = 1; attempt <= 2; attempt += 1) {
         const available = remaining();
-        if (available <= replyReserveMs) throw new Error('Provider time budget exhausted.');
+        if (available <= replyReserveMs) {
+          deadlineExhausted = jobDeadline > 0 && jobDeadline - Date.now() <= replyReserveMs;
+          throw new Error('Provider time budget exhausted.');
+        }
         const timeout = attempt === 2 ? Math.min(retryTimeoutMs, available - replyReserveMs)
           : retryBudgeted ? Math.min(relayBudgetMs - retryTimeoutMs - replyReserveMs, available - replyReserveMs)
             : Math.min(relayBudgetMs, jobDeadline ? available - replyReserveMs : relayBudgetMs);
@@ -279,7 +283,12 @@ export async function run({ mode, env, fetch, review }) {
           reply.writeHead(429).end();
           return;
         }
-        const signal = AbortSignal.timeout(timeout);
+        const afterDebit = remaining();
+        if (afterDebit <= replyReserveMs) {
+          deadlineExhausted = jobDeadline > 0 && jobDeadline - Date.now() <= replyReserveMs;
+          throw new Error('Provider time budget exhausted.');
+        }
+        const signal = AbortSignal.timeout(Math.min(timeout, afterDebit - replyReserveMs));
         const response = await fetch(`${openrouter}/chat/completions`, {
           method: 'POST',
           headers: {
@@ -341,6 +350,7 @@ export async function run({ mode, env, fetch, review }) {
         return;
       }
     } catch {
+      if (jobDeadline > 0 && jobDeadline - Date.now() <= replyReserveMs) deadlineExhausted = true;
       reply.writeHead(502).end();
     }
   });
@@ -368,7 +378,8 @@ export async function run({ mode, env, fetch, review }) {
           }
           return Response.json({ html_url: reviewUrl });
         }
-        if (hold || quotaExhausted || quotaWriteFailed) {
+        if (jobDeadline > 0 && Date.now() >= jobDeadline) deadlineExhausted = true;
+        if (hold || quotaExhausted || quotaWriteFailed || deadlineExhausted) {
           throw new Error('OpenRabbit stopped before the review could be completed.');
         }
         if (!await getCurrentPull()) {
@@ -398,7 +409,7 @@ export async function run({ mode, env, fetch, review }) {
       reviewMode: 'summary', toneMode: 'balanced', reviewLens: 'default',
     });
   } catch {
-    if (!hold && !outdated && !quotaExhausted && !quotaWriteFailed) {
+    if (!hold && !outdated && !quotaExhausted && !quotaWriteFailed && !deadlineExhausted) {
       throw new Error('OpenRabbit review failed. No automatic review rerun.');
     }
   } finally {
@@ -408,6 +419,7 @@ export async function run({ mode, env, fetch, review }) {
   }
 
   if (quotaWriteFailed) throw new Error('OpenRabbit free-request count could not be saved.');
+  if (deadlineExhausted) return 'OpenRabbit review deadline reached before publication.';
   if (quotaExhausted) return 'OpenRabbit deferred: tracked UTC daily request budget exhausted before review publication.';
   if (hold && !persisted) throw new Error('OpenRouter limited the review, but hold verification failed.');
   if (hold) return `OpenRouter hold recorded: ${holdReason(hold, false) ?? 'reset reached'}.`;
@@ -431,7 +443,15 @@ async function main() {
       await runReview(context);
     },
   });
-  if (result) console.log(result);
+  if (result) {
+    console.log(result);
+    if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, result + '\n');
+    const exact = process.env.OPENRABBIT_HEAD;
+    const conclusion = result.startsWith(`OpenRabbit reviewed ${exact}:`) ||
+      result === `OpenRabbit already reviewed ${exact}.` ? 'success' :
+      result === 'OpenRabbit review deadline reached before publication.' ? 'timed_out' : 'neutral';
+    appendFileSync(process.env.GITHUB_OUTPUT, `conclusion=${conclusion}\n`);
+  }
   if (mode === 'check') appendFileSync(process.env.GITHUB_OUTPUT, `eligible=${result === null}\n`);
 }
 
