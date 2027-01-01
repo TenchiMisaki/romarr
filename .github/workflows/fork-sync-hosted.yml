@@ -11,10 +11,7 @@ on:
         type: boolean
         default: false
 
-permissions:
-  contents: read
-  actions: read
-  statuses: write
+permissions: {}
 
 concurrency:
   group: tenchimisaki-romarr-fork-sync
@@ -22,6 +19,10 @@ concurrency:
 
 jobs:
   sync:
+    permissions:
+      contents: read
+      actions: read
+      statuses: write
     if: >-
       github.repository_id == '1486459831' &&
       github.repository == 'TenchiMisaki/romarr' &&

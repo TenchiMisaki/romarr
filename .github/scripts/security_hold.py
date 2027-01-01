@@ -96,7 +96,7 @@ WORKFLOW_ID = 471710948
 WORKFLOW_PATH = ".github/workflows/repository-secret-patterns.yml"
 SCAN_STEPS = {
     "pull_request": "Scan only secrets introduced by the exact pull request",
-    "push": "Check working tree for generic secret patterns (redacted)",
+    "push": "Scan only secrets introduced by the exact main push",
     "workflow_dispatch": "Check working tree for generic secret patterns (redacted)",
 }
 
@@ -172,6 +172,8 @@ def inspect_attempt(read, run, attempt, cleared):
     entries = jobs["jobs"]
     if not isinstance(entries, list) or jobs["total_count"] != len(entries) or len(entries) > 100:
         raise Hold("Incomplete Gitleaks job inventory")
+    if not entries and run["event"] == "push" and detail["status"] == "completed":
+        raise ScanRejected("Main-push Gitleaks did not complete; owner release required")
     if not entries and (detail["status"] != "completed"
                         or detail["conclusion"] in {"cancelled", "skipped"}):
         return
@@ -182,19 +184,37 @@ def inspect_attempt(read, run, attempt, cleared):
         "Gitleaks", "Secrets", run["id"], attempt, run["head_sha"]
     ):
         raise Hold("Unexpected Gitleaks job identity")
+    steps = [step for step in job["steps"] if step["name"] == SCAN_STEPS[run["event"]]]
+    if run["event"] == "push" and steps and any(
+        step["name"] == SCAN_STEPS["workflow_dispatch"] and step["conclusion"] not in {None, "skipped"}
+        for step in job["steps"]
+    ):
+        raise Hold("Unexpected full-tree scan in main-push workflow")
+    if run["event"] == "push" and not steps:
+        # Historical runs used the former full-tree step, before this workflow
+        # revision. Preserve their evidence (including rejected reruns).
+        steps = [step for step in job["steps"] if step["name"] == SCAN_STEPS["workflow_dispatch"]]
+    if len(steps) > 1:
+        raise Hold("Ambiguous Gitleaks scan step")
+    rejected = bool(steps and steps[0]["status"] == "completed" and steps[0]["conclusion"] == "failure")
     if job["status"] != "completed":
+        # A finished scan can reject while runner cleanup is still active.
+        if rejected and time_value(steps[0]["completed_at"]) >= cleared:
+            raise ScanRejected("Gitleaks rejected or could not complete; owner release required")
         if detail["status"] == "completed":
             raise Hold("Inconsistent Gitleaks job evidence")
         return
     completed = time_value(job["completed_at"])
     if completed < cleared:
         return
-    if job["conclusion"] in {"failure", "timed_out", "action_required", "startup_failure"}:
-        raise ScanRejected("Gitleaks rejected or could not complete; owner release required")
-    steps = [step for step in job["steps"] if step["name"] == SCAN_STEPS[run["event"]]]
-    if any(step["status"] == "completed" and step["conclusion"] == "failure" for step in steps):
+    if job["conclusion"] in {"failure", "timed_out", "action_required", "startup_failure"} or rejected:
         raise ScanRejected("Gitleaks rejected or could not complete; owner release required")
     if job["conclusion"] in {"cancelled", "skipped"}:
+        if run["event"] == "push" and not (
+            len(steps) == 1 and steps[0]["status"] == "completed"
+            and steps[0]["conclusion"] == "success"
+        ):
+            raise ScanRejected("Main-push Gitleaks did not complete; owner release required")
         if detail["conclusion"] not in {"cancelled", "skipped", None}:
             raise Hold("Inconsistent cancelled Gitleaks scan")
         return
@@ -212,8 +232,8 @@ def check_recent_scans(read, row, now=None):
             continue
         if not matching_run(run):
             continue
-        if (run["run_attempt"] == 1 and run["status"] == "completed"
-                and run["conclusion"] == "success"):
+        if (run["event"] != "push" and run["run_attempt"] == 1
+                and run["status"] == "completed" and run["conclusion"] == "success"):
             continue
         for attempt in range(1, run["run_attempt"] + 1):
             inspect_attempt(read, run, attempt, cleared)
