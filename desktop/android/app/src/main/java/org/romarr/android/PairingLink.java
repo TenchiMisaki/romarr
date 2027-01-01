@@ -11,8 +11,7 @@ import java.util.regex.Pattern;
 final class PairingLink {
  private static final String PREFIX = "romarr://pair?server=";
  private static final Pattern ENCODED_TOKEN = Pattern.compile("[A-Za-z0-9._~-]|%[0-9A-Fa-f]{2}");
- private static final Pattern HOST = Pattern.compile(
-  "(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?");
+ private static final Pattern HOST_LABEL = Pattern.compile("[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?");
  private PairingLink() {}
 
  private static boolean isEncodedServer(String encoded) {
@@ -22,6 +21,16 @@ final class PairingLink {
   for (int count = 0; position < encoded.length(); count++) {
    if (count == 768 || !token.region(position, encoded.length()).lookingAt()) return false;
    position = token.end();
+  }
+  return true;
+ }
+
+ private static boolean hasValidHostLabels(String host) {
+  if (host.length() > 253) return false;
+  String[] labels = host.split("\\.", -1);
+  if (labels.length < 2) return false;
+  for (String label : labels) {
+   if (!HOST_LABEL.matcher(label).matches()) return false;
   }
   return true;
  }
@@ -44,7 +53,7 @@ final class PairingLink {
        || (path != null && !path.isEmpty() && !path.equals("/"))
        || uri.getRawAuthority().endsWith(":") || port == 0 || port > 65535) throw new IllegalArgumentException();
    host = host.toLowerCase(Locale.ROOT);
-   if (!HOST.matcher(host).matches() || host.equals("localhost")
+   if (!hasValidHostLabels(host) || host.equals("localhost")
        || host.endsWith(".localhost") || host.startsWith("127.")) throw new IllegalArgumentException();
    return new URI("https", null, host, port == 443 ? -1 : port, null, null, null).toString();
   } catch (Exception invalid) {

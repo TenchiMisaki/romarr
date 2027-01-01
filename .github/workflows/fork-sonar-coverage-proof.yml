@@ -147,8 +147,10 @@ jobs:
           EOF
           export COVERAGE_RCFILE="$out/coveragerc" COVERAGE_FILE="$RUNNER_TEMP/sonar-python-tools.data"
           python -m coverage run -m pytest -q \
-            tests/test_android_pairing_link.py tests/test_chrome_app.py tests/test_chrome_companion.py \
-            tests/test_ci_evidence.py tests/test_platform_evidence.py \
+            tests/test_android_pairing_link.py tests/test_pairing_hostname_boundaries.py \
+            tests/test_chrome_app.py tests/test_chrome_companion.py tests/test_ci_evidence.py \
+            tests/test_private_on_demand_preview.py tests/test_run_platform_suite.py \
+            tests/test_release_dates.py tests/test_release_guards.py \
             tests/test_release_scripts.py tests/test_release_workflow.py \
             tests/test_romm_compat.py tests/test_romm_contract_rescan.py \
             tests/test_steam_deck_plan.py tests/test_steam_shortcuts.py tests/test_store_publishers.py
