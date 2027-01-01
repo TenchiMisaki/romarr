@@ -31,7 +31,8 @@ jobs:
       pull_number: ${{ steps.dispatch.outputs.pull_number }}
       head_sha: ${{ steps.dispatch.outputs.head_sha }}
     steps:
-      - name: Load trusted default-branch workflow helper
+      - &trusted_helper
+        name: Load trusted default-branch workflow helper
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -86,15 +87,7 @@ jobs:
       contents: read
       checks: write
     steps:
-      - name: Load trusted default-branch workflow helper
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          [[ "$GITHUB_REF" == refs/heads/main && "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ ]]
-          gh api "repos/TenchiMisaki/romarr/contents/.github/openrabbit/check-status.sh?ref=$GITHUB_SHA" --jq .content |
-            base64 --decode > "$RUNNER_TEMP/openrabbit-check-status.sh"
-          test -s "$RUNNER_TEMP/openrabbit-check-status.sh"
+      - *trusted_helper
       - name: Recover an orphaned pending check without dispatching a review
         env:
           GH_TOKEN: ${{ github.token }}
@@ -119,15 +112,7 @@ jobs:
       contents: read
       checks: write
     steps:
-      - name: Load trusted default-branch workflow helper
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          [[ "$GITHUB_REF" == refs/heads/main && "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ ]]
-          gh api "repos/TenchiMisaki/romarr/contents/.github/openrabbit/check-status.sh?ref=$GITHUB_SHA" --jq .content |
-            base64 --decode > "$RUNNER_TEMP/openrabbit-check-status.sh"
-          test -s "$RUNNER_TEMP/openrabbit-check-status.sh"
+      - *trusted_helper
       - name: Finalize an interrupted review check
         env:
           GH_TOKEN: ${{ github.token }}
