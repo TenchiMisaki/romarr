@@ -8,8 +8,7 @@ on:
   pull_request:
   workflow_dispatch:
 
-permissions:
-  contents: read
+permissions: {}
 
 concurrency:
   group: fork-sonarcloud-findings-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.ref }}
@@ -17,6 +16,8 @@ concurrency:
 
 jobs:
   findings:
+    permissions:
+      contents: read
     name: Verify exact SonarCloud analysis and reported issues
     if: github.repository_id == '1486459831' && github.repository == 'TenchiMisaki/romarr'
     runs-on: ubuntu-latest

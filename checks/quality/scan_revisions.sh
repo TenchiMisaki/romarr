@@ -14,10 +14,15 @@ prepare_quality_revisions() {
 	fi
 }
 scan_revisions() {
+	local candidate_status
 	(
 		cd "$GITHUB_WORKSPACE" || exit 1
 		"$@" "$RUNNER_TEMP/quality-scope"
 	)
+	candidate_status=$?
+	if ((candidate_status != 0)); then
+		return "$candidate_status"
+	fi
 	if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
 		(
 			cd "$RUNNER_TEMP/quality-base" || exit 1

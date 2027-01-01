@@ -7,8 +7,7 @@ on:
   push:
     branches: [main]
 
-permissions:
-  contents: read
+permissions: {}
 
 concurrency:
   group: fork-workflow-security-${{ github.sha }}
@@ -16,6 +15,8 @@ concurrency:
 
 jobs:
   zizmor:
+    permissions:
+      contents: read
     name: Zizmor (workflow changes on main)
     if: github.repository_id == '1486459831' && github.repository == 'TenchiMisaki/romarr' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
