@@ -766,7 +766,7 @@ def _strip_extensions(text: str, *, min_len: int = 3) -> tuple[str, bool]:
         if len(ext) < min_len or ext not in _STRIPPABLE_EXTENSIONS:
             return current, removed
         if len(ext) <= 3:
-            before = re.search(r"([a-z0-9]+)$", current[:match.start()], re.IGNORECASE)
+            before = re.search(r"(?<![a-z0-9])([a-z0-9]+)$", current[:match.start()], re.IGNORECASE)
             if before and before.group(1).lower() in _NON_EXT_PREFIXES:
                 return current, removed
         current = current[:match.start()].rstrip()

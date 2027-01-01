@@ -4,7 +4,10 @@ function serverURL(value) {
   let url;
   try { url = new URL(value); } catch { throw new Error('Enter a complete server URL.'); }
   if (!['http:', 'https:'].includes(url.protocol) || !url.hostname || url.username || url.password || url.search || url.hash || /[?#]/.test(value)) throw new Error('Use HTTP or HTTPS without credentials, query parameters or fragments.');
-  url.pathname = url.pathname.replace(/\/+$/, '') + '/';
+  const path = url.pathname;
+  let end = path.length;
+  while (end > 0 && path[end - 1] === '/') end--;
+  url.pathname = path.slice(0, end) + '/';
   return url.href;
 }
 function serverProfile(profile) {

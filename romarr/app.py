@@ -569,7 +569,7 @@ def _subtitle_prefix_matches(short_title: str, full_title: str) -> bool:
     if len(_significant_tokens(short_title)) < 2:
         return False
     cleaned = _REGION_TAG.sub(" ", full_title or "").strip()
-    parts = re.split(r"\s+[-–—]\s+|:\s+", cleaned, maxsplit=1)
+    parts = re.split(r"(?<=\s)[-–—]\s+|:\s+", cleaned, maxsplit=1)
     if len(parts) != 2 or _title_key(parts[0]) != short_key:
         return False
     suffix = _title_key(parts[1]).split()

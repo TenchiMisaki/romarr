@@ -23,7 +23,7 @@ jobs:
             runner: windows-latest
           - language: fuzz
             runner: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: ${{ matrix.language == 'python' && 90 || 30 }}
     steps:
       - name: Check out the exact coverage revision
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -42,6 +42,40 @@ jobs:
           awk '/^coverage==/{keep=1} keep{print} keep && $0 !~ /\\$/{exit}' locks/additional-checks.txt > "$RUNNER_TEMP/coverage-lock.txt"
           grep -q '^coverage==' "$RUNNER_TEMP/coverage-lock.txt"
           python -m pip install --require-hashes --only-binary=:all: --no-binary=rom-hub -r locks/ci.txt -r "$RUNNER_TEMP/coverage-lock.txt"
+      - name: Install archive and deployment test tools
+        if: matrix.language == 'python'
+        shell: bash
+        run: |
+          # These packages come from Ubuntu, not the runner's optional vendor repos.
+          # Use the runner's signed Ubuntu sources and fresh job-local indexes for both commands.
+          ubuntu_sources=/etc/apt/sources.list.d/ubuntu.sources
+          test -r "$ubuntu_sources"
+          # ${RUNNER_TEMP} may have a private parent that the _apt sandbox cannot traverse.
+          apt_lists=$(mktemp -d /tmp/romarr-apt-lists.XXXXXX)
+          trap 'sudo rm -rf -- "$apt_lists"' EXIT
+          sudo chown root:root "$apt_lists"
+          sudo chmod 0755 "$apt_lists"
+          apt_options=(
+            -o "Dir::Etc::sourcelist=$ubuntu_sources"
+            -o "Dir::Etc::sourceparts=-"
+            -o "Dir::State::lists=$apt_lists"
+          )
+          sudo apt-get "${apt_options[@]}" update --error-on=any
+          sudo apt-get "${apt_options[@]}" install --yes --no-install-recommends libarchive-tools unar rclone
+          command -v bsdtar
+          command -v unar
+          command -v lsar
+          command -v rclone
+
+      - name: Check out the pinned Archive.org test fixture
+        if: matrix.language == 'python'
+        shell: bash
+        run: |
+          fixture="$RUNNER_TEMP/archive-org-proof"
+          git clone --depth 1 --branch v0.4.1 https://git.romarr.app/romarr/rom-hub-archive-org "$fixture"
+          test "$(git -C "$fixture" rev-parse HEAD)" = 3b49c1c67ccedfc5f072c19e3dd4990fec0b0d5f
+          printf 'ROMARR_ARCHIVE_ORG_PLUGIN_SOURCE=%s\n' "$fixture" >> "$GITHUB_ENV"
+
       - name: Collect Python line and branch coverage
         if: matrix.language == 'python'
         shell: bash
@@ -51,17 +85,33 @@ jobs:
           test "$(git rev-parse HEAD)" = "$SOURCE_REVISION"
           out="$RUNNER_TEMP/sonar-python"
           mkdir "$out"
-          printf '[run]\nbranch = True\nrelative_files = True\nsource = romarr\n' > "$out/coveragerc"
+          printf '[run]\nbranch = True\nrelative_files = True\nsource = romarr\npatch = subprocess\nparallel = True\n' > "$out/coveragerc"
           export COVERAGE_RCFILE="$out/coveragerc" COVERAGE_FILE="$RUNNER_TEMP/sonar-python.data"
-          python -m coverage run -m pytest -q \
-            tests/test_version.py tests/test_selection.py tests/test_update_retention.py \
-            tests/test_repairs.py tests/test_chat_agent.py tests/test_auth.py \
-            tests/test_app.py tests/test_lan_discovery.py \
-            tests/test_file_reports.py tests/test_file_report_paths.py \
-            tests/test_frontends.py tests/test_ledger_identity.py tests/test_crossover_parts.py \
-            tests/test_hub_acquisition.py \
-            tests/test_library.py tests/test_every_client.py tests/test_soundtracks.py \
-            tests/test_standalone_mdm.py tests/test_standalone_nntp.py
+          # Match the Ubuntu platform suite. Ubuntu Integrations owns the POSIX
+          # selector list and the 4 GiB upload is covered on other platforms.
+          os_deselections=(
+            --deselect=tests/test_file_reports.py::test_macos_native_move_never_overwrites
+            --deselect=tests/test_handheld_deploy.py::test_rclone_preserves_device_saves_in_nested_folders_without_templates
+            --deselect=tests/test_save_deploy_integration.py::test_deploy_preserves_the_save_selected_and_backed_up_by_save_sync
+            --deselect=tests/test_manual_upload.py::test_browser_resumes_after_committed_response_is_lost
+            --deselect=tests/test_conversion_page.py::test_ps1_conversion_preview_run_history_and_confirmed_cleanup
+            --deselect=tests/test_conversion_page.py::test_raw_cd_trial_needs_confirmation_and_cannot_clean_up
+            --deselect=tests/test_lan_discovery.py::test_real_optional_provider_serializes_the_record_without_sockets
+            --deselect=tests/test_arcade_rebuild.py::test_real_igir_split_to_nonmerged_and_back
+            --deselect=tests/test_site_downloader.py::test_the_referer_the_browser_sends_is_one_it_actually_earned
+            --deselect=tests/test_retroachievements.py::test_optional_official_reference
+            --deselect=tests/test_manual_upload.py::test_four_gib_upload_resumes_and_preserves_exact_bytes
+            --deselect=tests/test_windows_confined_writer.py
+            --deselect=tests/test_file_report_paths.py::test_windows_native_rename_survives_both_parent_replacements
+            --deselect=tests/test_rom_patches.py::test_manual_patch_bound_destination_rejects_stale_directory
+            --deselect=tests/test_sidecars.py::test_windows_parent_handle_blocks_replacement
+          )
+          mapfile -t posix_nodes < scripts/ci/windows-posix-cases.txt
+          for node in "${posix_nodes[@]}"; do
+            os_deselections+=("--deselect=$node")
+          done
+          python -m coverage run -m scripts.run_platform_suite "${os_deselections[@]}"
+          python -m coverage combine
           python -m coverage xml -o "$out/coverage.xml"
           git rev-parse HEAD 'HEAD^{tree}' > "$out/source-revision.txt"
       - name: Set up the native coverage SDK
