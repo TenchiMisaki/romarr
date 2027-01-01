@@ -38,28 +38,33 @@ namespace ROMarr
         public void OnSelected()
         {
             var settings = ROMarrSettings.Load();
-            if (settings == null)
+            var fetch = settings == null ? null : new Func<string>(() => Fetch(settings).GetAwaiter().GetResult());
+            Sync(fetch, message => MessageBox.Show(message, "ROMarr"));
+        }
+
+        private static void Sync(Func<string> fetch, Action<string> showMessage)
+        {
+            if (fetch == null)
             {
-                MessageBox.Show(
+                showMessage(
                     "ROMarr is not configured yet.\n\n" +
                     "Create romarr.json beside this plugin:\n" +
-                    "{ \"url\": \"http://romarr:6868\", \"apiKey\": \"...\" }",
-                    "ROMarr");
+                    "{ \"url\": \"http://romarr:6868\", \"apiKey\": \"...\" }");
                 return;
             }
 
             try
             {
-                var xml = Fetch(settings).GetAwaiter().GetResult();
+                var xml = fetch();
                 var added = Import(xml);
-                MessageBox.Show($"ROMarr: added {added} games.", "ROMarr");
+                showMessage($"ROMarr: added {added} games.");
             }
             catch (Exception exception)
             {
                 // Surfaced rather than swallowed: a sync that silently does
                 // nothing is indistinguishable from an empty library, and the
                 // operator debugs the wrong end of it.
-                MessageBox.Show("ROMarr sync failed:\n" + exception.Message, "ROMarr");
+                showMessage("ROMarr sync failed:\n" + exception.Message);
             }
         }
 

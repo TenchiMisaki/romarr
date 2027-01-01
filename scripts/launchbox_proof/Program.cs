@@ -60,6 +60,36 @@ namespace ROMarr.LaunchBoxProof
             }
         }
 
+        private static void CheckMenuSync(string xml, int expected)
+        {
+            var plugin = new ROMarr.ROMarrSyncMenuItem();
+            Check("the plugin appears only in the LaunchBox menu",
+                  plugin.Caption == "Sync from ROMarr" && plugin.IconImage == null &&
+                  plugin.ShowInLaunchBox && !plugin.ShowInBigBox && !plugin.AllowInBigBoxWhenLocked);
+
+            var sync = typeof(ROMarr.ROMarrSyncMenuItem).GetMethod(
+                "Sync", BindingFlags.NonPublic | BindingFlags.Static);
+            var manager = new FakeDataManager();
+            PluginHelper.DataManager = manager;
+            string message = null;
+            Action<string> showMessage = value => message = value;
+
+            sync.Invoke(null, new object[] { null, showMessage });
+            Check("missing configuration is explained without changing the library",
+                  message != null && message.StartsWith("ROMarr is not configured yet.", StringComparison.Ordinal) &&
+                  manager.Games.Count == 0 && manager.Saves == 0);
+
+            sync.Invoke(null, new object[] { new Func<string>(() => throw new InvalidOperationException("export unavailable")), showMessage });
+            Check("an export failure is surfaced without changing the library",
+                  message == "ROMarr sync failed:\nexport unavailable" &&
+                  manager.Games.Count == 0 && manager.Saves == 0);
+
+            sync.Invoke(null, new object[] { new Func<string>(() => xml), showMessage });
+            Check("a successful menu sync reports and saves the imported games",
+                  message == $"ROMarr: added {expected} games." &&
+                  manager.Games.Count == expected && manager.Saves == 1);
+        }
+
         private static void CheckSettings()
         {
             var path = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "romarr.json");
@@ -131,7 +161,11 @@ namespace ROMarr.LaunchBoxProof
             Check("a second import adds nothing (the dedupe the README promises)",
                   again == 0, $"library still {manager.Games.Count}");
 
-            if (args.Length > 2 && args[2] == "verify-settings") CheckSettings();
+            if (args.Length > 2 && args[2] == "verify-settings")
+            {
+                CheckSettings();
+                CheckMenuSync(xml, added);
+            }
 
             Console.WriteLine(_failures == 0
                 ? "All LaunchBox proofs passed."
