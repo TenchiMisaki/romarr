@@ -2,9 +2,10 @@
 
 import json
 import os
-import subprocess
 from fnmatch import fnmatchcase
 from pathlib import Path
+
+from checks.quality.scanner_scope import SHA, git
 
 ANDROID = "desktop/android"
 GRADLE_SHARED = (
@@ -58,18 +59,23 @@ def selected_projects(changed_paths):
     selected = []
     for project, ecosystem, manifest, extra in PROJECTS:
         patterns = dependency_paths(manifest, ecosystem, extra)
-        if any(fnmatchcase(path, pattern) for path in changed_paths for pattern in patterns):
-            if Path(manifest).is_file():
-                selected.append({"project": project, "ecosystem": ecosystem, "manifest": manifest})
+        if Path(manifest).is_file() and any(fnmatchcase(path, pattern) for path in changed_paths for pattern in patterns):
+            selected.append({"project": project, "ecosystem": ecosystem, "manifest": manifest})
     return selected
 
 
 def main():
     """Write the matrix to the current workflow's outputs."""
-    changed = subprocess.check_output(
-        ["git", "diff", "--name-only", "-z", "--no-renames", "HEAD^1", "HEAD", "--"],
-    )
-    projects = selected_projects(os.fsdecode(changed).split("\0"))
+    upstream = os.environ["SNYK_UPSTREAM_BASE"]
+    if not SHA.fullmatch(upstream):
+        raise ValueError("Snyk maintainer baseline not verified")
+    git("merge-base", "--is-ancestor", upstream, "HEAD^1")
+
+    def changed_paths(base):
+        changed = git("diff", "--name-only", "-z", "--no-renames", base, "HEAD", "--")
+        return set(os.fsdecode(changed).split("\0"))
+
+    projects = selected_projects(changed_paths("HEAD^1") & changed_paths(upstream))
     with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as output:
         print(f"projects={json.dumps(projects, separators=(',', ':'))}", file=output)
 

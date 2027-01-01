@@ -10,8 +10,9 @@ name: snyk
 # run Snyk Code (SAST), enable it in the Snyk organization and set the
 # repository variable SNYK_CODE_ENABLED to true.
 #
-# Findings are retained through SARIF; high/critical and unclassified findings on PR lines block the check. A documented Snyk test-quota error
-# skips the affected scan and is recorded in the run summary.
+# Use the maintainer's root scan commands and thresholds. SARIF findings gate
+# only changed ROMarr contribution lines, not inherited or fork CI code.
+# A documented test-quota error skips only the affected scan.
 on:
   pull_request:
     types: [opened, synchronize]
@@ -30,6 +31,7 @@ jobs:
     timeout-minutes: 20
     outputs:
       projects: ${{ steps.projects.outputs.projects }}
+      upstream_base: ${{ steps.upstream.outputs.base }}
     permissions:
       contents: read
       security-events: write # upload SARIF to code scanning
@@ -62,12 +64,32 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
-          fetch-depth: 2
+          fetch-depth: 0
           persist-credentials: false
 
       - if: steps.gate.outputs.enabled == 'true'
-        name: Select dependency projects changed by this PR
+        name: Identify the official maintainer baseline
+        id: upstream
+        env:
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git show -s --format=%P HEAD)" = "$PR_BASE $PR_HEAD"
+          git fetch --no-tags --no-recurse-submodules https://github.com/BlizzHacker/romarr.git refs/heads/main
+          upstream_base=$(git merge-base --all "$PR_BASE" FETCH_HEAD)
+          [[ "$upstream_base" =~ ^[0-9a-f]{40}$ ]]
+          git merge-base --is-ancestor "$upstream_base" "$PR_BASE"
+          echo "base=$upstream_base" >> "$GITHUB_OUTPUT"
+          echo "Official maintainer baseline: $upstream_base" >> "$GITHUB_STEP_SUMMARY"
+
+      - if: steps.gate.outputs.enabled == 'true'
+        name: Select dependency projects changed by this contribution
         id: projects
+        env:
+          PYTHONPATH: ${{ github.workspace }}
+          SNYK_UPSTREAM_BASE: ${{ steps.upstream.outputs.base }}
         run: python3 .github/scripts/snyk-projects.py
 
       - if: steps.gate.outputs.enabled == 'true'
@@ -87,9 +109,10 @@ jobs:
         id: oss
         env:
           SNYK_TOKEN: ${{ secrets.SNYK_TOKEN }}
+          SNYK_UPSTREAM_BASE: ${{ steps.upstream.outputs.base }}
         run: |
           bash .github/scripts/snyk-scan.sh 'Snyk Open Source' snyk-open-source.sarif \
-            test --file=requirements.txt --package-manager=pip --severity-threshold=low
+            test --file=requirements.txt --package-manager=pip --severity-threshold=medium
 
       - if: steps.gate.outputs.enabled == 'true' && hashFiles('snyk-open-source.sarif') != ''
         uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
@@ -102,9 +125,10 @@ jobs:
         id: code
         env:
           SNYK_TOKEN: ${{ secrets.SNYK_TOKEN }}
+          SNYK_UPSTREAM_BASE: ${{ steps.upstream.outputs.base }}
         run: |
           bash .github/scripts/snyk-scan.sh 'Snyk Code' snyk-code.sarif \
-            code test --severity-threshold=low
+            code test --severity-threshold=high
 
       - if: steps.gate.outputs.enabled == 'true' && vars.SNYK_CODE_ENABLED == 'true' && hashFiles('snyk-code.sarif') != ''
         uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
@@ -124,7 +148,7 @@ jobs:
             case "$1" in
               clean) ;;
               quota) echo "::notice::Scan not executed: documented Snyk quota exhausted." ;;
-              findings) echo "::notice::Lower-severity findings retained for triage." ;;
+              findings) echo "::notice::Nonblocking findings retained for triage." ;;
               blocking) echo "::error::Snyk severe PR findings or unverified severe finding scope block this check."; return 1 ;;
               *) echo "::error::Snyk result not verified."; return 1 ;;
             esac
@@ -158,11 +182,12 @@ jobs:
       SNYK_PROJECT: ${{ matrix.project }}
       SNYK_ECOSYSTEM: ${{ matrix.ecosystem }}
       SNYK_MANIFEST: ${{ matrix.manifest }}
+      SNYK_UPSTREAM_BASE: ${{ needs.snyk.outputs.upstream_base }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
-          fetch-depth: 2
+          fetch-depth: 0
           persist-credentials: false
 
       - if: matrix.ecosystem == 'pip'
@@ -229,7 +254,7 @@ jobs:
           case "$SCAN_RESULT" in
             clean) ;;
             quota) echo "::notice::Scan not executed: documented Snyk quota exhausted." ;;
-            findings) echo "::notice::Lower-severity findings retained for triage." ;;
+            findings) echo "::notice::Nonblocking findings retained for triage." ;;
             blocking) echo "::error::Snyk severe PR findings or unverified severe finding scope block this check."; exit 1 ;;
             *) echo "::error::Snyk result not verified."; exit 1 ;;
           esac

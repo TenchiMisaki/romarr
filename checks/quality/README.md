@@ -83,14 +83,19 @@ Dependabot SNYK_TOKEN secret; this change does not modify credentials.
   strict collection; new findings block the PR, and main audit
   findings
   fail independently. ShellCheck and Hadolint block new findings.
-- Snyk retains all available severity findings in SARIF; high, critical and
-  unclassified findings on PR-introduced lines block, as does unverified scope
-  for a severe finding. Related locations and code-flow locations are checked.
-  Snyk does not repeat base scans that consume the limited allowance; its
-  candidate report and location scope do not establish an exact finding
-  baseline. Severe dependency findings on changed resolver inputs whose scope
-  cannot be determined require separate triage, not a false clean result.
-  Lower-severity findings remain visible for triage. Maintainer-owned
+- Snyk uses the maintainer's root Python Open Source (medium and higher)
+  and Snyk Code (high and higher) scan commands, retaining their SARIF reports.
+  The fork runs once per opened or updated PR revision, not on push or a
+  schedule. Extra dependency projects run only for changed contribution
+  resolver inputs. High, critical and unclassified findings gate changed
+  ROMarr contribution lines against both the PR base and its common official
+  maintainer revision. Fork CI/tooling findings and restored maintainer code
+  remain report-only; other security scanners retain their existing gates.
+  Related locations and code-flow locations are checked. A native SARIF
+  error is severe regardless of the numeric score. Severe findings whose
+  contribution scope cannot be verified require triage, not a false clean
+  result. Snyk does not repeat scans of either baseline; location scope is
+  not proof of an exact finding baseline. Maintainer-owned
   Trivy image and OSV dependency workflow behavior is preserved at the fork
   base: OSV already compares PR vulnerabilities with the base. CodeQL and
   dependency review retain their existing gates. Raw CodeQL SARIF finding

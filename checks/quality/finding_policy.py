@@ -240,6 +240,39 @@ def inherited_clones(candidate_rows, base_rows, root, baseline_root, new):
     return inherited
 
 
+def actionlint_identity(root, row, key):
+    """Anchor embedded ShellCheck diagnostics to their actual YAML source line."""
+    path, line, kind, message = (row[name] for name in ("filepath", "line", "kind", "message"))
+    fallback = key(path, line, kind, message)
+    if kind != "shellcheck":
+        return fallback
+    match = re.fullmatch(
+        r"shellcheck reported issue in this script: (SC[0-9]+):([a-z]+):([0-9]+):([0-9]+): (.*)",
+        message,
+    )
+    if match is None:
+        return fallback
+    rule, severity, relative_line, column, detail = match.groups()
+    relative_line, column = int(relative_line), int(column)
+    relative = (root / path).resolve().relative_to(root.resolve())
+    lines = (root / relative).read_text(encoding="utf-8", errors="replace").splitlines()
+    if not 1 <= line <= len(lines):
+        return fallback
+    header = re.fullmatch(r"( +)run: *\|[+-]? *(?:#.*)?", lines[line - 1])
+    target = line + relative_line
+    if header is None or min(relative_line, column) < 1 or target > len(lines):
+        return fallback
+    # The simple literal scalar preserves script line offsets. Do not guess
+    # coordinates for folded, inline, explicitly indented, or multiline
+    # expression cases; those retain the original strict fingerprint.
+    block = lines[line:target]
+    if any(text.strip() and (len(text) - len(text.lstrip(" ")) <= len(header[1])
+                             or "${{" in re.sub(r"\$\{\{.*?\}\}", "", text))
+           for text in block) or not block[-1].strip():
+        return fallback
+    return key(path, target, kind, rule, severity, column, detail, key(path, line, kind))
+
+
 def report_rows(tool, out, root, baseline_root=None):
     """Extract individual rule, source and message identities from native reports."""
     line_maps = {}
@@ -301,8 +334,7 @@ def report_rows(tool, out, root, baseline_root=None):
         # misformatted file does not grandfather additional formatting changes.
         return [key(*json.loads(line)) for line in (out / "shfmt-fingerprints.txt").read_text(encoding="utf-8").splitlines()]
     if tool == "actionlint":
-        return [key(r["filepath"], r["line"], r["kind"], r["message"])
-                for r in read_json(out / "actionlint.json")]
+        return [actionlint_identity(root, r, key) for r in read_json(out / "actionlint.json")]
     if tool in {"shellcheck", "hadolint"}:
         return [key(r["file"], r["line"], r["code"], r["level"], r["message"])
                 for r in read_json(out / f"{tool}.json")]

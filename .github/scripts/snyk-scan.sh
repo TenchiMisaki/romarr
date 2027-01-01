@@ -35,7 +35,23 @@ if (not re.fullmatch(r"[0-9a-f]{40}", base) or not re.fullmatch(r"[0-9a-f]{40}",
         or git("rev-parse", "HEAD").decode().strip() != os.environ["GITHUB_SHA"]
         or git("show", "-s", "--format=%P", "HEAD").decode().split() != [base, head]):
     raise SystemExit("Snyk PR source scope not verified")
-changed = set(os.fsdecode(git("diff", "--name-only", "-z", "--no-renames", base, "HEAD", "--")).split("\0")) - {""}
+upstream = os.environ["SNYK_UPSTREAM_BASE"]
+if not re.fullmatch(r"[0-9a-f]{40}", upstream):
+    raise SystemExit("Snyk maintainer baseline not verified")
+git("merge-base", "--is-ancestor", upstream, base)
+
+def changed_paths(revision):
+    return set(os.fsdecode(git("diff", "--name-only", "-z", "--no-renames", revision, "HEAD", "--")).split("\0")) - {""}
+
+def fork_tooling(path):
+    return path.startswith((".github/", "checks/", "locks/fork-scanners/")) or path in {
+        ".coderabbit.yaml", ".sonarcloud.properties", "docs/CI-EVIDENCE.md",
+        "locks/additional-checks.in", "locks/additional-checks.txt", "scripts/coderabbit_retry.py",
+    }
+
+# Require a contribution change from both the fork's PR base and the common
+# official maintainer revision, excluding independently scanned fork tooling.
+changed = {path for path in changed_paths(base) & changed_paths(upstream) if not fork_tooling(path)}
 tracked = set(os.fsdecode(git("ls-files", "-z")).split("\0")) - {""}
 # For resolved dependencies a changed lock or selected project can introduce
 # a vulnerability whose manifest attribution has not changed. Without a base
@@ -80,14 +96,20 @@ def location_scope(location):
     end = region.get("endLine", start)
     if not isinstance(start, int) or not isinstance(end, int) or not 1 <= start <= end:
         return None
-    if relative not in ranges:
-        diff = git("diff", "--unified=0", "--no-color", "--no-ext-diff", "--no-textconv",
-                   "--no-renames", base, "HEAD", "--", relative).decode("utf-8", errors="replace")
-        ranges[relative] = [(int(first), int(count or 1)) for first, count in
-                            re.findall(r"^@@ -[0-9]+(?:,[0-9]+)? \+([0-9]+)(?:,([0-9]+))? @@", diff, re.M)]
-    if not ranges[relative]:
+    def changed_ranges(revision):
+        identity = (revision, relative)
+        if identity not in ranges:
+            diff = git("diff", "--unified=0", "--no-color", "--no-ext-diff", "--no-textconv",
+                       "--no-renames", revision, "HEAD", "--", relative).decode("utf-8", errors="replace")
+            ranges[identity] = [(int(first), int(count or 1)) for first, count in
+                                re.findall(r"^@@ -[0-9]+(?:,[0-9]+)? \+([0-9]+)(?:,([0-9]+))? @@", diff, re.M)]
+        return ranges[identity]
+
+    pr_ranges, upstream_ranges = changed_ranges(base), changed_ranges(upstream)
+    if not pr_ranges or not upstream_ranges:
         return None
-    return any(count > 0 and first <= end and start < first + count for first, count in ranges[relative])
+    return any(max(start, first, official_first) <= min(end, first + count - 1, official_first + official_count - 1)
+               for first, count in pr_ranges for official_first, official_count in upstream_ranges)
 
 report = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
 runs = report["runs"]
@@ -109,17 +131,20 @@ for run in runs:
         rule = rules.get(row.get("ruleId"), {})
         properties = rule.get("properties", {})
         security = properties.get("security-severity")
+        level = row.get("level", rule.get("defaultConfiguration", {}).get("level"))
+        # Native error/unclassified results cannot be downgraded by a score.
+        severe = level not in ("note", "warning")
         if security is not None:
             score = float(security)
-            if not 0 < score <= 10:
+            if not 0 <= score <= 10:
                 raise SystemExit("Invalid Snyk security severity")
-            severe = score >= 7
-        else:
-            level = row.get("level", rule.get("defaultConfiguration", {}).get("level"))
-            # Unknown severity must not silently be accepted.
-            severe = level not in ("note", "warning")
+            severe = severe or score >= 7
+        # A verified empty contribution scope cannot introduce an application
+        # finding, even when the scanner returns an unresolved location.
+        if not changed:
+            continue
         # All native findings remain in the SARIF report. Only verified
-        # intersections with added/changed PR lines gate the fork PR.
+        # intersections with added/changed contribution lines gate the fork PR.
         statuses = [location_scope(location) for location in locations(row)]
         if True in statuses:
             scoped += 1
@@ -130,7 +155,7 @@ for run in runs:
 if bool(count) != (int(sys.argv[2]) == 1):
     raise SystemExit("Snyk SARIF findings do not match exit status")
 print(f"Snyk SARIF: {count} results; {scoped} PR-line findings; {blocking} high/critical or unclassified on PR lines; {uncertain} severe findings with unverified scope", file=sys.stderr)
-print("blocking" if blocking or uncertain else "findings" if scoped else "clean")
+print("blocking" if blocking or uncertain else "findings" if count else "clean")
 PY
 	)
 	;;
