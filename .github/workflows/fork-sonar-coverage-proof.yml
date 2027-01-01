@@ -158,6 +158,7 @@ jobs:
             tests/test_android_pairing_link.py tests/test_pairing_hostname_boundaries.py \
             tests/test_chrome_app.py tests/test_chrome_companion.py tests/test_ci_evidence.py \
             tests/test_private_on_demand_preview.py tests/test_run_platform_suite.py \
+            tests/test_default_plugins.py tests/test_starter_plugin_pin_repair.py \
             tests/test_release_dates.py tests/test_release_guards.py \
             tests/test_release_scripts.py tests/test_release_workflow.py \
             tests/test_romm_compat.py tests/test_romm_contract_rescan.py \

@@ -88,12 +88,17 @@ def preinstall(slug: str, repo: str, ref: str, *, home: Path | None = None,
             reg = registry.Registry(home)
             entry = hub._read_plugin_state(home).get(slug)
             source = entry.get("source") if isinstance(entry, dict) else None
+            registered_ref = entry.get("ref") if isinstance(entry, dict) else None
+            previous_ref = marker.get(slug)
+            managed_ref = registered_ref == ref or (
+                isinstance(previous_ref, str) and registered_ref == previous_ref)
             managed_source = source == str(home / SOURCES_DIR / slug) or (
-                source == repo and entry.get("ref") == ref)
+                source == repo and managed_ref)
             missing_manifest = not (home / "plugins" / slug / "manifest.toml").is_file()
             repair = bool(managed_source and entry.get("enabled", True) and missing_manifest)
             if slug in marker and not repair:
                 return "offered"
+            install_ref = registered_ref if repair and source == repo else ref
             if entry is not None and not repair:
                 reg.get(slug)
                 outcome = "present"
@@ -102,9 +107,9 @@ def preinstall(slug: str, repo: str, ref: str, *, home: Path | None = None,
                 if (bundled / "manifest.toml").is_file():
                     _install_bundled(reg, bundled, home, slug)
                 else:
-                    reg.install(repo, ref=ref)
+                    reg.install(repo, ref=install_ref)
                 outcome = "repaired" if repair else "installed"
-            marker[slug] = ref
+            marker[slug] = install_ref
             _write_marker(home, marker)
         except Exception as exc:  # the host is optional; never block startup
             log.warning("could not preinstall the %s plugin: %s", slug, type(exc).__name__)
@@ -161,11 +166,11 @@ def _install_bundled(reg, bundled: Path, home: Path, slug: str) -> None:
 #: releases and Universal-DB's homebrew index. Like the other preinstalled
 #: plugins they are installed once and can be disabled.
 DEFAULT_PLUGINS: tuple[tuple[str, str, str], ...] = (
-    ("archive-org", "https://git.romarr.app/romarr/rom-hub-archive-org", "v0.4.1"),
-    ("homebrew", "https://git.romarr.app/romarr/rom-hub-homebrew", "v0.3.0"),
-    ("libretro-content", "https://git.romarr.app/romarr/rom-hub-libretro-content", "v0.2.0"),
-    ("scummvm-freeware", "https://git.romarr.app/romarr/rom-hub-scummvm-freeware", "v0.2.0"),
-    ("universal-db", "https://git.romarr.app/romarr/rom-hub-universal-db", "v0.2.0"),
+    ("archive-org", "https://git.romarr.app/romarr/rom-hub-archive-org", "v0.6.0"),
+    ("homebrew", "https://git.romarr.app/romarr/rom-hub-homebrew", "v0.3.1"),
+    ("libretro-content", "https://git.romarr.app/romarr/rom-hub-libretro-content", "v0.2.1"),
+    ("scummvm-freeware", "https://git.romarr.app/romarr/rom-hub-scummvm-freeware", "v0.2.1"),
+    ("universal-db", "https://git.romarr.app/romarr/rom-hub-universal-db", "v0.2.1"),
 )
 
 
