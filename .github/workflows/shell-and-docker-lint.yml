@@ -19,52 +19,76 @@ jobs:
         with:
           fetch-depth: 2
           persist-credentials: false
-      - name: Inventory changed tracked shell scripts and Dockerfiles
-        run: python3 checks/quality/scanner_scope.py "$RUNNER_TEMP/quality-scope" --base HEAD^1
-      - name: ShellCheck changed shell scripts
+      - name: Inventory tracked shell scripts and Dockerfiles
+        env:
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
         shell: bash
         run: |
-          out="$RUNNER_TEMP/quality-scope"
-          scripts="$out/changed-shell.nul"
-          if [[ ! -s "$scripts" ]]; then
-            echo 'No changed tracked shell scripts.' >> "$GITHUB_STEP_SUMMARY"
-            exit 0
-          fi
-          curl --proto '=https' --proto-redir '=https' --fail --silent --show-error --location --output "$RUNNER_TEMP/shellcheck.tar.xz" \
-            https://github.com/koalaman/shellcheck/releases/download/v0.11.0/shellcheck-v0.11.0.linux.x86_64.tar.xz
-          printf '%s  %s\n' '8c3be12b05d5c177a04c29e3c78ce89ac86f1595681cab149b65b97c4e227198' "$RUNNER_TEMP/shellcheck.tar.xz" \
-            | sha256sum --check
-          tar -C "$RUNNER_TEMP" -xJf "$RUNNER_TEMP/shellcheck.tar.xz" shellcheck-v0.11.0/shellcheck
-          mapfile -d '' -t shell_files < "$scripts"
-          status=0
-          "$RUNNER_TEMP/shellcheck-v0.11.0/shellcheck" --severity=warning --format=json -- "${shell_files[@]}" > "$out/shellcheck.json" || status=$?
-          cat "$out/shellcheck.json"
-          python3 checks/quality/scanner_scope.py "$out" --tool shellcheck --status "$status"
-      - name: Hadolint changed Dockerfiles
+          source "$GITHUB_WORKSPACE/checks/quality/scan_revisions.sh"
+          prepare_scanner_scope
+      - name: ShellCheck all tracked shell scripts
+        shell: bash
+        run: |
+          source "$GITHUB_WORKSPACE/checks/quality/scan_revisions.sh"
+          scan() {
+            local out="$1"
+            scripts="$out/shell.nul"
+            if [[ ! -s "$scripts" ]]; then
+              echo 'No tracked shell scripts; coverage not verified.' >> "$GITHUB_STEP_SUMMARY"
+              exit 1
+            fi
+            curl --proto '=https' --proto-redir '=https' --fail --silent --show-error --location --output "$RUNNER_TEMP/shellcheck.tar.xz" \
+              https://github.com/koalaman/shellcheck/releases/download/v0.11.0/shellcheck-v0.11.0.linux.x86_64.tar.xz
+            printf '%s  %s\n' '8c3be12b05d5c177a04c29e3c78ce89ac86f1595681cab149b65b97c4e227198' "$RUNNER_TEMP/shellcheck.tar.xz" \
+              | sha256sum --check
+            tar -C "$RUNNER_TEMP" -xJf "$RUNNER_TEMP/shellcheck.tar.xz" shellcheck-v0.11.0/shellcheck
+            mapfile -d '' -t shell_files < "$scripts"
+            status=0
+            "$RUNNER_TEMP/shellcheck-v0.11.0/shellcheck" --format=json -- "${shell_files[@]}" > "$out/shellcheck.json" || status=$?
+            cat "$out/shellcheck.json"
+            python3 "$GITHUB_WORKSPACE/checks/quality/scanner_scope.py" "$out" --tool shellcheck --status "$status"
+          }
+          scan_revisions scan
+      - name: Hadolint all tracked Dockerfiles
         if: ${{ !cancelled() }}
         shell: bash
         run: |
-          out="$RUNNER_TEMP/quality-scope"
-          dockerfiles="$out/changed-docker.nul"
-          if [[ ! -s "$dockerfiles" ]]; then
-            echo 'No changed tracked Dockerfiles.' >> "$GITHUB_STEP_SUMMARY"
-            exit 0
-          fi
-          curl --proto '=https' --proto-redir '=https' --fail --silent --show-error --location --output "$RUNNER_TEMP/hadolint" \
-            https://github.com/hadolint/hadolint/releases/download/v2.15.1/hadolint-linux-x86_64
-          printf '%s  %s\n' 'c7187db94eeeeca956519a6af171adc31453941a1e777961f6e680f697c8c507' "$RUNNER_TEMP/hadolint" \
-            | sha256sum --check
-          chmod +x "$RUNNER_TEMP/hadolint"
-          mapfile -d '' -t docker_files < "$dockerfiles"
+          source "$GITHUB_WORKSPACE/checks/quality/scan_revisions.sh"
+          scan() {
+            local out="$1"
+            dockerfiles="$out/docker.nul"
+            if [[ ! -s "$dockerfiles" ]]; then
+              echo 'No tracked Dockerfiles; coverage not verified.' >> "$GITHUB_STEP_SUMMARY"
+              exit 1
+            fi
+            curl --proto '=https' --proto-redir '=https' --fail --silent --show-error --location --output "$RUNNER_TEMP/hadolint" \
+              https://github.com/hadolint/hadolint/releases/download/v2.15.1/hadolint-linux-x86_64
+            printf '%s  %s\n' 'c7187db94eeeeca956519a6af171adc31453941a1e777961f6e680f697c8c507' "$RUNNER_TEMP/hadolint" \
+              | sha256sum --check
+            chmod +x "$RUNNER_TEMP/hadolint"
+            mapfile -d '' -t docker_files < "$dockerfiles"
+            status=0
+            "$RUNNER_TEMP/hadolint" --format json -- "${docker_files[@]}" > "$out/hadolint.json" || status=$?
+            cat "$out/hadolint.json"
+            python3 "$GITHUB_WORKSPACE/checks/quality/scanner_scope.py" "$out" --tool hadolint --status "$status"
+          }
+          scan_revisions scan
+      - name: Enforce exact-base finding differential
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
           status=0
-          "$RUNNER_TEMP/hadolint" --failure-threshold error --format json -- "${docker_files[@]}" > "$out/hadolint.json" || status=$?
-          cat "$out/hadolint.json"
-          python3 checks/quality/scanner_scope.py "$out" --tool hadolint --status "$status"
+          for tool in shellcheck hadolint; do
+            python3 -m checks.quality.finding_policy "$tool" || status=1
+          done
+          exit "$status"
       - name: Retain scanner scope and evidence
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: shell-docker-scanner-scope
-          path: ${{ runner.temp }}/quality-scope/
-          if-no-files-found: warn
+          path: |
+            ${{ runner.temp }}/quality-scope/
+            ${{ runner.temp }}/quality-baseline/
+          if-no-files-found: error
           retention-days: 14

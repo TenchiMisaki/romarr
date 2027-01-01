@@ -3,8 +3,12 @@ name: Workflow lint
 on:
   pull_request:
     paths:
+      - 'checks/quality/scan_revisions.sh'
+      - 'checks/quality/finding_policy.py'
       - '.github/workflows/*.yml'
       - '.github/workflows/*.yaml'
+      - '.github/actions/**/action.yml'
+      - '.github/actions/**/action.yaml'
       - '.github/actionlint.yaml'
       - 'checks/quality/scanner_scope.py'
 
@@ -42,41 +46,126 @@ jobs:
           printf '%s  %s\n' '8c3be12b05d5c177a04c29e3c78ce89ac86f1595681cab149b65b97c4e227198' shellcheck.tar.xz | sha256sum --check
           tar -xJf shellcheck.tar.xz shellcheck-v0.11.0/shellcheck
       - name: Inventory changed and all tracked workflows
+        id: scope
+        env:
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
         shell: bash
         run: |
-          python3 checks/quality/scanner_scope.py "$RUNNER_TEMP/quality-scope" --base HEAD^1
-          cp "$RUNNER_TEMP/quality-scope/changed-workflows.nul" "$RUNNER_TEMP/changed-workflows"
+          source "$GITHUB_WORKSPACE/checks/quality/scan_revisions.sh"
+          prepare_scanner_scope
       - name: Lint workflows with embedded ShellCheck
         shell: bash
         run: |
-          out="$RUNNER_TEMP/quality-scope"
-          mapfile -d '' -t workflows < "$out/workflows.nul"
-          status=0
-          "$RUNNER_TEMP/actionlint" -shellcheck="$RUNNER_TEMP/shellcheck-v0.11.0/shellcheck" -pyflakes= \
-            -format '{{json .}}' -- "${workflows[@]}" > "$out/actionlint.json" || status=$?
-          if [[ "$status" == 0 && ! -s "$out/actionlint.json" ]]; then
-            printf '[]\n' > "$out/actionlint.json"
-          fi
-          python3 checks/quality/scanner_scope.py "$out" --tool actionlint --status "$status"
-      - name: Audit changed workflows with zizmor
-        continue-on-error: true
+          source "$GITHUB_WORKSPACE/checks/quality/scan_revisions.sh"
+          scan() {
+            local out="$1"
+            mapfile -d '' -t workflows < "$out/workflows.nul"
+            status=0
+            "$RUNNER_TEMP/actionlint" -shellcheck="$RUNNER_TEMP/shellcheck-v0.11.0/shellcheck" -pyflakes= \
+              -format '{{json .}}' -- "${workflows[@]}" > "$out/actionlint.json" || status=$?
+            if [[ "$status" == 0 && ! -s "$out/actionlint.json" ]]; then
+              printf '[]\n' > "$out/actionlint.json"
+            fi
+            python3 "$GITHUB_WORKSPACE/checks/quality/scanner_scope.py" "$out" --tool actionlint --status "$status"
+          }
+          scan_revisions scan
+      - name: Audit all tracked workflows when workflow scope changes
+        if: ${{ !cancelled() && steps.scope.outcome == 'success' }}
         shell: bash
         run: |
-          if [[ ! -s "$RUNNER_TEMP/changed-workflows" ]]; then
-            exit 0
-          fi
           curl --proto '=https' --proto-redir '=https' --fail --silent --show-error --location --output "$RUNNER_TEMP/zizmor.tar.gz" \
             https://github.com/zizmorcore/zizmor/releases/download/v1.33.1/zizmor-x86_64-unknown-linux-gnu.tar.gz
           printf '%s  %s\n' '3e6a301c7a820a2501915f5a9de8c0486da82bdec7965f068477538a98743d43' "$RUNNER_TEMP/zizmor.tar.gz" \
             | sha256sum --check
           tar -C "$RUNNER_TEMP" -xzf "$RUNNER_TEMP/zizmor.tar.gz" zizmor
-          xargs -0 -r "$RUNNER_TEMP/zizmor" --offline --format=github --min-severity=medium --no-exit-codes -- \
-            < "$RUNNER_TEMP/changed-workflows"
+          source "$GITHUB_WORKSPACE/checks/quality/scan_revisions.sh"
+          scan() {
+            local out="$1"
+            mapfile -d '' -t workflows < "$out/workflows.nul"
+            test "${#workflows[@]}" -gt 0
+            git ls-files -z -- ':(glob).github/actions/**/action.yml' ':(glob).github/actions/**/action.yaml' > "$out/local-actions.nul"
+            mapfile -d '' -t local_actions < "$out/local-actions.nul"
+            status=0
+            "$RUNNER_TEMP/zizmor" --offline --strict-collection --format=json -- "${workflows[@]}" "${local_actions[@]}" > "$out/zizmor.json" || status=$?
+            case "$status" in
+              0|11|12|13|14) ;;
+              *) echo "Zizmor collection or analysis failed (exit $status)"; exit 1 ;;
+            esac
+            python3 - "$out/zizmor.json" "$status" <<'PY'
+          import json, sys
+          rows = json.load(open(sys.argv[1]))
+          if not isinstance(rows, list) or bool(rows) != (int(sys.argv[2]) != 0):
+              raise SystemExit("Zizmor findings and exit status disagree")
+          PY
+          }
+          scan_revisions scan
+          python3 - <<'PY'
+          import collections, json, os
+          from pathlib import Path
+          from checks.quality.finding_policy import fingerprint
+          temp = Path(os.environ["RUNNER_TEMP"])
+          def read(role, root, baseline_root=None):
+              line_maps = {}
+              results = json.loads((temp / role / "zizmor.json").read_text())
+              keys = []
+              high = 0
+              for row in results:
+                  severity = row["determinations"]["severity"]
+                  if severity not in {"Informational", "Low", "Medium", "High"}:
+                      raise SystemExit("Unclassified Zizmor finding")
+                  high += int(severity == "High")
+                  locations = []
+                  primary = False
+                  for location in row["locations"]:
+                      symbolic = location["symbolic"]
+                      kind = symbolic["kind"]
+                      if kind == "Hidden":
+                          continue
+                      if kind not in {"Primary", "Related"}:
+                          raise SystemExit("Unrecognized Zizmor location kind")
+                      primary |= kind == "Primary"
+                      path = symbolic["key"]["Local"]["verbatim_path"]
+                      # Retain the symbolic job/key route without a whole job's
+                      # mutable text or a shift-sensitive step index.
+                      route = [part if "Key" in part else {"Index": "sequence"}
+                               for part in symbolic["route"]["route"]]
+                      point = location["concrete"]["location"]["start_point"]
+                      locations.append(fingerprint(root, path, point["row"] + 1,
+                                                   kind, route, symbolic["annotation"],
+                                                   symbolic["feature_kind"], point["column"],
+                                                   baseline_root=baseline_root, line_maps=line_maps))
+                  if not primary:
+                      raise SystemExit("Zizmor finding has no primary location")
+                  keys.append(json.dumps([row["ident"], severity, sorted(locations)], sort_keys=True))
+              return collections.Counter(keys), high
+          candidate_root = Path(os.environ["GITHUB_WORKSPACE"])
+          base_root = temp / "quality-base"
+          current, high = read("quality-scope", candidate_root, base_root)
+          base, _ = read("quality-baseline", base_root)
+          new = current - base
+          summary = f"Zizmor: {current.total()} findings, {(current & base).total()} inherited, {new.total()} new, {high} high."
+          print(summary)
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as out:
+              print(summary, file=out)
+          if new:
+              raise SystemExit("New workflow security findings block")
+          PY
+      - name: Enforce exact-base finding differential
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          status=0
+          for tool in actionlint; do
+            python3 -m checks.quality.finding_policy "$tool" || status=1
+          done
+          exit "$status"
       - name: Retain scanner scope and evidence
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: workflow-scanner-scope
-          path: ${{ runner.temp }}/quality-scope/
-          if-no-files-found: warn
+          path: |
+            ${{ runner.temp }}/quality-scope/
+            ${{ runner.temp }}/quality-baseline/
+          if-no-files-found: error
           retention-days: 14

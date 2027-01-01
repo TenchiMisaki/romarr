@@ -10,12 +10,14 @@ on:
 
 permissions:
   contents: read
-  actions: read
-  security-events: write
 
 jobs:
   analyze:
     name: Analyze (${{ matrix.language }})
+    permissions:
+      contents: read
+      actions: read
+      security-events: write
     # Match default setup on default/protected branch pushes; do not duplicate
     # PR analysis on ordinary development branch pushes.
     if: github.event_name != 'push' || github.ref_protected || github.ref_name == github.event.repository.default_branch
@@ -73,7 +75,45 @@ jobs:
           SWIFT_ENABLE_COMPILE_CACHE=NO
           SWIFT_USE_INTEGRATED_DRIVER=NO
       - name: Perform CodeQL analysis
+        id: codeql_analysis
         uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         with:
           # Preserve the default setup's analysis categories across the migration.
           category: /language:${{ matrix.language }}
+
+      - name: Verify CodeQL SARIF and retain the native PR finding gate
+        if: github.repository_id == '1486459831' && github.repository == 'TenchiMisaki/romarr'
+        env:
+          SARIF_DIR: ${{ steps.codeql_analysis.outputs.sarif-output }}
+        shell: bash
+        run: |
+          python3 - "$SARIF_DIR" <<'PY'
+          import json, os, sys
+          from pathlib import Path
+          if not sys.argv[1]:
+              raise SystemExit("CodeQL SARIF output directory missing")
+          root = Path(sys.argv[1])
+          reports = sorted(root.rglob("*.sarif"))
+          if not root.is_dir() or not reports:
+              raise SystemExit("CodeQL SARIF output not verified")
+          count = 0
+          for path in reports:
+              data = json.loads(path.read_text(encoding="utf-8"))
+              runs = data["runs"]
+              if data.get("version") != "2.1.0" or not isinstance(runs, list) or not runs:
+                  raise SystemExit("Invalid CodeQL SARIF report")
+              for run in runs:
+                  results = run["results"]
+                  if not isinstance(results, list) or not run["tool"]["driver"]["name"]:
+                      raise SystemExit("Invalid CodeQL SARIF results")
+                  if any(i.get("executionSuccessful") is False for i in run.get("invocations", [])):
+                      raise SystemExit("CodeQL execution not verified")
+                  count += len(results)
+          print(f"CodeQL: {count} reported findings from {len(reports)} SARIF reports")
+          if os.environ["GITHUB_EVENT_NAME"] == "pull_request":
+              # Raw SARIF includes inherited results. GitHub's native code-scanning
+              # PR gate remains responsible for new alerts and its severity policy.
+              print("PR findings are evaluated by the native CodeQL check; raw totals include inherited findings.")
+          elif count:
+              raise SystemExit("CodeQL findings block this full audit")
+          PY

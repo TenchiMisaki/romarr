@@ -10,10 +10,6 @@ on:
       - '.github/workflows/romm-on-demand-desktop-abi.yml'
       - 'scripts/romm-on-demand-abi/**'
 
-concurrency:
-  group: pr-validation-romm-on-demand-desktop-abi-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
-
 permissions: {}
 
 jobs:

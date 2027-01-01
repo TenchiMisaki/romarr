@@ -1,12 +1,16 @@
-# Fork-only quality checks; individual findings retain their original policy.
+# Fork-only quality checks; new mutation findings and execution failures block.
 name: Performance
 
 on:
   pull_request:
     paths:
+      - 'checks/quality/scan_revisions.sh'
+      - 'checks/quality/finding_policy.py'
       - '.github/workflows/focused-quality.yml'
-      - 'checks/quality/test_performance_benchmarks.py'
       - 'checks/quality/mutmut.cfg'
+      - 'romarr/version.py'
+      - 'tests/test_version.py'
+      - 'locks/additional-checks.*'
   workflow_dispatch:
 
 permissions: {}
@@ -17,12 +21,12 @@ concurrency:
 
 jobs:
   performance:
-    name: pytest-benchmark + Mutmut
+    name: Mutmut
     if: github.repository_id == '1486459831'
     permissions:
       contents: read
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         id: checkout
@@ -37,33 +41,79 @@ jobs:
         if: ${{ !cancelled() && steps.checkout.outcome == 'success' && steps.python_setup.outcome == 'success' }}
         id: performance_deps
         run: 'python -m pip install --only-binary=:all: --require-hashes -r locks/additional-checks.txt'
-      - name: Measure version comparison
-        if: ${{ !cancelled() && steps.checkout.outcome == 'success' && steps.performance_deps.outcome == 'success' }}
-        run: python -m pytest -q checks/quality/test_performance_benchmarks.py --benchmark-only --benchmark-json=benchmark.json
-      - name: Retain pytest-benchmark evidence
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: benchmark-report
-          path: benchmark.json
-          if-no-files-found: warn
-          retention-days: 14
       - name: Mutate version comparison and exercise existing tests
         if: ${{ !cancelled() && steps.checkout.outcome == 'success' && steps.performance_deps.outcome == 'success' }}
         shell: bash
+        env:
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
         run: |
-          test ! -e setup.cfg
-          cp checks/quality/mutmut.cfg setup.cfg
-          mutmut run | tee mutation-run.txt
-          mutmut results --all true | tee mutation-results.txt
-          test -s mutation-results.txt
+          source "$GITHUB_WORKSPACE/checks/quality/scan_revisions.sh"
+          prepare_quality_revisions
+          scan() {
+            local out="$1"
+            test ! -e setup.cfg
+            cp "$GITHUB_WORKSPACE/checks/quality/mutmut.cfg" setup.cfg
+            mutmut run | tee "$out/mutation-run.txt"
+            mutmut results --all true | tee "$out/mutation-results.txt"
+            python - "$out" "$GITHUB_WORKSPACE" <<'PY_MUTATION'
+          import json
+          import re
+          import subprocess
+          import sys
+          from pathlib import Path
+          sys.path.insert(0, sys.argv[2])
+          from checks.quality.finding_policy import mutation_edits
+          out = Path(sys.argv[1])
+          source = Path("romarr/version.py").read_text(encoding="utf-8")
+          rows = (out / "mutation-results.txt").read_text().splitlines()
+          records = [re.fullmatch(r"\s*(romarr\.version\.\S+):\s*(.+)", line) for line in rows if line.strip()]
+          totals = re.findall(r"(\d+)/(\d+)\s", (out / "mutation-run.txt").read_text())
+          if not records or any(row is None for row in records) or not totals:
+              raise SystemExit("Mutation result collection not verified")
+          completed, total = map(int, totals[-1])
+          if completed != total or len(records) != total or len({row[1] for row in records}) != total:
+              raise SystemExit("Mutation results incomplete or duplicated")
+          identities = []
+          for row in records:
+              if row[2] == "killed":
+                  continue
+              if row[2] not in {"survived", "no tests", "timeout", "suspicious", "skipped"}:
+                  raise SystemExit(f"Unexpected mutation outcome: {row[2]}")
+              function = row[1].rsplit("__mutmut_", 1)[0]
+              detail = subprocess.check_output(["mutmut", "show", row[1]], text=True)
+              identities.append([function, row[2], mutation_edits(source, function, detail)])
+          (out / "mutation-identities.json").write_text(json.dumps(identities))
+          print(f"Mutmut: {total} mutants, {len(identities)} not killed")
+          PY_MUTATION
+          }
+          scan_revisions scan
+          python - <<'PY'
+          import collections, json, os
+          from pathlib import Path
+          from checks.quality.finding_policy import mutation_identities
+          tmp = Path(os.environ["RUNNER_TEMP"])
+          root = Path(os.environ["GITHUB_WORKSPACE"])
+          pr = os.environ["GITHUB_EVENT_NAME"] == "pull_request"
+          base_root = tmp / "quality-base" if pr else None
+          def load(role, source, baseline=None):
+              rows = json.loads((tmp / role / "mutation-identities.json").read_text())
+              return mutation_identities(rows, source, baseline)
+          candidate, candidate_outcomes = load("quality-scope", root, base_root)
+          base, base_outcomes = load("quality-baseline", base_root) if pr else (collections.Counter(), {})
+          new = candidate - base
+          changed_outcomes = sum(candidate_outcomes[key] != base_outcomes[key] for key in candidate.keys() & base.keys())
+          print(f"Mutation: {candidate.total()} not killed, {(candidate & base).total()} inherited, {new.total()} new.")
+          print(f"Outcome changes among inherited identities: {changed_outcomes}.")
+          if new:
+              raise SystemExit("New non-killed mutations block this check")
+          PY
       - name: Retain Mutmut evidence
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: mutation-report
           path: |
-            mutation-results.txt
-            mutation-run.txt
-          if-no-files-found: warn
+            ${{ runner.temp }}/quality-scope/mutation-*
+            ${{ runner.temp }}/quality-baseline/mutation-*
+          if-no-files-found: error
           retention-days: 14

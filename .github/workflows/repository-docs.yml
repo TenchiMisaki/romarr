@@ -1,9 +1,11 @@
-# Fork-only quality checks; individual findings retain their original policy.
+# Fork-only quality checks; new internal link and formatting findings and execution failures block.
 name: Docs
 
 on:
   pull_request:
     paths:
+      - 'checks/quality/scan_revisions.sh'
+      - 'checks/quality/finding_policy.py'
       - '*.md'
       - '**/*.md'
       - '**/*.py'
@@ -33,42 +35,119 @@ jobs:
     permissions:
       contents: read
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         id: checkout
         with:
           persist-credentials: false
-      - name: Scan repository documentation links
-        if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}
+          fetch-depth: 2
+      - name: Scan all repository documentation links
         id: links
-        continue-on-error: true
         uses: lycheeverse/lychee-action@e7477775783ea5526144ba13e8db5eec57747ce8 # v2.9.0
         with:
           args: >-
             --no-progress --exclude-all-private --max-concurrency 8
             --max-retries 1 --timeout 15 './**/*.md'
           token: ''
-          fail: true
-          jobSummary: true
-      - name: Report advisory outcomes
-        if: always()
+          format: json
+          output: ${{ runner.temp }}/docs-external.json
+          checkbox: false
+          fail: false
+          jobSummary: false
+      - name: Verify link scan execution and retain external failures
         env:
-          DOCS_OUTCOME: ${{ steps.links.outcome }}
+          LINK_STATUS: ${{ steps.links.outputs.exit_code }}
         run: |
-          printf 'Repository link outcome: %s. Failure means findings or tool error; see the log.\n' "$DOCS_OUTCOME" >> "$GITHUB_STEP_SUMMARY"
-      - name: Check root and docs Markdown (no automatic edits)
-        if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}
-        id: lint
-        continue-on-error: true
-        uses: DavidAnson/markdownlint-cli2-action@3ce8f712b5d8f31acd8e201be6d97e3d2bb23eb7 # v25.1.0
+          python3 - <<'PY'
+          import json, os
+          from pathlib import Path
+          report = json.loads((Path(os.environ["RUNNER_TEMP"]) / "docs-external.json").read_text())
+          if os.environ["LINK_STATUS"] not in ("0", "2") or report["total"] <= 0:
+              raise SystemExit("Documentation link scan did not complete")
+          print(f"Full link audit: {report['total']} links; {report['errors']} errors; {report['timeouts']} timeouts.")
+          if report["errors"] or report["timeouts"]:
+              print("::warning::Link findings retained; external availability is not certified.")
+          PY
+      - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
         with:
-          globs: |
-            *.md
-            docs/**/*.md
-      - name: Report advisory outcome
-        if: always()
-        env:
-          OUTCOME: ${{ steps.lint.outcome }}
+          node-version: '24'
+      - name: Install Markdownlint from the previously pinned action lock
         run: |
-          printf 'Markdownlint outcome: %s. Failure means findings or tool error; see the check log.\n' "$OUTCOME" >> "$GITHUB_STEP_SUMMARY"
+          git init "$RUNNER_TEMP/markdownlint-action"
+          git -C "$RUNNER_TEMP/markdownlint-action" fetch --depth=1 https://github.com/DavidAnson/markdownlint-cli2-action.git 3ce8f712b5d8f31acd8e201be6d97e3d2bb23eb7
+          git -C "$RUNNER_TEMP/markdownlint-action" checkout --detach FETCH_HEAD
+          test "$(git -C "$RUNNER_TEMP/markdownlint-action" rev-parse HEAD)" = 3ce8f712b5d8f31acd8e201be6d97e3d2bb23eb7
+          npm ci --prefix "$RUNNER_TEMP/markdownlint-action" --omit=dev --ignore-scripts --no-audit --no-fund
+      - name: Compare internal links and Markdown against exact base
+        env:
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+        shell: bash
+        run: |
+          source "$GITHUB_WORKSPACE/checks/quality/scan_revisions.sh"
+          prepare_quality_revisions
+          scan() {
+            local out="$1"
+            status=0
+            "$RUNNER_TEMP/lychee/bin/lychee" --offline --include-fragments=anchor-only --no-progress --format json --output "$out/links.json" './**/*.md' || status=$?
+            test "$status" -eq 0 || test "$status" -eq 2
+            status=0
+            "$RUNNER_TEMP/markdownlint-action/node_modules/.bin/markdownlint-cli2" '**/*.md' > "$out/markdownlint.txt" 2>&1 || status=$?
+            cat "$out/markdownlint.txt"
+            test "$status" -eq 0 || test "$status" -eq 1
+          }
+          scan_revisions scan
+          python3 - <<'PY'
+          import collections, json, os, re
+          from pathlib import Path
+          from checks.quality.finding_policy import fingerprint
+          temp = Path(os.environ["RUNNER_TEMP"])
+          def findings(role, root, baseline_root=None):
+              line_maps = {}
+              out = temp / role
+              report = json.loads((out / "links.json").read_text())
+              if report["total"] <= 0 or report["timeouts"] or report["unknown"]:
+                  raise SystemExit("Internal link coverage not verified")
+              rows = []
+              for file, errors in report["error_map"].items():
+                  for error in errors:
+                      rows.append(("internal link", file.replace(str(root), ""), error["url"].replace(str(root), "")))
+              if len(rows) != report["errors"]:
+                  raise SystemExit("Internal link errors not fully accounted for")
+              text = (out / "markdownlint.txt").read_text()
+              count = re.search(r"Summary: (\d+) issues? in \d+ files?", text)
+              linting = re.search(r"Linting: ([1-9]\d*) files?", text)
+              if not count or not linting:
+                  raise SystemExit("Markdownlint execution not verified")
+              markdown = re.findall(r"^(.+?):(\d+)(?::(\d+))? error (MD\d+/.+)$", text, re.M)
+              if len(markdown) != int(count[1]):
+                  raise SystemExit("Markdownlint result inventory mismatch")
+              for file, line, column, detail in markdown:
+                  rows.append(("Markdown", fingerprint(root, file, int(line), detail,
+                                                       int(column) if column else None,
+                                                       baseline_root=baseline_root, line_maps=line_maps)))
+              return collections.Counter(rows)
+          base_root = temp / "quality-base" if os.environ["GITHUB_EVENT_NAME"] == "pull_request" else None
+          candidate = findings("quality-scope", Path(os.environ["GITHUB_WORKSPACE"]), base_root)
+          base = findings("quality-baseline", base_root) if base_root else collections.Counter()
+          new = candidate - base
+          summary = f"Docs: {candidate.total()} findings; {(candidate & base).total()} inherited; {new.total()} new."
+          print(summary)
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as out:
+              print(summary, file=out)
+          (temp / "docs-comparison.json").write_text(json.dumps(list(new.items()), indent=2))
+          if new:
+              raise SystemExit("New internal link or Markdown findings")
+          PY
+      - name: Retain full documentation evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: docs-quality-evidence
+          path: |
+            ${{ runner.temp }}/docs-external.json
+            ${{ runner.temp }}/docs-comparison.json
+            ${{ runner.temp }}/quality-scope/
+            ${{ runner.temp }}/quality-baseline/
+          if-no-files-found: error
+          retention-days: 14

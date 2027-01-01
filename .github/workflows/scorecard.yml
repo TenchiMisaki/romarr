@@ -53,3 +53,142 @@ jobs:
         with:
           sarif_file: results.sarif
           category: scorecard
+
+  findings:
+    name: Require Scorecard without findings
+    needs: analysis
+    if: ${{ !cancelled() && github.repository_id == '1486459831' && github.repository == 'TenchiMisaki/romarr' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - name: Require successful Scorecard analysis and upload
+        env:
+          ANALYSIS_RESULT: ${{ needs.analysis.result }}
+        run: test "$ANALYSIS_RESULT" = success
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: scorecard-sarif
+          path: scorecard-evidence
+      - name: Fail on incomplete Scorecard checks and reported findings
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import subprocess
+          from collections import Counter
+          from datetime import datetime
+          from pathlib import Path
+
+          report = json.loads(Path("scorecard-evidence/results.sarif").read_text())
+          runs = report["runs"]
+          if report.get("version") != "2.1.0" or not isinstance(runs, list) or not runs:
+              raise SystemExit("Scorecard SARIF collection not verified")
+          counts = Counter()
+          expected_checks = set()
+          for run in runs:
+              if run["tool"]["driver"]["name"] != "Scorecard" or not isinstance(run["results"], list):
+                  raise SystemExit("Invalid Scorecard result")
+              if any(i.get("executionSuccessful") is False for i in run.get("invocations", [])):
+                  raise SystemExit("Scorecard analysis not verified")
+              expected_checks.update(rule["name"] for rule in run["tool"]["driver"]["rules"])
+              for result in run["results"]:
+                  counts[result["ruleId"]] += 1
+          if not expected_checks:
+              raise SystemExit("Scorecard did not disclose its check inventory")
+
+          repository = os.environ["GITHUB_REPOSITORY"]
+          run_id = os.environ["GITHUB_RUN_ID"]
+          attempt = os.environ["GITHUB_RUN_ATTEMPT"]
+          head = os.environ["GITHUB_SHA"]
+          run = json.loads(subprocess.check_output([
+              "gh", "api", f"repos/{repository}/actions/runs/{run_id}/attempts/{attempt}"
+          ]))
+          if run["head_sha"] != head or str(run["run_attempt"]) != attempt:
+              raise SystemExit("Scorecard run identity not verified")
+          # The pinned action emits its native JSON result in its own job log.
+          # Use that exact producer rather than a public API record that may
+          # be unavailable for forks or have been replaced by another run.
+          def scorecard_producer(get_jobs, run_id, attempt, head):
+              carried = None
+              for number in range(int(attempt), 0, -1):
+                  candidates = [job for job in get_jobs(number) if job["name"] == "Scorecard analysis"]
+                  if not candidates:
+                      continue
+                  if len(candidates) != 1:
+                      raise SystemExit("Scorecard producer job not verified")
+                  job = candidates[0]
+                  if (job["head_sha"] != head or str(job["run_id"]) != run_id
+                          or job["run_attempt"] != number or job["status"] != "completed"
+                          or job["conclusion"] != "success"):
+                      raise SystemExit("Scorecard producer identity not verified")
+                  created = datetime.fromisoformat(job["created_at"])
+                  started = datetime.fromisoformat(job["started_at"])
+                  completed = datetime.fromisoformat(job["completed_at"])
+                  times = (started, completed)
+                  if carried is not None and times != carried:
+                      raise SystemExit("Scorecard retained producer timestamps disagree")
+                  # A copied successful job has a new creation timestamp after
+                  # its original execution completed. Its logs belong to the
+                  # actual producer from an earlier attempt of this same run.
+                  if completed < created:
+                      carried = times
+                      continue
+                  if created <= started <= completed and job["runner_id"] and job["steps"]:
+                      return job
+                  raise SystemExit("Scorecard producer execution not verified")
+              raise SystemExit("Scorecard producer job not verified")
+
+          def get_jobs(number):
+              return json.loads(subprocess.check_output([
+                  "gh", "api", f"repos/{repository}/actions/runs/{run_id}/attempts/{number}/jobs?per_page=100"
+              ]))["jobs"]
+
+          producer = scorecard_producer(get_jobs, run_id, attempt, head)
+          logs = subprocess.check_output([
+              "gh", "api", f"repos/{repository}/actions/jobs/{producer['id']}/logs"
+          ], text=True)
+
+          def scorecard_record(logs, repository, head, producer):
+              started = datetime.fromisoformat(producer["started_at"])
+              completed = datetime.fromisoformat(producer["completed_at"])
+              matches = []
+              for line in logs.splitlines():
+                  _, _, body = line.partition(" ")
+                  if not body.startswith("{"):
+                      continue
+                  try:
+                      record = json.loads(body)
+                  except ValueError:
+                      continue
+                  if not isinstance(record, dict) or not {"date", "repo", "scorecard", "checks"} <= record.keys():
+                      continue
+                  if (record["repo"]["name"].casefold() != f"github.com/{repository}".casefold()
+                          or record["repo"]["commit"] != head
+                          or not started <= datetime.fromisoformat(record["date"]) <= completed):
+                      raise SystemExit("Scorecard native record identity mismatch")
+                  matches.append(record)
+              if len(matches) != 1:
+                  raise SystemExit("Scorecard per-check completion evidence not verified")
+              return matches[0]
+
+          checks = scorecard_record(logs, repository, head, producer)["checks"]
+          names = [check["name"] for check in checks]
+          if len(set(names)) != len(names) or set(names) != expected_checks:
+              raise SystemExit("Scorecard published and SARIF check inventories disagree")
+          incomplete = [check["name"] for check in checks
+                        if type(check["score"]) is not int or not 0 <= check["score"] <= 10]
+          if incomplete:
+              raise SystemExit(f"Scorecard checks did not complete: {', '.join(incomplete)}")
+          total = sum(counts.values())
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
+              print(f"Scorecard: {len(checks)} completed checks on exact run revision; {total} SARIF findings", file=summary)
+              for rule, count in sorted(counts.items()):
+                  print(f"- {rule}: {count}", file=summary)
+          if total:
+              raise SystemExit(f"{total} reported Scorecard findings block this check")
+          PY

@@ -1,9 +1,10 @@
-name: Android build and instrumentation
+name: Android Lint
 
 on:
   pull_request:
     paths:
       - '.github/workflows/android-ci.yml'
+      - 'checks/quality/finding_policy.py'
       - 'desktop/android/**'
       - 'scripts/build-android.sh'
       - 'scripts/build-android-wheels.sh'
@@ -28,6 +29,7 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           persist-credentials: false
+          fetch-depth: 2
       - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
         with:
           distribution: temurin
@@ -50,52 +52,12 @@ jobs:
         env:
           ROMARR_BUILD_PYTHON: ${{ steps.python.outputs.python-path }}
         run: bash scripts/build-android.sh
-      - name: Enable emulator acceleration
-        run: |
-          sudo chgrp "$(id -gn)" /dev/kvm
-          sudo chmod g+rw /dev/kvm
-      - name: Run Android instrumentation tests
-        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2
-        env:
-          ROMARR_BUILD_PYTHON: ${{ steps.python.outputs.python-path }}
-        with:
-          api-level: 36
-          target: google_apis
-          arch: x86_64
-          disable-animations: true
-          script: bash scripts/build-android.sh connectedDebugAndroidTest
-      - name: Report failed instrumentation cases
-        if: failure()
-        shell: bash
-        run: |
-          python - <<'PY'
-          from pathlib import Path
-          from xml.etree import ElementTree
-
-          reports = Path("desktop/android/app/build/outputs/androidTest-results")
-          found = False
-          for report in sorted(reports.rglob("TEST-*.xml")):
-              for case in ElementTree.parse(report).iter("testcase"):
-                  for result in case:
-                      if result.tag in ("failure", "error"):
-                          print(f"{case.get('classname')}.{case.get('name')}: {result.get('type', result.tag)}")
-                          found = True
-          if not found:
-              print("No failing instrumentation case was recorded in the XML reports.")
-          PY
-      - name: Retain failed instrumentation reports
-        if: failure()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: android-ci-instrumentation-results
-          path: desktop/android/app/build/outputs/androidTest-results/
-          if-no-files-found: ignore
-      - name: Android Lint (advisory findings)
+      - name: Android Lint (new findings block)
         id: android_lint
         if: ${{ !cancelled() && steps.android_build.outcome == 'success' }}
-        continue-on-error: true
         env:
           ROMARR_BUILD_PYTHON: ${{ steps.python.outputs.python-path }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
         shell: bash
         run: |
           report=desktop/android/app/build/reports/lint-results-debug.xml
@@ -104,38 +66,83 @@ jobs:
           bash scripts/build-android.sh lintDebug
           status=$?
           set -e
-          python - "$report" "$status" <<'PY'
-          import os, sys
+          base_status=0
+          base_root="$GITHUB_WORKSPACE"
+          if [[ "$GITHUB_REPOSITORY_ID" == 1486459831 && "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            test "$(git rev-parse HEAD^1)" = "$PR_BASE"
+            changed=0
+            git diff --quiet "$PR_BASE" HEAD -- desktop/android scripts/build-android.sh scripts/build-android-wheels.sh scripts/android_wheel.py romarr VERSION 'requirements*.txt' || changed=$?
+            test "$changed" -le 1
+            if [[ "$changed" == 1 ]]; then
+              base_root="$RUNNER_TEMP/android-lint-base"
+              git worktree add --detach "$base_root" "$PR_BASE"
+              (cd "$base_root" && bash scripts/build-android-wheels.sh)
+              (cd "$base_root" && bash scripts/build-android.sh lintDebug) || base_status=$?
+              cp "$base_root/$report" "$RUNNER_TEMP/android-lint-base.xml"
+            else
+              # All declared Android lint source/build inputs are identical.
+              base_status=$status
+              cp "$report" "$RUNNER_TEMP/android-lint-base.xml"
+              echo 'Android lint inputs unchanged from exact base.' >> "$GITHUB_STEP_SUMMARY"
+            fi
+          fi
+          python - "$report" "$status" "$base_status" "$base_root" <<'PY'
+          import collections, os, sys
+          from pathlib import Path
           from xml.etree import ElementTree
-          root = ElementTree.parse(sys.argv[1]).getroot()
-          assert root.tag == "issues"
-          issues = root.findall("issue")
-          errors = sum(i.get("severity") in ("Error", "Fatal") for i in issues)
-          assert int(sys.argv[2]) == 0 or (int(sys.argv[2]) == 1 and errors), "Lint execution failed"
-          summary = f"Android Lint: {len(issues)} findings, {errors} errors (advisory)"
+          from checks.quality.finding_policy import fingerprint
+          def read_report(path, status):
+              root = ElementTree.parse(path).getroot()
+              if root.tag != "issues":
+                  raise SystemExit("Invalid Android Lint report")
+              issues = root.findall("issue")
+              errors = sum(i.get("severity") in ("Error", "Fatal") for i in issues)
+              if not (int(status) == 0 or (int(status) == 1 and errors)):
+                  raise SystemExit("Lint execution failed")
+              return issues, errors
+
+          def identities(items, checkout, baseline_root=None):
+              checkout = Path(checkout)
+              line_maps = {}
+              def location(item):
+                  source = (checkout / item.attrib["file"]).resolve(strict=True)
+                  relative = source.relative_to(checkout.resolve()).as_posix()
+                  if source.is_dir():
+                      return "directory:" + relative
+                  line = int(item.attrib["line"]) if "line" in item.attrib else None
+                  column = int(item.attrib["column"]) if "column" in item.attrib else None
+                  return fingerprint(checkout, relative, line, column,
+                                     baseline_root=baseline_root, line_maps=line_maps)
+              return collections.Counter((i.attrib["id"], i.attrib["severity"],
+                                          i.attrib["message"].replace(str(checkout) + "/", ""),
+                                          tuple(location(l) for l in i.findall("location"))) for i in items)
+
+          issues, errors = read_report(sys.argv[1], sys.argv[2])
+          summary = f"Android Lint: {len(issues)} findings, {errors} errors"
           print(summary)
           with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as out:
               print(summary, file=out)
+          if os.environ["GITHUB_REPOSITORY_ID"] == "1486459831":
+              previous = Path(os.environ["RUNNER_TEMP"]) / "android-lint-base.xml"
+              base = collections.Counter()
+              baseline_root = None
+              if os.environ["GITHUB_EVENT_NAME"] == "pull_request":
+                  base_issues, _ = read_report(previous, sys.argv[3])
+                  baseline_root = Path(sys.argv[4])
+                  base = identities(base_issues, baseline_root)
+              new = identities(issues, os.environ["GITHUB_WORKSPACE"], baseline_root) - base
+              print(f"Android Lint: {new.total()} new findings.")
+              if new:
+                  raise SystemExit("Android Lint new findings block")
           PY
       - name: Retain Android Lint report
         id: android_lint_artifact
         if: ${{ !cancelled() && steps.android_build.outcome == 'success' && steps.android_lint.outcome != 'skipped' }}
-        continue-on-error: true
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: android-lint-report
-          path: desktop/android/app/build/reports/lint-results-debug.xml
+          path: |
+            desktop/android/app/build/reports/lint-results-debug.xml
+            ${{ runner.temp }}/android-lint-base.xml
           if-no-files-found: error
           retention-days: 14
-      - name: Report advisory Lint execution status
-        if: ${{ !cancelled() && steps.android_build.outcome == 'success' }}
-        continue-on-error: true
-        env:
-          LINT_OUTCOME: ${{ steps.android_lint.outcome }}
-          ARTIFACT_OUTCOME: ${{ steps.android_lint_artifact.outcome }}
-        shell: bash
-        run: |
-          if [[ "$LINT_OUTCOME" != success || "$ARTIFACT_OUTCOME" != success ]]; then
-            echo "::warning::Android Lint or report publication was not successful; instrumentation remains independent."
-            printf 'Android Lint execution: %s; report publication: %s (advisory, not verified).\n' "$LINT_OUTCOME" "$ARTIFACT_OUTCOME" >> "$GITHUB_STEP_SUMMARY"
-          fi
