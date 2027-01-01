@@ -1,9 +1,9 @@
 """Exercise DNS label boundaries in the native Android pairing parser."""
 
 import os
-from pathlib import Path
 import shutil
 import subprocess
+from pathlib import Path
 
 import pytest
 
@@ -49,8 +49,11 @@ public final class PairingHostnameProof {
 """,
         encoding="utf-8",
     )
-    subprocess.run([javac, "-d", str(tmp_path), str(source), str(proof)], check=True, timeout=60)
-    subprocess.run(
+    # Run the JDK from PATH with fixed arguments and paths from this test.
+    subprocess.run(  # noqa: S603
+        [javac, "-d", str(tmp_path), str(source), str(proof)], check=True, timeout=60,
+    )
+    subprocess.run(  # noqa: S603
         [java, "-cp", str(tmp_path), "org.romarr.android.PairingHostnameProof"],
         check=True,
         timeout=10,

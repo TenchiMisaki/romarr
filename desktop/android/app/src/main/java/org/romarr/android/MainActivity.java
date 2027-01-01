@@ -289,9 +289,13 @@ public final class MainActivity extends androidx.activity.ComponentActivity {
    try {
     String cookie=Python.getInstance().getModule("android_backend").callAttr("session_cookie").toString();
     runOnUiThread(() -> {
-     if (!destroyed && wantLocal && generation==navigationGeneration.get()) CookieManager.getInstance().setCookie(local,cookie,accepted -> {
-      if (!destroyed && accepted && wantLocal && generation==navigationGeneration.get()) open(local);
-     });
+     if (!destroyed && wantLocal && generation==navigationGeneration.get()) {
+      CookieManager.getInstance().setCookie(local,cookie,accepted -> {
+       if (!destroyed && accepted && wantLocal && generation==navigationGeneration.get()) {
+        open(local);
+       }
+      });
+     }
     });
    } catch (Exception e) { runOnUiThread(() -> message("Could not authenticate the local session.")); }
   });

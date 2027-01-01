@@ -15,22 +15,32 @@ final class PairingLink {
  private PairingLink() {}
 
  private static boolean isEncodedServer(String encoded) {
-  if (encoded.isEmpty()) return false;
+  if (encoded.isEmpty()) {
+   return false;
+  }
   Matcher token = ENCODED_TOKEN.matcher(encoded);
   int position = 0;
   for (int count = 0; position < encoded.length(); count++) {
-   if (count == 768 || !token.region(position, encoded.length()).lookingAt()) return false;
+   if (count == 768 || !token.region(position, encoded.length()).lookingAt()) {
+    return false;
+   }
    position = token.end();
   }
   return true;
  }
 
  private static boolean hasValidHostLabels(String host) {
-  if (host.length() > 253) return false;
+  if (host.length() > 253) {
+   return false;
+  }
   String[] labels = host.split("\\.", -1);
-  if (labels.length < 2) return false;
+  if (labels.length < 2) {
+   return false;
+  }
   for (String label : labels) {
-   if (!HOST_LABEL.matcher(label).matches()) return false;
+   if (!HOST_LABEL.matcher(label).matches()) {
+    return false;
+   }
   }
   return true;
  }
@@ -53,7 +63,7 @@ final class PairingLink {
        || (path != null && !path.isEmpty() && !path.equals("/"))
        || uri.getRawAuthority().endsWith(":") || port == 0 || port > 65535) throw new IllegalArgumentException();
    host = host.toLowerCase(Locale.ROOT);
-   if (!hasValidHostLabels(host) || host.equals("localhost")
+   if (!hasValidHostLabels(host) || "localhost".equals(host)
        || host.endsWith(".localhost") || host.startsWith("127.")) throw new IllegalArgumentException();
    return new URI("https", null, host, port == 443 ? -1 : port, null, null, null).toString();
   } catch (Exception invalid) {
