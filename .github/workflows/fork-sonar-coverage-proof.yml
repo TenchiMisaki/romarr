@@ -19,6 +19,8 @@ jobs:
         include:
           - language: python
             runner: ubuntu-24.04
+          - language: python-tools
+            runner: ubuntu-24.04
           - language: csharp
             runner: windows-latest
           - language: fuzz
@@ -31,12 +33,12 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
       - name: Set up the coverage interpreter
-        if: matrix.language == 'python'
+        if: startsWith(matrix.language, 'python')
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.13'
       - name: Install locked check dependencies
-        if: matrix.language == 'python'
+        if: startsWith(matrix.language, 'python')
         shell: bash
         run: |
           awk '/^coverage==/{keep=1} keep{print} keep && $0 !~ /\\$/{exit}' locks/additional-checks.txt > "$RUNNER_TEMP/coverage-lock.txt"
@@ -113,6 +115,45 @@ jobs:
           python -m coverage run -m scripts.run_platform_suite "${os_deselections[@]}"
           python -m coverage combine
           python -m coverage xml -o "$out/coverage.xml"
+          git rev-parse HEAD 'HEAD^{tree}' > "$out/source-revision.txt"
+      - name: Measure existing tests for Python tools and packaging
+        if: matrix.language == 'python-tools'
+        shell: bash
+        env:
+          SOURCE_REVISION: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$SOURCE_REVISION"
+          out="$RUNNER_TEMP/sonar-python-tools"
+          mkdir "$out"
+          cat > "$out/coveragerc" <<'EOF'
+          [run]
+          branch = True
+          relative_files = True
+          source = .
+          patch = subprocess
+          parallel = True
+          [report]
+          include =
+              .github/scripts/*
+              checks/*
+              desktop/*
+              packaging/*
+              scripts/*
+          omit =
+              desktop/android/app/src/androidTest/*
+              desktop/tests/*
+              packaging/*/test/*
+              scripts/launchbox_proof/*
+          EOF
+          export COVERAGE_RCFILE="$out/coveragerc" COVERAGE_FILE="$RUNNER_TEMP/sonar-python-tools.data"
+          python -m coverage run -m pytest -q \
+            tests/test_android_pairing_link.py tests/test_chrome_app.py tests/test_chrome_companion.py \
+            tests/test_ci_evidence.py tests/test_platform_evidence.py \
+            tests/test_release_scripts.py tests/test_release_workflow.py \
+            tests/test_romm_compat.py tests/test_romm_contract_rescan.py \
+            tests/test_steam_deck_plan.py tests/test_steam_shortcuts.py tests/test_store_publishers.py
+          python -m coverage combine
+          python -m coverage xml --skip-empty -o "$out/coverage.xml"
           git rev-parse HEAD 'HEAD^{tree}' > "$out/source-revision.txt"
       - name: Set up the native coverage SDK
         if: matrix.language == 'csharp'

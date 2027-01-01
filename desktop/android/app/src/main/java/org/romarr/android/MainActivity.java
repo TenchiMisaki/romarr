@@ -12,6 +12,7 @@ import androidx.core.content.FileProvider;
 import com.chaquo.python.Python;
 import java.io.*;
 import java.net.URI;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.json.JSONArray;
 
 /** Native host for the private bundled server and remote HTTPS profiles. */
@@ -27,7 +28,7 @@ public final class MainActivity extends androidx.activity.ComponentActivity {
  private String local = "";
  private volatile boolean destroyed;
  private volatile boolean wantLocal=true;
- private volatile int navigationGeneration;
+ private final AtomicInteger navigationGeneration = new AtomicInteger();
  private final java.util.Set<String> signInOrigins=java.util.concurrent.ConcurrentHashMap.newKeySet();
  private boolean signingIn;
  private AlertDialog signInPrompt;
@@ -77,7 +78,7 @@ public final class MainActivity extends androidx.activity.ComponentActivity {
   web.getSettings().setAllowFileAccess(false); web.getSettings().setAllowContentAccess(false);
   web.getSettings().setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
   healthDownload=new HealthSupportDownload(this);
-  web.setDownloadListener((url,agent,disposition,type,length) -> healthDownload.begin(url,origin,navigationGeneration));
+  web.setDownloadListener((url,agent,disposition,type,length) -> healthDownload.begin(url,origin,navigationGeneration.get()));
   web.setWebViewClient(navigationClient = new WebViewClient() {
    @Override public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest r) {
     return navigateRequest(r);
@@ -245,13 +246,13 @@ public final class MainActivity extends androidx.activity.ComponentActivity {
  private WebResourceResponse interceptMainFrame(WebResourceRequest request) {
   if(!request.isForMainFrame()) return null;
   String target=request.getUrl().toString(),profile=origin;
-  int generation=navigationGeneration;
+  int generation=navigationGeneration.get();
   String authority=httpsOrigin(target);
   if(sameOrigin(target,profile) || (!wantLocal && !authority.isEmpty() && signInOrigins.contains(authority))) return null;
   // WebView does not invoke shouldOverrideUrlLoading for form POSTs.
   // Interception rejects their bytes before networking, on every HTTP verb.
   if(!destroyed && !wantLocal && !authority.isEmpty()) runOnUiThread(() -> {
-   if(!destroyed && !wantLocal && generation==navigationGeneration && profile.equals(origin))
+   if(!destroyed && !wantLocal && generation==navigationGeneration.get() && profile.equals(origin))
     promptSignIn(target,authority,"GET".equalsIgnoreCase(request.getMethod()));
   });
   byte[] body="<!doctype html><title>Sign-in approval required</title><p>This request was blocked. Approve the sign-in authority, then retry sign-in from your server.</p>".getBytes(java.nio.charset.StandardCharsets.UTF_8);
@@ -261,13 +262,13 @@ public final class MainActivity extends androidx.activity.ComponentActivity {
  private void promptSignIn(String target,String authority,boolean replayGet) {
   if (destroyed || wantLocal) return;
   if(signInPrompt!=null) signInPrompt.dismiss();
-  final int generation=navigationGeneration;
+  final int generation=navigationGeneration.get();
   final String profile=origin;
   String host=Uri.parse(authority).getAuthority();
   signInPrompt=new AlertDialog.Builder(this).setTitle("Allow sign-in redirect?")
    .setMessage("Server " + Uri.parse(profile).getAuthority() + " requests HTTPS sign-in at " + host + ". Allow this authority inside ROMarr for the current server selection?" + (replayGet ? "" : " This form submission was blocked. Approval returns to your server; retry sign-in there. Form data is not replayed."))
    .setNegativeButton("Cancel",null).setPositiveButton("Allow sign-in",(d,w) -> {
-    if (!destroyed && !wantLocal && generation==navigationGeneration && profile.equals(origin)) {
+    if (!destroyed && !wantLocal && generation==navigationGeneration.get() && profile.equals(origin)) {
      signInOrigins.add(authority);signingIn=true;web.loadUrl(replayGet ? target : profile);
     }
    }).create();
@@ -281,22 +282,22 @@ public final class MainActivity extends androidx.activity.ComponentActivity {
  private void local() {
   clearSignIn();
   wantLocal=true;
-  final int generation=++navigationGeneration;
+  final int generation=navigationGeneration.incrementAndGet();
   healthDownload.cancel();
   if (local.isEmpty()) return;
   worker.execute(() -> {
    try {
     String cookie=Python.getInstance().getModule("android_backend").callAttr("session_cookie").toString();
     runOnUiThread(() -> {
-     if (!destroyed && wantLocal && generation==navigationGeneration) CookieManager.getInstance().setCookie(local,cookie,accepted -> {
-      if (!destroyed && accepted && wantLocal && generation==navigationGeneration) open(local);
+     if (!destroyed && wantLocal && generation==navigationGeneration.get()) CookieManager.getInstance().setCookie(local,cookie,accepted -> {
+      if (!destroyed && accepted && wantLocal && generation==navigationGeneration.get()) open(local);
      });
     });
    } catch (Exception e) { runOnUiThread(() -> message("Could not authenticate the local session.")); }
   });
  }
  private void remote(String url) {
-  try { String canonical=profileOrigin(url); clearSignIn(); wantLocal=false; navigationGeneration++; healthDownload.cancel(); open(canonical); }
+  try { String canonical=profileOrigin(url); clearSignIn(); wantLocal=false; navigationGeneration.incrementAndGet(); healthDownload.cancel(); open(canonical); }
   catch(Exception e) { message("Enter a valid HTTPS server origin."); }
  }
  private void profiles() {
@@ -362,7 +363,7 @@ public final class MainActivity extends androidx.activity.ComponentActivity {
  }
  @Override protected void onActivityResult(int request,int result,Intent data) {
   super.onActivityResult(request,result,data);
-  if(request==HealthSupportDownload.REQUEST){healthDownload.result(result,data,origin,navigationGeneration);return;}
+  if(request==HealthSupportDownload.REQUEST){healthDownload.result(result,data,origin,navigationGeneration.get());return;}
   if (dialogs!=null && dialogs.onActivityResult(request,result,data)) return;
   if ((request!=10 && request!=11) || result!=RESULT_OK || data==null || data.getData()==null) return;
   Uri uri=data.getData();
@@ -413,7 +414,7 @@ public final class MainActivity extends androidx.activity.ComponentActivity {
   } catch (ActivityNotFoundException e) { message("Install an emulator supporting ACTION_VIEW content URIs. Some require their own file picker."); }
   catch (Exception e) { message("Could not share this local file."); }
  }
- boolean healthDownloadCurrent(String profile,int generation){return !destroyed&&generation==navigationGeneration&&profile.equals(origin);}
+ boolean healthDownloadCurrent(String profile,int generation){return !destroyed&&generation==navigationGeneration.get()&&profile.equals(origin);}
  private void message(String text) { if (!destroyed) new AlertDialog.Builder(this).setMessage(text).setPositiveButton("OK",null).show(); }
  @Override protected void onDestroy() { destroyed=true; if(healthDownload!=null) healthDownload.close(); if (lanDiscovery!=null) lanDiscovery.close(); if (dialogs!=null) dialogs.cancelPending(); clearSignIn(); web.stopLoading(); web.destroy(); worker.shutdown(); super.onDestroy(); }
 }

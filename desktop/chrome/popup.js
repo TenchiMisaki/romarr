@@ -79,4 +79,4 @@ async function initialize() {
   finally{busy=false;controls();}
 }
 retry.onclick=initialize;
-initialize();
+void initialize();
