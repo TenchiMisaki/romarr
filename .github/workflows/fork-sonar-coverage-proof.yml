@@ -6,11 +6,10 @@ on:
       - '.clusterfuzzlite/**'
   workflow_dispatch:
 
-permissions:
-  contents: read
-
 jobs:
   coverage:
+    permissions:
+      contents: read
     if: github.repository_id == '1486459831' && (github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.id == github.repository_id)
     runs-on: ${{ matrix.runner }}
     strategy:
@@ -63,7 +62,7 @@ jobs:
             -o "Dir::State::lists=$apt_lists"
           )
           sudo apt-get "${apt_options[@]}" update --error-on=any
-          sudo apt-get "${apt_options[@]}" install --yes --no-install-recommends libarchive-tools unar rclone
+          sudo apt-get "${apt_options[@]}" install --yes --no-install-recommends libarchive-tools libglib2.0-bin unar rclone
           command -v bsdtar
           command -v unar
           command -v lsar
@@ -95,10 +94,22 @@ jobs:
           test "$(git rev-parse HEAD)" = "$SOURCE_REVISION"
           out="$RUNNER_TEMP/sonar-python"
           mkdir "$out"
-          printf '[run]\nbranch = True\nrelative_files = True\nsource = romarr\npatch = subprocess\nparallel = True\n' > "$out/coveragerc"
+          cat > "$out/coveragerc" <<'EOF'
+          [run]
+          branch = True
+          relative_files = True
+          source = .
+          patch = subprocess
+          parallel = True
+          omit =
+              tests/*
+              desktop/android/app/src/androidTest/*
+              desktop/tests/*
+              packaging/*/test/*
+              scripts/launchbox_proof/*
+          EOF
           export COVERAGE_RCFILE="$out/coveragerc" COVERAGE_FILE="$RUNNER_TEMP/sonar-python.data"
-          # Match the Ubuntu platform suite. Ubuntu Integrations owns the POSIX
-          # selector list and the 4 GiB upload is covered on other platforms.
+          # Match the Ubuntu platform suite, then measure its POSIX integration cases separately.
           os_deselections=(
             --deselect=tests/test_file_reports.py::test_macos_native_move_never_overwrites
             --deselect=tests/test_handheld_deploy.py::test_rclone_preserves_device_saves_in_nested_folders_without_templates
@@ -120,9 +131,27 @@ jobs:
           for node in "${posix_nodes[@]}"; do
             os_deselections+=("--deselect=$node")
           done
+          report="$RUNNER_TEMP/sonar-ubuntu-posix.xml"
+          python -m coverage run -m pytest -q --junitxml="$report" "${posix_nodes[@]}"
+          python - "$report" <<'PYCODE'
+          import sys
+          from xml.etree import ElementTree
+
+          cases = ElementTree.parse(sys.argv[1]).findall(".//testcase")
+          if len(cases) != 116 or any(
+              case.find(result) is not None
+              for case in cases
+              for result in ("failure", "error", "skipped")
+          ):
+              raise SystemExit("Expected 116 passing Ubuntu POSIX cases with zero skips.")
+          PYCODE
           python -m coverage run -m scripts.run_platform_suite "${os_deselections[@]}"
           python -m coverage combine
-          python -m coverage xml -o "$out/coverage.xml"
+          printf '[run]\nrelative_files = True\nsource = romarr\n' > "$out/core-report.ini"
+          COVERAGE_RCFILE="$out/core-report.ini" python -m coverage xml --include='romarr/*' -o "$out/coverage.xml"
+          python -m coverage xml --skip-empty \
+            --include='.github/scripts/*,checks/*,desktop/*,packaging/*,scripts/*' \
+            -o "$out/coverage-tools.xml"
           git rev-parse HEAD 'HEAD^{tree}' > "$out/source-revision.txt"
       - name: Measure existing tests for Python tools and packaging
         if: matrix.language == 'python-tools'

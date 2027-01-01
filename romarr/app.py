@@ -17615,7 +17615,7 @@ class ROMarr:
         except Exception:
             return html_bytes
         import re
-        text = re.sub(r'\s+crossorigin(?:="[^"]*")?', '', text)
+        text = re.sub(r'(?<!\s)\s++crossorigin(?:="[^"]*")?', '', text)
         safe_origin = json.dumps(origin).replace("<", "\\u003c")
         safe_path = json.dumps(initial_path if initial_path.startswith("/") else "/" + initial_path).replace("<", "\\u003c")
         socket_paths = json.dumps(sorted(portal_socket.SOCKET_PATHS))
@@ -17955,7 +17955,7 @@ class ROMarr:
                         flags=_re.IGNORECASE,
                     )
                     html_text = _re.sub(
-                        r'<script\b[^>]*serviceworker\.js[^>]*>\s*</script>',
+                        r'<script\b(?=[^<>]*serviceworker\.js)[^<>]*+>\s*+</script>',
                         "",
                         html_text,
                         flags=_re.IGNORECASE,

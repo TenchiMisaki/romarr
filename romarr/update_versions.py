@@ -69,7 +69,7 @@ _NEUTRAL = re.compile(
     r"usa?|eu|eur|europe|jpn?|japan|asia|kor|korea|world|en|english|fr|es|it|ja|multi\d*|"
     r"[a-z]{4}\d{5}|[0-9a-f]{16}|v0|(?:19|20)\d{2}|internal", re.I)
 #: A word that is a number, or could be a version with something added.
-_NUMBER_WORD = re.compile(r"[a-z]{0,3}\d+(?:\.\d+)*[a-z]{0,2}\d*", re.I)
+_NUMBER_WORD = re.compile(r"[a-z]{0,3}\d++(?:\.\d++)*+(?:[a-z]{1,2}\d*+)?", re.I)
 #: Words that make it something other than that version.
 _CHANGED = re.compile(
     r"(?<![a-z0-9])(?:patch(?:es)?|hot[ ._-]?fix(?:es|ed)?\d*|hf\d*|beta\d*|alpha\d*|rc\d*|rev\d*|"

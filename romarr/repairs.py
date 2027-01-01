@@ -384,13 +384,8 @@ _PLAIN = (
                 + (f" ({m[2]})." if m[2] else "."))),
     (re.compile(r"^could not preview import: (.+)", re.I),
      lambda m: f"The download could not be opened: {m[1].rstrip('.')}."),
-    (re.compile(r"^(.+?) patched with (.+?) from ", re.I),
-     lambda m: (f"{m[1][0].upper() + m[1][1:]} was patched with {m[2]}, from RetroAchievements' "
-                "patch list. The output has the release's exact hash.")),
     (re.compile(r"^removed RomM's entry for ", re.I),
      lambda m: "RomM's entry for the old file was removed."),
-    (re.compile(r"^(/.+?) replaced by (/.+?)\.?$", re.I),
-     lambda m: f"Deleted {_basename(m[1])}. The library now has {_basename(m[2])}."),
 )
 
 
@@ -413,6 +408,18 @@ def _plain(kind: str, detail: str) -> str:
         found = pattern.search(text)
         if found:
             return say(found)
+    patched = re.split(" patched with ", text.partition("\n")[0], maxsplit=1, flags=re.IGNORECASE)
+    if len(patched) == 2 and patched[0]:
+        patch = re.split(" from ", patched[1], maxsplit=1, flags=re.IGNORECASE)
+        if len(patch) == 2 and patch[0]:
+            return (f"{patched[0]} was patched with {patch[0]}, from RetroAchievements' "
+                    "patch list. The output has the release's exact hash.")
+    if text.startswith("/") and "\n" not in text:
+        replaced = re.split(r" replaced by (?=/.)", text, maxsplit=1, flags=re.IGNORECASE)
+        if len(replaced) == 2 and len(replaced[0]) > 1:
+            old, new = replaced
+            new = new.removesuffix(".") if len(new) > 2 else new
+            return f"Deleted {_basename(old)}. The library now has {_basename(new)}."
     if kind == "imported":
         found = _FILE.search(detail)
         return (f"Filed {_basename(found[1])}. Its RetroAchievements hash is the release's."

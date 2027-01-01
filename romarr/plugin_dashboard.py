@@ -147,9 +147,13 @@ def _whats_new(readme: str, version: str) -> dict:
         return {}
     nxt = _NEXT_HEADING.search(text, pick.end())
     body = text[pick.end():nxt.start() if nxt else len(text)].strip()
-    items = [re.sub(r"\s+", " ", b).strip() for b in re.findall(r"^[-*]\s+(.+)$", body, re.M)]
+    items = [
+        " ".join(line[1:].split())
+        for line in body.splitlines()
+        if line.startswith(("-", "*")) and line[1:2].isspace() and line[1:].strip()
+    ]
     if not items:
-        items = [re.sub(r"\s+", " ", p).strip() for p in body.split("\n\n") if p.strip()]
+        items = [" ".join(paragraph.split()) for paragraph in body.split("\n\n") if paragraph.strip()]
     return {"version": pick.group("v"), "items": items[:12]}
 
 

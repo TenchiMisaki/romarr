@@ -101,8 +101,7 @@ def platform_slug(code) -> str:
     if found is not None:
         return found.slug
     slugs = []
-    for part in re.split(r"[/|]\s*+|(?<!\s)\s++-\s*+|-(?=[A-Z])", raw):
-        part = part.strip()
+    for part in _platform_parts(raw):
         if not part:
             continue
         known = _PLATFORM_CODES.get(part.lower())
@@ -117,7 +116,25 @@ def platform_slug(code) -> str:
     return first if all(same_machine(first, s) for s in slugs[1:]) else ""
 
 
-_SIZE_RE = re.compile(r"(\d+(?:[.,]\d+)?)\s*([KMGT]?i?B)\b", re.IGNORECASE)
+def _platform_parts(raw: str):
+    """Split composite platform labels while keeping internal word hyphens."""
+    start = 0
+    for separator in re.finditer(r"[/|-]", raw):
+        index = separator.start()
+        after = index + 1
+        if separator[0] == "-":
+            after_space = index > start and raw[index - 1].isspace()
+            before_uppercase = after < len(raw) and "A" <= raw[after] <= "Z"
+            if not (after_space or before_uppercase):
+                continue
+        yield raw[start:index].strip()
+        while after < len(raw) and raw[after].isspace():
+            after += 1
+        start = after
+    yield raw[start:].strip()
+
+
+_SIZE_UNIT = re.compile(r"[KMGT]?i?B\b", re.IGNORECASE)
 _UNITS = {"B": 1, "KB": 1024, "MB": 1024 ** 2, "GB": 1024 ** 3, "TB": 1024 ** 4}
 
 
@@ -125,12 +142,24 @@ def parse_size(value) -> int:
     """Bytes from ``"1.79 GB"``, ``"752 MB"``, ``"From 3,5 GB"`` or a number."""
     if isinstance(value, (int, float)) and not isinstance(value, bool):
         return max(int(value), 0)
-    match = _SIZE_RE.search(str(value or ""))
-    if not match:
-        return 0
-    number = float(match.group(1).replace(",", "."))
-    unit = match.group(2).upper().replace("I", "")
-    return int(number * _UNITS.get(unit, 1))
+    text = str(value or "")
+    for match in _SIZE_UNIT.finditer(text):
+        end = match.start()
+        while end and text[end - 1].isspace():
+            end -= 1
+        start = end
+        while start and text[start - 1].isdecimal():
+            start -= 1
+        if start == end:
+            continue
+        if start >= 2 and text[start - 1] in ".," and text[start - 2].isdecimal():
+            start -= 2
+            while start and text[start - 1].isdecimal():
+                start -= 1
+        number = float(text[start:end].replace(",", "."))
+        unit = match[0].upper().replace("I", "")
+        return int(number * _UNITS.get(unit, 1))
+    return 0
 
 
 def _uris(row: dict) -> list[str]:

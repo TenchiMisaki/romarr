@@ -54,7 +54,7 @@ _PC_GAME_EVIDENCE = (
     "x64", "win64", "steam", "steamrip", "multi", "build",
 )
 _VERSION_STRING = re.compile(
-    r"\bv\d+(?:\.\d+){1,3}[a-z]?\b|(?<![\d.])\d+\.\d+\.\d+(?:\.\d+)?(?![\d.])",
+    r"\bv\d++(?:\.\d++){1,3}[a-z]?\b|(?<![\d.])\d++\.\d++\.\d++(?:\.\d++)?(?![\d.])",
     re.IGNORECASE)
 # A PC build for another operating system is not a Windows game.
 _OTHER_OS_MARKERS = ("linux", "mac", "macos", "osx", "android", "apk")
@@ -528,7 +528,8 @@ def resolve_collection_folder(folder: str):
     if direct is not None:
         return direct
     label = re.sub(r"^RA\s+-\s+", "", folder, flags=re.I)
-    label = re.sub(r"(?:\s+\([^()]*\))+$", "", label)
+    # Work from the end so a nonmatching suffix cannot cause repeated rescans.
+    label = re.sub(r"^(?:\)[^()]*+\(\s++)++", "", label[::-1])[::-1]
     label = re.sub(
         r"^(?:Nintendo|NEC|SNK|Bandai|Coleco|Mattel|GCE|Commodore|Microsoft|"
         r"Panasonic|Sega|Sony|Atari)\s+-\s+", "", label, flags=re.I)
@@ -853,7 +854,7 @@ def _canonical_tokens(raw_tokens: list[str]) -> list[str]:
 _APOSTROPHE_RE = re.compile(
     r"(?<=[A-Za-z])['\u2019\u2018\u00b4`](?=[sStT](?![A-Za-z0-9]))")
 #: A word and the "s" or "t" that a separator parts from it: "Assassin s".
-_PARTED_ENDING_RE = re.compile(r"([^\W_]+)[ ._-]([sStT])(?![A-Za-z0-9])")
+_PARTED_ENDING_RE = re.compile(r"[ ._-]([sStT])(?![A-Za-z0-9])")
 
 
 def _join_parted_endings(core: str, wanted_tokens: list[str]) -> str:
@@ -862,8 +863,22 @@ def _join_parted_endings(core: str, wanted_tokens: list[str]) -> str:
     Release names may put a separator in an apostrophe's place. Only the
     wanted name tells that from a region letter: "Tetris S" is Tetris, Spain.
     """
-    return _PARTED_ENDING_RE.sub(
-        lambda m: m[1] + m[2] if _normalise(m[1] + m[2]) in wanted_tokens else m[0], core)
+    parts = []
+    start = 0
+    for match in _PARTED_ENDING_RE.finditer(core):
+        word_start = match.start()
+        while word_start > start and core[word_start - 1].isalnum():
+            word_start -= 1
+        if word_start == match.start():
+            continue
+        joined = core[word_start:match.start()] + match[1]
+        if _normalise(joined) in wanted_tokens:
+            parts.extend((core[start:word_start], joined))
+        else:
+            parts.append(core[start:match.end()])
+        start = match.end()
+    parts.append(core[start:])
+    return "".join(parts)
 
 
 def _prepare_core(text: str) -> str:

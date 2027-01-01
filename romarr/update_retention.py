@@ -55,12 +55,10 @@ def parse_keep(value) -> int:
 def version_key(name: str) -> tuple[int, ...] | None:
     """The version an update's file name declares, comparable, or None."""
     stem = str(name or "")
-    found = _SWITCH_VERSION.search(stem)
-    if found:
-        return (int(found.group(1)),)
-    found = _PS_APP_VERSION.search(stem)
-    if found:
-        return (int(found.group(1)), int(found.group(2)))
+    for pattern in (_SWITCH_VERSION, _PS_APP_VERSION):
+        found = pattern.search(stem)
+        if found:
+            return tuple(map(int, found.groups()))
     versions = {tuple(int(p) for p in m.group(1).split(".")) for m in _DOTTED.finditer(stem)}
     # Two different dotted numbers ("1.05 for 2.0 base") say nothing certain.
     return versions.pop() if len(versions) == 1 else None

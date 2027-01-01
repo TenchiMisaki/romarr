@@ -509,7 +509,7 @@ def held_parts(title: str, wanted: str, platform_slug: str) -> frozenset[str]:
     return parts
 
 
-_JOIN_RE = re.compile(r"\s*\+\s*|\s+&\s+")
+_JOIN_RE = re.compile(r"\+\s*+|(?<!\s)\s++&\s++")
 
 
 def extras_are_parts(title: str) -> bool:
