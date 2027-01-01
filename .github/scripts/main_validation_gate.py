@@ -1,10 +1,11 @@
 """Admission check for a main revision whose live validation must finish."""
 
 import argparse
-import json
 import re
-import subprocess
 from urllib.parse import urlencode
+
+from security_hold import Hold
+from security_hold import api as read_github
 
 REPO = "TenchiMisaki/romarr"
 REPO_ID = 1486459831
@@ -90,14 +91,10 @@ def check_main(api, base):
 
 
 def github(endpoint):
-    """Read GitHub using the current restricted authenticated CLI context."""
+    """Read verified metadata using the same fixed GitHub REST origin."""
     try:
-        raw = subprocess.check_output(
-            ["gh", "api", "--hostname", "github.com", endpoint],
-            timeout=20, stderr=subprocess.DEVNULL,
-        )
-        return json.loads(raw)
-    except (OSError, subprocess.SubprocessError, ValueError) as error:
+        return read_github(endpoint)
+    except Hold as error:
         raise Unverified(f"GitHub read failed: {endpoint.split('?')[0]}.") from error
 
 

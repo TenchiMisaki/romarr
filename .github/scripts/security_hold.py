@@ -1,8 +1,8 @@
 """Fail-closed ROMarr incident latch, separate from sync scheduling."""
 import argparse
+import http.client
 import json
 import os
-import subprocess
 import sys
 
 REPO = "TenchiMisaki/romarr"
@@ -20,14 +20,47 @@ class Hold(RuntimeError):
     pass
 
 def api(endpoint, fields=None):
-    cmd = ["gh", "api", "--hostname", "github.com", "--method",
-           "POST" if fields else "GET", endpoint]
-    for key, value in (fields or {}).items():
-        cmd += ["-f", f"{key}={value}"]
+    """Bounded authenticated request to the fixed GitHub REST origin."""
+    prefix = f"repos/{REPO}"
+    if endpoint != prefix and not endpoint.startswith(prefix + "/"):
+        raise Hold("Unexpected GitHub endpoint")
+    if fields is not None and (
+        endpoint != f"{prefix}/statuses/{ANCHOR}"
+        or fields.get("state") != "failure"
+        or fields.get("context") != CONTEXT
+        or fields.get("description") not in REASONS.values()
+        or set(fields) != {"state", "context", "description"}
+    ):
+        raise Hold("Unexpected hold write")
+    token = os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN")
+    if not token:
+        raise Hold("GitHub authorization unavailable")
+    headers = {
+        "Authorization": f"Bearer {token}",
+        "Accept": "application/vnd.github+json",
+        "User-Agent": "ROMarr-fork-admission",
+        "X-GitHub-Api-Version": "2022-11-28",
+    }
+    if fields is not None:
+        headers["Content-Type"] = "application/json"
+    connection = http.client.HTTPSConnection("api.github.com", timeout=30)
     try:
-        return json.loads(subprocess.check_output(cmd, timeout=30, stderr=subprocess.DEVNULL))
-    except (OSError, subprocess.SubprocessError, ValueError) as error:
+        body = json.dumps(fields).encode() if fields is not None else None
+        connection.request("POST" if fields is not None else "GET", "/" + endpoint,
+                           body=body, headers=headers)
+        response = connection.getresponse()
+        if response.status != (201 if fields is not None else 200):
+            raise Hold("GitHub hold evidence or write unavailable")
+        limit = 8 * 1024 * 1024
+        raw = response.read(limit + 1)
+        if len(raw) > limit:
+            raise Hold("GitHub response exceeds evidence limit")
+        return json.loads(raw)
+    except (OSError, http.client.HTTPException, ValueError) as error:
         raise Hold("GitHub hold state unavailable") from error
+    finally:
+        connection.close()
+
 
 def state(read):
     repo = read(f"repos/{REPO}")
