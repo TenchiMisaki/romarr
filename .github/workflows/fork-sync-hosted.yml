@@ -11,8 +11,7 @@ on:
         type: boolean
         default: false
 
-permissions:
-  contents: read
+permissions: {}
 
 concurrency:
   group: tenchimisaki-romarr-fork-sync
@@ -20,6 +19,10 @@ concurrency:
 
 jobs:
   sync:
+    permissions:
+      contents: read
+      actions: read
+      statuses: write
     if: >-
       github.repository_id == '1486459831' &&
       github.repository == 'TenchiMisaki/romarr' &&
@@ -29,12 +32,15 @@ jobs:
     timeout-minutes: 15
     outputs:
       published: ${{ steps.publish.outputs.published }}
+      deferred: ${{ steps.admission.outputs.deferred == 'true' || steps.publish.outputs.deferred == 'true' }}
       before: ${{ steps.plan.outputs.before }}
       candidate: ${{ steps.plan.outputs.candidate }}
       workflows_changed: ${{ steps.plan.outputs.workflows_changed }}
     steps:
       - name: Prepare exact upstream-wins merge (no checkout)
         id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
         shell: bash
         run: |
           set -euo pipefail
@@ -46,6 +52,10 @@ jobs:
           git fetch --no-tags fork refs/heads/main:refs/heads/fork-main
           git fetch --no-tags upstream refs/heads/main:refs/heads/upstream-main
           before=$(git rev-parse refs/heads/fork-main)
+          # Read the hold implementation only from the trusted workflow SHA.
+          git merge-base --is-ancestor "$GITHUB_SHA" "$before"
+          git show "$GITHUB_SHA:.github/scripts/security_hold.py" > "$RUNNER_TEMP/security_hold.py"
+          python3 "$RUNNER_TEMP/security_hold.py" | tee -a "$GITHUB_STEP_SUMMARY"
           upstream=$(git rev-parse refs/heads/upstream-main)
           printf 'before=%s\nupstream=%s\n' "$before" "$upstream" >> "$GITHUB_OUTPUT"
           if git merge-base --is-ancestor "$upstream" "$before"; then
@@ -68,7 +78,9 @@ jobs:
           git merge-base --is-ancestor "$upstream" "$candidate"
           # Do not silently replace the fork-owned sync or secret scanner.
           git diff --quiet "$before" "$candidate" -- \
-            .github/workflows/fork-sync-hosted.yml .github/workflows/fork-sync.yml .github/workflows/repository-secret-patterns.yml
+            .github/workflows/fork-sync-hosted.yml .github/workflows/fork-sync.yml .github/workflows/repository-secret-patterns.yml \
+            .github/scripts/main_validation_gate.py .github/scripts/security_hold.py \
+            .github/workflows/fork-security-hold.yml
           workflows_changed=false
           if ! git diff --quiet "$before" "$candidate" -- \
             ':(glob).github/workflows/*.yml' ':(glob).github/workflows/*.yaml'; then
@@ -77,12 +89,41 @@ jobs:
           printf 'needed=true\ncandidate=%s\nworkflows_changed=%s\n' "$candidate" "$workflows_changed" >> "$GITHUB_OUTPUT"
           printf 'Prepared upstream-wins merge %s (workflow changes: %s).\n' "$candidate" "$workflows_changed" >> "$GITHUB_STEP_SUMMARY"
 
+      - name: Defer publication while exact-main validation is active
+        id: admission
+        if: >-
+          steps.plan.outputs.needed == 'true' &&
+          vars.FORK_SYNC_ENABLED == 'true' &&
+          (github.event_name == 'schedule' || inputs.publish == true)
+        env:
+          BEFORE: ${{ steps.plan.outputs.before }}
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/fork-sync.git"
+          # Execute the helper from the trusted workflow revision, not upstream
+          # or the proposed merge tree.
+          git merge-base --is-ancestor "$GITHUB_SHA" "$BEFORE"
+          gate="$RUNNER_TEMP/main-validation-gate.py"
+          git show "$GITHUB_SHA:.github/scripts/main_validation_gate.py" > "$gate"
+          rc=0
+          python3 "$gate" --base "$BEFORE" | tee -a "$GITHUB_STEP_SUMMARY" || rc=$?
+          if [[ "$rc" == 75 ]]; then
+            echo 'deferred=true' >> "$GITHUB_OUTPUT"
+            echo 'Synchronization deferred; main unchanged. The next normal sync may try again.' >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          test "$rc" == 0
+          echo 'deferred=false' >> "$GITHUB_OUTPUT"
+
       - name: Verify exact candidate for secrets before publication
-        if: steps.plan.outputs.needed == 'true'
+        if: steps.plan.outputs.needed == 'true' && steps.admission.outputs.deferred != 'true'
         shell: bash
         env:
           CANDIDATE: ${{ steps.plan.outputs.candidate }}
           BEFORE: ${{ steps.plan.outputs.before }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           [[ "$CANDIDATE" =~ ^[0-9a-f]{40}$ ]]
@@ -101,6 +142,11 @@ jobs:
           : > "$scan_dir/empty.ignore"
           rc=0
           "$scan_dir/gitleaks" git --redact=100 --no-banner --log-level=error --exit-code 10 --config "$scan_dir/gitleaks.toml" --gitleaks-ignore-path "$scan_dir/empty.ignore" --ignore-gitleaks-allow --log-opts="--root --full-history --diff-merges=first-parent --no-ext-diff --no-textconv --no-renames --text $CANDIDATE ^$BEFORE --" . >"$scan_dir/stdout" 2>"$scan_dir/stderr" || rc=$?
+          if [[ "$rc" == 10 && ! -s "$scan_dir/stderr" ]]; then
+            # The scanner has rejected the exact incoming history. The
+            # latch must never make the failed scan look successful.
+            python3 "$RUNNER_TEMP/security_hold.py" --trip sync-secret
+          fi
           if [[ "$rc" != 0 || -s "$scan_dir/stderr" ]]; then
             echo '::error::Candidate secret scan reported a finding or did not complete; main unchanged.'
             exit 1
@@ -108,7 +154,7 @@ jobs:
           echo 'Exact candidate secret scan passed.' >> "$GITHUB_STEP_SUMMARY"
 
       - name: Verify fork-only deploy-key access
-        if: github.event_name == 'workflow_dispatch' || steps.plan.outputs.needed == 'true'
+        if: steps.admission.outputs.deferred != 'true' && (github.event_name == 'workflow_dispatch' || steps.plan.outputs.needed == 'true')
         shell: bash
         env:
           SYNC_SSH_KEY: ${{ secrets.FORK_SYNC_DEPLOY_KEY }}
@@ -129,6 +175,7 @@ jobs:
         id: publish
         if: >-
           steps.plan.outputs.needed == 'true' &&
+          steps.admission.outputs.deferred == 'false' &&
           vars.FORK_SYNC_ENABLED == 'true' &&
           (github.event_name == 'schedule' || inputs.publish == true)
         shell: bash
@@ -137,6 +184,7 @@ jobs:
           BEFORE: ${{ steps.plan.outputs.before }}
           UPSTREAM: ${{ steps.plan.outputs.upstream }}
           CANDIDATE: ${{ steps.plan.outputs.candidate }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           cd "$RUNNER_TEMP/fork-sync.git"
@@ -159,6 +207,19 @@ jobs:
           chmod 600 "$ssh_dir/key"
           printf '%s\n' 'github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl' > "$ssh_dir/known_hosts"
           export GIT_SSH_COMMAND="ssh -i $ssh_dir/key -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$ssh_dir/known_hosts"
+          # Recheck immediately before publication; a rerun may have started
+          # while the candidate scan or deploy-key validation was running.
+          rc=0
+          python3 "$RUNNER_TEMP/main-validation-gate.py" --base "$BEFORE" | tee -a "$GITHUB_STEP_SUMMARY" || rc=$?
+          if [[ "$rc" == 75 ]]; then
+            echo 'published=false' >> "$GITHUB_OUTPUT"
+            echo 'deferred=true' >> "$GITHUB_OUTPUT"
+            echo 'Synchronization deferred before push; main unchanged.' >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          test "$rc" == 0
+          test "$(git ls-remote upstream refs/heads/main | cut -f1)" = "$UPSTREAM"
+          python3 "$RUNNER_TEMP/security_hold.py" | tee -a "$GITHUB_STEP_SUMMARY"
           git push --force-with-lease="refs/heads/main:$BEFORE" \
             git@github.com:TenchiMisaki/romarr.git "$CANDIDATE:refs/heads/main"
           test "$(git ls-remote fork refs/heads/main | cut -f1)" = "$CANDIDATE"
