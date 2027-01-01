@@ -1,4 +1,5 @@
 name: Queue OpenRabbit review
+run-name: "Queue OpenRabbit review at ${{ github.event.workflow_run.head_sha }}"
 
 on:
   # Run from the default branch and use PR CI metadata without checking out PR code.
