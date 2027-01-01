@@ -67,16 +67,21 @@ namespace ROMarr
         {
             using (var client = new HttpClient())
             {
-                client.Timeout = TimeSpan.FromMinutes(5);
-                // The key is a header, never a query parameter. LaunchBox
-                // writes its own logs and a key in a URL ends up in them.
-                client.DefaultRequestHeaders.Add("X-Api-Key", settings.ApiKey);
-                client.DefaultRequestHeaders.Accept.Add(
-                    new MediaTypeWithQualityHeaderValue("application/xml"));
+                return await Fetch(client, settings).ConfigureAwait(false);
+            }
+        }
 
-                var uri = settings.Url.TrimEnd('/') +
-                          "/api/v1/frontend/export?format=launchbox";
-                var response = await client.GetAsync(uri).ConfigureAwait(false);
+        private static async Task<string> Fetch(HttpClient client, ROMarrSettings settings)
+        {
+            client.Timeout = TimeSpan.FromMinutes(5);
+            // LaunchBox writes its own logs, so the API key travels in a header.
+            client.DefaultRequestHeaders.Add("X-Api-Key", settings.ApiKey);
+            client.DefaultRequestHeaders.Accept.Add(
+                new MediaTypeWithQualityHeaderValue("application/xml"));
+            var uri = settings.Url.TrimEnd('/') +
+                      "/api/v1/frontend/export?format=launchbox";
+            using (var response = await client.GetAsync(uri).ConfigureAwait(false))
+            {
                 response.EnsureSuccessStatusCode();
                 return await response.Content.ReadAsStringAsync().ConfigureAwait(false);
             }

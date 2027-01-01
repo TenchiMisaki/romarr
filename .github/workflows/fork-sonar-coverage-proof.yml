@@ -93,7 +93,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'LaunchBox proof failed to build' }
           $import = Join-Path $launchBox 'launchbox_proof.exe'
           $fixture = Join-Path $env:GITHUB_WORKSPACE 'scripts/launchbox_proof/import-fixture.xml'
-          & (Join-Path $tool 'dotnet-coverage.exe') collect --output (Join-Path $out 'launchbox-coverage.xml') --output-format xml $import $fixture 2
+          & (Join-Path $tool 'dotnet-coverage.exe') collect --output (Join-Path $out 'launchbox-coverage.xml') --output-format xml $import $fixture 2 verify-settings
           if ($LASTEXITCODE -ne 0) { throw 'LaunchBox coverage collection failed' }
           git rev-parse HEAD 'HEAD^{tree}' | Set-Content (Join-Path $out 'source-revision.txt')
           if ($LASTEXITCODE -ne 0) { throw 'Source identity collection failed' }
