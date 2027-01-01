@@ -101,7 +101,7 @@ def platform_slug(code) -> str:
     if found is not None:
         return found.slug
     slugs = []
-    for part in re.split(r"[/|]\s*|(?<!\s)\s+-\s*|-(?=[A-Z])", raw):
+    for part in re.split(r"[/|]\s*+|(?<!\s)\s++-\s*+|-(?=[A-Z])", raw):
         part = part.strip()
         if not part:
             continue
