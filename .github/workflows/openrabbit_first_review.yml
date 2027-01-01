@@ -4,7 +4,7 @@ on:
   # Run from the default branch and use PR CI metadata without checking out PR code.
   # Review after the whole platform workflow finishes, whatever its conclusion.
   workflow_run:
-    workflows: [Every platform]
+    workflows: [Every platform, OpenRabbit PR review]
     types: [completed]
 
 permissions: {}
@@ -17,13 +17,28 @@ jobs:
       github.event.workflow_run.status == 'completed' &&
       github.event.workflow_run.head_repository.id == github.event.repository.id
     runs-on: ubuntu-24.04
-    timeout-minutes: 2
+    timeout-minutes: 5
+    concurrency:
+      group: openrabbit-queue-${{ github.event.workflow_run.head_sha }}
+      queue: max
     permissions:
+      contents: read
+      checks: write
       actions: write
       pull-requests: read
+    outputs:
+      recover_id: ${{ steps.dispatch.outputs.recover_id }}
+      pull_number: ${{ steps.dispatch.outputs.pull_number }}
+      head_sha: ${{ steps.dispatch.outputs.head_sha }}
     steps:
+      - name: Check out trusted workflow helper
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
       # Read event metadata only. The reviewer runs separately on trusted main.
       - name: Dispatch review for the current pull request head
+        id: dispatch
         env:
           GH_TOKEN: ${{ github.token }}
           REVIEW_REPOSITORY: ${{ github.repository }}
@@ -51,5 +66,66 @@ jobs:
             exit 0
           fi
 
-          gh workflow run pr_agent.yml --repo "$REVIEW_REPOSITORY" --ref main \
-            -f "pull_number=$pull_number" -f "head_sha=$REVIEW_SHA"
+          printf 'pull_number=%s\nhead_sha=%s\n' "$pull_number" "$REVIEW_SHA" >> "$GITHUB_OUTPUT"
+          OPENRABBIT_PR="$pull_number" OPENRABBIT_HEAD="$REVIEW_SHA" bash .github/openrabbit/check-status.sh queue
+
+  recover:
+    needs: queue
+    if: github.repository_id == '1486459831' && needs.queue.outputs.recover_id != ''
+    concurrency:
+      group: openrabbit-openrouter
+      queue: max
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+      checks: write
+    steps:
+      - name: Check out trusted workflow helper
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Recover an orphaned pending check without dispatching a review
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OPENRABBIT_PR: ${{ needs.queue.outputs.pull_number }}
+          OPENRABBIT_HEAD: ${{ needs.queue.outputs.head_sha }}
+          OPENRABBIT_CHECK_ID: ${{ needs.queue.outputs.recover_id }}
+        run: bash .github/openrabbit/check-status.sh recover
+
+  reconcile:
+    if: >-
+      github.repository_id == '1486459831' &&
+      github.event.workflow_run.event == 'workflow_dispatch' &&
+      github.event.workflow_run.head_branch == 'main' &&
+      github.event.workflow_run.head_repository.id == github.event.repository.id &&
+      github.event.workflow_run.path == '.github/workflows/pr_agent.yml'
+    concurrency:
+      group: openrabbit-openrouter
+      queue: max
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      checks: write
+    steps:
+      - name: Check out trusted workflow helper
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Finalize an interrupted review check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REVIEW_TITLE: ${{ github.event.workflow_run.display_title }}
+          OPENRABBIT_RUN_ID: ${{ github.event.workflow_run.id }}
+          OPENRABBIT_RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+          RUN_CONCLUSION: ${{ github.event.workflow_run.conclusion }}
+        run: |
+          pattern='^OpenRabbit PR #([1-9][0-9]*) at ([0-9a-f]{40}) check (0|[1-9][0-9]*)$'
+          if [[ "$REVIEW_TITLE" =~ $pattern ]]; then
+            OPENRABBIT_PR="${BASH_REMATCH[1]}" OPENRABBIT_HEAD="${BASH_REMATCH[2]}" \
+              OPENRABBIT_CHECK_ID="${BASH_REMATCH[3]}" bash .github/openrabbit/check-status.sh reconcile "$RUN_CONCLUSION"
+          fi
