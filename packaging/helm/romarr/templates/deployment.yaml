@@ -90,7 +90,36 @@ spec:
             {{- end }}
           {{- with .Values.resources }}
           resources:
+            {{- with .requests }}
+            requests:
+              {{- if hasKey . "cpu" }}
+              cpu: {{ index . "cpu" | quote }}
+              {{- end }}
+              {{- if hasKey . "memory" }}
+              memory: {{ index . "memory" | quote }}
+              {{- end }}
+              {{- if hasKey . "ephemeral-storage" }}
+              ephemeral-storage: {{ index . "ephemeral-storage" | quote }}
+              {{- end }}
+              {{- with omit . "cpu" "memory" "ephemeral-storage" }}
+              {{- toYaml . | nindent 14 }}
+              {{- end }}
+            {{- end }}
+            {{- with .limits }}
+            limits:
+              {{- if hasKey . "memory" }}
+              memory: {{ index . "memory" | quote }}
+              {{- end }}
+              {{- if hasKey . "ephemeral-storage" }}
+              ephemeral-storage: {{ index . "ephemeral-storage" | quote }}
+              {{- end }}
+              {{- with omit . "memory" "ephemeral-storage" }}
+              {{- toYaml . | nindent 14 }}
+              {{- end }}
+            {{- end }}
+            {{- with omit . "requests" "limits" }}
             {{- toYaml . | nindent 12 }}
+            {{- end }}
           {{- end }}
       volumes:
         - name: config

@@ -75,12 +75,16 @@ podLabels: {}
 podSecurityContext: {}
 securityContext: {}
 
-resources: {}
-#  requests:
-#    cpu: 100m
-#    memory: 256Mi
-#  limits:
-#    memory: 1Gi
+# Rounded up from a measured 8 GiB split-ZIP import.
+resources:
+  requests:
+    cpu: 1100m
+    memory: 768Mi
+    ephemeral-storage: 9Gi
+  limits:
+    memory: 5Gi
+    # The importer can stage one split ZIP up to 32 GiB.
+    ephemeral-storage: 33Gi
 
 nodeSelector: {}
 tolerations: []

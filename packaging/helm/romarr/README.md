@@ -38,6 +38,12 @@ http://127.0.0.1:6868/, or set `ingress.enabled=true` with your host.
   chown `/config`, then drops to `PUID`/`PGID`. To run as a fixed user
   instead, set `podSecurityContext.runAsUser`, `runAsGroup` and `fsGroup`;
   `PUID`/`PGID` are then ignored.
+- **Resource sizing.** An 8 GiB split-ZIP import reached 1042m CPU at the
+  95th percentile, 568 MiB of working memory and 4.50 GiB including cache. The chart
+  requests 1100m CPU, 768 MiB memory and 9 GiB of ephemeral storage. Limits
+  are 5 GiB for memory and 33 GiB for ephemeral storage. The storage limit
+  leaves headroom above the importer's 32 GiB single-archive staging ceiling.
+  Adjust `resources` for concurrent imports and your node capacity.
 - **Secrets.** Pass an API key or other secrets with `envFrom` and an
   existing Secret rather than in `values.yaml`.
 
