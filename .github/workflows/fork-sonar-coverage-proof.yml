@@ -1,0 +1,84 @@
+name: Sonar coverage import proof
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/fork-sonar-coverage-proof.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  coverage:
+    if: github.repository_id == '1486459831' && (github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.id == github.repository_id)
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - language: python
+            runner: ubuntu-24.04
+          - language: csharp
+            runner: windows-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out the exact coverage revision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Set up the coverage interpreter
+        if: matrix.language == 'python'
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+      - name: Install locked check dependencies
+        if: matrix.language == 'python'
+        run: 'python -m pip install --only-binary=:all: --require-hashes -r locks/additional-checks.txt'
+      - name: Collect Python line and branch coverage
+        if: matrix.language == 'python'
+        shell: bash
+        env:
+          SOURCE_REVISION: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$SOURCE_REVISION"
+          out="$RUNNER_TEMP/sonar-python"
+          mkdir "$out"
+          printf '[run]\nbranch = True\nrelative_files = True\nsource = romarr\n' > "$out/coveragerc"
+          export COVERAGE_RCFILE="$out/coveragerc" COVERAGE_FILE="$RUNNER_TEMP/sonar-python.data"
+          python -m coverage run -m pytest -q tests/test_version.py
+          python -m coverage xml -o "$out/coverage.xml"
+          git rev-parse HEAD 'HEAD^{tree}' > "$out/source-revision.txt"
+      - name: Set up the native coverage SDK
+        if: matrix.language == 'csharp'
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: '10.0.x'
+      - name: Collect C# line coverage
+        if: matrix.language == 'csharp'
+        shell: pwsh
+        env:
+          DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+          SOURCE_REVISION: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          if ((git rev-parse HEAD) -ne $env:SOURCE_REVISION) { throw 'Unexpected checkout' }
+          $tool = Join-Path $env:RUNNER_TEMP 'sonar-tools'
+          $out = Join-Path $env:RUNNER_TEMP 'sonar-csharp'
+          $build = Join-Path $env:RUNNER_TEMP 'sonar-build'
+          New-Item -ItemType Directory $out | Out-Null
+          dotnet tool install dotnet-coverage --tool-path $tool --version 18.12.0
+          if ($LASTEXITCODE -ne 0) { throw 'Coverage tool installation failed' }
+          dotnet build desktop/tests/ServerAddressChecks/ServerAddressChecks.csproj --output $build
+          if ($LASTEXITCODE -ne 0) { throw 'Server address checks failed to build' }
+          $probe = Join-Path $build 'ServerAddressChecks.dll'
+          & (Join-Path $tool 'dotnet-coverage.exe') collect --output (Join-Path $out 'coverage.xml') --output-format xml dotnet $probe
+          if ($LASTEXITCODE -ne 0) { throw 'Coverage collection failed' }
+          git rev-parse HEAD 'HEAD^{tree}' | Set-Content (Join-Path $out 'source-revision.txt')
+          if ($LASTEXITCODE -ne 0) { throw 'Source identity collection failed' }
+      - name: Retain coverage and revision evidence
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sonar-${{ matrix.language }}-coverage
+          path: ${{ runner.temp }}/sonar-${{ matrix.language }}
+          if-no-files-found: error
+          retention-days: 7
