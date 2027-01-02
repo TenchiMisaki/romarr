@@ -108,8 +108,14 @@ def location_scope(location):
     pr_ranges, upstream_ranges = changed_ranges(base), changed_ranges(upstream)
     if not pr_ranges or not upstream_ranges:
         return None
-    return any(max(start, first, official_first) <= min(end, first + count - 1, official_first + official_count - 1)
-               for first, count in pr_ranges for official_first, official_count in upstream_ranges)
+    if any(max(start, first, official_first) <= min(end, first + count - 1, official_first + official_count - 1)
+           for first, count in pr_ranges for official_first, official_count in upstream_ranges):
+        return True
+    # A deletion has no destination lines. Findings on either side of the
+    # removed lines may be introduced by the PR even if their text is unchanged.
+    if any(count == 0 and start <= first + 1 and end >= first for first, count in pr_ranges):
+        return None
+    return False
 
 report = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
 runs = report["runs"]
@@ -143,8 +149,8 @@ for run in runs:
         # finding, even when the scanner returns an unresolved location.
         if not changed:
             continue
-        # All native findings remain in the SARIF report. Only verified
-        # intersections with added/changed contribution lines gate the fork PR.
+        # Keep every finding in SARIF and gate severe contribution findings
+        # or severe findings whose contribution scope cannot be verified.
         statuses = [location_scope(location) for location in locations(row)]
         if True in statuses:
             scoped += 1
