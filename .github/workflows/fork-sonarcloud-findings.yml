@@ -64,8 +64,17 @@ jobs:
             "/d:sonar.exclusions=**/*.json,**/__pycache__/**,docs/**,website/**"
       - name: Build projects for analysis
         run: |
+          targets="$RUNNER_TEMP/fork-sonar-analysis.targets"
+          cat >"$targets" <<'XML'
+          <Project>
+            <ItemGroup Condition="'$(MSBuildProjectName)' == 'ROMarr.Desktop'">
+              <Content Include="$(MSBuildProjectDirectory)/../android/**/*.java" />
+              <Content Include="$(MSBuildProjectDirectory)/../apple/**/*.swift" />
+            </ItemGroup>
+          </Project>
+          XML
           dotnet build desktop/windows/ROMarr.Desktop.csproj --no-incremental -p:EnableWindowsTargeting=true \
-            "-p:CustomAfterMicrosoftCommonTargets=$GITHUB_WORKSPACE/.github/scripts/fork-sonar-analysis.targets"
+            "-p:CustomAfterMicrosoftCommonTargets=$targets"
           dotnet build desktop/tests/ServerAddressChecks/ServerAddressChecks.csproj --no-incremental -p:SonarQubeTestProject=true
           dotnet build scripts/launchbox_proof/launchbox_proof.csproj --no-incremental -p:SonarQubeTestProject=true
       - name: Submit pull request analysis
