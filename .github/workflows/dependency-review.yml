@@ -13,6 +13,11 @@ on:
       - '**/build.gradle'
       - '**/build.gradle.kts'
       - '**/gradle.properties'
+      - 'desktop/android/**/settings.gradle*'
+      - 'desktop/android/**/gradle-wrapper.*'
+      - 'desktop/android/**/gradle.lockfile'
+      - 'desktop/android/**/gradle/*.toml'
+      - 'desktop/android/gradlew*'
       - '**/*.csproj'
       - '**/packages.lock.json'
       - 'locks/**'
@@ -22,10 +27,168 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  gradle-scope:
+    if: github.repository == 'TenchiMisaki/romarr' && github.base_ref == 'main' && github.event.pull_request.head.repo.id == github.event.repository.id
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      required: ${{ steps.scope.outputs.required }}
+      baseline: ${{ steps.scope.outputs.baseline }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: scope
+        name: Detect changes that require Android dependency snapshots
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          baseline=$(git merge-base "$BASE_SHA" "$HEAD_SHA")
+          printf "baseline=%s\n" "$baseline" >> "$GITHUB_OUTPUT"
+          status=0
+          git diff --quiet "$baseline" "$HEAD_SHA" -- .github/workflows/dependency-review.yml \
+            ':(glob)desktop/android/**/*.gradle' ':(glob)desktop/android/**/*.gradle.kts' \
+            ':(glob)desktop/android/**/gradle.properties' ':(glob)desktop/android/**/gradle-wrapper.*' \
+            ':(glob)desktop/android/**/gradle.lockfile' ':(glob)desktop/android/**/gradle/*.toml' \
+            ':(glob)desktop/android/gradlew*' || status=$?
+          case "$status" in
+            0) echo 'required=false' >> "$GITHUB_OUTPUT" ;;
+            1) echo 'required=true' >> "$GITHUB_OUTPUT" ;;
+            *) exit "$status" ;;
+          esac
+
+  gradle-snapshots:
+    needs: gradle-scope
+    if: needs.gradle-scope.outputs.required == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - side: base
+            sha: ${{ needs.gradle-scope.outputs.baseline }}
+            ref: refs/heads/main
+          - side: head
+            sha: ${{ github.event.pull_request.head.sha }}
+            ref: refs/heads/${{ github.event.pull_request.head.ref }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ matrix.sha }}
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4
+        with:
+          cmdline-tools-version: '12266719'
+          packages: 'platform-tools platforms;android-36 build-tools;36.0.0'
+      - name: Resolve the Android dependency graph
+        uses: gradle/actions/dependency-submission@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
+        env:
+          GITHUB_DEPENDENCY_GRAPH_SHA: ${{ matrix.sha }}
+          GITHUB_DEPENDENCY_GRAPH_REF: ${{ matrix.ref }}
+          GITHUB_DEPENDENCY_GRAPH_JOB_CORRELATOR: romarr-android-gradle
+        with:
+          build-root-directory: desktop/android
+          cache-disabled: true
+          dependency-graph: generate
+          dependency-graph-report-dir: ${{ runner.temp }}/android-gradle-graph
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: gradle-${{ matrix.side }}
+          path: ${{ runner.temp }}/android-gradle-graph/romarr-android-gradle.json
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 3
+
+  submit-gradle-snapshots:
+    needs: [gradle-scope, gradle-snapshots]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write # Submit data only. This job never checks out or runs PR code.
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: gradle-base
+          path: ${{ runner.temp }}/gradle-base
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: gradle-head
+          path: ${{ runner.temp }}/gradle-head
+      - name: Verify, submit, and compare the exact snapshots
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASE_SHA: ${{ needs.gradle-scope.outputs.baseline }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          HEAD_REF: refs/heads/${{ github.event.pull_request.head.ref }}
+        run: |
+          prepare_snapshot() {
+            local side=$1 sha=$2 ref=$3
+            local dir="$RUNNER_TEMP/gradle-$side"
+            jq -e --arg sha "$sha" --arg ref "$ref" --arg run "$GITHUB_RUN_ID" '
+              select(.version == 0 and .sha == $sha and .ref == $ref
+                     and .job.correlator == "romarr-android-gradle")
+              | {version, sha, ref, detector, scanned, manifests,
+                 job: {correlator: "romarr-android-gradle", id: $run}}
+            ' "$dir/romarr-android-gradle.json" > "$dir/verified.json"
+            jq -e '[.manifests[].resolved[].package_url | select(startswith("pkg:maven/"))
+                    | split("?")[0]]
+                    | unique | select(length > 0)' "$dir/verified.json" > "$dir/packages.json"
+          }
+          prepare_snapshot base "$BASE_SHA" refs/heads/main
+          prepare_snapshot head "$HEAD_SHA" "$HEAD_REF"
+          for side in base head; do
+            gh api --method POST "repos/$GITHUB_REPOSITORY/dependency-graph/snapshots" \
+              --input "$RUNNER_TEMP/gradle-$side/verified.json" --jq '.result'
+          done
+
+          # Compare package names and versions without optional repository URL qualifiers.
+          # A successful submission can precede availability in Dependency Review.
+          jq -s '{added: (.[1] - .[0]), removed: (.[0] - .[1])}' \
+            "$RUNNER_TEMP/gradle-base/packages.json" "$RUNNER_TEMP/gradle-head/packages.json" \
+            > "$RUNNER_TEMP/gradle-delta.json"
+          for attempt in {1..12}; do
+            gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/dependency-graph/compare/$BASE_SHA...$HEAD_SHA?per_page=100" \
+              > "$RUNNER_TEMP/gradle-comparison.json"
+            if jq -e --slurpfile expected "$RUNNER_TEMP/gradle-delta.json" '
+              (add | group_by(.change_type) | map({key: .[0].change_type, value: map(.package_url | strings | split("?")[0])})
+                | from_entries) as $reported
+              | all($expected[0] | to_entries[]; . as $change
+                    | ($change.value - ($reported[$change.key] // []) | length) == 0)
+            ' "$RUNNER_TEMP/gradle-comparison.json" > /dev/null; then
+              echo 'GitHub comparison includes the resolved Gradle dependency changes.'
+              exit 0
+            fi
+            if [[ "$attempt" != 12 ]]; then sleep 10; fi
+          done
+          echo '::error::The GitHub comparison did not include the resolved Gradle dependency changes.'
+          exit 1
+
   dependency-review:
+    if: '!cancelled()'
+    needs: [gradle-scope, submit-gradle-snapshots]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
+      - name: Require the Gradle snapshots when applicable
+        if: needs.gradle-scope.result != 'skipped'
+        env:
+          SCOPE_RESULT: ${{ needs.gradle-scope.result }}
+          REQUIRED: ${{ needs.gradle-scope.outputs.required }}
+          SUBMISSION: ${{ needs.submit-gradle-snapshots.result }}
+        run: |
+          if [[ "$SCOPE_RESULT" == success ]] &&
+             [[ "$REQUIRED" == false || ( "$REQUIRED" == true && "$SUBMISSION" == success ) ]]; then
+            exit 0
+          fi
+          echo '::error::Android dependency snapshot evidence is incomplete.'
+          exit 1
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -33,3 +196,5 @@ jobs:
         with:
           warn-only: false
           fail-on-severity: low
+          retry-on-snapshot-warnings: ${{ needs.submit-gradle-snapshots.result == 'success' }}
+          retry-on-snapshot-warnings-timeout: 120
