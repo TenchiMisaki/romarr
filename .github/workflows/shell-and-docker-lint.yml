@@ -1,5 +1,8 @@
 name: Shell and Dockerfile lint
 
+permissions:
+  contents: read
+
 on:
   pull_request:
 
@@ -9,8 +12,6 @@ concurrency:
 
 jobs:
   lint:
-    permissions:
-      contents: read
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

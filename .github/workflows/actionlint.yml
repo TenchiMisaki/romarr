@@ -1,5 +1,8 @@
 name: Workflow lint
 
+permissions:
+  contents: read
+
 on:
   pull_request:
     paths:
@@ -14,8 +17,6 @@ on:
 
 jobs:
   actionlint:
-    permissions:
-      contents: read
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

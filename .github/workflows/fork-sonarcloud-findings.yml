@@ -31,6 +31,36 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha }}
           fetch-depth: 0
           persist-credentials: false
+      - name: Set up Node for OpenRabbit tests
+        uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
+        with:
+          node-version: '24'
+      - name: Test OpenRabbit review requests and collect JavaScript coverage
+        run: |
+          set -euo pipefail
+          report="$RUNNER_TEMP/openrabbit.lcov"
+          node --test --experimental-test-coverage \
+            --test-coverage-include='.github/openrabbit/review.mjs' \
+            --test-reporter=spec --test-reporter-destination=stdout \
+            --test-reporter=lcov --test-reporter-destination="$report" \
+            tests/openrabbit-review.test.mjs
+          grep -Eq '^SF:(.*/)?\.github/openrabbit/review\.mjs$' "$report"
+      - name: Set up Python for Gitleaks evidence tests
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+      - name: Test Gitleaks evidence and collect Python coverage
+        run: |
+          set -euo pipefail
+          awk '/^coverage==/{keep=1} keep{print} keep && $0 !~ /\\$/{exit}' \
+            locks/additional-checks.txt > "$RUNNER_TEMP/coverage-lock.txt"
+          grep -q '^coverage==' "$RUNNER_TEMP/coverage-lock.txt"
+          python -m pip install --require-hashes --only-binary=:all: -r "$RUNNER_TEMP/coverage-lock.txt"
+          export COVERAGE_FILE="$RUNNER_TEMP/fork-security-hold.coverage"
+          python -m coverage run --include='.github/scripts/security_hold.py' \
+            .github/scripts/security_hold_test.py
+          python -m coverage xml -o "$RUNNER_TEMP/fork-security-hold.xml"
+          grep -Fq 'filename=".github/scripts/security_hold.py"' "$RUNNER_TEMP/fork-security-hold.xml"
       - name: Install the .NET SDK for analysis
         uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
@@ -60,7 +90,9 @@ jobs:
             "/d:sonar.scm.revision=$PR_HEAD" \
             "/d:sonar.projectBaseDir=$GITHUB_WORKSPACE" \
             "/d:sonar.scanner.scanAll=true" \
-            "/d:sonar.test.inclusions=tests/**,desktop/tests/**,desktop/apple/Tests/**" \
+            "/d:sonar.javascript.lcov.reportPaths=$RUNNER_TEMP/openrabbit.lcov" \
+            "/d:sonar.python.coverage.reportPaths=$RUNNER_TEMP/fork-security-hold.xml" \
+            "/d:sonar.test.inclusions=tests/**,desktop/tests/**,desktop/apple/Tests/**,.github/scripts/security_hold_test.py" \
             "/d:sonar.exclusions=**/*.json,**/__pycache__/**,docs/**,website/**"
       - name: Build projects for analysis
         run: |
