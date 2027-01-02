@@ -161,7 +161,13 @@ def workflow_runs(read, cleared, now):
 
 def inspect_attempt(read, run, attempt, cleared):
     endpoint = f"repos/{REPO}/actions/runs/{run['id']}/attempts/{attempt}"
-    detail = read(endpoint)
+    # A completed first PR or manual attempt is already identified by the
+    # workflow inventory. Its scan step still needs separate job evidence.
+    use_listed_attempt = (
+        run["event"] != "push" and attempt == run["run_attempt"] == 1
+        and run["status"] == "completed" and run["conclusion"] == "success"
+    )
+    detail = run if use_listed_attempt else read(endpoint)
     if not matching_run(detail) or any(
         detail[key] != run[key] for key in ("id", "head_sha", "event")
     ) or detail["run_attempt"] != attempt:
@@ -231,9 +237,6 @@ def check_recent_scans(read, row, now=None):
         if time_value(run["updated_at"]) < cleared:
             continue
         if not matching_run(run):
-            continue
-        if (run["event"] != "push" and run["run_attempt"] == 1
-                and run["status"] == "completed" and run["conclusion"] == "success"):
             continue
         for attempt in range(1, run["run_attempt"] + 1):
             inspect_attempt(read, run, attempt, cleared)

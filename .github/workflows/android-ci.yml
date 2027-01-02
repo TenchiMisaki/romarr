@@ -1,5 +1,8 @@
 name: Android Lint
 
+permissions:
+  contents: read
+
 concurrency:
   group: pr-validation-android-ci-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -20,8 +23,6 @@ on:
 
 jobs:
   android:
-    permissions:
-      contents: read
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
