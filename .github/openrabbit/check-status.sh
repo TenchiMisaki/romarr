@@ -41,15 +41,20 @@ create_check() {
 	payload=$(jq -n --arg sha "$OPENRABBIT_HEAD" --arg external "$external" \
 		--arg url "$url" --arg status "$status" --arg message "$message" '
     {name:"OpenRabbit",head_sha:$sha,external_id:$external,status:$status,details_url:$url} +
-    (if $status == "completed" then {conclusion:"failure",output:{title:"OpenRabbit",summary:$message}} else {} end)
+    (if $status == "completed" then {conclusion:"failure",output:{title:"OpenRabbit",summary:$message}}
+     else {output:{title:"OpenRabbit",summary:("Queued by OpenRabbit workflow " + $url)}}
+     end)
   ')
 	if ! id=$(gh api --method POST "$repo/check-runs" --input - --jq .id <<<"$payload"); then
 		# An ambiguous write is read back, never retried.
 		id=$(find_check)
 	fi
 	verify_check
-	gh api "$repo/check-runs/$id" | jq -e --arg status "$status" '
-    .status == $status and ($status != "completed" or .conclusion == "failure")
+	gh api "$repo/check-runs/$id" | jq -e --arg status "$status" --arg url "$url" '
+    .status == $status and
+    (if $status == "completed" then .conclusion == "failure"
+     else .output.summary == ("Queued by OpenRabbit workflow " + $url)
+     end)
   ' >/dev/null
 }
 # Change only the verified check and require acknowledgement of the resulting status.
@@ -181,7 +186,8 @@ reconcile)
 	url="https://github.com/$GITHUB_REPOSITORY/actions/runs/$OPENRABBIT_RUN_ID/attempts/$OPENRABBIT_RUN_ATTEMPT"
 	check=$(gh api "$repo/check-runs/$id")
 	if ! jq -e --arg url "$url" --argjson automatic "$automatic" '
-      (.status == "queued" and ($automatic or .details_url == $url)) or
+      (.status == "queued" and ($automatic or .details_url == $url or
+        .output.summary == ("Queued by OpenRabbit workflow " + $url))) or
       (.status == "in_progress" and .details_url == $url)
     ' <<<"$check" >/dev/null; then
 		exit 0
