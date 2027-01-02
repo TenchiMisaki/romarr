@@ -28,8 +28,8 @@ jobs:
         working-directory: ${{ runner.temp }}
         run: |
           curl --proto '=https' --proto-redir '=https' --fail --silent --show-error --location --output actionlint.tar.gz \
-            https://github.com/rhysd/actionlint/releases/download/v1.7.11/actionlint_1.7.11_linux_amd64.tar.gz
-          printf '%s\n' '900919a84f2229bac68ca9cd4103ea297abc35e9689ebb842c6e34a3d1b01b0a  actionlint.tar.gz' \
+            https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz
+          printf '%s\n' '8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8  actionlint.tar.gz' \
             | sha256sum --check
           tar -xzf actionlint.tar.gz actionlint
       - name: Install existing pinned ShellCheck for workflow scripts
@@ -37,9 +37,9 @@ jobs:
         working-directory: ${{ runner.temp }}
         run: |
           curl --proto '=https' --proto-redir '=https' --fail --silent --show-error --location --output shellcheck.tar.xz \
-            https://github.com/koalaman/shellcheck/releases/download/v0.11.0/shellcheck-v0.11.0.linux.x86_64.tar.xz
-          printf '%s  %s\n' '8c3be12b05d5c177a04c29e3c78ce89ac86f1595681cab149b65b97c4e227198' shellcheck.tar.xz | sha256sum --check
-          tar -xJf shellcheck.tar.xz shellcheck-v0.11.0/shellcheck
+            https://github.com/koalaman/shellcheck/releases/download/v0.12.0/shellcheck-v0.12.0.linux.x86_64.tar.xz
+          printf '%s  %s\n' '28827970d4166f58329182a0593f506ea54b40e34f18414ff43392baff9dc754' shellcheck.tar.xz | sha256sum --check
+          tar -xJf shellcheck.tar.xz shellcheck-v0.12.0/shellcheck
       - name: Inventory changed and all tracked workflows
         id: scope
         env:
@@ -56,7 +56,7 @@ jobs:
             local out="$1"
             mapfile -d '' -t workflows < "$out/workflows.nul"
             status=0
-            "$RUNNER_TEMP/actionlint" -shellcheck="$RUNNER_TEMP/shellcheck-v0.11.0/shellcheck" -pyflakes= \
+            "$RUNNER_TEMP/actionlint" -shellcheck="$RUNNER_TEMP/shellcheck-v0.12.0/shellcheck" -pyflakes= \
               -format '{{json .}}' -- "${workflows[@]}" > "$out/actionlint.json" || status=$?
             if [[ "$status" == 0 && ! -s "$out/actionlint.json" ]]; then
               printf '[]\n' > "$out/actionlint.json"
