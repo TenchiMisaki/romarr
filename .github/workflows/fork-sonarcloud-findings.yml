@@ -17,6 +17,7 @@ jobs:
     if: >-
       github.repository_id == '1486459831' &&
       github.repository == 'TenchiMisaki/romarr' &&
+      vars.FORK_SONARCLOUD_CI_ENABLED == 'true' &&
       github.event.pull_request.head.repo.id == github.event.repository.id
     runs-on: ubuntu-24.04
     timeout-minutes: 25
@@ -77,10 +78,20 @@ jobs:
     permissions:
       contents: read
     name: Verify exact SonarCloud analysis and reported issues
-    if: github.repository_id == '1486459831' && github.repository == 'TenchiMisaki/romarr'
+    if: >-
+      !cancelled() &&
+      github.repository_id == '1486459831' &&
+      github.repository == 'TenchiMisaki/romarr' &&
+      (vars.FORK_SONARCLOUD_CI_ENABLED != 'true' ||
+       github.event.pull_request.head.repo.id == github.event.repository.id)
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
+      - name: Require completed CI analysis after cutover
+        if: vars.FORK_SONARCLOUD_CI_ENABLED == 'true'
+        env:
+          ANALYSIS_RESULT: ${{ needs.analyze.result }}
+        run: test "$ANALYSIS_RESULT" = success
       - name: Require exact analysis and zero open issues
         env:
           PROJECT: TenchiMisaki_romarr
