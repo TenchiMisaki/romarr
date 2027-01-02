@@ -1,0 +1,7 @@
+<Project>
+  <!-- Keep desktop Java and Swift sources in analysis when using the .NET scanner. -->
+  <ItemGroup Condition="'$(MSBuildProjectName)' == 'ROMarr.Desktop'">
+    <Content Include="$(MSBuildThisFileDirectory)../../desktop/android/**/*.java" />
+    <Content Include="$(MSBuildThisFileDirectory)../../desktop/apple/**/*.swift" />
+  </ItemGroup>
+</Project>

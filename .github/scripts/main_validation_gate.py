@@ -11,7 +11,6 @@ REPO = "TenchiMisaki/romarr"
 REPO_ID = 1486459831
 WORKFLOWS = {
     "docker.yml": 443646698,
-    "fork-sonarcloud-findings.yml": 475908260,
 }
 ACTIVE = {"queued", "in_progress", "waiting", "pending", "requested"}
 TERMINAL = {"success", "failure", "cancelled", "skipped", "neutral",
@@ -39,7 +38,7 @@ def verify_ref(api, base):
 def check_main(api, base):
     """Return exact-main terminal run records and any reasons to defer.
 
-    Both workflows run on every main push. A missing event may still be
+    The Docker workflow runs on every main push. A missing event may still be
     registering; a failed terminal run remains a failed run, not a pass.
     """
     require(isinstance(base, str) and re.fullmatch(r"[0-9a-f]{40}", base),

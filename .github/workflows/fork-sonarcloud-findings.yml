@@ -1,21 +1,79 @@
-# Fork-only report gate. SonarCloud Automatic Analysis remains the sole scanner.
-# This reads the public project's existing results; no SONAR_TOKEN or write permission.
+# Fork-only CI analysis. Disable Automatic Analysis on this project before cutover.
 name: SonarCloud reported findings
 
 on:
-  push:
-    branches: [main]
   pull_request:
-  workflow_dispatch:
+    branches: [main]
 
 permissions: {}
 
 concurrency:
-  group: fork-sonarcloud-findings-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.ref }}
+  group: fork-sonarcloud-findings-pr-${{ github.event.pull_request.number }}
   cancel-in-progress: true
 
 jobs:
+  analyze:
+    name: Analyze exact fork pull request in SonarCloud
+    if: >-
+      github.repository_id == '1486459831' &&
+      github.repository == 'TenchiMisaki/romarr' &&
+      github.event.pull_request.head.repo.id == github.event.repository.id
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - name: Check out the exact pull request head
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Install the .NET SDK for analysis
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: '10.0.405'
+      - name: Install SonarScanner for .NET
+        run: dotnet tool install --tool-path "$RUNNER_TEMP/sonar-tools" dotnet-sonarscanner --version 12.2.0
+      - name: Begin pull request analysis
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          PR_HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          PR_BASE: ${{ github.event.pull_request.base.ref }}
+        run: |
+          set -euo pipefail
+          test -n "$SONAR_TOKEN"
+          [[ "$PR_NUMBER" =~ ^[1-9][0-9]*$ && "$PR_HEAD" =~ ^[0-9a-f]{40}$ ]]
+          test "$(git rev-parse HEAD)" = "$PR_HEAD"
+          test "$PR_BASE" = main
+          scanner="$RUNNER_TEMP/sonar-tools/dotnet-sonarscanner"
+          "$scanner" begin /k:TenchiMisaki_romarr /o:tenchimisaki \
+            "/d:sonar.token=$SONAR_TOKEN" \
+            "/d:sonar.host.url=https://sonarcloud.io" \
+            "/d:sonar.pullrequest.key=$PR_NUMBER" \
+            "/d:sonar.pullrequest.branch=$PR_HEAD_REF" \
+            "/d:sonar.pullrequest.base=$PR_BASE" \
+            "/d:sonar.scm.revision=$PR_HEAD" \
+            "/d:sonar.projectBaseDir=$GITHUB_WORKSPACE" \
+            "/d:sonar.scanner.scanAll=true" \
+            "/d:sonar.test.inclusions=tests/**,desktop/tests/**,desktop/apple/Tests/**" \
+            "/d:sonar.exclusions=**/*.json,**/__pycache__/**,docs/**,website/**"
+      - name: Build projects for analysis
+        run: |
+          dotnet build desktop/windows/ROMarr.Desktop.csproj --no-incremental -p:EnableWindowsTargeting=true \
+            "-p:CustomAfterMicrosoftCommonTargets=$GITHUB_WORKSPACE/.github/scripts/fork-sonar-analysis.targets"
+          dotnet build desktop/tests/ServerAddressChecks/ServerAddressChecks.csproj --no-incremental -p:SonarQubeTestProject=true
+          dotnet build scripts/launchbox_proof/launchbox_proof.csproj --no-incremental -p:SonarQubeTestProject=true
+      - name: Submit pull request analysis
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+        run: '"$RUNNER_TEMP/sonar-tools/dotnet-sonarscanner" end "/d:sonar.token=$SONAR_TOKEN"'
+
   findings:
+    needs: analyze
     permissions:
       contents: read
     name: Verify exact SonarCloud analysis and reported issues
@@ -48,14 +106,11 @@ jobs:
           if project != "TenchiMisaki_romarr":
               raise SystemExit("Configured SonarCloud project identity does not match the fork")
           pr = os.environ["PR_NUMBER"]
-          head = os.environ["PR_HEAD"] if pr else os.environ["GITHUB_SHA"]
+          head = os.environ["PR_HEAD"]
           if not re.fullmatch(r"[0-9a-f]{40}", head):
               raise SystemExit("Invalid expected SonarCloud source revision")
-          if pr:
-              if not re.fullmatch(r"[1-9][0-9]*", pr):
-                  raise SystemExit("Invalid PR number")
-          elif os.environ["GITHUB_REF"] != "refs/heads/main":
-              raise SystemExit("Only main-branch reports and PR reports are supported")
+          if not re.fullmatch(r"[1-9][0-9]*", pr) or os.environ["PR_BASE"] != "main":
+              raise SystemExit("Invalid fork pull request identity")
 
           def api(path, **params):
               url = "https://sonarcloud.io/api/" + path + "?" + urllib.parse.urlencode(params)
@@ -63,32 +118,27 @@ jobs:
                   return json.load(response)
 
           def analysis_identity():
-              if pr:
-                  rows = api("project_pull_requests/list", project=project)["pullRequests"]
-                  matches = [row for row in rows if str(row["key"]) == pr]
-                  if not matches:
-                      return None
-                  if len(matches) != 1:
-                      raise SystemExit("Ambiguous SonarCloud PR identity")
-                  row = matches[0]
-                  if row["url"] != f"https://github.com/TenchiMisaki/romarr/pull/{pr}" or row["base"] != os.environ["PR_BASE"]:
-                      raise SystemExit("SonarCloud PR repository or target does not match")
-                  # Automatic analysis registers the PR before publishing its
-                  # analyzed commit and date. Pending registration is not a
-                  # valid analysis, but it is a retryable state.
-                  commit = row.get("commit")
-                  analysis_date = row.get("analysisDate")
-                  if commit is None or analysis_date is None:
-                      return None
-                  revision = commit.get("sha") if isinstance(commit, dict) else None
-                  if (not isinstance(revision, str) or not re.fullmatch(r"[0-9a-f]{40}", revision)
-                          or not isinstance(analysis_date, str) or not analysis_date):
-                      raise SystemExit("Malformed SonarCloud PR analysis identity")
-                  return revision, analysis_date
-              rows = api("project_analyses/search", project=project, ps=1)["analyses"]
-              if not rows:
+              rows = api("project_pull_requests/list", project=project)["pullRequests"]
+              matches = [row for row in rows if str(row["key"]) == pr]
+              if not matches:
                   return None
-              return rows[0]["revision"], rows[0]["date"]
+              if len(matches) != 1:
+                  raise SystemExit("Ambiguous SonarCloud PR identity")
+              row = matches[0]
+              if row["url"] != f"https://github.com/TenchiMisaki/romarr/pull/{pr}" or row["base"] != os.environ["PR_BASE"]:
+                  raise SystemExit("SonarCloud PR repository or target does not match")
+              # Automatic analysis registers the PR before publishing its
+              # analyzed commit and date. Pending registration is not a
+              # valid analysis, but it is a retryable state.
+              commit = row.get("commit")
+              analysis_date = row.get("analysisDate")
+              if commit is None or analysis_date is None:
+                  return None
+              revision = commit.get("sha") if isinstance(commit, dict) else None
+              if (not isinstance(revision, str) or not re.fullmatch(r"[0-9a-f]{40}", revision)
+                      or not isinstance(analysis_date, str) or not analysis_date):
+                  raise SystemExit("Malformed SonarCloud PR analysis identity")
+              return revision, analysis_date
 
           def verified_issue_count(response, page_size):
               if not isinstance(response, dict) or page_size < 1:
@@ -104,7 +154,7 @@ jobs:
           deadline = time.monotonic() + 20 * 60
           attempt = 0
           interval = 30
-          options = {"pullRequest": pr} if pr else {}
+          options = {"pullRequest": pr}
           previous = None
           while True:
               attempt += 1
@@ -123,7 +173,7 @@ jobs:
                               break
                           print(f"Attempt {attempt}: exact analysis observed; waiting for confirmation")
                   if observed is None:
-                      print(f"Attempt {attempt}: exact stable automatic analysis not yet available")
+                      print(f"Attempt {attempt}: exact stable PR analysis not yet available")
               except urllib.error.HTTPError as error:
                   if error.code not in (429, 500, 502, 503, 504):
                       raise
@@ -150,7 +200,7 @@ jobs:
               print(f"Retry in {min(interval, int(remaining))} seconds; {int(remaining)} seconds remaining")
               time.sleep(min(interval, remaining))
 
-          scope = "PR new-code analysis; inherited findings not assessed here" if pr else "overall main-branch analysis"
+          scope = "PR new-code analysis"
           result = {"project": project, "revision": head, "analysis_date": identity[1],
                     "scope": scope, "open_issues": count, "quality_gate": gate}
           Path(os.environ["RUNNER_TEMP"], "sonar-findings.json").write_text(json.dumps(result, indent=2) + "\n")
