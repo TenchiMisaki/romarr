@@ -386,7 +386,7 @@ export async function run({ mode, env, fetch, review }) {
           outdated = true;
           throw new Error('PR head changed before publishing the OpenRabbit review.');
         }
-        const marked = new Request(request, { body: JSON.stringify({
+        const marked = new Request(request, { method: 'POST', body: JSON.stringify({
           ...body, body: (finalReview ? finalReviewMarker : reviewMarker) + body.body,
         }) });
         marked.headers.delete('content-length');
