@@ -1,5 +1,8 @@
 name: Workflow lint
 
+permissions:
+  contents: read
+
 on:
   pull_request:
     paths:
@@ -11,9 +14,6 @@ on:
       - '.github/actions/**/action.yaml'
       - '.github/actionlint.yaml'
       - 'checks/quality/scanner_scope.py'
-
-permissions:
-  contents: read
 
 jobs:
   actionlint:
