@@ -225,30 +225,3 @@ jobs:
           test "$(git ls-remote fork refs/heads/main | cut -f1)" = "$CANDIDATE"
           echo 'published=true' >> "$GITHUB_OUTPUT"
           printf 'Synced %s. Existing Secrets/Gitleaks main-push workflow runs independently.\n' "$CANDIDATE" >> "$GITHUB_STEP_SUMMARY"
-
-  close-synced-prs:
-    needs: sync
-    if: >-
-      needs.sync.result == 'success' &&
-      github.repository_id == '1486459831' &&
-      github.repository == 'TenchiMisaki/romarr' &&
-      github.ref == 'refs/heads/main'
-    concurrency:
-      group: close-synced-fork-prs
-    permissions:
-      contents: read
-      pull-requests: write
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    env:
-      GH_TOKEN: ${{ github.token }}
-      APPLY: "true"
-      GIT_TERMINAL_PROMPT: "0"
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          sparse-checkout: .github/scripts/close_synced_fork_prs.py
-          sparse-checkout-cone-mode: false
-      - name: Verify upstream merges and close matching fork PRs
-        run: python3 .github/scripts/close_synced_fork_prs.py
