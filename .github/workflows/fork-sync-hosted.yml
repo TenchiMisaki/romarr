@@ -225,3 +225,13 @@ jobs:
           test "$(git ls-remote fork refs/heads/main | cut -f1)" = "$CANDIDATE"
           echo 'published=true' >> "$GITHUB_OUTPUT"
           printf 'Synced %s. Existing Secrets/Gitleaks main-push workflow runs independently.\n' "$CANDIDATE" >> "$GITHUB_STEP_SUMMARY"
+
+  close-synced-prs:
+    needs: sync
+    if: needs.sync.result == 'success'
+    permissions:
+      contents: read
+      pull-requests: write
+    uses: ./.github/workflows/close-synced-fork-prs.yml
+    with:
+      apply: true

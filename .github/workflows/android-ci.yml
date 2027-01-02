@@ -18,10 +18,11 @@ on:
       - 'VERSION'
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   android:
-    permissions:
-      contents: read
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:

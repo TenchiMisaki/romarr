@@ -18,10 +18,11 @@ concurrency:
   group: pr-validation-dependency-review-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+permissions:
+  contents: read
+
 jobs:
   dependency-review:
-    permissions:
-      contents: read
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

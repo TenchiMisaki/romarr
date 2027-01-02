@@ -12,10 +12,11 @@ on:
       - '.github/actionlint.yaml'
       - 'checks/quality/scanner_scope.py'
 
+permissions:
+  contents: read
+
 jobs:
   actionlint:
-    permissions:
-      contents: read
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

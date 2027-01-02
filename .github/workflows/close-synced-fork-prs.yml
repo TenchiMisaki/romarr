@@ -1,9 +1,12 @@
 name: Close synced fork PRs
 
 on:
-  workflow_run:
-    workflows: [Fork sync]
-    types: [completed]
+  workflow_call:
+    inputs:
+      apply:
+        description: Close eligible pull requests
+        type: boolean
+        required: true
   workflow_dispatch:
     inputs:
       apply:
@@ -19,12 +22,9 @@ concurrency:
 jobs:
   close:
     if: >-
+      github.repository_id == '1486459831' &&
       github.repository == 'TenchiMisaki/romarr' &&
-      github.ref == 'refs/heads/main' &&
-      (github.event_name == 'workflow_dispatch' ||
-        (github.event.workflow_run.conclusion == 'success' &&
-          github.event.workflow_run.head_branch == 'main' &&
-          github.event.workflow_run.path == '.github/workflows/fork-sync-hosted.yml'))
+      github.ref == 'refs/heads/main'
     permissions:
       contents: read
       pull-requests: write
@@ -32,7 +32,7 @@ jobs:
     timeout-minutes: 10
     env:
       GH_TOKEN: ${{ github.token }}
-      APPLY: ${{ github.event_name == 'workflow_run' || inputs.apply == true }}
+      APPLY: ${{ inputs.apply == true }}
       GIT_TERMINAL_PROMPT: "0"
     steps:
       - name: Verify upstream merges and close matching fork PRs
